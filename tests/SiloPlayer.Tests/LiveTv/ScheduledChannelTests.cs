@@ -279,6 +279,52 @@ public sealed class ScheduledChannelTests
     }
 
     [Fact]
+    public void GoLiveCountsBufferingAfterThePositionAlreadyNamesTheTarget()
+    {
+        var kit = new Kit().Playing();
+        kit.Watch(2, 100);
+        kit.Channel.Look(new(40, 7200, true));
+        var target = kit.Channel.GoLive();
+        kit.Clock.Advance(500);
+        kit.Channel.Look(new(target, 7200, true));
+        kit.Watch(8, target, playing: false);
+        var at = kit.Watch(10, target);
+        Assert.True(kit.Channel.AtLive);
+        kit.Watch(6, at, playing: false);
+        Assert.False(kit.Channel.AtLive);
+    }
+
+    [Fact]
+    public void GoLiveIgnoresTheOldPositionWithTheNewTransportOffset()
+    {
+        var kit = new Kit().Playing();
+        kit.Watch(2, 100);
+        kit.Channel.Look(new(40, 7200, true));
+        var target = kit.Channel.GoLive();
+        kit.Clock.Advance(500);
+        kit.Channel.Look(new(target + 40, 7200, false));
+        Assert.False(kit.Channel.AtLive);
+        kit.Clock.Advance(7_000);
+        kit.Watch(10, target);
+        Assert.True(kit.Channel.AtLive);
+    }
+
+    [Fact]
+    public void GoLiveDoesNotCountAConfirmedPauseAsBuffering()
+    {
+        var kit = new Kit().Playing();
+        kit.Watch(2, 100);
+        kit.Channel.Look(new(40, 7200, true));
+        var target = kit.Channel.GoLive();
+        kit.Clock.Advance(7_000);
+        kit.Channel.Look(new(target, 7200, false) { ConfirmedPaused = true });
+        Assert.True(kit.Channel.AtLive);
+        kit.Watch(6, target, playing: false);
+        kit.Watch(1, target);
+        Assert.False(kit.Channel.AtLive);
+    }
+
+    [Fact]
     public void PausedBeforeTheFirstStepStillFallsBehind()
     {
         var kit = new Kit().Playing();

@@ -19,7 +19,11 @@ public sealed record ProgramStart(TunerOnAir OnAir, long Attempt);
 
 /// <summary>What the player of a program shows now, in seconds of its file.</summary>
 /// <param name="Playing">The picture runs, rather than standing paused or waiting for more.</param>
-public readonly record struct ProgramPicture(double Position, double Duration, bool Playing);
+public readonly record struct ProgramPicture(double Position, double Duration, bool Playing)
+{
+    /// <summary>The player has finished seeking and is paused here, not waiting for a picture.</summary>
+    public bool ConfirmedPaused { get; init; }
+}
 
 /// <summary>
 /// A scheduled channel, program by program: when each starts, what becomes of one that does not play,
@@ -57,8 +61,8 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     private long? _playingSinceMs;
     // How far behind the channel the picture was when it started, or came back to live; null until it has moved.
     private double? _joinedBehind;
-    // A seek is only a request: the old picture may keep playing if it is refused.
-    private double? _goLiveTarget;
+    // A seek can be refused. Even a jump to the target is provisional until the picture moves there.
+    private (double Target, double? ArrivalBehind)? _goLive;
 
     /// <summary>The program on air, by the last answer; null while the channel has none.</summary>
     public TunerOnAir? OnAir { get; private set; }
@@ -79,7 +83,8 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     public double LivePosition => OnAir is { } onAir ? Math.Max(0, onAir.Tune.LivePositionSeconds(clock.NowMs)) : 0;
 
     /// <summary>The picture is about where the channel is. It is, too, until it has moved: there is nothing to be behind with.</summary>
-    public bool AtLive => _picture is not { } picture || _joinedBehind is not { } joined || LivePosition - picture.Position <= joined + BehindSeconds;
+    public bool AtLive => _picture is not { } picture || (_goLive?.ArrivalBehind ?? _joinedBehind) is not { } joined ||
+        LivePosition - picture.Position <= joined + BehindSeconds;
 
     /// <summary>The tuner says what is on. The program that plays already is left alone.</summary>
     public void Tuned(TunerOnAir onAir)
@@ -147,22 +152,33 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     public void Look(ProgramPicture picture)
     {
         if (!Running || !HasPicture) return;
+        var live = LivePosition;
+        // A new transport's offset plus the old file's position can put the picture past the channel.
+        // Don't use that sample even as the previous position: the real one would look like a rewind.
+        if (_goLive != null && picture.Position > live + 1) return;
         var before = _picture;
         _picture = picture;
         var step = picture.Position - (before?.Position ?? picture.Position);
-        var live = LivePosition;
+        var moved = picture.Playing && step is > 0 and < PlayedStepSeconds;
+        var behind = Math.Clamp(live - picture.Position, 0, StartAllowanceSeconds);
         // A pause can be the first observation. Count the delay from then, not from resume.
-        if (_joinedBehind == null && (!picture.Playing || step is > 0 and < PlayedStepSeconds))
-            _joinedBehind = Math.Clamp(live - picture.Position, 0, StartAllowanceSeconds);
-        if (_goLiveTarget is { } target)
+        if (_joinedBehind == null && (!picture.Playing || moved)) _joinedBehind = behind;
+        if (_goLive is { } request)
         {
-            // A rewind or a late sample from the old stream must not reset the baseline.
-            if (step < 0 || live - target > StartAllowanceSeconds) _goLiveTarget = null;
-            else if (step >= PlayedStepSeconds || live - picture.Position <= BehindSeconds)
+            var arrived = request.ArrivalBehind != null;
+            // A rewind, a second seek or a late sample must not reset the baseline.
+            if (step < 0 || (arrived && step >= PlayedStepSeconds) || live - request.Target > StartAllowanceSeconds)
+                _goLive = null;
+            else if (arrived || step >= PlayedStepSeconds || behind <= BehindSeconds)
             {
-                if (picture.Position >= target - 1)
-                    _joinedBehind = Math.Clamp(live - picture.Position, 0, StartAllowanceSeconds);
-                _goLiveTarget = null;
+                if (picture.Position < request.Target - 1) _goLive = null;
+                else if (picture.ConfirmedPaused || (arrived && moved))
+                {
+                    _joinedBehind = behind;
+                    _goLive = null;
+                }
+                // time-pos can name the destination while the seek is still buffering.
+                else if (!arrived) _goLive = (request.Target, behind);
             }
         }
         if (!picture.Playing) return;
@@ -174,7 +190,7 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     public double GoLive()
     {
         var live = LivePosition;
-        _goLiveTarget = live;
+        _goLive = (live, null);
         return live;
     }
 
@@ -193,7 +209,7 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
         _picture = null;
         _playingSinceMs = null;
         _joinedBehind = null;
-        _goLiveTarget = null;
+        _goLive = null;
         if (running) stop();
         HasPicture = false;
     }

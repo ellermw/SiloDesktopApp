@@ -102,8 +102,18 @@ public partial class PlayerService
         program.Channel.OnProgramFailed(program.Attempt, kind, (error as ApiException)?.RetryAfterSeconds);
     }
 
-    internal ProgramPicture? TvProgramPicture => _tvProgram is { Submitted: true } && _mpv is { } mpv
-        ? new(CurrentMediaPosition, CurrentMediaDuration, !IsPaused && !IsLoading && !_switchingContent && !mpv.IsBufferingForCache) : null;
+    internal ProgramPicture? TvProgramPicture
+    {
+        get
+        {
+            // The timeline offset changes before the replacement file shows its first picture.
+            if (_tvProgram is not { Submitted: true } || _mpv is not { } mpv || IsLoading || _switchingContent ||
+                !_transportHasFirstOutput || mpv.IsBufferingForCache || !mpv.TryGetPropertyFlag("seeking", out var seeking) || seeking)
+                return null;
+            var paused = IsPaused;
+            return new ProgramPicture(CurrentMediaPosition, CurrentMediaDuration, !paused) { ConfirmedPaused = paused };
+        }
+    }
 
     internal void PlayTvProgramFrom(double seconds)
     {
