@@ -45,12 +45,18 @@ internal static partial class AdminTvChannelPageNativeFixture
     }
 
     private static Func<Task>? Recover;
+    /// <summary>What a failed step leaves on screen is kept.</summary>
+    private static FrameworkElement? Current;
 
     private static async Task Step(string name, Func<Task> body)
     {
         Program.Log("GROUP: " + name);
         try { await body(); return; }
-        catch (Exception error) { Check(false, name + " threw " + error.GetType().Name + ": " + error.Message + " " + string.Join(" | ", (error.StackTrace ?? "").Split('\n').Take(3).Select(line => line.Trim()))); }
+        catch (Exception error)
+        {
+            Check(false, name + " threw " + error.GetType().Name + ": " + error.Message + " " + string.Join(" | ", (error.StackTrace ?? "").Split('\n').Take(3).Select(line => line.Trim())));
+            try { if (Current != null) await CaptureAsync(Current, "channel-page-failed-step-" + string.Concat(name.Where(char.IsLetterOrDigit)) + ".png"); } catch { }
+        }
         try { if (Recover != null) await Recover(); }
         catch (Exception error) { Program.Log("INFO: not recovered: " + error.Message); }
     }
@@ -110,6 +116,7 @@ internal static partial class AdminTvChannelPageNativeFixture
         {
             field.SetValue(null, standard);
             window.Content = root;
+            Current = root;
             navigation.Frame = outer;
             toasts.Register(toastHost, window.DispatcherQueue);
             await SizeAsync(1440);
@@ -207,6 +214,13 @@ internal static partial class AdminTvChannelPageNativeFixture
                 OpenDialog(root)?.Hide();
                 await Task.Delay(400);
             };
+
+            // A part of a row that came later has a place of its own in it: a control has a width before it is placed.
+            void Beside(string part, string before)
+            {
+                var (at, left) = (Bounds(Get<FrameworkElement>(part), Body()), Bounds(Get<FrameworkElement>(before), Body()));
+                Check(at.Width > 0 && (at.X >= left.Right || at.Y >= left.Bottom), $"{part} stands beside {before} ({left.X:0.#},{left.Y:0.#} {left.Width:0.#}x{left.Height:0.#} and {at.X:0.#},{at.Y:0.#} {at.Width:0.#}x{at.Height:0.#})");
+            }
 
             string[] panels = ["TvChannelPageBack", "TvChannelPageHead", "TvChannelPageDetails", "TvChannelPageNameInput", "TvChannelPageNumberInput", "TvChannelPageCollectionsPanel", "TvChannelPageAppearancePanel"];
 
@@ -333,6 +347,8 @@ internal static partial class AdminTvChannelPageNativeFixture
                 Check(!IsShown(Find<TextBox>(page, "TvChannelPageGuideMinSeconds")), "a named duration has no box");
                 Choose(Get<ComboBox>("TvChannelPageGuideMin"), "custom");
                 await Until(() => IsShown(Find<TextBox>(page, "TvChannelPageGuideMinSeconds")), "the box");
+                await Task.Delay(100);
+                Beside("TvChannelPageGuideMinSeconds", "TvChannelPageGuideMin");
                 await TypeAsync("TvChannelPageGuideMinSeconds", "9999");
                 await Click(Get<Button>("TvChannelPageAppearanceHead"));
                 await Click(Get<Button>("TvChannelPageSave"), reveal: false);
@@ -369,6 +385,9 @@ internal static partial class AdminTvChannelPageNativeFixture
                     await Until(() => Controller().Logo.IsStaged, "the image to be staged");
                     await Until(() => Tree(Get<FrameworkElement>("TvChannelPageLogoTile")).OfType<Image>().Any(image => image is { Source: not null, Opacity: 1 }), "the image on the tile");
                     Check(Get<TextBlock>("TvChannelPageLogoStatus").Text == "Selected station.png. Save to apply." && server.Writes.Count(write => write.Op == "PUT channels/8/logo") == 0, "the image is shown and not sent yet");
+                    Beside("TvChannelPageLogoUndo", "TvChannelPageLogoChoose");
+                    Get<Button>("TvChannelPageLogoChoose").StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .5 });
+                    await Task.Delay(200);
                     await CaptureAsync(root, "channel-page-logo-chosen-1440.png");
                     await Click(Get<Button>("TvChannelPageLogoUndo"));
                     await Until(() => !Controller().IsDirty, "the choice undone");
@@ -395,8 +414,12 @@ internal static partial class AdminTvChannelPageNativeFixture
                     Check(!IsShown(Find<Button>(page, "TvChannelPageScreenImageUseLogo")), "the channel's logo is used until there is another image");
                     SetPick(pick, "screen.png", server.Pictures["light"], null);
                     await Click(Get<Button>("TvChannelPageScreenImageChoose"));
-                    await Until(() => IsShown(Find<Button>(page, "TvChannelPageScreenImageUseLogo")), "the way back to the logo");
+                    await Until(() => Controller().ScreenImage.IsStaged, "the image to be staged");
+                    var back = Get<Button>("TvChannelPageScreenImageUseLogo");
+                    try { await Until(() => IsShown(back), "the way back to the logo"); }
+                    catch (InvalidOperationException) { throw new InvalidOperationException($"no way back to the logo: {back.Visibility} loaded={back.IsLoaded} {back.ActualWidth}x{back.ActualHeight} needed={Controller().HasScreenImage} \"{Get<TextBlock>("TvChannelPageScreenImageStatus").Text}\""); }
                     await Task.Delay(300);
+                    Beside("TvChannelPageScreenImageUseLogo", "TvChannelPageScreenImageChoose");
                     await CaptureAsync(root, "channel-page-screen-image-1440.png");
                     await Click(Get<Button>("TvChannelPageSave"), reveal: false);
                     await Until(() => !Controller().IsBusy && !Controller().IsDirty, "the save");
@@ -433,7 +456,11 @@ internal static partial class AdminTvChannelPageNativeFixture
                 // The soft shadow is the compositor's: only the window as it is presented has it.
                 preview.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .5 });
                 await Task.Delay(500);
-                await SaveAsync(OfficialSmallChanges2NativeFixture.PrintWindow(WinRT.Interop.WindowNative.GetWindowHandle(window), out var across, out var down), across, down, "channel-page-screen-logo-presented-1440.png");
+                var presented = OfficialSmallChanges2NativeFixture.PrintWindow(WinRT.Interop.WindowNative.GetWindowHandle(window), out var across, out var down);
+                await SaveAsync(presented, across, down, "channel-page-screen-logo-presented-1440.png");
+                var edge = Bounds(logo, root);
+                var row = (int)((edge.Y + edge.Height / 2) * root.XamlRoot.RasterizationScale) * across;
+                Program.Log("INFO: red from outside the logo's left edge to inside it: " + string.Join(" ", Enumerable.Range((int)(edge.X * root.XamlRoot.RasterizationScale) - 8, 16).Select(at => presented[(row + at) * 4 + 2])));
                 Choose(Get<ComboBox>("TvChannelPageEvery"), "0");
                 Get<Slider>("TvChannelPageOpacity").Value = 100;
                 await Task.Delay(150);
@@ -446,6 +473,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await OpenAsync("new");
                 await Until(() => Get<TextBox>("TvChannelPageNumberInput").Text == "41", "the next free number");
                 Check(ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), Get<TextBox>("TvChannelPageNameInput")), "the page starts at the name");
+                Beside("TvChannelPageNumberBadge", "TvChannelPageName");
                 await CaptureAsync(root, "channel-page-new-1440.png");
                 await Click(Get<Button>("TvChannelPageSave"), reveal: false);
                 await Until(() => IsShown(Find<TextBlock>(page, "TvChannelPageNameInputError")), "what is missing");
@@ -524,6 +552,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 OpenDialog(root)!.Hide();
                 await Until(() => OpenDialog(root) == null, "the question closed");
                 Check(Get<TextBox>("TvChannelPageNameInput").Text == "Unsaved", "no keeps the edit");
+                await Until(() => !((AdminLeaveGuard)Field(page, "_leave")!).IsConfirming, "the answer to be taken");
                 await Click(Get<Button>("TvChannelPageBack"));
                 await Until(() => OpenDialog(root) is { IsLoaded: true }, "the question again");
                 await Task.Delay(300);
@@ -656,6 +685,21 @@ internal static partial class AdminTvChannelPageNativeFixture
                 finally { server.HasTv = true; }
             }));
 
+            await Step("opened from the list on a narrow window", () => WithAsync(listed, async () =>
+            {
+                await SizeAsync(420);
+                foreach (var id in new[] { "live-1", "7", "8" })
+                {
+                    await ShellAsync("/admin/tv/channels");
+                    await Until(() => Inner().Content is AdminTvChannelsPage { IsLoaded: true, IsDrawn: true } list && Find<Button>(list, "TvChannelOpen_" + id) != null, "the list");
+                    var held = server.Held["GET channels/" + id] = new();
+                    await Click(Find<Button>(Inner(), "TvChannelOpen_" + id));
+                    await PageAsync(id, drawn: false);
+                    await Task.Delay(200);
+                    await LandsAsync(held, id + " from its row at 420", Places(panels));
+                }
+            }));
+
             foreach (var width in new[] { 700, 420 })
                 await Step("narrow page at " + width, async () =>
                 {
@@ -689,7 +733,7 @@ internal static partial class AdminTvChannelPageNativeFixture
         }
         finally
         {
-            Recover = null;
+            (Recover, Current) = (null, null);
             foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) (popup.Child as ContentDialog)?.Hide();
             page?.SuspendAdminPage();
             outer.Navigate(typeof(Page));
