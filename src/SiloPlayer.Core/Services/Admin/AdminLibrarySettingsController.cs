@@ -24,6 +24,8 @@ public sealed record AdminLibrarySettingsState
     public IReadOnlyCollection<string> DirtyKeys { get; init; } = [];
     /// <summary>Keys of <see cref="AdminLibrarySettingsRules.OfferedOnlyWhenReported"/> this server does not report.</summary>
     public IReadOnlyCollection<string> UnreportedKeys { get; init; } = [];
+    /// <summary>The metadata languages profiles use; empty where the server lists none.</summary>
+    public IReadOnlyList<string> ProfileLanguages { get; init; } = [];
     public IReadOnlyCollection<string> ManagedByEnv { get; init; } = [];
     /// <summary>The same keys with the variable that sets each; drives the row notes.</summary>
     public AdminEnvManagedSettings EnvManaged { get; init; } = AdminEnvManagedSettings.None;
@@ -134,13 +136,19 @@ public sealed class AdminLibrarySettingsController : IDisposable
         try
         {
             var snapshot = await effective.ConfigureAwait(false);
+            // Read with the settings, so the languages row appears complete.
+            var profileLanguages = snapshot.Values.ContainsKey(AdminLibrarySettingsRules.SavedLanguages)
+                ? await _libraryApi.GetProfileMetadataLanguagesAsync(owner).ConfigureAwait(false)
+                : [];
             Update(owner, () =>
             {
                 if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 ApplyEnvironment();
                 // A reload can reach a server without a key the page holds a draft for. The row goes, so the draft goes too and is never sent.
-                var unreported = AdminLibrarySettingsRules.OfferedOnlyWhenReported.Where(key => !snapshot.Values.ContainsKey(key)).ToArray();
+                // A server with the saved-languages choice may still report a stored row of the switch it replaced.
+                var unreported = AdminLibrarySettingsRules.OfferedOnlyWhenReported.Where(key => !snapshot.Values.ContainsKey(key) ||
+                    key == AdminLibrarySettingsRules.LocalizedTitles && snapshot.Values.ContainsKey(AdminLibrarySettingsRules.SavedLanguages)).ToArray();
                 foreach (var key in unreported) _form.Reset(key);
                 _state = _state with
                 {
@@ -148,6 +156,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
                     Error = null, ErrorCode = null, Failure = null,
                     RestartKeys = restartKeys,
                     UnreportedKeys = Array.AsReadOnly(unreported),
+                    ProfileLanguages = profileLanguages,
                 };
             });
         }

@@ -10,10 +10,10 @@ public sealed class AdminLibrarySettingsRulesTests
         values.ToDictionary(value => value.Key, value => value.Value, StringComparer.Ordinal);
 
     [Fact]
-    public void OwnsExactlyTheFifteenOfficialLibraryMetadataKeysInPageOrder()
+    public void OwnsExactlyTheSixteenOfficialLibraryMetadataKeysInPageOrder()
     {
         Assert.Equal([
-            R.ScopeVersionsToLibrary, R.ShowUnavailableEpisodes, R.FallbackLanguage, R.LocalizedTitles,
+            R.ScopeVersionsToLibrary, R.ShowUnavailableEpisodes, R.FallbackLanguage, R.LocalizedTitles, R.SavedLanguages,
             R.RealtimeMonitoring, R.ScannerWorkers, R.MatcherWorkers, R.ImageWorkers, R.PersonRefreshPerMinute, R.MatcherBatchSize,
             R.UnratedContent, R.ExtraRatingSources,
             R.SubtitleAutoSync, R.SubtitleSyncExecution, R.SubtitleSyncNodeCapacity,
@@ -71,6 +71,51 @@ public sealed class AdminLibrarySettingsRulesTests
     [InlineData("metadata.localized_titles", "", false)]
     public void SelectFieldsAcceptOnlyOfficialValues(string key, string value, bool valid) =>
         Assert.Equal(valid, R.Validate(Values((key, value)), [key]).Count == 0);
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("all", true)]
+    [InlineData("fr", true)]
+    [InlineData("de,pt-BR,zh-Hant", true)]
+    [InlineData("French please", false)]
+    public void SavedLanguagesAreOffAllOrLanguageTags(string value, bool valid) =>
+        Assert.Equal(valid, R.Validate(Values((R.SavedLanguages, value)), [R.SavedLanguages]).Count == 0);
+
+    [Fact]
+    public void SavedLanguagesAreStoredSortedAndOnce()
+    {
+        Assert.Equal("de,fr,pt-BR", R.JoinSavedLanguages(["pt-BR", "fr", "de", "fr"]));
+        Assert.Equal("", R.JoinSavedLanguages([]));
+        Assert.Equal(["de", "fr"], R.ParseSavedLanguages("de,,fr"));
+        Assert.Empty(R.ParseSavedLanguages("all"));
+        Assert.Empty(R.ParseSavedLanguages(""));
+    }
+
+    [Fact]
+    public void AnEmptyListKeepsTheSelectedChoiceOnlyWhileItIsTheStagedValue()
+    {
+        Assert.Equal(AdminSavedLanguagesMode.Off, R.SavedLanguagesMode("", null));
+        Assert.Equal(AdminSavedLanguagesMode.Selected, R.SavedLanguagesMode("", ""));
+        Assert.Equal(AdminSavedLanguagesMode.Off, R.SavedLanguagesMode("", "de"));
+        Assert.Equal(AdminSavedLanguagesMode.Selected, R.SavedLanguagesMode("de", null));
+        Assert.Equal(AdminSavedLanguagesMode.All, R.SavedLanguagesMode("all", ""));
+    }
+
+    [Fact]
+    public void LanguageOptionsAreTheContractSetPlusProfileAndChosenTagsOncePerLanguageSortedByName()
+    {
+        Assert.Equal(46, R.SavedLanguageOptions([], []).Count);
+        var options = R.SavedLanguageOptions(["english", "en-us", "en-AU", "pt-br"], ["sr-Latn", "en-AU"]);
+        Assert.Equal(48, options.Count);
+        Assert.Contains("en-AU", options);
+        Assert.Contains("sr-Latn", options);
+        Assert.DoesNotContain("english", options);
+        Assert.DoesNotContain("en-us", options);
+        var names = options.Select(R.SavedLanguageName).ToArray();
+        Assert.Equal(names.Order(StringComparer.InvariantCulture), names);
+        Assert.Equal("English (en-AU)", R.SavedLanguageName("en-AU"));
+        Assert.Equal("English (United States)", R.SavedLanguageName("en-US"));
+    }
 
     [Theory]
     [InlineData("", true)]
