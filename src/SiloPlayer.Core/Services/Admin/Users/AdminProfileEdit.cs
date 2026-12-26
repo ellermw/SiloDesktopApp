@@ -4,13 +4,19 @@ using System.Text.RegularExpressions;
 namespace SiloPlayer.Core.Services.Admin.Users;
 
 /// <summary>What the server accepts on a profile (<c>max_advisory_age_supported</c> and the other flags of the profile list): a member it does not know is never sent.</summary>
-public sealed record AdminProfileSupport(bool AdvisoryAge, bool RequireAdvisoryAge, bool RequestsAllowed, bool Avatars);
+public sealed record AdminProfileSupport(bool AdvisoryAge, bool RequireAdvisoryAge, bool RequestsAllowed, bool Avatars, bool ExcludedTags = false);
 
 /// <summary>The profile editor's draft (official <c>ProfileDraft</c>, <c>profile-management.ts</c>, <c>ProfileEditorDialog</c>).</summary>
 public sealed partial record AdminProfileDraft(
     string Name, string Avatar, string Pin, bool ClearPin, bool IsChild, string MaxContentRating, long? MaxAdvisoryAge, bool RequireAdvisoryAge,
-    string Quality, bool LibraryRestrictions, IReadOnlyList<string> AllowedLibraries, bool RequestsAllowed)
+    string Quality, bool LibraryRestrictions, IReadOnlyList<string> AllowedLibraries, bool RequestsAllowed,
+    bool ExcludedTagsEnabled = false, IReadOnlyList<string>? ExcludedTags = null)
 {
+    /// <summary>The custom tags whose titles the profile cannot see (official #5820); the switch off keeps them in the draft.</summary>
+    public IReadOnlyList<string> Tags => ExcludedTags ?? [];
+
+    private static IReadOnlyList<string> TagList(JsonNode? node) => (node as JsonArray)?.Select(tag => tag?.ToString() ?? "").Where(tag => tag.Length > 0).ToArray() ?? [];
+
     /// <summary>The ratings a profile can be capped at, lowest first; "" is no ceiling.</summary>
     public static readonly (string Value, string Label)[] ContentRatings =
     [
@@ -30,7 +36,8 @@ public sealed partial record AdminProfileDraft(
         profile?["max_advisory_age"] is JsonValue age && UserJson.TryInteger(age, out var years) ? years : null, profile?.Flag("require_advisory_age") ?? false,
         AdminUserAccountEdit.QualityPreset(profile?.Text("max_playback_quality")), profile?.Flag("library_restrictions_enabled") ?? false,
         SortedIds((profile?["allowed_library_ids"] as JsonArray)?.Select(node => node?.ToString() ?? "")),
-        profile == null || profile["requests_allowed"] is not JsonValue flag || !flag.TryGetValue<bool>(out var allowed) || allowed);
+        profile == null || profile["requests_allowed"] is not JsonValue flag || !flag.TryGetValue<bool>(out var allowed) || allowed,
+        TagList(profile?["excluded_tags"]).Count > 0, TagList(profile?["excluded_tags"]));
 
     /// <summary>Take fresh values for fields the admin did not edit; keep staged changes, including any PIN input.</summary>
     public AdminProfileDraft Rebase(AdminProfileDraft before, AdminProfileDraft fresh)
@@ -45,6 +52,8 @@ public sealed partial record AdminProfileDraft(
             Quality = Keep(before.Quality, Quality, fresh.Quality), LibraryRestrictions = Keep(before.LibraryRestrictions, LibraryRestrictions, fresh.LibraryRestrictions),
             AllowedLibraries = AllowedLibraries.ToHashSet(StringComparer.Ordinal).SetEquals(before.AllowedLibraries) ? fresh.AllowedLibraries : AllowedLibraries,
             RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
+            ExcludedTagsEnabled = Keep(before.ExcludedTagsEnabled, ExcludedTagsEnabled, fresh.ExcludedTagsEnabled),
+            ExcludedTags = Tags.SequenceEqual(before.Tags, StringComparer.Ordinal) ? fresh.ExcludedTags : ExcludedTags,
         };
     }
 
@@ -56,6 +65,9 @@ public sealed partial record AdminProfileDraft(
     /// <summary>Official <c>validate</c>: a name, a four-digit PIN when one is typed, and at least one library when libraries are restricted.</summary>
     public (bool Name, bool Pin, bool Libraries) Problems(bool isPrimary) =>
         (Name.Trim().Length == 0, Pin.Trim().Length > 0 && !PinOk(Pin), !isPrimary && LibraryRestrictions && AllowedLibraries.Count == 0);
+
+    /// <summary>Official <c>validate</c>: the tag limit, where the server has it, needs at least one tag while it is on.</summary>
+    public bool TagsMissing(AdminProfileSupport support) => support.ExcludedTags && ExcludedTagsEnabled && Tags.Count == 0;
 
     /// <summary>The kids switch (official <c>applyKidsPreset</c>/<c>clearKidsPreset</c>): on seeds PG, a library limit and no requests unless the admin set those by hand; off clears them.</summary>
     public AdminProfileDraft WithKids(bool kids, bool ratingTouched, bool librariesTouched, bool requestsTouched, bool isPrimary)
@@ -85,6 +97,7 @@ public sealed partial record AdminProfileDraft(
         }
         if (AdminUserAccountEdit.QualityValue(Quality) is { Length: > 0 } quality) body["max_playback_quality"] = quality;
         if (support.RequestsAllowed && !RequestsAllowed) body["requests_allowed"] = false;
+        if (support.ExcludedTags && CustomTags.ProfileWrite(false, ExcludedTagsEnabled, Tags, null) is { } tags) body["excluded_tags"] = TagArray(tags);
         if (!ClearPin && Pin.Trim().Length > 0) body["pin"] = Pin.Trim();
         return body;
     }
@@ -109,11 +122,12 @@ public sealed partial record AdminProfileDraft(
             if (support.RequireAdvisoryAge) next["require_advisory_age"] = MaxAdvisoryAge != null && RequireAdvisoryAge;
         }
         if (support.RequestsAllowed) next["requests_allowed"] = RequestsAllowed;
+        if (support.ExcludedTags) next["excluded_tags"] = TagArray(ExcludedTagsEnabled ? Tags : []);
         var body = new JsonObject();
         foreach (var pair in next)
         {
             var before = saved[pair.Key];
-            if (pair.Key == "allowed_library_ids" ? SameIds(before, pair.Value) : pair.Key == "avatar" ? (before?.ToString() ?? "") == (pair.Value?.ToString() ?? "")
+            if (pair.Key == "excluded_tags" ? TagList(before).SequenceEqual(TagList(pair.Value), StringComparer.Ordinal) : pair.Key == "allowed_library_ids" ? SameIds(before, pair.Value) : pair.Key == "avatar" ? (before?.ToString() ?? "") == (pair.Value?.ToString() ?? "")
                 : pair.Key == "max_playback_quality" ? AdminUserAccountEdit.QualityPreset(before?.ToString()) == Quality : JsonNode.DeepEquals(before, pair.Value)) continue;
             // A member the server did not report is only sent once the admin has moved it off its default.
             if (!saved.ContainsKey(pair.Key) && IsDefault(pair.Key, pair.Value)) continue;
@@ -122,6 +136,8 @@ public sealed partial record AdminProfileDraft(
         if (ClearPin) body["pin"] = null; else if (Pin.Trim().Length > 0) body["pin"] = Pin.Trim();
         return body;
     }
+
+    private static JsonArray TagArray(IReadOnlyList<string> tags) => new(tags.Select(tag => (JsonNode?)JsonValue.Create(tag)).ToArray());
 
     private static bool SameIds(JsonNode? a, JsonNode? b) => SortedIds((a as JsonArray)?.Select(node => node?.ToString() ?? "")).SequenceEqual(SortedIds((b as JsonArray)?.Select(node => node?.ToString() ?? "")));
 

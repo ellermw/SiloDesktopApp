@@ -42,6 +42,9 @@ public sealed class ProfileAddSession(AuthApi api, CapturedProfileAuthority auth
         finally { _saveGate.Release(); }
     }
 
+    /// <summary>The tags titles carry, listed as the primary profile the new profile is saved as.</summary>
+    public Task<IReadOnlyList<string>> GetCustomTagsAsync(CatalogApi catalog, CancellationToken ct) => catalog.GetCustomTagsAsync(authority, ct);
+
     public void EnsureCurrent()
     {
         CancellationToken.ThrowIfCancellationRequested();

@@ -63,6 +63,8 @@ public class MediaItemDetail
     public List<string> Networks { get; set; } = [];
     public List<string> Countries { get; set; } = [];
     public List<int> LockedFields { get; set; } = [];
+    /// <summary>A movie or series only, and only for a viewer who curates metadata (official #5820): absent means there is nothing to edit.</summary>
+    public List<string>? CustomTags { get; set; }
     public List<ItemVideo> Videos { get; set; } = [];
     public List<ItemExtra> Extras { get; set; } = [];
     public string? ReleaseDate { get; set; }

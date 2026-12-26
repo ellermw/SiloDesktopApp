@@ -33,6 +33,8 @@ public sealed class MetadataEditState
                 _ => key.StartsWith("rating_") || key.EndsWith("_number") ? null : "",
             };
         }
+        // Official #5820: only a curator's movie or series detail carries custom tags; without them nothing is shown or sent.
+        if (item.CustomTags is { } customTags) Fields["custom_tags"] = customTags.ToArray();
         _original = new Dictionary<string, object?>(Fields);
     }
     public void Set(string key, object? value)
@@ -46,6 +48,8 @@ public sealed class MetadataEditState
         var fresh = new MetadataEditState(item);
         foreach (var (key, value) in fresh.Fields)
         {
+            // A member this opening did not carry stays out: its field was never built.
+            if (!Fields.ContainsKey(key)) continue;
             if (ValuesEqual(Fields[key], _original[key])) Fields[key] = value;
             _original[key] = value;
         }

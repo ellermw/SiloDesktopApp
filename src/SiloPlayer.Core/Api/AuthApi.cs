@@ -118,6 +118,7 @@ public partial class AuthApi(SiloApiClient client)
                 body["require_advisory_age"] = request.MaxAdvisoryAge.HasValue && request.RequireAdvisoryAge;
         }
         if (request.RequestsAllowedSupported) body["requests_allowed"] = request.RequestsAllowed;
+        if (request.ExcludedTagsSupported && request.ExcludedTags != null) body["excluded_tags"] = request.ExcludedTags.ToArray();
         if (request.Avatar != null)
             body["avatar"] = updating && request.Avatar.Length == 0 ? null : request.Avatar;
         if (!string.IsNullOrEmpty(request.Pin)) body["pin"] = request.Pin;
