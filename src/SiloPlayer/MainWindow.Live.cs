@@ -71,6 +71,7 @@ public sealed partial class MainWindow
     private void SyncLiveActivity()
     {
         if (_liveReads != null) _liveReads.WindowShown = IsShellWindowVisible;
-        if (ContentFrame.Content is LivePage live) live.SetShown(IsHomeVisible || !IsShellWindowVisible);
+        // Nor while the guide beside a docked channel stands in its place.
+        if (ContentFrame.Content is LivePage live) live.SetShown(IsHomeVisible && _liveDockGuide == null || !IsShellWindowVisible);
     }
 }

@@ -1367,6 +1367,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         PublishStall();
         var browsing = _browsing ? FormattableString.Invariant($"true {_besideList.Right:0.####} {_besideList.Bottom:0.####}") : "false";
         if (browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = browsing).Split(' '));
+        TellDock();
     }
 
     private void PublishHead(TvPlayChannel? channel)
@@ -1461,7 +1462,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         _coverTimer?.Dispose();
         _coverTimer = null;
-        var cover = HasPicture ? null : Cover();
+        var cover = _coverSaid = HasPicture ? null : Cover();
         Say("osc-live-cover", new Dictionary<string, object?>
         {
             ["on"] = cover != null,

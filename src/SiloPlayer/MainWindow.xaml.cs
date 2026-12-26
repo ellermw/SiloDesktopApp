@@ -1476,6 +1476,7 @@ public sealed partial class MainWindow : Window
         {
             var dlg = new Controls.GlobalSearchDialog { XamlRoot = this.Content.XamlRoot, InitialQuery = initialQuery };
             _activeGlobalSearch = dlg;
+            PlaceLiveDockPicture();
             await dlg.ShowAsync();
         }
         catch (Exception ex)
@@ -1487,6 +1488,7 @@ public sealed partial class MainWindow : Window
             _globalSearchQuery = _globalSearchOwner == owner && CurrentSearchOwner == owner
                 ? _activeGlobalSearch?.ReopenQuery ?? "" : "";
             _activeGlobalSearch = null;
+            PlaceLiveDockPicture();
         }
     }
 
@@ -2595,6 +2597,13 @@ public sealed partial class MainWindow : Window
         if (_playerService.State is PlayerState.Expanded or PlayerState.Fullscreen)
             return false;
 
+        // Back from the guide beside a docked channel is back to the player.
+        if (_liveDockGuide != null)
+        {
+            _playerService.Expand();
+            return true;
+        }
+
         if (TryAdminShellBack())
             return true;
 
@@ -3561,12 +3570,23 @@ public sealed partial class MainWindow : Window
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
                 if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
-                SyncMiniPlayerDock();
-                MiniPlayerBarControl.Visibility = Visibility.Visible;
-                MiniPlayerBarControl.Activate();
+                if (_playerService.IsLiveTv)
+                {
+                    // A docked channel has its own bar above the pages (MainWindow.LiveDock.cs).
+                    MiniPlayerBarControl.Deactivate();
+                    MiniPlayerBarControl.Visibility = Visibility.Collapsed;
+                    NavView.Margin = new Thickness(0);
+                }
+                else
+                {
+                    SyncMiniPlayerDock();
+                    MiniPlayerBarControl.Visibility = Visibility.Visible;
+                    MiniPlayerBarControl.Activate();
+                }
                 ApplyResponsiveShellLayout();
                 break;
         }
+        SyncLiveDock(state);
         // Every path above settles Now Listening's visibility; the covered shell
         // is inert exactly while it is shown (open, collapse, stop, PiP, video).
         SyncNowListeningFocusScope(state, nowListeningOpener);

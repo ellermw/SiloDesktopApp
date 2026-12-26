@@ -1,0 +1,330 @@
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.Helpers;
+using SiloPlayer.Services;
+using SiloPlayer.Views;
+using Windows.Foundation;
+using Windows.System;
+
+/// <summary>
+/// A channel that keeps playing while the app is browsed: the bar above the pages, the picture in it, and the Live page
+/// beside the picture. The real shell, player, controls script and Live page, off-screen; keys and presses are window
+/// messages to the app's own windows, and buttons are invoked through automation. No pointer of the machine's is moved.
+/// </summary>
+internal static partial class LiveTvPlaybackNativeFixture
+{
+    internal static async Task RunDockAsync()
+    {
+        using var server = new LiveTvPlaybackServer(
+        [
+            new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse" },
+            new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden" },
+            new("c", "News Now", "7", "red", 0) { Program = "Evening Report" },
+        ], await LogoAsync())
+        {
+            Lists = new() { OnAir = channel => new(channel.Program) },
+        };
+        await WatchAsync(server, viewer => viewer.RunDockAsync(), AddTray);
+    }
+
+    private sealed partial class Viewer
+    {
+        private const int NKey = 0x4E, EscapeKey = 0x1B;
+
+        internal Task RunDockAsync() => StepsAsync(TheNKeyDocksThePlayingChannel, TheBarPausesAndTheAppIsBrowsed, TheBarFollowsTheWindow,
+            EscapeAndAPressGoBackToThePlayer, TheBarSaysWhyThereIsNoPicture, FullGuideStandsBesideThePicture, GoingElsewhereLeavesTheBar,
+            StopLeavesForWhereTheGuideWas, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+
+        // ---- the bar ---------------------------------------------------------------------------------------------------
+
+        private FrameworkElement Root => (FrameworkElement)window.Content;
+        private IntPtr Main => WinRT.Interop.WindowNative.GetWindowHandle(window);
+        private Frame Pages => (Frame)Root.FindName("ContentFrame");
+        private Border DockRow => (Border)Root.FindName("LiveDockRow");
+        private Border GuideHost => (Border)Root.FindName("LiveDockGuideHost");
+        private Grid? Bar => (Grid?)Get(window, "_liveDockBar");
+        private T Part<T>(string name) => (T)Prop(Bar ?? throw new InvalidOperationException("There is no bar."), name)!;
+        private FrameworkElement Slot => Part<FrameworkElement>("Picture");
+        private Button Back => Part<Button>("ReturnButton");
+        private Button PlayOrPause => Part<Button>("PlayPauseButton");
+        private Button StopIt => Part<Button>("StopButton");
+        private string Named => Part<TextBlock>("ChannelText").Text;
+        private string Line => Part<TextBlock>("LineText").Text;
+        private LiveDockLayout Expected => LiveDockLayout.For(Root.ActualWidth, Root.ActualHeight);
+
+        private Windows.Foundation.Rect Bounds(FrameworkElement element)
+            => element.TransformToVisual(null).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+
+        /// <summary>The video window stands exactly over the room the bar keeps for it.</summary>
+        private bool PictureInSlot()
+        {
+            if (Bar == null || Slot.ActualWidth <= 0 || !IsWindowVisible(screen.Video.Hwnd) || !GetWindowRect(screen.Video.Hwnd, out var video)) return false;
+            var origin = new DockPoint();
+            ClientToScreen(Main, ref origin);
+            var room = Bounds(Slot);
+            var scale = Root.XamlRoot.RasterizationScale;
+            return Math.Abs(video.Left - (origin.X + room.X * scale)) <= 2 && Math.Abs(video.Top - (origin.Y + room.Y * scale)) <= 2
+                && Math.Abs(video.Right - video.Left - room.Width * scale) <= 2 && Math.Abs(video.Bottom - video.Top - room.Height * scale) <= 2;
+        }
+
+        private bool BarFits() => Bar is { } bar && Math.Abs(bar.ActualHeight - Expected.Height) < 1 && Math.Abs(Slot.ActualWidth - Expected.PictureWidth) < 1
+            && Math.Abs(Slot.ActualHeight - Expected.PictureHeight) < 1;
+
+        private async Task DockedAsync()
+        {
+            await Until(() => service.State == PlayerState.Minimized && Bar is { ActualHeight: > 0 }, "The channel was not docked.");
+            await Until(() => BarFits() && PictureInSlot(), "The picture did not go into the bar.");
+        }
+
+        private async Task ExpandedAsync(string message)
+        {
+            await Until(() => service.State == PlayerState.Expanded && service.IsLiveTv, message);
+            Require(Bar == null && DockRow.Visibility == Visibility.Collapsed && GuideHost.Child == null && Pages.Visibility == Visibility.Visible, "The bar stayed over the player.");
+            GetClientRect(Main, out var client);
+            await Until(() => GetWindowRect(screen.Video.Hwnd, out var video) && video.Right - video.Left == client.Right, "The picture did not take the window back.");
+        }
+
+        private async Task PictureRuns()
+        {
+            var at = Mpv.GetPropertyDouble("time-pos");
+            await Until(() => Mpv.GetPropertyDouble("time-pos") > at + 0.3, "The docked picture does not move.");
+        }
+
+        private async Task TheNKeyDocksThePlayingChannel()
+        {
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("a", auth.SelectedProfileId));
+            await Watching("a");
+            var session = server.Latest;
+            var loads = session.MasterReads;
+            var head = Bounds(Pages).Y;
+            Press(NKey);
+            await DockedAsync();
+            var (row, pages) = (Bounds(DockRow), Bounds(Pages));
+            Require(Math.Abs(row.Height - Expected.Height) < 1 && Math.Abs(row.Y - head) < 1 && Math.Abs(pages.Y - (row.Y + row.Height)) < 1,
+                $"The bar is not a row above the pages: bar {row}, pages {pages}, pages began at {head}.");
+            await Until(() => Named == "5.1 Harbour One" && Line == "The Lighthouse", $"The bar does not name its channel: {Named} / {Line}.");
+            Require(((FrameworkElement)Root.FindName("MiniPlayerBarControl")).Visibility == Visibility.Collapsed, "The mini player stands beside the bar.");
+            var activity = (FrameworkElement)Root.FindName("MainServerActivityButton");
+            Require(Math.Abs(activity.Margin.Top - 24 - Expected.Height) < 1, "Server Activity stayed over the bar.");
+            await PictureRuns();
+            Require(server.Latest == session && session.MasterReads == loads && session.EndReason == null, "Docking loaded the stream again.");
+            await CaptureShellAsync("live-dock-wide.png");
+            Program.Log("PASS: N docks a playing channel in a bar above the pages, its picture in the bar's own room, without a new load.");
+        }
+
+        private async Task TheBarPausesAndTheAppIsBrowsed()
+        {
+            string Said() => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(PlayOrPause);
+            Require(Said() == "Pause", "The button of a running picture is not Pause: " + Said());
+            Invoke(PlayOrPause);
+            await Until(() => Mpv.IsPaused && service.IsPaused && Said() == "Play", "The bar did not pause the channel.");
+            await CaptureShellAsync("live-dock-paused.png");
+            Invoke(PlayOrPause);
+            await Until(() => !Mpv.IsPaused && Said() == "Pause", "The bar did not play the channel on.");
+            var bar = Bar;
+            provider.GetRequiredService<NavigationService>().Navigate(typeof(Page));
+            await Task.Delay(300);
+            Require(service.IsLiveDocked && ReferenceEquals(Bar, bar), "Another page took the bar.");
+            await Until(PictureInSlot, "The picture left the bar as another page came.");
+            await PictureRuns();
+            Program.Log("PASS: the bar pauses and plays the channel, and stays with its picture while another page is opened.");
+        }
+
+        private async Task TheBarFollowsTheWindow()
+        {
+            foreach (var (width, height, name) in new[] { (620, 700, "live-dock-narrow.png"), (460, 640, "live-dock-tight.png") })
+            {
+                window.AppWindow.ResizeClient(new(width, height));
+                await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale <= width + 1 && BarFits() && PictureInSlot(), $"The bar did not follow the window to {width}.");
+                var label = Descendants(Back).OfType<TextBlock>().Single();
+                Require(label.Visibility == (Expected.ReturnLabelled ? Visibility.Visible : Visibility.Collapsed), "The way back is labelled for another width.");
+                var (stop, bar) = (Bounds(StopIt), Bounds(Bar!));
+                Require(stop.X + stop.Width <= bar.X + bar.Width + 0.5 && Bounds(PlayOrPause).X >= Bounds(Part<TextBlock>("ChannelText")).X + 40, "The bar's buttons do not fit.");
+                await CaptureShellAsync(name);
+            }
+            window.AppWindow.ResizeClient(new(1440, 900));
+            await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale > 1400 && BarFits() && PictureInSlot(), "The bar did not follow the window back.");
+            window.AppWindow.Move(new(-19000, -19000));
+            await Until(PictureInSlot, "The picture did not move with the window.");
+            window.AppWindow.Move(new(-20000, -20000));
+            await Until(PictureInSlot, "The picture did not move back with the window.");
+            Program.Log("PASS: the bar and its picture follow the window's size and place, to a narrow window's.");
+        }
+
+        private async Task EscapeAndAPressGoBackToThePlayer()
+        {
+            var session = server.Latest;
+            var loads = session.MasterReads;
+            // Escape in the shell, where the keys are once the channel is docked.
+            await ShellKeyAsync(VirtualKey.Escape, () => service.State == PlayerState.Expanded, "Escape did not go back to the player.");
+            await ExpandedAsync("Escape did not go back to the player.");
+            await Watching("a");
+
+            Press(NKey);
+            await DockedAsync();
+            SendMessageW(screen.Video.Hwnd, 0x0201, new(1), new IntPtr(10 << 16 | 10));
+            await ExpandedAsync("A press on the picture did not go back to the player.");
+            await Watching("a");
+
+            Press(NKey);
+            await DockedAsync();
+            // Escape on the picture's own window must not leave the channel.
+            Press(EscapeKey);
+            await ExpandedAsync("Escape on the docked picture did not go back to the player.");
+
+            Press(NKey);
+            await DockedAsync();
+            Invoke(Back);
+            await ExpandedAsync("Return to player did not.");
+            await Watching("a");
+            Require(server.Latest == session && session.MasterReads == loads && session.EndReason == null, "Docking and returning cost the stream a load.");
+            Program.Log("PASS: Escape, a press on the picture, Escape on its window and Return to player each go back to the full player, on the same stream.");
+        }
+
+        private async Task TheBarSaysWhyThereIsNoPicture()
+        {
+            Press(NKey);
+            await DockedAsync();
+            var (bar, slot) = (Bounds(Bar!), Bounds(Slot));
+            server.Latest.End("stopped_by_admin");
+            await Until(() => !PlayOrPause.IsHitTestVisible && Line != "The Lighthouse" && Line.Length > 0, "The bar does not say that the channel ended.", 14);
+            var said = Line;
+            Require(Bounds(Bar!) == bar && Bounds(Slot) == slot && Named == "5.1 Harbour One", "The bar moved as its words changed.");
+            await CaptureShellAsync("live-dock-ended.png");
+            Invoke(Back);
+            await ExpandedAsync("Return to player did not.");
+            var state = await screen.Until(state => state.Cover && state.Retry, "The full player does not offer to try again.");
+            Require(state.Title == said, $"The bar said \"{said}\", the player says \"{state.Title}\".");
+            await ClickAsync("btn_live_retry");
+            await Watching("a");
+            Program.Log("PASS: a docked channel that ends says so in the bar, which does not move; the player it returns to offers to try again.");
+        }
+
+        // ---- the guide beside the picture ------------------------------------------------------------------------------
+
+        private async Task FullGuideBesideAsync()
+        {
+            await screen.ShowControls();
+            await ClickAsync("btn_live_guide");
+            await Until(() => service.IsLiveDocked && GuideHost.Visibility == Visibility.Visible && GuideHost.Child != null, "Full Guide did not dock the channel.");
+            await DockedAsync();
+        }
+
+        private bool GuideHas(string text) => Descendants(GuideHost).OfType<TextBlock>().Any(block => block.Text.Contains(text, StringComparison.Ordinal));
+
+        private async Task FullGuideStandsBesideThePicture()
+        {
+            var session = server.Latest;
+            await FullGuideBesideAsync();
+            Require(Pages.Visibility == Visibility.Collapsed && LiveBrowse.Parse(service.GetType().GetProperty("LiveDockGuide", Private)!.GetValue(service) as string).View == LiveView.Guide,
+                "The guide is not asked for its Full Guide, over the pages.");
+            var (bar, host) = (Bounds(Bar!), Bounds(GuideHost));
+            await Until(() => GuideHas("The Kitchen Garden"), "The page beside the picture never had its channels.");
+            Require(Bounds(Bar!) == bar && Bounds(GuideHost) == host && Math.Abs(host.Y - (bar.Y + bar.Height)) < 1, $"The bar or the page moved as the page loaded: {bar} {host}.");
+            await PictureRuns();
+            await CaptureShellAsync("live-dock-guide.png");
+            window.AppWindow.ResizeClient(new(620, 700));
+            await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale <= 621 && BarFits() && PictureInSlot(), "The bar did not follow the window.");
+            await Task.Delay(600);
+            await CaptureShellAsync("live-dock-guide-narrow.png");
+            window.AppWindow.ResizeClient(new(1440, 900));
+            await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale > 1400 && BarFits() && PictureInSlot(), "The bar did not follow the window back.");
+
+            // A digit typed outside the page goes to its search.
+            var search = Descendants(GuideHost).OfType<TextBox>().First();
+            await ShellKeyAsync(VirtualKey.Number7, () => search.Text.Length > 0, "A digit did not reach the guide's search.");
+            await Task.Delay(300);
+            Require(search.Text == "7", "The digit reached the search as " + search.Text);
+
+            // What picking a channel on that page does.
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("b", auth.SelectedProfileId, "view=grid", Replace: true));
+            await ExpandedAsync("A pick in the guide did not play full size.");
+            await Watching("b");
+            Require(server.Latest != session && server.Latest.ChannelId == "b", "The picked channel is not the one playing.");
+            Program.Log("PASS: Full Guide keeps the picture beside the Live page, under a bar that does not move; its search takes a digit; a pick plays full size.");
+        }
+
+        private async Task GoingElsewhereLeavesTheBar()
+        {
+            await FullGuideBesideAsync();
+            var bar = Bar;
+            provider.GetRequiredService<NavigationService>().Navigate(typeof(Page));
+            await Until(() => GuideHost.Child == null && GuideHost.Visibility == Visibility.Collapsed && Pages.Visibility == Visibility.Visible, "The guide stayed over another page.");
+            Require(service.IsLiveDocked && ReferenceEquals(Bar, bar), "Going elsewhere took the bar.");
+            await Until(PictureInSlot, "The picture left the bar.");
+            Invoke(Back);
+            await ExpandedAsync("Return to player did not.");
+            await Watching("b");
+            Program.Log("PASS: going to another page puts the guide away and keeps the bar.");
+        }
+
+        private async Task StopLeavesForWhereTheGuideWas()
+        {
+            await FullGuideBesideAsync();
+            var session = server.Latest;
+            Invoke(StopIt);
+            await Until(() => service.State == PlayerState.Idle && !service.IsLiveTv && Pages.Content is LivePage, "Stop did not leave for the Live page.");
+            Require(Bar == null && DockRow.Visibility == Visibility.Collapsed && GuideHost.Child == null && Pages.Visibility == Visibility.Visible
+                && !IsWindowVisible(screen.Video.Hwnd), "Something of the docked channel stayed after Stop.");
+            Require(((FrameworkElement)Root.FindName("MainServerActivityButton")).Margin.Top == 24, "Server Activity stayed where the bar was.");
+            await Until(() => server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1, "Stop left the session running.");
+
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("a", auth.SelectedProfileId));
+            await Watching("a");
+            var page = Pages.Content;
+            Press(NKey);
+            await DockedAsync();
+            Invoke(StopIt);
+            await Until(() => service.State == PlayerState.Idle && !service.IsLiveTv && Bar == null, "Stop did not close the docked channel.");
+            Require(ReferenceEquals(Pages.Content, page) && !IsWindowVisible(screen.Video.Hwnd), "Stop without the guide went somewhere.");
+            Program.Log("PASS: Stop closes the channel and its session, for the Live page where the guide stood beside it, and in place otherwise.");
+        }
+
+        // ---- the windows -----------------------------------------------------------------------------------------------
+
+        /// <summary>A key posted to the shell's own keyboard window, with the focus on the bar.</summary>
+        private async Task ShellKeyAsync(VirtualKey key, Func<bool> took, string message)
+        {
+            SetActiveWindow(Main);
+            Require(Back.Focus(FocusState.Programmatic), "The bar did not take the focus.");
+            await Until(() => GetAncestor(GetFocus(), 2) == Main, "The shell's window did not take the keys.");
+            var target = GetFocus();
+            PostMessageW(target, 0x0100, new((int)key), new(1));
+            PostMessageW(target, 0x0101, new((int)key), unchecked((nint)0xC0000001u));
+            await Until(took, message);
+        }
+
+        /// <summary>The shell as XAML draws it, with the video window's picture where Windows has that window.</summary>
+        private async Task CaptureShellAsync(string name)
+        {
+            await Task.Delay(500);
+            var bitmap = new RenderTargetBitmap();
+            await bitmap.RenderAsync(Root);
+            var pixels = (await bitmap.GetPixelsAsync()).ToArray();
+            var (width, height) = (bitmap.PixelWidth, bitmap.PixelHeight);
+            if (IsWindowVisible(screen.Video.Hwnd) && GetWindowRect(screen.Video.Hwnd, out var video))
+            {
+                var picture = await Task.Run(screen.Shot);
+                var origin = new DockPoint();
+                ClientToScreen(Main, ref origin);
+                var (left, top) = (video.Left - origin.X, video.Top - origin.Y);
+                for (var y = 0; y < picture.Height && top + y < height; y++)
+                    if (top + y >= 0 && left >= 0 && left < width)
+                        picture.Pixels.AsSpan(y * picture.Width * 4, Math.Min(picture.Width, width - left) * 4).CopyTo(pixels.AsSpan(((top + y) * width + left) * 4));
+            }
+            await Screen.SaveAsync(name, pixels, width, height);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DockPoint { public int X, Y; }
+
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref DockPoint point);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+}

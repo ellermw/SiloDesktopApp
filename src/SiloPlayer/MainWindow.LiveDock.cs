@@ -1,0 +1,209 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Navigation;
+using SiloPlayer.Controls.Live;
+using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.Services;
+using SiloPlayer.Services.LiveTv;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace SiloPlayer;
+
+// A channel that keeps playing while the viewer browses (WebUI TVWatch.tsx, live-tv.css .tv-browse): its bar is a row of
+// the shell above whatever page is shown, the picture stands at the bar's start, and Full Guide puts the Live page under
+// it. The player is minimized meanwhile (PlayerService.LiveTvDock.cs).
+public sealed partial class MainWindow
+{
+    private const double ServerActivityTop = 24;
+
+    private LiveDockBar? _liveDockBar;
+    private LiveChannelPlayback? _liveDockChannel;
+    private ILiveDock? _liveDockGuide;
+    private KeyEventHandler? _liveDockKeys;
+    private (Windows.Foundation.Rect Room, bool Covered)? _liveDockPlaced;
+    // The pane lies over the page rather than beside it.
+    private bool _liveDockPaneOver;
+
+    private void SyncLiveDock(PlayerState state)
+    {
+        if (state != PlayerState.Minimized || _playerService.LiveChannel is not { } channel)
+        {
+            CloseLiveDock();
+            return;
+        }
+        if (ReferenceEquals(_liveDockChannel, channel)) return;
+        CloseLiveDock();
+        var bar = _liveDockBar = new LiveDockBar();
+        _liveDockChannel = channel;
+        _liveDockPaneOver = NavView.IsPaneOpen && NavView.PaneDisplayMode != NavigationViewPaneDisplayMode.Left;
+        bar.PlayPausePressed += _playerService.RequestUserPauseToggle;
+        bar.ReturnPressed += _playerService.Expand;
+        bar.StopPressed += StopLiveDock;
+        bar.LayoutUpdated += OnLiveDockLayout;
+        bar.Loaded += (_, _) =>
+        {
+            if (ReferenceEquals(_liveDockBar, bar)) bar.ReturnButton.Focus(FocusState.Programmatic);
+        };
+        RootGrid.SizeChanged += OnLiveDockWindowSized;
+        NavView.PaneOpening += OnLiveDockPaneOpening;
+        NavView.PaneClosed += OnLiveDockPaneClosed;
+        channel.DockChanged += ShowLiveDock;
+        _playerService.PauseChanged += OnLiveDockPauseChanged;
+        _liveDockKeys = OnLiveDockKeyDown;
+        RootGrid.AddHandler(UIElement.KeyDownEvent, _liveDockKeys, false);
+        FitLiveDock();
+        ShowLiveDock();
+        LiveDockRow.Child = bar;
+        LiveDockRow.Visibility = Visibility.Visible;
+        // The keys may still be the video window's, which is a small picture now.
+        if (_playerService.IsPlaybackSurfaceForeground) Activate();
+        if (_playerService.LiveDockGuide is { } browse) OpenLiveDockGuide(browse);
+    }
+
+    private void CloseLiveDock()
+    {
+        if (_liveDockBar is not { } bar) return;
+        CloseLiveDockGuide();
+        _liveDockBar = null;
+        if (_liveDockChannel is { } channel) channel.DockChanged -= ShowLiveDock;
+        _liveDockChannel = null;
+        _liveDockPlaced = null;
+        bar.LayoutUpdated -= OnLiveDockLayout;
+        RootGrid.SizeChanged -= OnLiveDockWindowSized;
+        NavView.PaneOpening -= OnLiveDockPaneOpening;
+        NavView.PaneClosed -= OnLiveDockPaneClosed;
+        _playerService.PauseChanged -= OnLiveDockPauseChanged;
+        if (_liveDockKeys != null) RootGrid.RemoveHandler(UIElement.KeyDownEvent, _liveDockKeys);
+        _liveDockKeys = null;
+        LiveDockRow.Visibility = Visibility.Collapsed;
+        LiveDockRow.Child = null;
+        MainServerActivityButton.Margin = new Thickness(0, ServerActivityTop, 20, 0);
+    }
+
+    private void OnLiveDockWindowSized(object sender, SizeChangedEventArgs e) => FitLiveDock();
+
+    private void FitLiveDock()
+    {
+        if (_liveDockBar == null) return;
+        var layout = LiveDockLayout.For(RootGrid.ActualWidth, RootGrid.ActualHeight);
+        _liveDockBar.Fit(layout);
+        // Server Activity floats over the page's head, which is under the bar now.
+        MainServerActivityButton.Margin = new Thickness(0, ServerActivityTop + layout.Height, 20, 0);
+    }
+
+    private void ShowLiveDock()
+    {
+        if (_liveDockBar == null || _liveDockChannel is not { } channel) return;
+        var facts = channel.Dock;
+        _liveDockBar.Show(facts, facts.Paused ?? _playerService.IsPaused);
+        if (facts.ChannelId.Length > 0) _liveDockGuide?.SetChannel(facts.ChannelId);
+    }
+
+    private void OnLiveDockPauseChanged(bool paused) => DispatcherQueue.TryEnqueue(ShowLiveDock);
+
+    private void OnLiveDockLayout(object? sender, object e) => PlaceLiveDockPicture();
+
+    /// <summary>Tells the player where the bar keeps room for the picture, when that has moved.</summary>
+    private void PlaceLiveDockPicture()
+    {
+        if (_liveDockBar?.Picture is not { ActualWidth: > 0, ActualHeight: > 0 } picture) return;
+        var room = picture.TransformToVisual(null).TransformBounds(new(0, 0, picture.ActualWidth, picture.ActualHeight));
+        // The picture is a window of its own: it steps aside for what would lie over its room.
+        var covered = _liveDockPaneOver || _activeGlobalSearch != null;
+        if (_liveDockPlaced == (room, covered)) return;
+        _liveDockPlaced = (room, covered);
+        _playerService.PlaceLiveDockPicture(room.X, room.Y, room.Width, room.Height, covered);
+    }
+
+    private void OnLiveDockPaneOpening(NavigationView sender, object args)
+    {
+        _liveDockPaneOver = sender.PaneDisplayMode != NavigationViewPaneDisplayMode.Left;
+        PlaceLiveDockPicture();
+    }
+
+    private void OnLiveDockPaneClosed(NavigationView sender, object args)
+    {
+        _liveDockPaneOver = false;
+        PlaceLiveDockPicture();
+    }
+
+    private void OpenLiveDockGuide(string browse)
+    {
+        if (App.Services.GetService<ILivePage>() is not { } page || _liveDockChannel?.ChannelId is not { } channelId) return;
+        try
+        {
+            _liveDockGuide = page.CreateDock(channelId, browse);
+            LiveDockGuideHost.Child = (FrameworkElement)_liveDockGuide.View;
+        }
+        catch (Exception error)
+        {
+            LogNavigationFailure("live_dock_guide", error);
+            _liveDockGuide?.Dispose();
+            _liveDockGuide = null;
+            return;
+        }
+        LiveDockGuideHost.Visibility = Visibility.Visible;
+        // The page under it keeps what it holds, and takes no keys while nobody sees it.
+        ContentFrame.Visibility = Visibility.Collapsed;
+        ContentFrame.Navigating += OnLiveDockNavigating;
+        NavView.ItemInvoked += OnLiveDockItemInvoked;
+        SyncLiveActivity();
+    }
+
+    private void CloseLiveDockGuide()
+    {
+        if (_liveDockGuide is not { } guide) return;
+        _liveDockGuide = null;
+        ContentFrame.Navigating -= OnLiveDockNavigating;
+        NavView.ItemInvoked -= OnLiveDockItemInvoked;
+        ContentFrame.Visibility = Visibility.Visible;
+        LiveDockGuideHost.Visibility = Visibility.Collapsed;
+        LiveDockGuideHost.Child = null;
+        guide.Dispose();
+        SyncLiveActivity();
+    }
+
+    // The viewer went somewhere else in the app: the guide makes way, the bar stays.
+    private void OnLiveDockNavigating(object sender, NavigatingCancelEventArgs e) => CloseLiveDockGuide();
+
+    // Also for the page already under the guide, which no navigation would follow.
+    private void OnLiveDockItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (args.InvokedItemContainer is { SelectsOnInvoked: true }) CloseLiveDockGuide();
+    }
+
+    private async void StopLiveDock()
+    {
+        var browse = _liveDockGuide?.Browse;
+        var profile = _apiClient.CaptureIdentityContext().ProfileId;
+        try
+        {
+            await _playerService.CloseAsync();
+            // With the guide beside the picture, stop leaves for the Live page where the guide was.
+            if (browse != null) App.Services.GetService<ILivePage>()?.Open(browse, profile);
+        }
+        catch (Exception error)
+        {
+            LogNavigationFailure("live_dock_stop", error);
+        }
+    }
+
+    // Keys nothing else took. Escape goes back to the player; the guide has Page Up, Page Down and the digits.
+    private void OnLiveDockKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (FocusManager.GetFocusedElement(RootGrid.XamlRoot) is TextBox or PasswordBox or AutoSuggestBox or RichEditBox or ComboBox or ComboBoxItem) return;
+        if (IsKeyHeld(VirtualKey.Control) || IsKeyHeld(VirtualKey.Menu) || IsKeyHeld(VirtualKey.LeftWindows) || IsKeyHeld(VirtualKey.RightWindows)) return;
+        if (e.Key == VirtualKey.Escape)
+        {
+            _playerService.Expand();
+            e.Handled = true;
+        }
+        else if (_liveDockGuide?.TryHandleKey((int)e.Key) == true) e.Handled = true;
+
+        static bool IsKeyHeld(VirtualKey key) => InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+    }
+}
