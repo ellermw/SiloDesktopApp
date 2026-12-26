@@ -61,6 +61,11 @@ internal static class PlaybackStartupFailureNativeFixture
             nav.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("NavView_Loaded", Flags)!.CreateDelegate(typeof(RoutedEventHandler), window);
             window.AppWindow.Move(new(-20000, -20000)); window.AppWindow.ResizeClient(new(1280, 720)); window.AppWindow.Show(false);
             await Task.Delay(120);
+            if (mode == "outage")
+            {
+                await VerifyStartOutageAsync(service, wire, window, root);
+                return;
+            }
             manager.UseWatchDetail(new() { ContentId = "fixture-episode", Type = "episode", Versions = [new() { FileId = 42, Duration = 1200, Bitrate = 1536, Container = "mkv", CodecAudio = "aac", AudioTracks = [new() { Language = "eng", Default = true }] }] });
             await manager.StartSessionAsync(42, 649.47);
             manager.UpdatePosition(649.47, true);
@@ -165,6 +170,64 @@ internal static class PlaybackStartupFailureNativeFixture
             window?.Close(); await Task.Delay(100); main.SetValue(null, originalMain); slot.SetValue(null, original);
         }
     }
+    /// <summary>
+    /// The viewer presses Play while the server is away for a moment, then while it stays broken (official #5982, #6711):
+    /// the loading cover holds still until the start succeeds, and the sixth 500 shows the ordinary error.
+    /// </summary>
+    private static async Task VerifyStartOutageAsync(PlayerService service, Wire wire, MainWindow window, FrameworkElement root)
+    {
+        var overlay = (FrameworkElement)root.FindName("LoadingOverlay");
+        var cover = (FrameworkElement)root.FindName("LoadingState");
+        var error = (FrameworkElement)root.FindName("ErrorState");
+        Windows.Foundation.Rect Bounds(FrameworkElement element) => element.TransformToVisual(root)
+            .TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+        Call(service, "EnsureMpvInitialized");
+        ((MpvPlayer)Field(service, "_mpv")!).SetProperty("ao", "null");
+
+        window.AppWindow.ResizeClient(new(1440, 810)); await Task.Delay(120);
+        wire.CapabilityFailures.Enqueue(HttpStatusCode.ServiceUnavailable);
+        wire.StartFailures.Enqueue(HttpStatusCode.ServiceUnavailable);
+        wire.StartFailures.Enqueue(HttpStatusCode.BadGateway);
+        var play = service.PlayAsync("fixture-outage");
+        await Until(() => wire.Starts > 0 && overlay.Visibility == Visibility.Visible && cover.ActualWidth > 0, 8,
+            "The start did not reach the server behind the loading cover.");
+        var before = (Bounds(overlay), Bounds(cover));
+        var captured = false;
+        while (!play.IsCompleted && wire.Starts < 3)
+        {
+            Check(overlay.Visibility == Visibility.Visible && cover.Visibility == Visibility.Visible &&
+                error.Visibility != Visibility.Visible && service.ErrorMessage == null,
+                "A start that is still being asked for showed an error or lost its loading cover.");
+            Check((Bounds(overlay), Bounds(cover)) == before, "The loading cover moved while the start was asked for again.");
+            if (!captured && wire.Starts == 2)
+            {
+                captured = true;
+                await MediaParityNativeFixture.CaptureAsync(root, "playback-start-outage-loading-1440.png");
+            }
+            await Task.Delay(30);
+        }
+        await play;
+        Check(captured && wire.Starts == 3 && wire.StartBodies.Distinct().Count() == 1,
+            $"The start was not repeated unchanged through the outage: {wire.Starts} requests, {wire.StartBodies.Distinct().Count()} bodies.");
+        Check(service.ErrorMessage == null && error.Visibility != Visibility.Visible && service.State == PlayerState.Expanded,
+            "The start succeeded after the outage, but the player reported a failure.");
+        await Until(() => (bool)Field(service, "_transportHasFirstOutput")! && overlay.Visibility == Visibility.Collapsed, 10,
+            "The accepted start never produced native output.");
+        await service.CloseAsync();
+        Program.Log("PASS: a start through 503, 503 and 502 kept one still loading cover, repeated one body and played.");
+
+        window.AppWindow.ResizeClient(new(760, 720)); await Task.Delay(120);
+        wire.Starts = 0; wire.StartBodies.Clear();
+        for (var i = 0; i < 6; i++) wire.StartFailures.Enqueue(HttpStatusCode.InternalServerError);
+        var watch = Stopwatch.StartNew();
+        await service.PlayAsync("fixture-outage");
+        var seconds = watch.Elapsed.TotalSeconds;
+        await Until(() => error.Visibility == Visibility.Visible, 3, "The sixth server error did not show the playback error.");
+        Check(wire.Starts == 6 && seconds is > 12 and < 20 && service.State == PlayerState.Idle,
+            $"A lasting server error must end after six quick tries: {wire.Starts} tries in {seconds:F1} s.");
+        await MediaParityNativeFixture.CaptureAsync(root, "playback-start-outage-error-760.png");
+        Program.Log($"PASS: the sixth 500 ended the start after {seconds:F1} s with the ordinary playback error.");
+    }
     private static Button FindButton(DependencyObject node)
     {
         if (node is Button b) return b;
@@ -239,10 +302,15 @@ internal static class PlaybackStartupFailureNativeFixture
         internal int Stops, Starts;
         internal List<double> Progress = [];
         internal ConcurrentQueue<JsonElement> Failures = new();
+        internal ConcurrentQueue<HttpStatusCode> CapabilityFailures = new(), StartFailures = new();
+        internal ConcurrentQueue<string> StartBodies = new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Check(request.RequestUri!.Host == "startup-failure.fixture.invalid", "Unexpected fixture origin.");
             var path = request.RequestUri.AbsolutePath;
+            if (path.EndsWith("/playback/capabilities") && CapabilityFailures.TryDequeue(out var unavailable)) return Failed(unavailable);
+            if (path.EndsWith("/watch/fixture-outage"))
+                return Json(new { content_id = "fixture-outage", type = "movie", title = "Outage", versions = new[] { new { file_id = 42, duration = 1200, bitrate = 1536, container = "mkv", codec_audio = "aac" } } });
             if (path.EndsWith("/capabilities") && path.Contains("/playback/")) return Json(new { allowed = true, state = "available", installation_id = "fixture-install", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1", "playback_plan_summary_v1" } });
             if (path.EndsWith("/route-events"))
             {
@@ -259,11 +327,14 @@ internal static class PlaybackStartupFailureNativeFixture
             if (request.Method == HttpMethod.Delete) { Interlocked.Increment(ref Stops); return Json(new { outcome = "stopped" }); }
             if (path.EndsWith("/start"))
             {
+                StartBodies.Enqueue(await request.Content!.ReadAsStringAsync(ct));
                 ++Starts;
+                if (StartFailures.TryDequeue(out var failure)) return Failed(failure);
                 return Json(new { protocol_version = 3, outcome = "playable", session_id = "fixture-session", playback_plan = new { plan_id = "fixture-plan", plan_attempt_key = "fixture-key", session_id = "fixture-session", effective_media_file_id = 42, delivery = "original_http", active_quality = "original", stream = new { url = origin + "/stream/direct/fixture", protocol = "http_progressive" }, timeline = new { can_seek_anywhere = true }, source = new { bitrate_kbps = 1536, duration_seconds = 1200 }, selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } }, subtitle = new { mode = "off", inventory = Array.Empty<object>() } } });
             }
             return Json(new { items = Array.Empty<object>(), settings = Array.Empty<object>(), profiles = Array.Empty<object>(), sections = Array.Empty<object>() });
         }
+        private static HttpResponseMessage Failed(HttpStatusCode status) => new(status) { Content = new StringContent("") };
         private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
     }
 }

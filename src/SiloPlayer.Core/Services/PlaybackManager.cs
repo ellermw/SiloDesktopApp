@@ -127,15 +127,21 @@ public partial class PlaybackManager : IDisposable
         if (expectedContext is { } expected && !_apiClient.IsCurrentContext(expected)) throw new OperationCanceledException("Playback owner changed.", ct);
         var owner = _apiClient.CaptureIdentityContext();
         if (expectedContext is { } initial && !_apiClient.IsCurrentContext(initial)) throw new OperationCanceledException("Playback owner changed.", ct);
-        var capability = await _playbackApi.GetConnectionCapabilityAsync(owner, ct).ConfigureAwait(false);
+        // A start reads the capabilities and the quality settings first. An outage reaches these reads before the
+        // start itself, so they wait it out within the same budget.
+        var retry = new PlaybackStartRetryPolicy();
+        var capability = await _playbackApi.RetryStartAsync(
+            token => _playbackApi.GetConnectionCapabilityAsync(owner, token), owner, retry, ct, ct).ConfigureAwait(false);
         if (expectedContext is { } captured && !_apiClient.IsCurrentContext(captured)) throw new OperationCanceledException("Playback owner changed.", ct);
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var metered = IsMeteredConnection();
-            var preferences = await PlaybackQualityPreferences.ReadAsync(_apiClient, _authService.SelectedProfile?.QualityPreference,
-                ct, capability.Features.Contains("buffering_quality_v1"), expectedContext, metered).ConfigureAwait(false);
+            var preferences = await _playbackApi.RetryStartAsync(
+                token => PlaybackQualityPreferences.ReadAsync(_apiClient, _authService.SelectedProfile?.QualityPreference,
+                    token, capability.Features.Contains("buffering_quality_v1"), expectedContext, metered),
+                owner, retry, ct, ct).ConfigureAwait(false);
             if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
-            if (metered == IsMeteredConnection()) return preferences with { CapabilitySnapshot = (owner, capability) };
+            if (metered == IsMeteredConnection()) return preferences with { CapabilitySnapshot = (owner, capability), StartRetry = retry };
         }
         throw new OperationCanceledException("Connection changed while resolving playback quality.", ct);
     }

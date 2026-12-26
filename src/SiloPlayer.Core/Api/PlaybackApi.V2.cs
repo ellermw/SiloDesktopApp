@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Core.Api;
@@ -14,6 +15,7 @@ public partial class PlaybackApi
     private readonly Dictionary<Task, long> _planSummaries = new();
     internal TimeProvider PlanSummaryWaitClock { get; init; } = TimeProvider.System;
     internal TimeProvider DependencyRetryClock { get; init; } = TimeProvider.System;
+    internal TimeProvider StartRetryClock { get; init; } = TimeProvider.System;
     private readonly ConcurrentQueue<string> _retiredSessions = new();
     private const int RetainedStopAttempts = 64;
 
@@ -48,10 +50,14 @@ public partial class PlaybackApi
             if (entry.Value.Context != authority) _sessions.TryRemove(entry.Key, out _);
         var waitedForSummaries = false;
         var requestsMultipartTimeline = request.ClientFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature);
+        // Continues what the preparing reads already waited; a new attempt below begins again.
+        var retry = request.StartRetry ?? new PlaybackStartRetryPolicy();
         for (var attempt = 0; ; attempt++)
         {
             var capability = attempt == 0 && request.CapabilitySnapshot is { } snapshot && snapshot.Owner == authority
-                ? snapshot.Capability : await SendOwnedAsync<PlaybackCapabilityV3>(HttpMethod.Get, "/api/v2/playback/capabilities", null, ct).ConfigureAwait(false);
+                ? snapshot.Capability : await RetryStartAsync(
+                    token => SendOwnedAsync<PlaybackCapabilityV3>(HttpMethod.Get, "/api/v2/playback/capabilities", null, token),
+                    authority, retry, ct, summaryWaitToken).ConfigureAwait(false);
             EnsureAuthority(authority);
             if (!capability.Allowed || capability.State != "available" ||
                 !capability.ProtocolVersions.Contains(3) || string.IsNullOrEmpty(capability.InstallationId))
@@ -80,9 +86,9 @@ public partial class PlaybackApi
             var body = StartBody(request);
             try
             {
-                var decision = await RetryDeliveryAsync(
+                var decision = await RetryStartAsync(
                     token => SendOwnedAsync<PlaybackDecisionResponseV3>(HttpMethod.Post, "/api/v2/playback/start", body, token),
-                    authority, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(45), ct, retryDependencyUnavailable: true).ConfigureAwait(false);
+                    authority, retry, ct, summaryWaitToken).ConfigureAwait(false);
                 EnsureAuthority(authority);
                 var session = decision.PlaybackPlan?.SessionId ?? decision.SessionId;
                 if (decision.Outcome == "playable" && !string.IsNullOrEmpty(session))
@@ -100,7 +106,57 @@ public partial class PlaybackApi
                 EnsureAuthority(authority);
                 request.PlaybackAttemptId = Guid.NewGuid().ToString();
             }
+            finally { retry.Reset(); }
         }
+    }
+
+    /// <summary>
+    /// Sends one request of a playback start, repeating it unchanged while its failure looks temporary
+    /// (<see cref="PlaybackStartRetryPolicy"/>). The server answers a repeated start with the decision it stored.
+    /// </summary>
+    /// <param name="ct">Ends the request or the wait at once.</param>
+    /// <param name="viewerToken">
+    /// The viewer's own intent, where <paramref name="ct"/> outlives it to learn which session to retire. Once it is
+    /// canceled nothing more is asked, except two prompt repeats while a lost answer may hide a session.
+    /// </param>
+    internal async Task<T> RetryStartAsync<T>(Func<CancellationToken, Task<T>> deliver, ApiIdentityContext authority,
+        PlaybackStartRetryPolicy retry, CancellationToken ct, CancellationToken viewerToken)
+    {
+        var clock = StartRetryClock;
+        var began = clock.GetTimestamp();
+        var spentBefore = retry.Spent;
+        TimeSpan Elapsed() => spentBefore + clock.GetElapsedTime(began);
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                EnsureAuthority(authority);
+                using var limit = new CancellationTokenSource(PlaybackStartRetryPolicy.RequestTime(Elapsed()), clock);
+                using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+                TimeSpan wait;
+                try { return await deliver(request.Token).ConfigureAwait(false); }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    var timedOut = limit.IsCancellationRequested;
+                    if (retry.Next(ex, timedOut, Elapsed()) is not { } next)
+                    {
+                        // Cancellation-shaped, but nobody canceled: say that the server did not answer.
+                        if (ex is OperationCanceledException && (timedOut || ex.InnerException is TimeoutException))
+                            throw new TimeoutException(AppStrings.Get("web.player.error.serverUnreachable",
+                                fallback: "Silo couldn't reach the server. Check your connection, then try again."), ex);
+                        throw;
+                    }
+                    EnsureAuthority(authority);
+                    wait = next;
+                }
+                using var pause = retry.AnswerLost && retry.Failures <= 2
+                    ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                    : CancellationTokenSource.CreateLinkedTokenSource(ct, viewerToken);
+                await Task.Delay(wait, clock, pause.Token).ConfigureAwait(false);
+            }
+        }
+        finally { retry.Spent = Elapsed(); }
     }
 
     private static Dictionary<string, object?> StartBody(PlaybackStartRequestV3 request)

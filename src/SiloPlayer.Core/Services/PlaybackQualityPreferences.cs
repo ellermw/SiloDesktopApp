@@ -12,6 +12,7 @@ public sealed record PlaybackQualityPreferences(ApiRequestContext Context, strin
     public const int DefaultMeteredBitrateKbps = 10000;
     public string BufferingQualityMode { get; init; } = "never";
     internal (ApiIdentityContext Owner, PlaybackCapabilityV3 Capability)? CapabilitySnapshot { get; init; }
+    internal PlaybackStartRetryPolicy? StartRetry { get; init; }
     public static IReadOnlyList<PlaybackQualityV3> MenuOptions(IEnumerable<PlaybackQualityV3> advertised)
     {
         var fixedOptions = advertised.Where(option => !option.PreservesSource &&

@@ -424,11 +424,11 @@ public sealed class PlaybackExpiredSessionTests
         using var manager = Manager(wire);
         var original = await manager.StartSessionAsync(42);
         wire.QueueReplanAnswers(original.SessionId, 200);
-        wire.StartAnswers.Enqueue(500);
+        wire.StartAnswers.Enqueue(422); // Final: a 5xx is asked again.
 
         var error = await Assert.ThrowsAsync<ApiException>(() => manager.ReplanSeekAsync(37));
 
-        Assert.Equal(500, error.StatusCode);
+        Assert.Equal(422, error.StatusCode);
         Assert.Equal(new[] { "start", "stop:session-1", "start" }, wire.StartAndStop.ToArray());
         await AssertReplayAttemptCannotBeReusedAsync(wire, manager, original);
         var recovered = await ReplaceLikeThePlayerAsync(manager, 41);
@@ -436,6 +436,42 @@ public sealed class PlaybackExpiredSessionTests
         Assert.Same(recovered, manager.CurrentSession);
         Assert.False(manager.CurrentSessionMissing);
         Assert.NotNull(Field(manager, "_progressTimer"));
+    }
+
+    [Fact]
+    public async Task ReplanReplayStartSurvivesAServerErrorWithTheSameAttempt()
+    {
+        var wire = new ExpiryWire();
+        using var manager = Manager(wire);
+        var original = await manager.StartSessionAsync(42);
+        wire.QueueReplanAnswers(original.SessionId, 200);
+        wire.StartAnswers.Enqueue(500);
+
+        var accepted = await manager.ReplanSeekAsync(37);
+
+        Assert.Equal(new[] { "start", "stop:session-1", "start", "start" }, wire.StartAndStop.ToArray());
+        Assert.Equal(2, wire.StartBodies.Distinct().Count());
+        Assert.Equal(wire.StartBodies.ElementAt(1), wire.StartBodies.ElementAt(2));
+        Assert.Same(accepted, manager.CurrentSession);
+        Assert.False(manager.CurrentSessionMissing);
+    }
+
+    [Fact]
+    public async Task ReplanReplayStopsAskingForAStartOnceTheViewerLeaves()
+    {
+        using var viewer = new CancellationTokenSource();
+        var wire = new ExpiryWire();
+        using var manager = Manager(wire);
+        var original = await manager.StartSessionAsync(42);
+        wire.QueueReplanAnswers(original.SessionId, 200);
+        for (var i = 0; i < 6; i++) wire.StartAnswers.Enqueue(500);
+
+        var seek = manager.ReplanSeekAsync(37, viewer.Token);
+        await WaitUntil(() => wire.StartBodies.Count == 2, TimeSpan.FromSeconds(10));
+        viewer.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => seek.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.InRange(wire.StartBodies.Count, 2, 3); // At most the request already leaving when the viewer left.
     }
 
     [Fact]
@@ -788,6 +824,7 @@ public sealed class PlaybackExpiredSessionTests
                     if (status == -1) throw new IOException("Lost start response.");
                     if (status == 201) return Replacement(HttpStatusCode.Created);
                     if (status == 500) return PlaybackSessionEndTests.Problem(HttpStatusCode.InternalServerError, "internal_error");
+                    if (status == 422) return PlaybackSessionEndTests.Problem(HttpStatusCode.UnprocessableEntity, "validation_failed");
                     var unavailable = PlaybackSessionEndTests.Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable");
                     unavailable.Headers.RetryAfter = new(TimeSpan.FromSeconds(1));
                     return unavailable;

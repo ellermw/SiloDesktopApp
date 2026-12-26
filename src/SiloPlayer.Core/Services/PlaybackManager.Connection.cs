@@ -36,8 +36,10 @@ public partial class PlaybackManager
         ApiIdentityContext owner)
     {
         if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
+        var retry = request.StartRetry = preferences.StartRetry ?? new PlaybackStartRetryPolicy();
         var capability = preferences.CapabilitySnapshot is { } snapshot && snapshot.Owner == owner
-            ? snapshot.Capability : await _playbackApi.GetConnectionCapabilityAsync(owner, ct).ConfigureAwait(false);
+            ? snapshot.Capability : await _playbackApi.RetryStartAsync(
+                token => _playbackApi.GetConnectionCapabilityAsync(owner, token), owner, retry, ct, ct).ConfigureAwait(false);
         request.CapabilitySnapshot = (owner, capability);
         request.ClientFeatures.AddRange(new[] { "buffering_quality_v1", "connection_speed_v1", "playback_plan_summary_v1" }.Where(capability.Features.Contains));
         // Only a start whose player leaves on the paused timeout's answer may ask for it (official #5180).
