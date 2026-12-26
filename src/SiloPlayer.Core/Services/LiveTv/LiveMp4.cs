@@ -10,6 +10,8 @@ public sealed record LiveMp4Track(uint TimeScale, byte[] ParameterSets, byte[] S
 {
     private const int VisualEntryBytes = 78, SoundEntryBytes = 28;
     public bool IsPicture { get; init; } = ParameterSets.Length > 0;
+    internal uint TrackId { get; init; }
+    internal uint DefaultSampleSize { get; init; }
 
     /// <summary>Null for a file that describes no picture and no sound this player is given.</summary>
     public static LiveMp4Track? Read(ReadOnlySpan<byte> init)
@@ -25,7 +27,19 @@ public sealed record LiveMp4Track(uint TimeScale, byte[] ParameterSets, byte[] S
         entries = entries[8..];
         var picture = LiveMp4Box.Find(entries, "hvc1");
         if (picture.IsEmpty) picture = LiveMp4Box.Find(entries, "hev1");
-        if (picture.Length > VisualEntryBytes) return new(scale, SetsOf(LiveMp4Box.Find(picture[VisualEntryBytes..], "hvcC")), []) { IsPicture = true };
+        if (picture.Length > VisualEntryBytes)
+        {
+            var header = LiveMp4Box.Find(init, "moov", "trak", "tkhd");
+            var idAt = header.Length > 0 && header[0] == 1 ? 20 : 12;
+            var id = header.Length >= idAt + 4 ? BinaryPrimitives.ReadUInt32BigEndian(header[idAt..]) : 0;
+            var defaults = LiveMp4Box.Find(init, "moov", "mvex", "trex");
+            return new(scale, SetsOf(LiveMp4Box.Find(picture[VisualEntryBytes..], "hvcC")), [])
+            {
+                IsPicture = true, TrackId = id,
+                DefaultSampleSize = id != 0 && defaults.Length >= 24 && BinaryPrimitives.ReadUInt32BigEndian(defaults[4..]) == id
+                    ? BinaryPrimitives.ReadUInt32BigEndian(defaults[16..]) : 0,
+            };
+        }
         var sound = LiveMp4Box.Find(entries, "mp4a");
         return sound.Length > SoundEntryBytes ? new(scale, [], SetupOf(LiveMp4Box.Find(sound[SoundEntryBytes..], "esds"))) : null;
     }

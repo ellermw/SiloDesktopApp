@@ -10,7 +10,7 @@ public sealed partial class LiveChannelPlayback
     private const long PictureMissingMs = 8_000;
 
     /// <summary>What has come to mpv since the picture moved last: how much, since when without a long gap, and when the newest of it.</summary>
-    private (Loaded? Load, long AdvancedMs, long Sent, long SinceMs, long NewestMs, double MediaMs) _arriving;
+    private (Loaded? Load, long AdvancedMs, double SentMs, long SinceMs, long NewestMs, double MediaMs) _arriving;
 
     /// <summary>The moment the viewer had gone back to in the HEVC that another stream takes over from.</summary>
     private long? _leftAtMs;
@@ -24,10 +24,10 @@ public sealed partial class LiveChannelPlayback
         if (!load.Hevc) return false;
         // mpv has given up on the picture, and plays the sound alone.
         if (load.FileLoaded && !_surface.HasVideo) return true;
-        var sent = load.Relay.PicturesSent;
+        var sent = load.Relay.PictureSecondsSent * 1_000;
         if (_arriving.Load != load || _arriving.AdvancedMs != load.LastAdvanceMs)
             _arriving = (load, load.LastAdvanceMs, load.Started ? sent : 0, 0, 0, 0);
-        if (sent == _arriving.Sent) return false;
+        if (sent == _arriving.SentMs) return false;
         // Allow a late segment, including on channels with long segments, but never count silence
         // toward the diagnosis. Only a fresh delivery can complete the observation interval.
         var window = load.Relay.Window;
@@ -37,10 +37,10 @@ public sealed partial class LiveChannelPlayback
         var gapMs = Math.Clamp(segment * 1_500 + burst * 1_000 + SampleMs, 3_000, GiveUpMs / 2);
         // Hold-back allows bursts, but only the media actually delivered can bridge the wait between them.
         if (_arriving.NewestMs == 0 || now - _arriving.NewestMs > gapMs ||
-            now - _arriving.SinceMs > _arriving.MediaMs + segment * 500 + SampleMs)
+            now - _arriving.SinceMs > _arriving.MediaMs + Math.Min(segment * 500, _arriving.MediaMs / 2) + SampleMs)
             _arriving = _arriving with { SinceMs = now, MediaMs = 0 };
-        _arriving.MediaMs += (sent - _arriving.Sent) * segment * 1_000;
-        _arriving.Sent = sent;
+        _arriving.MediaMs += sent - _arriving.SentMs;
+        _arriving.SentMs = sent;
         _arriving.NewestMs = now;
         return now - _arriving.SinceMs >= PictureMissingMs && _arriving.MediaMs >= PictureMissingMs;
     }

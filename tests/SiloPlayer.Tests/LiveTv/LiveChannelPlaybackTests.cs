@@ -17,6 +17,7 @@ internal sealed class ChannelKit
         public LiveWindow? Window { get; set; } = new(10, 34, 4, null, true);
         public bool Stopped { get; private set; }
         public long PicturesSent { get; set; }
+        public double PictureSecondsSent => PicturesSent * (Window?.Segment ?? 2);
         public event Action<ILiveRelay, LiveRelayEvent>? Raised;
         public string Start() => Url;
         public void Stop() => Stopped = true;

@@ -29,6 +29,10 @@ public interface ILiveRelay
     LiveWindow? Window { get; }
     /// <summary>Segments with a picture that mpv has been given whole.</summary>
     long PicturesSent => 0;
+    /// <summary>Total EXTINF seconds of distinct picture segments delivered whole.</summary>
+    double PictureSecondsSent => 0;
+    /// <summary>A picture transfer failed on this load, independently of whether its timestamps were usable.</summary>
+    bool PictureDeliveryFailed => false;
     /// <summary>Raised on a worker thread.</summary>
     event Action<ILiveRelay, LiveRelayEvent>? Raised;
     /// <summary>Before a reload, carry over any decoder boundary within the same upstream playlist.</summary>
@@ -130,6 +134,9 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
 
     /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
     public LiveWindow? Window => _map.Window;
+    public double PictureSecondsSent => _map.PictureSecondsSent;
+    private volatile bool _pictureDeliveryFailed;
+    public bool PictureDeliveryFailed => _pictureDeliveryFailed;
 
     /// <summary>At most one of the two endings is raised, once.</summary>
     public event Action<ILiveRelay, LiveRelayEvent>? Raised;
@@ -480,12 +487,18 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
         if (source == null || (part == Part.Stream) != (source.Init == null) || (part == Part.Sound && source.Sound == null))
         {
             // It has left the playlist: FFmpeg goes on with the next.
+            NoteFailedDelivery(client, part, headOnly, ct);
             await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
             return;
         }
         await _segmentReads.WaitAsync(ct).ConfigureAwait(false);
         try { await CopySegmentAsync(client, stream, sequence, source, part, headOnly, ct).ConfigureAwait(false); }
         finally { _segmentReads.Release(); }
+    }
+
+    private void NoteFailedDelivery(Socket client, Part part, bool headOnly, CancellationToken ct)
+    {
+        if (part == Part.Picture && !headOnly && !ct.IsCancellationRequested && !HasHungUp(client)) _pictureDeliveryFailed = true;
     }
 
     /// <summary>
@@ -504,6 +517,14 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
         long consumed = 0;
         long? length = null;
         var started = false;
+        var delivered = false;
+        // An error header ends the response immediately. A started response ends in finally below.
+        Task AbandonAsync(int status = 404, string reason = "Not Found")
+        {
+            if (started) return Task.CompletedTask;
+            NoteFailedDelivery(client, part, headOnly, ct);
+            return HeaderAsync(stream, status, reason, null, 0, ct);
+        }
         async Task ForwardAsync()
         {
             if (moved.WrittenCount == 0) return;
@@ -518,7 +539,7 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
                 track = file?.Track;
                 if (file == null || (part == Part.Sound && track != null && !await LearnFromPictureAsync(sequence, source, patience.Token).ConfigureAwait(false)))
                 {
-                    await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
+                    await AbandonAsync().ConfigureAwait(false);
                     return;
                 }
             }
@@ -531,7 +552,7 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
                     using var response = await SendAsync(address, patience.Token).ConfigureAwait(false);
                     if (response.StatusCode == HttpStatusCode.NotFound)
                     {
-                        if (!started) await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
+                        await AbandonAsync().ConfigureAwait(false);
                         return;
                     }
                     if (response.IsSuccessStatusCode)
@@ -579,7 +600,11 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
                             _map.MarkUnreliable();
                         }
                         else if (consumed > 0 && (part == Part.Stream || (part == Part.Picture && track is { IsPicture: true })))
+                        {
+                            _map.PictureSent(sequence);
                             Interlocked.Increment(ref _picturesSent);
+                            delivered = true;
+                        }
                         return;
                     }
                     await ThrowIfOverAsync(response, isMaster: false, patience.Token).ConfigureAwait(false);
@@ -592,15 +617,20 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
         catch (RelayOver over)
         {
             End(over.Reason);
-            if (!started) await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
+            await AbandonAsync().ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             Log($"load {Load} segment {sequence} given up");
             // One that has begun is closed short, which FFmpeg takes as its end.
-            if (!started) await HeaderAsync(stream, 504, "Gateway Timeout", null, 0, ct).ConfigureAwait(false);
+            await AbandonAsync(504, "Gateway Timeout").ConfigureAwait(false);
         }
-        finally { ArrayPool<byte>.Shared.Return(buffer); }
+        finally
+        {
+            // Even a retry that disappears, changes length or times out closes the picture at EOF.
+            if (started && !delivered) NoteFailedDelivery(client, part, headOnly, ct);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static bool HasHungUp(Socket client)

@@ -42,6 +42,14 @@ internal static class LiveMp4Reader
         return bytes;
     }
 
+    public static byte[] InheritedPicture(int? size, int payload)
+    {
+        byte[] Moof(int offset) => Box("moof", Box("traf",
+            Box("tfhd", size is { } bytes ? Words(0x020018, 1, 3_600, bytes) : Words(0x020008, 1, 3_600)),
+            Box("tfdt", Words(1 << 24, 0, 900_000)), Box("trun", Words(0x801, 2, offset, 0, 0))));
+        return [.. Moof(Moof(0).Length + 8), .. Box("mdat", new byte[payload])];
+    }
+
     /// <summary>A segment as the server gives it: one fragment, whose samples say everything of themselves.</summary>
     public static Fragment Read(byte[] segment)
     {
@@ -234,6 +242,25 @@ public sealed class LiveMp4RetimerTests
         byte[] segment = [.. LiveMp4Reader.Box("styp", new byte[12]), .. picture];
         Assert.Equal(Pass(Retimer(stream.PictureInit(), 90_000), segment), Pass(Retimer(stream.PictureInit(), 90_000), segment, chunk));
         Assert.Equal(Pass(Retimer(LiveTvHevcStream.SoundInit(), 90_000), sound), Pass(Retimer(LiveTvHevcStream.SoundInit(), 90_000), sound, chunk));
+    }
+
+    [Fact]
+    public void InheritedPictureSizesMustBeKnownAndFitTheOriginalMedia()
+    {
+        var init = Stream().PictureInit();
+        void Check(int? size, int payload, bool failed)
+        {
+            var retimer = Retimer(init, 0);
+            Pass(retimer, LiveMp4Reader.InheritedPicture(size, payload), 1);
+            Assert.Equal(failed, retimer.Failed);
+        }
+        Check(null, 10, true); // no default in either box
+        var trex = init.AsSpan().IndexOf("trex"u8);
+        BinaryPrimitives.WriteInt32BigEndian(init.AsSpan(trex + 20), 5);
+        Check(null, 9, true);
+        Check(null, 10, false);
+        Check(4, 8, false); // tfhd overrides trex
+        Check(6, 10, true);
     }
 
     [Fact]

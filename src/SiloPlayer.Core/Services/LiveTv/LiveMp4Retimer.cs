@@ -40,8 +40,10 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
     private int _boxLength;
     // What is left of the media that passes as it is.
     private long _passing;
-    // Original media only: injected parameter sets are not evidence that picture samples arrived.
-    private long _mediaBytes, _pictureBytes;
+    // Input positions only: neither expanded composition fields nor injected sets are sample data.
+    private long _position, _mediaStart, _pictureEnd;
+    private readonly Queue<(long Start, long End)> _runs = new();
+    private bool _hasMedia;
     // The parameter sets are due with the next media, or have been given.
     private bool _setsDue, _setsGiven;
     private bool _moved;
@@ -57,7 +59,14 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
                 var pass = (int)Math.Min(_passing, input.Length);
                 output.Write(input[..pass]);
                 if (_passing != long.MaxValue) _passing -= pass;
-                _mediaBytes += pass;
+                _hasMedia = true;
+                _position += pass;
+                while (_runs.TryPeek(out var run) && run.End <= _position)
+                {
+                    // A run must fit wholly inside one mdat, not across boxes or in a header.
+                    if (run.Start < _mediaStart) Failed = true;
+                    _runs.Dequeue();
+                }
                 input = input[pass..];
                 continue;
             }
@@ -79,8 +88,8 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
     public void Complete(IBufferWriter<byte> output)
     {
         // A complete moof alone is not a segment. A zero-sized mdat runs to EOF.
-        if (_boxLength > 0 || _passing is > 0 and < long.MaxValue || !_moved || _mediaBytes == 0 ||
-            (track.IsPicture && (_pictureBytes == 0 || _mediaBytes < _pictureBytes))) Failed = true;
+        if (_boxLength > 0 || _passing is > 0 and < long.MaxValue || !_moved || !_hasMedia ||
+            (track.IsPicture && (_pictureEnd == 0 || _runs.Count != 0))) Failed = true;
         output.Write(_box.AsSpan(0, _boxLength));
         _boxLength = 0;
     }
@@ -99,6 +108,7 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
     private void Whole(IBufferWriter<byte> output)
     {
         var box = _box.AsSpan(0, _boxLength);
+        _position += _boxLength;
         _boxLength = 0;
         if (!IsMedia(box))
         {
@@ -110,6 +120,7 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
             output.Write(box);
             return;
         }
+        _mediaStart = _position;
         var size = BinaryPrimitives.ReadUInt32BigEndian(box);
         // To the end of the segment when it names no size.
         _passing = size == 0 ? long.MaxValue : size == 1 ? BinaryPrimitives.ReadInt64BigEndian(box[8..]) - box.Length : size - box.Length;
@@ -201,6 +212,20 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
         else _moved = true;
     }
 
+    // The single-track live layout uses moof-relative addressing. An absolute base cannot be
+    // verified here. A zero default is usable only when the run supplies its own sizes.
+    private uint? PictureDefault(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < 8 || (header[3] & 1) != 0) return null;
+        var id = BinaryPrimitives.ReadUInt32BigEndian(header[4..]);
+        if (id == 0 || (track.TrackId != 0 && track.TrackId != id)) return null;
+        var flags = header[3];
+        var at = 8 + ((flags & 2) != 0 ? 4 : 0) + ((flags & 8) != 0 ? 4 : 0); // description index, duration
+        var hasSize = (flags & 0x10) != 0;
+        if (header.Length < at + (hasSize ? 4 : 0) + ((flags & 0x20) != 0 ? 4 : 0)) return null;
+        return hasSize ? BinaryPrimitives.ReadUInt32BigEndian(header[at..]) : track.DefaultSampleSize;
+    }
+
     private bool Move(ReadOnlySpan<byte> moof, Span<byte> fragment)
     {
         var (timeAt, timeLength) = LiveMp4Box.Place(fragment, "tfdt");
@@ -216,19 +241,34 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
         // How long before its decoding the earliest picture is shown.
         long need = 0;
         var canInject = !_setsGiven && track.ParameterSets.Length > 0;
+        var defaultSize = track.IsPicture ? PictureDefault(LiveMp4Box.Find(fragment, "tfhd")) : 0u;
+        if (defaultSize == null) return false;
+        // Expansion increased both moof.Length and each explicit offset by the same amount.
+        // Measure from the original end of the moof, before injecting any parameter sets.
+        var dataBase = _position - moof.Length;
+        var dataAt = dataBase;
         for (var (at, length) = LiveMp4Box.Place(fragment, "trun"); length > 0; (at, length) = LiveMp4Box.Place(fragment, "trun", at + length))
         {
             var body = fragment.Slice(at + LiveMp4Box.HeaderBytes, length - LiveMp4Box.HeaderBytes);
             if (Run.Of(body) is not { } run) return false;
-            if (run.Has(HasDataOffset) && BinaryPrimitives.ReadInt32BigEndian(body[8..]) > int.MaxValue - track.ParameterSets.Length) canInject = false;
+            if (run.Has(HasDataOffset))
+            {
+                var relative = BinaryPrimitives.ReadInt32BigEndian(body[8..]);
+                if (relative > int.MaxValue - track.ParameterSets.Length) canInject = false;
+                dataAt = dataBase + relative;
+            }
             if (!track.IsPicture || run.Count == 0) continue;
-            if (!run.Has(HasShown)) return false;
+            if (!run.Has(HasShown) || dataAt < _position || dataAt < _pictureEnd) return false;
+            var start = dataAt;
             for (var i = 0; i < run.Count; i++)
             {
                 need = Math.Max(need, -run.Shown(body, i));
-                // Even when sizes are inherited, every picture needs payload.
-                _pictureBytes += run.Has(HasSize) ? BinaryPrimitives.ReadUInt32BigEndian(body[run.SizeAt(i)..]) : 1;
+                var size = run.Has(HasSize) ? BinaryPrimitives.ReadUInt32BigEndian(body[run.SizeAt(i)..]) : defaultSize.Value;
+                if (size == 0) return false;
+                dataAt += size;
             }
+            _pictureEnd = dataAt;
+            _runs.Enqueue((start, dataAt));
         }
         var earlier = track.IsPicture ? Here(delay((long)Math.Ceiling(need * (double)LiveTsRetimer.TicksPerSecond / track.TimeScale))) : 0;
         var moved = begins + Here(ticks) - earlier;

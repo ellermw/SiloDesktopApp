@@ -32,7 +32,7 @@ public sealed class LiveTimelineMap
     // A player that is behind may still ask for a segment that has left the playlist.
     private const int KeptBehind = 64;
 
-    private readonly record struct Place(double Start, double Duration, long Run, long Discontinuity);
+    private readonly record struct Place(double Start, double Duration, long Run, long Discontinuity, bool Delivered = false);
 
     private readonly object _gate = new();
     private readonly SortedDictionary<long, Place> _places = [];
@@ -40,12 +40,26 @@ public sealed class LiveTimelineMap
     private long _last = -1;
     private long _run;
     private long _shift;
+    private double _pictureSeconds;
     private long _delay = LiveTsRetimer.TicksPerSecond / 4;
     private bool _reliable = true;
     private LiveWindow? _window;
 
     /// <summary>Null until a playlist with a segment was read.</summary>
     public LiveWindow? Window { get { lock (_gate) return _window; } }
+
+    /// <summary>Actual media delivered, counted once per sequence even across playlist refreshes and seeks.</summary>
+    public double PictureSecondsSent { get { lock (_gate) return _pictureSeconds; } }
+
+    public void PictureSent(long sequence)
+    {
+        lock (_gate)
+        {
+            if (!_places.TryGetValue(sequence, out var place) || place.Delivered) return;
+            _places[sequence] = place with { Delivered = true };
+            _pictureSeconds += place.Duration;
+        }
+    }
 
     public LiveTimelineChange Apply(LivePlaylistDocument playlist)
     {

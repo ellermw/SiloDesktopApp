@@ -141,8 +141,41 @@ public sealed class LiveHevcRelayTests
         }
         Assert.True(kit.Proxy.Window!.ReliableSeeks);
         Assert.Equal(6, kit.Proxy.PicturesSent);
+        Assert.False(kit.Proxy.PictureDeliveryFailed);
         // Each init file is read once, however many segments are behind it.
         Assert.Equal(4, kit.Upstream.Asked.Count(name => name.Contains("init")));
+    }
+
+    [Fact]
+    public async Task ShortSegmentsAndRepeatRequestsDoNotBridgeAnOutageUnderALongerTarget()
+    {
+        const string playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init_000001.mp4\"\n"
+            + "#EXTINF:6,\nseg_000000.m4s\n#EXTINF:2,\nseg_000001.m4s\n#EXTINF:2,\nseg_000002.m4s\n";
+        using var relay = new LiveHlsProxy(Master, 1, new Upstream
+        {
+            Instead = name => name == "index.m3u8" ? new(HttpStatusCode.OK) { Content = new StringContent(playlist) } : null,
+        }, Quick);
+        var channel = LiveHevcPlaybackTests.Kit();
+        channel.CreateRelay = (_, _) => relay;
+        channel.Player.Start("a");
+        channel.Clock.Flush();
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        var address = new Uri(channel.Screen.Current!);
+        await player.GetStringAsync(address);
+        Task<byte[]> Get(int number) => player.GetByteArrayAsync(new Uri(address, $"seg/{number}.m4s" + address.Query));
+        await Get(1);
+        channel.Clock.Advance(8_500);
+        await Get(1);
+        Assert.Equal(2, relay.PictureSecondsSent);
+        await Get(2);
+        channel.Clock.Advance(500);
+        Assert.Equal(4, relay.PictureSecondsSent);
+        Assert.Single(channel.Starts);
+        // Even enough media in total cannot count the wait before the second delivery.
+        await Get(0);
+        channel.Clock.Advance(500);
+        Assert.Equal(10, relay.PictureSecondsSent);
+        Assert.Single(channel.Starts);
     }
 
     [Fact]
@@ -161,21 +194,38 @@ public sealed class LiveHevcRelayTests
     [InlineData("malformed", false)]
     [InlineData("truncated", false)]
     [InlineData("short samples", false)]
+    [InlineData("short inherited samples", false)]
+    [InlineData("outside mdat", false)]
+    [InlineData("interrupted then gone", true)]
+    [InlineData("interrupted then resized", true)]
     [InlineData("empty", true)]
     public async Task NothingToPlayAfterABrokenPictureRetriesTheSameHevcSession(string damage, bool goodFirst)
     {
         var picture = new LiveTvHevcStream(64, 64, 210, false).Segment(50).Picture;
         var media = picture.AsSpan().IndexOf("mdat"u8);
+        if (damage == "outside mdat")
+            BinaryPrimitives.WriteInt32BigEndian(picture.AsSpan(picture.AsSpan().IndexOf("trun"u8) + 12), picture.Length + 1);
+        var interrupted = damage is "interrupted then gone" or "interrupted then resized";
+        var attempts = 0;
         byte[] broken = damage switch
         {
             "empty" => [],
             "malformed" => [1, 2, 3],
-            "truncated" => picture[..^1],
+            "outside mdat" => picture,
+            "short inherited samples" => LiveMp4Reader.InheritedPicture(1_024, 2),
+            "truncated" or "interrupted then gone" or "interrupted then resized" => picture[..^1],
             _ => [.. picture[..(media - 4)], .. LiveMp4Reader.Box("mdat", new byte[] { 1 })],
         };
         using var first = new LiveHlsProxy(Master, 1, new Upstream
         {
-            Instead = name => name == "seg_000001.m4s" ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(broken) } : null,
+            Instead = name =>
+            {
+                if (name != "seg_000001.m4s") return null;
+                var content = new ByteArrayContent(broken);
+                if (interrupted && Interlocked.Increment(ref attempts) == 1) content.Headers.ContentLength = picture.Length;
+                else if (damage == "interrupted then gone") return Problem(404, "not_found");
+                return new(HttpStatusCode.OK) { Content = content };
+            },
         }, Quick);
         using var retry = new LiveHlsProxy(Master, 2, new Upstream(), Quick);
         var channel = LiveHevcPlaybackTests.Kit();
@@ -186,8 +236,15 @@ public sealed class LiveHevcRelayTests
         var address = new Uri(channel.Screen.Current!);
         await player.GetStringAsync(address);
         if (goodFirst) await player.GetByteArrayAsync(new Uri(address, "seg/0.m4s" + address.Query));
-        await player.GetByteArrayAsync(new Uri(address, "seg/1.m4s" + address.Query));
+        var delivered = await player.GetByteArrayAsync(new Uri(address, "seg/1.m4s" + address.Query));
         Assert.Equal(goodFirst ? 1 : 0, first.PicturesSent);
+        Assert.True(first.PictureDeliveryFailed);
+        if (interrupted)
+        {
+            Assert.NotEmpty(delivered);
+            Assert.Equal(2, attempts);
+            Assert.True(first.Window!.ReliableSeeks);
+        }
 
         channel.Player.OnInputFailed(first.Load, PlaybackRouteFailureClassifier.FromMpvError(-16));
         channel.Clock.Advance(1_000);
