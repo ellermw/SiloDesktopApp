@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 
 namespace SiloPlayer.Core.Services;
 
@@ -7,14 +8,17 @@ namespace SiloPlayer.Core.Services;
 public sealed record DeviceSettingDefinition(JsonElement Data)
 {
     public string Key => Data.GetProperty("key").GetString()!;
-    public string Label => Data.GetProperty("label").GetString()!;
+    public string Label => Translated("label", Data.GetProperty("label").GetString()!);
     public int ManifestRevision { get; init; } = PlaybackAudioLanguage.OriginalByDefaultRevision;
     public DeviceSettingDefinition AtRevision(int? revision) =>
         Key == PlaybackAudioLanguage.Key && revision is int value ? this with { ManifestRevision = value } : this;
     public string PickerValue(string current) => Key == PlaybackAudioLanguage.Key
         ? PlaybackAudioLanguage.PickerValue(current, ManifestRevision) : current;
     public string Description => Key == PlaybackAudioLanguage.Key && ManifestRevision < PlaybackAudioLanguage.OriginalByDefaultRevision
-        ? "Choose which spoken language Silo should prefer first." : Data.GetProperty("description").GetString() ?? "";
+        ? "Choose which spoken language Silo should prefer first." : Translated("description", Data.GetProperty("description").GetString() ?? "");
+    // The Live TV rows read the same catalog text as the profile's Live group; the older rows keep the manifest's English.
+    private string Translated(string member, string english) => Key.StartsWith("tv.", StringComparison.Ordinal)
+        ? AppStrings.Get($"settingsManifest.{Key}.{member}", fallback: english) : english;
     public string Type => Schema.GetProperty("type").GetString()!;
     public string Control => Data.TryGetProperty("recommended_control", out var control) ? control.GetString()! : Type == "boolean" ? "switch" : "text";
     public JsonElement Schema => Data.GetProperty("value_schema");
@@ -27,7 +31,8 @@ public sealed record DeviceSettingDefinition(JsonElement Data)
     public static string Scalar(JsonElement value) => value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? "" : value.ValueKind == JsonValueKind.String ? value.GetString()! : value.GetRawText();
     public (string Value, string Label)[] Options => Schema.TryGetProperty("values", out var values)
         ? values.EnumerateArray().Where(value => !value.TryGetProperty("deprecated", out var deprecated) || deprecated.ValueKind != JsonValueKind.True)
-            .Select(value => (Scalar(value.GetProperty("value")), value.TryGetProperty("label", out var label) ? label.GetString()! : Scalar(value.GetProperty("value")))).ToArray() : [];
+            .Select(value => (Scalar(value.GetProperty("value")), value.TryGetProperty("label", out var label)
+                ? Translated($"option.{Scalar(value.GetProperty("value"))}", label.GetString()!) : Scalar(value.GetProperty("value")))).ToArray() : [];
     public string Group => Key.Contains("subtitle") || Key == "playback.show_forced_subtitles" ? "Subtitles"
         : Key.Contains("audio") || Key == "player.playback_speed" || Key.StartsWith("ui.theme_music") ? "Sound"
         : Key.Contains("skip") || Key.Contains("auto_play") || Key.Contains("next_up") || Key.Contains("sleep_timer") ? "Episodes" : "Picture";

@@ -35,6 +35,13 @@ public sealed class TvPlaybackGate(SiloApiClient client, TvPlaybackApi api, Time
 
     /// <summary>The document when live channels play here, else null. Never throws for a server that does not answer. Callers share one read.</summary>
     public async Task<TvPlayCapabilities?> ReadAsync(CancellationToken ct = default)
+        => await ReadDocumentAsync(ct).ConfigureAwait(false) is { PlaysLive: true } live ? live : null;
+
+    /// <summary>
+    /// The profile's document whatever it allows, for what Settings offers a profile with Live TV; null for a server without one.
+    /// The same read, kept as long.
+    /// </summary>
+    public async Task<TvPlayCapabilities?> ReadDocumentAsync(CancellationToken ct = default)
     {
         Task<TvPlayCapabilities?> reading;
         var owner = client.CaptureIdentityContext();
@@ -49,7 +56,7 @@ public sealed class TvPlaybackGate(SiloApiClient client, TvPlaybackApi api, Time
                 _reading = null;
                 _generation++;
             }
-            if (_readAt is { } at && _time.GetElapsedTime(at) < Fresh) return _known is { PlaysLive: true } known ? known : null;
+            if (_readAt is { } at && _time.GetElapsedTime(at) < Fresh) return _known;
             reading = _reading ??= FetchAsync(owner, _generation);
         }
         return await reading.WaitAsync(ct).ConfigureAwait(false);
@@ -82,14 +89,14 @@ public sealed class TvPlaybackGate(SiloApiClient client, TvPlaybackApi api, Time
         bool changed;
         lock (_gate)
         {
-            if (owner != _owner || generation != _generation) return answer is { PlaysLive: true } ? answer : null;
+            if (owner != _owner || generation != _generation) return answer;
             _reading = null;
-            if (!answered) return _known is { PlaysLive: true } known ? known : null;
+            if (!answered) return _known;
             changed = answer?.Revision != _known?.Revision || (answer?.PlaysLive == true) != (_known?.PlaysLive == true);
             _known = answer;
             _readAt = _time.GetTimestamp();
         }
         if (changed) Changed?.Invoke();
-        return answer is { PlaysLive: true } ? answer : null;
+        return answer;
     }
 }

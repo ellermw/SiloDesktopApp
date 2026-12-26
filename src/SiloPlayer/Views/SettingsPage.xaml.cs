@@ -635,6 +635,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
         ViewModel.CancelLibraryCardRead();
         _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
+        CancelLiveTvSettingsRead();
         ViewModel.CloseMarkerDetailsSettings();
         App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().StatusChanged -= OnSiloCastStatusChanged;
         DeactivateDevices();
@@ -1277,6 +1278,7 @@ _webhookPlexAuthCts?.Cancel();
     {
         _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
+        CancelLiveTvSettingsRead();
         PlaybackConnectionPanel.SetHostActive(false);
         StopHouseholdSessionsPolling();
         RetireWebhookOwnership();
@@ -1451,6 +1453,8 @@ _webhookPlexAuthCts?.Cancel();
         InterfacePanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         PlaybackPanel.Visibility = tag == "Playback" ? Visibility.Visible : Visibility.Collapsed;
         PlaybackConnectionPanel.SetHostActive(tag == "Playback");
+        if (tag == "Playback") _ = LoadLiveTvSettingsAsync();
+        else CancelLiveTvSettingsRead();
         LibrariesPanel.Visibility = tag == "Libraries" ? Visibility.Visible : Visibility.Collapsed;
         SubtitlesPanel.Visibility = tag == "Subtitles" ? Visibility.Visible : Visibility.Collapsed;
         HomeScreenPanel.Visibility = tag == "HomeScreen" ? Visibility.Visible : Visibility.Collapsed;
