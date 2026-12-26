@@ -369,10 +369,11 @@ internal static class HeroTitleLogoNativeFixture
         hero.ItemsSource = new List<MediaItem> { new() { ContentId = "hero-backdrop-decode", Type = "movie", Title = "Wide Country", BackdropUrl = Host + path, Year = 2026 } };
         BackdropImage? shown = null;
         await Until(() => (shown = layers.FirstOrDefault(layer => layer.Source is BitmapImage { PixelWidth: > 0 } && layer.Opacity > .99)) is not null, "the backdrop shown");
-        int Decoded() => ((BitmapImage)shown!.Source).PixelWidth;
+        // The width the decode was asked for, in physical pixels; PixelWidth reports the source's own size.
+        int Decoded() => ((BitmapImage)shown!.Source).DecodePixelWidth;
         double Drawn() => Math.Max(hero.ActualWidth, hero.ActualHeight * 16 / 9) * hero.XamlRoot.RasterizationScale;
         var small = Decoded();
-        Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0} at {hero.XamlRoot.RasterizationScale}, decoded {small} wide.");
+        Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0} at {hero.XamlRoot.RasterizationScale}, decode asked {small} wide, bitmap reports {((BitmapImage)shown!.Source).PixelWidth}.");
         Require(small >= Drawn() - 1 && small < 3840, $"A {Drawn():F0} pixel hero decoded its backdrop {small} wide.");
 
         var assigned = new List<int>();
