@@ -527,17 +527,41 @@ public partial class CollectionEditorViewModel : ObservableObject
                 // For manual collections, add items after creation
                 if (CollectionType == "manual" && ManualItems.Count > 0)
                 {
-                    var addedIds = new List<string>(ManualItems.Count);
+                    var staged = ManualItems.Select(item => item.MediaItemId).ToArray();
+                    var addedIds = new List<string>(staged.Length);
                     var failed = 0;
+                    var sent = 0;
+                    if (MembersPerRequest is var limit and > 0)
+                    {
+                        foreach (var batch in staged.Chunk(limit))
+                        {
+                            try
+                            {
+                                await _collectionsApi.PatchCollectionItemsAsync(created.Id, batch, [], SaveToken());
+                                addedIds.AddRange(batch);
+                                _originalManualItemIds.UnionWith(batch);
+                            }
+                            // A title the profile cannot see: nothing in this request was written. The rest
+                            // go one at a time below, so only that title is left out.
+                            catch (ApiException ex) when (ex.StatusCode == 404) { break; }
+                            // Never sent again from here: the request may have been applied.
+                            catch
+                            {
+                                SaveToken();
+                                failed += batch.Length;
+                            }
+                            sent += batch.Length;
+                        }
+                    }
                     // The new collection is empty: staged items take positions in order.
-                    var position = 0;
-                    foreach (var item in ManualItems)
+                    var position = addedIds.Count;
+                    foreach (var id in staged.Skip(sent))
                     {
                         try
                         {
-                            await _collectionsApi.AddCollectionItemAtAsync(created.Id, item.MediaItemId, position++, SaveToken());
-                            addedIds.Add(item.MediaItemId);
-                            _originalManualItemIds.Add(item.MediaItemId);
+                            await _collectionsApi.AddCollectionItemAtAsync(created.Id, id, position++, SaveToken());
+                            addedIds.Add(id);
+                            _originalManualItemIds.Add(id);
                         }
                         catch
                         {
@@ -617,6 +641,10 @@ public partial class CollectionEditorViewModel : ObservableObject
             ? element.ValueKind == JsonValueKind.String ? element.GetString() ?? "" : element.ToString()
             : value?.ToString() ?? "";
 
+    /// <summary>How many members one batched request may change; 0 where the server takes one title at a time.</summary>
+    private int MembersPerRequest => Capabilities is { ItemsBatch: true, MaxItemsPerPatch: > 0 } capabilities
+        ? Math.Min(capabilities.MaxItemsPerPatch, 500) : 0;
+
     private async Task SaveManualItemsAsync(string collectionId, Func<CancellationToken> saveToken)
     {
         var currentIds = ManualItems
@@ -625,11 +653,38 @@ public partial class CollectionEditorViewModel : ObservableObject
             .ToList();
         var currentSet = currentIds.ToHashSet(StringComparer.Ordinal);
 
+        if (MembersPerRequest is var limit and > 0)
+        {
+            var changes = _originalManualItemIds.Where(id => !currentSet.Contains(id)).Select(id => (Id: id, Remove: true))
+                .Concat(currentIds.Where(id => !_originalManualItemIds.Contains(id)).Select(id => (Id: id, Remove: false)))
+                .ToList();
+            try
+            {
+                foreach (var batch in changes.Chunk(limit))
+                {
+                    var add = batch.Where(change => !change.Remove).Select(change => change.Id).ToArray();
+                    var remove = batch.Where(change => change.Remove).Select(change => change.Id).ToArray();
+                    await _collectionsApi.PatchCollectionItemsAsync(collectionId, add, remove, saveToken());
+                    _originalManualItemIds.ExceptWith(remove);
+                    _originalManualItemIds.UnionWith(add);
+                }
+            }
+            // That request wrote nothing; what is still different goes one title at a time below.
+            catch (ApiException ex) when (ex.StatusCode == 404) { }
+        }
+
         foreach (var removed in _originalManualItemIds.Where(id => !currentSet.Contains(id)).ToList())
             await _collectionsApi.RemoveCollectionItemAsync(collectionId, removed, saveToken());
 
-        foreach (var added in currentIds.Where(id => !_originalManualItemIds.Contains(id)))
-            await _collectionsApi.AddCollectionItemAsync(collectionId, added, saveToken());
+        var pending = currentIds.Where(id => !_originalManualItemIds.Contains(id)).ToList();
+        if (pending.Count > 0)
+        {
+            // One read of the members for the whole save, not one before every add.
+            var members = await _collectionsApi.GetCollectionItemsAsync(collectionId, saveToken());
+            var position = members.Items.Count == 0 ? 0 : members.Items.Max(member => member.Position) + 1;
+            foreach (var added in pending)
+                await _collectionsApi.AddCollectionItemAtAsync(collectionId, added, position++, saveToken());
+        }
 
         if (!IsEditing && _itemReorderSupported && currentIds.Count > 0)
             await _collectionsApi.ReorderCollectionItemsAsync(collectionId, currentIds, saveToken());

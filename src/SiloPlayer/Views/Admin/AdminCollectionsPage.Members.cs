@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Views.Admin;
@@ -9,6 +10,18 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminCollectionsPage
 {
     private int _memberRead;
+    private const string NotInLibraries = "A title must be in one of the collection’s libraries.";
+    /// <summary>How many titles one batched request may add; 0 where the server takes one title at a time.</summary>
+    private int MembersPerRequest => Controller.Capabilities is { ItemsBatch: true, MaxItemsPerPatch: > 0 } capabilities
+        ? Math.Min(capabilities.MaxItemsPerPatch, 1000) : 0;
+    /// <summary>The titles a batched add left out. The server lists only a sample, so the rest are counted.</summary>
+    private static IEnumerable<string> UnmatchedTitles(AdminCollectionItemsChange change, IReadOnlyList<string> sent)
+    {
+        var named = change.UnmatchedSample.Select(item => item.Index).Where(index => index >= 0 && index < sent.Count)
+            .Distinct().Select(index => sent[index]).ToList();
+        for (var unnamed = change.Unmatched - named.Count; unnamed > 0; unnamed--) named.Add("another title");
+        return named;
+    }
     private async Task LoadMembersAsync()
     {
         var owner = Controller.Owner; var serial = ++_memberRead;
@@ -130,14 +143,32 @@ public sealed partial class AdminCollectionsPage
         }
         else
         {
+            var left = new List<string>();
             await RunTitlesAsync(async lease =>
             {
-                // Individual natural-membership changes, never replace the full set. Stop on the first uncertain result.
+                var picked = selected.ToArray();
+                var sent = 0;
+                // Natural-membership changes, never a replacement of the full set: together where the server takes them,
+                // else one at a time. Stop on the first uncertain result.
+                if (MembersPerRequest is var limit and > 0)
+                {
+                    foreach (var batch in picked.Chunk(limit))
+                    {
+                        AdminCollectionItemsChange change;
+                        try { change = await _api.AddMembersAsync(lease, collectionId, batch.Select(entry => entry.Key).ToArray()); }
+                        catch (ApiException error) when (error.StatusCode is 400 or 404 or 422) { break; }
+                        sent += batch.Length;
+                        if (change.Unmatched > 0) left.AddRange(UnmatchedTitles(change, batch.Select(entry => entry.Value).ToArray()));
+                    }
+                    if (sent == picked.Length) return;
+                }
                 var canonical = await _api.GetAsync(lease, collectionId);
                 // After the last title, not at the item count: a removed title leaves a gap and the count would tie with the last position.
                 var position = AdminCollectionsApi.NextMemberPosition(await _api.ItemsAsync(lease, collectionId), canonical.Value["item_count"]?.GetValue<int>() ?? 0);
-                foreach (var (id, _) in selected) await _api.MembershipAsync(lease, collectionId, id, true, position++);
+                foreach (var (id, _) in picked.Skip(sent)) await _api.MembershipAsync(lease, collectionId, id, true, position++);
             });
+            // Said after the change has run, which clears the notice when it succeeds.
+            if (left.Count > 0 && Current(owner)) Notice("Not added: " + string.Join(", ", left.Take(5)) + (left.Count > 5 ? " and " + (left.Count - 5) + " more" : "") + ". " + NotInLibraries);
         }
         await LoadMembersAsync();
     }

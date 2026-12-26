@@ -62,6 +62,22 @@ public sealed class AdminCollectionsCapabilities
     public bool MdblistAccountLists { get; set; }
     /// <summary>Collections take and answer <c>hide_watched</c> (official #5322).</summary>
     public bool HideWatched { get; set; }
+    /// <summary>PATCH /api/v2/admin/collections/{id}/items changes many manual members in one request (official #6505).</summary>
+    public bool ItemsBatch { get; set; }
+    public int MaxItemsPerPatch { get; set; }
+}
+
+/// <summary>What one batched membership change did. A title outside the collection's libraries counts as unmatched.</summary>
+public sealed class AdminCollectionItemsChange
+{
+    public int Unmatched { get; set; }
+    public List<AdminCollectionUnmatchedItem> UnmatchedSample { get; set; } = [];
+}
+
+/// <summary>One unmatched entry: <see cref="Index"/> is its place in the request.</summary>
+public sealed class AdminCollectionUnmatchedItem
+{
+    public int Index { get; set; }
 }
 
 public sealed record AdminCollectionSnapshot(JsonObject Value, string ETag, MonitorAuthorityLease Owner, string Path);

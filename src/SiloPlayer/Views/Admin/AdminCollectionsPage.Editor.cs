@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Models.Collections;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
@@ -173,6 +174,25 @@ public sealed partial class AdminCollectionsPage
             _route = _route with { Segments = [id, "edit"] }; AdminShellPage.TryReplace(this, _route);
             try
             {
+                // Where the server takes them together, every staged title goes in one request. What it does not take that
+                // way stays staged and goes one at a time below, which names any title it turns down.
+                if (MembersPerRequest is var limit and > 0)
+                {
+                    foreach (var batch in _pendingTitles.ToArray().Chunk(limit))
+                    {
+                        AdminCollectionItemsChange change;
+                        try { change = await Controller.CommandAsync(lease => _api.AddMembersAsync(lease, id, batch.Select(entry => entry.Key).ToArray())); }
+                        catch (Exception error) when (error is ApiException { StatusCode: 400 or 404 or 422 }) { break; }
+                        foreach (var entry in batch) _pendingTitles.Remove(entry.Key);
+                        if (change.Unmatched > 0)
+                        {
+                            rejected.AddRange(UnmatchedTitles(change, batch.Select(entry => entry.Value).ToArray()));
+                            reason ??= NotInLibraries;
+                        }
+                    }
+                    // Anything still staged now goes after the members already there.
+                    existed = true;
+                }
                 // Titles left staged by a save that stopped part-way go after the ones already added, as Add titles does.
                 var position = existed && _pendingTitles.Count > 0
                     ? AdminCollectionsApi.NextMemberPosition(await _api.ItemsAsync(owner!, id), Controller.Editor?.Value["item_count"]?.GetValue<int>() ?? 0) : 0;

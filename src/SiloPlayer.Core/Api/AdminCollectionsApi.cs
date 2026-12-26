@@ -152,6 +152,16 @@ public sealed partial class AdminCollectionsApi(SiloApiClient client)
     public Task<AdminCollectionSnapshot> MembershipAsync(MonitorAuthorityLease lease, string id, string item, bool add, int position = 0) =>
         WriteAsync(lease, add ? HttpMethod.Put : HttpMethod.Delete, Root + "/" + Id(id) + "/items/" + Id(item), add ? new JsonObject { ["position"] = position } : null);
     /// <summary>
+    /// Adds manual members after the existing ones in one transaction. Send it only when the capabilities say items_batch,
+    /// with at most max_items_per_patch titles.
+    /// </summary>
+    public async Task<AdminCollectionItemsChange> AddMembersAsync(MonitorAuthorityLease lease, string id, IReadOnlyList<string> items)
+    {
+        var body = new JsonObject { ["add"] = new JsonArray(items.Select(item => (JsonNode)new JsonObject { ["content_id"] = item }).ToArray()) };
+        var result = await WriteAsync(lease, HttpMethod.Patch, Root + "/" + Id(id) + "/items", body).ConfigureAwait(false);
+        return result.Value.Deserialize<AdminCollectionItemsChange>(Json)!;
+    }
+    /// <summary>
     /// Where a title added to a saved manual collection goes (official ManualContentsPanel): after the last one when the whole list was read in one page,
     /// otherwise the larger of the collection's item count and what was read. The server stores the position it is given, so a count that ties with an
     /// existing position (after a removal left a gap) would put the new title before the last one.
