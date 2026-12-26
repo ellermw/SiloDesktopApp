@@ -1,0 +1,228 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Services.LiveTv;
+
+namespace SiloPlayer.Tests.LiveTv;
+
+/// <summary>The relay with a channel's own HEVC: two playlists, init files, and one timeline for both.</summary>
+public sealed class LiveHevcRelayTests
+{
+    private static readonly Uri Master = new("https://server.test/api/v2/tv/live/s/THE-GRANT/master.m3u8");
+    private static readonly LiveRelayTimings Quick = new()
+    {
+        RetryFirst = TimeSpan.FromMilliseconds(5), RetryMost = TimeSpan.FromMilliseconds(20), SegmentGiveUp = TimeSpan.FromSeconds(3),
+        PlaylistDeadline = TimeSpan.FromSeconds(3), FirstPlaylist = TimeSpan.FromSeconds(10), Pace = 0.02,
+    };
+
+    /// <summary>Six segments in two runs: the source came back with another encoder before the fourth.</summary>
+    private sealed class Upstream : HttpMessageHandler
+    {
+        private readonly LiveTvHevcStream[] _runs = [new(64, 64, 210, false), new(64, 64, 210, false, setup: 5)];
+        private readonly (byte[] Picture, byte[] Sound)[] _segments;
+        public ConcurrentQueue<string> Asked { get; } = new();
+        public Func<string, HttpResponseMessage?>? Instead { get; init; }
+        public volatile int Listed = 6;
+        public volatile int SoundListed = 6;
+
+        public Upstream() => _segments = [.. Enumerable.Range(0, 6).Select(number => _runs[number / 3].Segment(50))];
+
+        public byte[] Picture(int number) => _segments[number].Picture;
+        public byte[] Sound(int number) => _segments[number].Sound;
+        public byte[] Init(int run) => _runs[run].PictureInit();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            await Task.Yield();
+            var name = Path.GetFileName(request.RequestUri!.AbsolutePath);
+            Asked.Enqueue(name);
+            var response = Instead?.Invoke(name) ?? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Answer(name)) };
+            response.RequestMessage = request;
+            return response;
+        }
+
+        private byte[] Answer(string name) => name switch
+        {
+            "master.m3u8" => Encoding.UTF8.GetBytes("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"sound\",AUTOSELECT=YES,DEFAULT=YES,CHANNELS=\"2\",URI=\"e/1000001/sound.m3u8?behind=6\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"hvc1.1.6.L153.90,mp4a.40.2\",AUDIO=\"sound\"\ne/1000001/index.m3u8?behind=6\n"),
+            "index.m3u8" => Playlist("", Listed),
+            "sound.m3u8" => Playlist("sound_", SoundListed),
+            _ when name.StartsWith("sound_init") => LiveTvHevcStream.SoundInit(),
+            _ when name.StartsWith("init") => Init(int.Parse(name[5..11]) - 1),
+            _ when name.StartsWith("sound") => Sound(int.Parse(name[10..16])),
+            _ => Picture(int.Parse(name[4..10])),
+        };
+
+        private static byte[] Playlist(string prefix, int count)
+        {
+            var text = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-START:TIME-OFFSET=-6.0\n#EXT-X-MEDIA-SEQUENCE:0\n");
+            for (var i = 0; i < count; i++)
+            {
+                if (i == 3) text.Append("#EXT-X-DISCONTINUITY\n");
+                if (i % 3 == 0) text.Append($"#EXT-X-MAP:URI=\"{prefix}init_{i / 3 + 1:000000}.mp4\"\n");
+                text.Append($"#EXTINF:2.000000,\n{prefix}seg_{i:000000}.m4s\n");
+            }
+            return Encoding.UTF8.GetBytes(text.ToString());
+        }
+    }
+
+    private sealed class Kit : IDisposable
+    {
+        public Upstream Upstream { get; }
+        public LiveHlsProxy Proxy { get; }
+        public HttpClient Player { get; } = new() { Timeout = TimeSpan.FromSeconds(20) };
+        public Uri Address { get; }
+        private readonly TaskCompletionSource<LiveRelayEvent> _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<LiveRelayEvent> Over => _over.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        public Kit(Upstream? upstream = null, LiveRelayTimings? timings = null)
+        {
+            Upstream = upstream ?? new();
+            Proxy = new(Master, 7, Upstream, timings ?? Quick);
+            Proxy.Raised += (_, what) => { if (what != LiveRelayEvent.Advanced) _over.TrySetResult(what); };
+            Address = new(Proxy.Start());
+        }
+
+        public Task<HttpResponseMessage> GetAsync(string name) => Player.GetAsync(new Uri(Address, name + Address.Query));
+        public async Task<string> TextAsync(string name) => (await (await GetAsync(name)).EnsureSuccessStatusCode().Content.ReadAsStringAsync()).Replace(Address.Query, "?k");
+        public async Task<byte[]> BytesAsync(string name) => await (await GetAsync(name)).EnsureSuccessStatusCode().Content.ReadAsByteArrayAsync();
+        public void Dispose() { Proxy.Dispose(); Player.Dispose(); }
+    }
+
+    private static HttpResponseMessage Problem(int status, string type) => new((HttpStatusCode)status)
+    {
+        Content = new StringContent($$"""{"type":"https://siloserver.org/docs/api/v2/problems/{{type}}"}""", Encoding.UTF8, "application/problem+json"),
+    };
+
+    private static double FirstPicture(byte[] segment) => LiveMp4Reader.Read(segment).First(LiveTvHevcStream.PictureScale);
+    private static double FirstSound(byte[] segment) => LiveMp4Reader.Read(segment).First(LiveTvHevcStream.SoundScale);
+
+    [Fact]
+    public async Task ThePlayerIsGivenAMasterWithThePictureFirstAndASoundOfItsOwn()
+    {
+        using var kit = new Kit();
+        Assert.Equal("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"sound\"\npicture.m3u8?k\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"sound\",AUTOSELECT=YES,DEFAULT=YES,URI=\"sound.m3u8?k\"\n", await kit.TextAsync("index.m3u8"));
+        var picture = await kit.TextAsync("picture.m3u8");
+        Assert.StartsWith("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-START:TIME-OFFSET=-6\n#EXT-X-MAP:URI=\"init/1.mp4?k\"\n#EXTINF:2.000,\nseg/0.m4s?k\n#EXTINF:2.000,\nseg/1.m4s?k\n", picture);
+        Assert.DoesNotContain("DISCONTINUITY", picture);
+        Assert.Equal(2, picture.Split("EXT-X-MAP").Length - 1);
+        var sound = await kit.TextAsync("sound.m3u8");
+        Assert.Equal(6, sound.Split("\nsound/").Length - 1);
+        Assert.Equal(2, sound.Split("EXT-X-MAP").Length - 1);
+        Assert.DoesNotContain("server.test", picture + sound);
+        Assert.DoesNotContain("THE-GRANT", picture + sound);
+        Assert.Equal(new LiveWindow(10, 22, 2, 6, true), kit.Proxy.Window);
+        Assert.Equal(kit.Upstream.Init(0), await kit.BytesAsync("init/1.mp4"));
+    }
+
+    [Fact]
+    public async Task PicturesAndSoundOfBothRunsStandOnOneTimeline()
+    {
+        using var kit = new Kit();
+        await kit.TextAsync("picture.m3u8");
+        for (var number = 0; number < 6; number++)
+        {
+            using var response = await kit.Player.GetAsync(new Uri(kit.Address, $"seg/{number}.m4s" + kit.Address.Query), HttpCompletionOption.ResponseHeadersRead);
+            // It grows on its way, so its length is not promised.
+            Assert.Null(response.Content.Headers.ContentLength);
+            var picture = await response.Content.ReadAsByteArrayAsync();
+            Assert.Equal(10 + 2 * number, FirstPicture(picture), 6);
+            Assert.Equal([32, 33, 34, 19], LiveMp4Reader.Units(LiveMp4Reader.Read(picture).Samples[0].Data));
+            var sound = await kit.BytesAsync($"sound/{number}.m4s");
+            Assert.Equal(kit.Upstream.Sound(number).Length, sound.Length);
+            Assert.InRange(FirstSound(sound), 10 + 2 * number, 10 + 2 * number + 0.022);
+        }
+        Assert.True(kit.Proxy.Window!.ReliableSeeks);
+        Assert.Equal(6, kit.Proxy.PicturesSent);
+        // Each init file is read once, however many segments are behind it.
+        Assert.Equal(4, kit.Upstream.Asked.Count(name => name.Contains("init")));
+    }
+
+    [Fact]
+    public async Task SoundAskedForFirstTakesItsPlaceFromThePictureItGoesWith()
+    {
+        using var kit = new Kit();
+        await kit.TextAsync("sound.m3u8");
+        Assert.InRange(FirstSound(await kit.BytesAsync("sound/4.m4s")), 18, 18.022);
+        Assert.Contains("seg_000004.m4s", kit.Upstream.Asked);
+        Assert.Equal(16, FirstPicture(await kit.BytesAsync("seg/3.m4s")), 6);
+        Assert.True(kit.Proxy.Window!.ReliableSeeks);
+    }
+
+    [Fact]
+    public async Task ASegmentIsNamedOnlyOnceItsSoundIsThere()
+    {
+        using var kit = new Kit(new() { SoundListed = 4 });
+        Assert.DoesNotContain("seg/4.m4s", await kit.TextAsync("picture.m3u8"));
+        Assert.Equal(18, kit.Proxy.Window!.End);
+        kit.Upstream.SoundListed = 6;
+        for (var i = 0; i < 500 && kit.Proxy.Window!.End < 22; i++) await Task.Delay(10);
+        Assert.Contains("seg/5.m4s", await kit.TextAsync("picture.m3u8"));
+    }
+
+    [Fact]
+    public async Task TheSoundBeginsWithTheSamePlaylistAsThePicture()
+    {
+        using var kit = new Kit(new() { Listed = 4 });
+        Assert.Contains("seg/3.m4s", await kit.TextAsync("picture.m3u8"));
+        kit.Upstream.Listed = 6;
+        for (var i = 0; i < 500 && kit.Proxy.Window!.End < 22; i++) await Task.Delay(10);
+        // FFmpeg counts from the end of each: a newer one would have the sound begin a segment later.
+        Assert.DoesNotContain("sound/4.m4s", await kit.TextAsync("sound.m3u8"));
+        Assert.Contains("sound/5.m4s", await kit.TextAsync("sound.m3u8"));
+        Assert.Contains("seg/5.m4s", await kit.TextAsync("picture.m3u8"));
+    }
+
+    [Fact]
+    public async Task ASoundOfAnotherKindNeedsANewPlayer()
+    {
+        // 44.1 kHz in the second run: FFmpeg would go on with the setup of the first.
+        var other = LiveTvHevcStream.SoundInit();
+        var setup = other.AsSpan().IndexOf(new byte[] { 5, 2, 0x11, 0x90 });
+        (other[setup + 2], other[setup + 3]) = (0x12, 0x10);
+        using var kit = new Kit(new() { Instead = name => name == "sound_init_000002.mp4" ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(other) } : null });
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("sound/0.m4s");
+        using var refused = await kit.GetAsync("sound/3.m4s");
+        Assert.Equal(HttpStatusCode.NotFound, refused.StatusCode);
+        Assert.Equal(LiveRelayEvent.EpochRetired, await kit.Over);
+    }
+
+    [Theory]
+    [InlineData("sound.m3u8", 410, "tv_epoch_retired", LiveRelayEvent.EpochRetired)]
+    [InlineData("init_000001.mp4", 410, "tv_epoch_retired", LiveRelayEvent.EpochRetired)]
+    [InlineData("init_000001.mp4", 410, "tv_session_ended", LiveRelayEvent.SessionGone)]
+    [InlineData("sound_seg_000000.m4s", 410, "tv_session_ended", LiveRelayEvent.SessionGone)]
+    public async Task AnEndIsHeardFromAnyOfItsFiles(string file, int status, string type, LiveRelayEvent expected)
+    {
+        using var kit = new Kit(new() { Instead = name => name == file ? Problem(status, type) : null });
+        if (file != "sound.m3u8")
+        {
+            await kit.TextAsync("picture.m3u8");
+            using var refused = await kit.GetAsync("sound/0.m4s");
+            Assert.Equal(HttpStatusCode.NotFound, refused.StatusCode);
+        }
+        Assert.Equal(expected, await kit.Over);
+    }
+
+    [Fact]
+    public async Task WhatIsGoneIsSaidToBeAndABusyServerIsAskedAgain()
+    {
+        var asked = 0;
+        using var kit = new Kit(new()
+        {
+            Instead = name => name == "seg_000001.m4s" ? Problem(404, "not_found")
+                : name is "init_000001.mp4" or "sound_seg_000002.m4s" && Interlocked.Increment(ref asked) % 3 != 0 ? Problem(503, "dependency_unavailable") : null,
+        });
+        await kit.TextAsync("picture.m3u8");
+        // Neither has the segment's place on the timeline without its picture.
+        foreach (var name in new[] { "sound/1.m4s", "seg/1.m4s", "seg/0.ts", "seg/9.m4s", "sound/9.m4s", "init/9.mp4", "sound/0.ts" })
+        {
+            using var response = await kit.GetAsync(name);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+        Assert.Equal(10, FirstPicture(await kit.BytesAsync("seg/0.m4s")), 6);
+        Assert.InRange(FirstSound(await kit.BytesAsync("sound/2.m4s")), 14, 14.022);
+    }
+}

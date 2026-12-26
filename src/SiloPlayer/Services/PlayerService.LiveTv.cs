@@ -154,6 +154,8 @@ public partial class PlayerService
         // A page address made for another profile is not this one's way back.
         var browse = request.ProfileId == owner.ProfileId ? request.Browse : null;
         var page = App.Services.GetService<ILivePage>();
+        // Whether the source's own HEVC and HDR may come. The viewer's limit for it is read while the channel is tuned.
+        var forms = App.Services.GetService<ILiveCapabilityProvider>();
 
         PublishPlaybackHudPreferences(mpv);
         // The skips of a channel are the profile's own steps, which only a title has asked for so far.
@@ -171,11 +173,15 @@ public partial class PlayerService
         var surface = _liveSurface = new(this);
         var live = new LiveChannelPlayback(clock, surface, new()
         {
-            Tune = (id, ct) => api.TuneAsync(owner, id, ct),
+            Tune = (id, ct) =>
+            {
+                forms?.Prepare();
+                return api.TuneAsync(owner, id, ct);
+            },
             Channels = (query, ct) => api.ChannelsAsync(owner, query, ct),
             OnNow = (id, ct) => api.OnNowAsync(owner, id, ct),
             SetFavorite = (id, favorite) => api.SetFavoriteAsync(owner, id, favorite),
-            Session = hooks => LiveSessionDeps.For(api, owner, () => takesStalls, App.Services.GetService<ILiveCapabilityProvider>(),
+            Session = hooks => LiveSessionDeps.For(api, owner, () => takesStalls, forms,
                 hooks.MaxTimeshiftSeconds, hooks.Hidden, hooks.Offline, hooks.OnUnsupported, hooks.OnLineupChanged, hooks.OnStopping),
             Resolve = address => Uri.TryCreate(client.ResolveServerUrl(address), UriKind.Absolute, out var master) ? master : null,
             Relay = static (master, load) => new LiveHlsProxy(master, load),

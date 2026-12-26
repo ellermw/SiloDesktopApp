@@ -23,6 +23,8 @@ public interface ILivePlayerSurface
     void Seek(double seconds);
     /// <summary>A picture that ran out of video goes on once this much is loaded.</summary>
     void SetRefill(double seconds);
+    /// <summary>False once mpv has given up on the picture of the file it opened, and plays the sound alone.</summary>
+    bool HasVideo => true;
     /// <summary>Whether mpv plays this address now. Called from mpv's own thread.</summary>
     bool IsCurrentInput(string url);
     /// <summary>
@@ -118,7 +120,7 @@ public sealed record LiveSessionHooks(Func<bool> Offline, Func<bool> Hidden, Act
 /// whatever the few seconds the picture trails by. Pausing, going back or dragging leaves live; going
 /// to live, a move that reaches it, or playing on within a few seconds of it, returns to it.
 /// </summary>
-public sealed class LiveChannelPlayback : ILiveTransport
+public sealed partial class LiveChannelPlayback : ILiveTransport
 {
     /// <summary>How much rewind a session is asked for; null asks for the server's own window.</summary>
     public static int? TimeshiftSeconds => null;
@@ -159,6 +161,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
         public long Number { get; } = number;
         public ILiveRelay Relay { get; } = relay;
         public string Url { get; } = url;
+        /// <summary>It is the source's own HEVC.</summary>
+        public bool Hevc { get; set; }
         /// <summary>mpv has been given the address.</summary>
         public bool Submitted { get; set; }
         public bool FileLoaded { get; set; }
@@ -355,6 +359,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _rememberTimer?.Dispose();
         _rememberTimer = null;
         DropPicture();
+        // A place in the channel before is none in this one.
+        _leftAtMs = null;
         _deps.Scheduled?.Stop();
         // It may go on to the next channel of a run of presses, from in here.
         _switching.On(channelId, by);
@@ -450,7 +456,9 @@ public sealed class LiveChannelPlayback : ILiveTransport
                 _loadKey = playing.LoadKey;
                 Load(playing.Session);
                 return;
-            case LivePlaying:
+            case LivePlaying same:
+                // Its stream may have been set up anew in the other form.
+                if (_load is { } load) load.Hevc = same.Session.IsHevc;
                 FitWindow();
                 break;
             case LiveEnded { Reason: "outranked" }:
@@ -525,7 +533,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
             FailLater();
             return;
         }
-        var load = _load = new(_loads, relay, url, _clock.NowMs);
+        var load = _load = new(_loads, relay, url, _clock.NowMs) { Hevc = session.IsHevc };
         _lastWindow = SessionWindow;
         AfterHold(() =>
         {
@@ -553,6 +561,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private void Reload()
     {
         if (Mine is LivePlaying playing) Load(playing.Session);
+        // What a viewer who had gone back was watching went with the stream before.
+        _leftAtMs = null;
     }
 
     /// <summary>
@@ -561,6 +571,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     /// </summary>
     private void DropPicture()
     {
+        if (_load is { } leaving) NotePlace(leaving);
         _sampler?.Dispose();
         _sampler = null;
         // No wait of the abandoned picture's may show over the next.
@@ -634,6 +645,12 @@ public sealed class LiveChannelPlayback : ILiveTransport
             if (_buffering) BeginStall();
             Publish();
             return;
+        }
+        if (seek == null && ReturnsToPlace(load)) return;
+        if (seek != null)
+        {
+            _pendingSeek = null;
+            EndWait();
         }
         load.LastAdvanceMs = _clock.NowMs;
         load.Started = true;
@@ -726,13 +743,14 @@ public sealed class LiveChannelPlayback : ILiveTransport
     }
 
     /// <summary>This stream plays no further: the session is read before anything is loaded again.</summary>
-    private void Fail(Loaded load)
+    /// <param name="noPicture">Its picture could not be shown.</param>
+    private void Fail(Loaded load, bool noPicture = false)
     {
         if (load.Over) return;
         // A paused picture stays as it is, and Play goes on from it.
         if (_paused) load.Over = true;
         else DropPicture();
-        _controller.PlayerFailed();
+        _controller.PlayerFailed(noPicture);
         Publish();
     }
 
@@ -793,6 +811,11 @@ public sealed class LiveChannelPlayback : ILiveTransport
         else if (now - load.LastAdvanceMs >= GiveUpMs)
         {
             Fail(load);
+            return;
+        }
+        if (PictureMissing(load, now))
+        {
+            Fail(load, noPicture: true);
             return;
         }
         // Until it has played, mpv may still name a second of the file before.

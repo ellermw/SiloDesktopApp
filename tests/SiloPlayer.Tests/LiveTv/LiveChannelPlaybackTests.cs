@@ -16,6 +16,7 @@ internal sealed class ChannelKit
         public string Url => $"http://127.0.0.1:1/live/{Number}/index.m3u8";
         public LiveWindow? Window { get; set; } = new(10, 34, 4, null, true);
         public bool Stopped { get; private set; }
+        public long PicturesSent { get; set; }
         public event Action<ILiveRelay, LiveRelayEvent>? Raised;
         public string Start() => Url;
         public void Stop() => Stopped = true;
@@ -34,6 +35,7 @@ internal sealed class ChannelKit
         public string? Current { get; private set; }
         public double Position { get; set; } = 22;
         public double LoadedAhead { get; set; }
+        public bool HasVideo { get; set; } = true;
         /// <summary>mpv takes a seek and has not named its second yet.</summary>
         public bool Lags { get; set; }
         public Func<Task> Hold { get; set; } = () => Task.CompletedTask;
@@ -94,6 +96,7 @@ internal sealed class ChannelKit
     public Action? Guide { get; init; }
     public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
+    public ILiveCapabilityProvider Capabilities { get; init; } = H264LiveCapabilities.Instance;
     /// <summary>How far back a session may go; none unless the test says so.</summary>
     public double Rewind { get; set; }
     private readonly Dictionary<string, string> _channelOf = [];
@@ -138,6 +141,7 @@ internal sealed class ChannelKit
             },
             InstallationId = () => Task.FromResult("install-1"),
             Random = () => 0.5,
+            Capabilities = Capabilities,
             MaxTimeshiftSeconds = hooks.MaxTimeshiftSeconds,
             Hidden = hooks.Hidden, Offline = hooks.Offline, OnUnsupported = hooks.OnUnsupported, OnLineupChanged = hooks.OnLineupChanged,
         },

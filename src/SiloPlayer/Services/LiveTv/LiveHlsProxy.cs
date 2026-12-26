@@ -27,6 +27,8 @@ public interface ILiveRelay
 {
     /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
     LiveWindow? Window { get; }
+    /// <summary>Segments with a picture that mpv has been given whole.</summary>
+    long PicturesSent => 0;
     /// <summary>Raised on a worker thread.</summary>
     event Action<ILiveRelay, LiveRelayEvent>? Raised;
     /// <summary>Starts reading the channel, and answers the address to give to mpv.</summary>
@@ -53,21 +55,22 @@ internal sealed record LiveRelayTimings
 }
 
 /// <summary>
-/// The loopback relay one load of a live channel plays through. mpv is given one media playlist here
-/// and never sees the upstream address, which is the session's grant.
+/// The loopback relay one load of a live channel plays through. mpv is given one media playlist here,
+/// or a picture's and a sound's for the channel's own HEVC, and never sees the upstream address, which
+/// is the session's grant.
 /// <list type="bullet">
 /// <item>A pump reads the upstream playlist by itself, whether or not mpv asks. So the live edge, a
 /// retired epoch and the end of the session are known while mpv is paused or reading far behind, and
 /// the reads keep the session alive.</item>
 /// <item>"Ask again" answers and lost connections are retried here: FFmpeg would end the file for a
 /// playlist and skip a segment. mpv only sees a slow answer.</item>
-/// <item>The segments pass through <see cref="LiveTsRetimer"/>, so mpv has one timeline across the
-/// dropouts of the source.</item>
+/// <item>The segments pass through <see cref="LiveTsRetimer"/> or <see cref="LiveMp4Retimer"/>, so mpv
+/// has one timeline across the dropouts of the source.</item>
 /// </list>
 /// Events are raised on a worker thread, and none after <see cref="Stop"/> has returned to a caller
 /// that then ignores this relay's <see cref="Load"/>.
 /// </summary>
-public sealed class LiveHlsProxy : ILiveRelay, IDisposable
+public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
 {
     private const int CopyBufferSize = 64 * 1024;
     private const int MaxPlaylistBytes = 4 * 1024 * 1024;
@@ -78,7 +81,7 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
     private const int MaxBehind = 5;
     private const int KeptAddresses = 64;
 
-    private sealed record Copy(int Number, byte[] Body);
+    private sealed record Copy(int Number, byte[] Body, byte[]? Sound);
     private sealed class RelayOver(LiveRelayEvent reason) : Exception
     {
         public LiveRelayEvent Reason { get; } = reason;
@@ -93,11 +96,13 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
     private readonly ConcurrentDictionary<int, Task> _clients = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
-    private readonly SortedDictionary<long, Uri> _addresses = [];
+    private readonly SortedDictionary<long, Source> _sources = [];
     private TaskCompletionSource _newer = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Copy? _copy;
-    private int _servedCopy;
-    private long _servedAt;
+    // Of the picture's playlist, and of the sound's.
+    private readonly int[] _servedCopies = new int[2];
+    private readonly long[] _servedAt = new long[2];
+    private Copy? _opened;
     private double _target = 2;
     private bool _over;
     private TcpListener? _listener;
@@ -180,19 +185,21 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
         try
         {
             // One variant, whose address carries what it needs in its query. It stays the same for the epoch.
-            var (master, masterAddress) = await ReadPlaylistAsync(_master, isMaster: true, static text => LivePlaylistParser.ParseMaster(text), ct).ConfigureAwait(false);
-            var address = Resolve(masterAddress, master) ?? throw new RelayOver(LiveRelayEvent.SessionGone);
+            var (master, masterAddress) = await ReadPlaylistAsync(_master, isMaster: true, LivePlaylistParser.ParseMasterDocument, ct).ConfigureAwait(false);
+            var address = Resolve(masterAddress, master.Stream) ?? throw new RelayOver(LiveRelayEvent.SessionGone);
+            var sound = master.Sound == null ? null : Resolve(masterAddress, master.Sound);
             var behind = 0;
             while (true)
             {
-                var (playlist, from) = await ReadPlaylistAsync(address, isMaster: false, LivePlaylistParser.ParseMedia, ct).ConfigureAwait(false);
+                var now = await ReadPlaylistsAsync(address, sound, ct).ConfigureAwait(false);
+                var playlist = now.Playlist;
                 var change = _map.Apply(playlist);
                 behind = change == LiveTimelineChange.Behind ? behind + 1 : 0;
                 // A playlist that starts over under the same address: the master names what is current.
                 if (behind >= MaxBehind) throw new RelayOver(LiveRelayEvent.EpochRetired);
                 if (change == LiveTimelineChange.Grown)
                 {
-                    Publish(playlist, from);
+                    Publish(now);
                     Raise(LiveRelayEvent.Advanced);
                 }
                 // Half of the wait when nothing new came, as a player of the playlist would (RFC 8216, 6.3.4).
@@ -284,24 +291,14 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
         return wait < _timings.RetryAfterMost ? wait : _timings.RetryAfterMost;
     }
 
-    private void Publish(LivePlaylistDocument playlist, Uri from)
+    private void Publish(Reading now)
     {
-        // The playlist as mpv gets it: local addresses, one run. The discontinuities are gone with the
-        // timestamps that made them.
-        var text = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n");
-        text.Append(CultureInfo.InvariantCulture, $"#EXT-X-TARGETDURATION:{(long)Math.Ceiling(playlist.TargetDuration)}\n");
-        text.Append(CultureInfo.InvariantCulture, $"#EXT-X-MEDIA-SEQUENCE:{playlist.MediaSequence}\n");
-        if (playlist.HoldBack is { } holdBack) text.Append(CultureInfo.InvariantCulture, $"#EXT-X-START:TIME-OFFSET=-{holdBack:0.###}\n");
-        foreach (var segment in playlist.Segments)
-            text.Append(CultureInfo.InvariantCulture, $"#EXTINF:{segment.Duration:0.000###},\nseg/{segment.Sequence}.ts?k={_routeToken}\n");
         TaskCompletionSource waiting;
         lock (_gate)
         {
-            foreach (var segment in playlist.Segments)
-                if (Resolve(from, segment.Uri) is { } address) _addresses[segment.Sequence] = address;
-            while (_addresses.Count > 0 && _addresses.Keys.First() is var oldest && oldest < playlist.MediaSequence - KeptAddresses) _addresses.Remove(oldest);
-            _target = playlist.TargetDuration;
-            _copy = new((_copy?.Number ?? 0) + 1, Encoding.ASCII.GetBytes(text.ToString()));
+            Keep(now);
+            _target = now.Playlist.TargetDuration;
+            _copy = new((_copy?.Number ?? 0) + 1, TextOf(now.Playlist, sound: false), now.Sound == null ? null : TextOf(now.Playlist, sound: true));
             waiting = _newer;
             _newer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -384,22 +381,21 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
                     await HeaderAsync(stream, 405, "Method Not Allowed", null, 0, ct).ConfigureAwait(false);
                     return;
                 }
-                switch (Route(request.Target))
+                var name = Route(request.Target);
+                if (name is IndexName or PictureName or SoundName)
                 {
-                    case "index.m3u8":
-                        await ServePlaylistAsync(stream, headOnly, ct).ConfigureAwait(false);
-                        return;
-                    case { } name when name.StartsWith("seg/", StringComparison.Ordinal) && name.EndsWith(".ts", StringComparison.Ordinal)
-                        && long.TryParse(name.AsSpan(4, name.Length - 7), NumberStyles.None, CultureInfo.InvariantCulture, out var sequence):
-                        // FFmpeg asks for a whole segment, as "from byte 0" at most.
-                        if (request.Headers.TryGetValue("Range", out var range) && range is not ("bytes=0-" or ""))
-                            await HeaderAsync(stream, 416, "Range Not Satisfiable", null, 0, ct).ConfigureAwait(false);
-                        else await ServeSegmentAsync(client.Client, stream, sequence, headOnly, ct).ConfigureAwait(false);
-                        return;
-                    default:
-                        await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
-                        return;
+                    await ServePlaylistAsync(stream, name, headOnly, ct).ConfigureAwait(false);
+                    return;
                 }
+                var segment = SegmentOf(name);
+                var init = 0L;
+                if (segment == null && (name == null || !TryNumber(name, "init/", ".mp4", out init)))
+                    await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
+                // FFmpeg asks for a whole file, as "from byte 0" at most.
+                else if (request.Headers.TryGetValue("Range", out var range) && range is not ("bytes=0-" or ""))
+                    await HeaderAsync(stream, 416, "Range Not Satisfiable", null, 0, ct).ConfigureAwait(false);
+                else if (segment is { } asked) await ServeSegmentAsync(client.Client, stream, asked.Sequence, asked.Part, headOnly, ct).ConfigureAwait(false);
+                else await ServeInitAsync(stream, init, headOnly, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             // mpv hung up, as it does on every seek and stop.
@@ -417,8 +413,11 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
         return parts.Length == 2 && parts[1] == "k=" + _routeToken && parts[0].StartsWith(own, StringComparison.Ordinal) ? parts[0][own.Length..] : null;
     }
 
-    private async Task ServePlaylistAsync(NetworkStream stream, bool headOnly, CancellationToken ct)
+    private async Task ServePlaylistAsync(NetworkStream stream, string name, bool headOnly, CancellationToken ct)
     {
+        var part = name == SoundName ? 1 : 0;
+        // Known with the first playlist: whether mpv is to be given two.
+        var isMaster = false;
         Copy? copy;
         using (var patience = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
@@ -430,10 +429,17 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
                 lock (_gate)
                 {
                     copy = _copy;
+                    if (isMaster = name == IndexName && copy?.Sound != null) break;
+                    // The two begin with the same copy: FFmpeg counts from the end of each where it starts.
+                    if (_opened != null && _servedCopies[part] == 0)
+                    {
+                        copy = _opened;
+                        break;
+                    }
                     // The newest one, or the wait for a newer than mpv has had: at most a target duration.
                     // Asked out of its turn, as after a seek, mpv wants what there is.
-                    if (_over || (copy != null && (copy.Number > _servedCopy
-                        || Stopwatch.GetElapsedTime(_servedAt).TotalSeconds < _target * _timings.Pace * 0.4))) break;
+                    if (_over || (copy != null && (copy.Number > _servedCopies[part]
+                        || Stopwatch.GetElapsedTime(_servedAt[part]).TotalSeconds < _target * _timings.Pace * 0.4))) break;
                     newer = _newer.Task;
                     longest = copy == null ? _timings.FirstPlaylist : TimeSpan.FromSeconds(_target * _timings.Pace);
                 }
@@ -442,11 +448,12 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
                 try { await newer.WaitAsync(patience.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
             }
-            if (copy != null && !headOnly)
+            if (copy != null && !headOnly && !isMaster)
                 lock (_gate)
                 {
-                    _servedCopy = Math.Max(_servedCopy, copy.Number);
-                    _servedAt = Stopwatch.GetTimestamp();
+                    _opened ??= copy;
+                    _servedCopies[part] = Math.Max(_servedCopies[part], copy.Number);
+                    _servedAt[part] = Stopwatch.GetTimestamp();
                 }
         }
         if (copy == null)
@@ -454,22 +461,28 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
             await HeaderAsync(stream, 503, "Service Unavailable", null, 0, ct).ConfigureAwait(false);
             return;
         }
-        await HeaderAsync(stream, 200, "OK", "application/vnd.apple.mpegurl", copy.Body.Length, ct).ConfigureAwait(false);
-        if (!headOnly) await stream.WriteAsync(copy.Body, ct).ConfigureAwait(false);
+        if ((isMaster ? MasterText() : part == 1 ? copy.Sound : copy.Body) is not { } body)
+        {
+            await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
+            return;
+        }
+        await HeaderAsync(stream, 200, "OK", "application/vnd.apple.mpegurl", body.Length, ct).ConfigureAwait(false);
+        if (!headOnly) await stream.WriteAsync(body, ct).ConfigureAwait(false);
     }
 
-    private async Task ServeSegmentAsync(Socket client, NetworkStream stream, long sequence, bool headOnly, CancellationToken ct)
+    private async Task ServeSegmentAsync(Socket client, NetworkStream stream, long sequence, Part part, bool headOnly, CancellationToken ct)
     {
-        Uri? address;
-        lock (_gate) _addresses.TryGetValue(sequence, out address);
-        if (address == null)
+        Source? source;
+        lock (_gate) _sources.TryGetValue(sequence, out source);
+        // A transport stream has no init file, and anything else has one.
+        if (source == null || (part == Part.Stream) != (source.Init == null) || (part == Part.Sound && source.Sound == null))
         {
             // It has left the playlist: FFmpeg goes on with the next.
             await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
             return;
         }
         await _segmentReads.WaitAsync(ct).ConfigureAwait(false);
-        try { await CopySegmentAsync(client, stream, sequence, address, headOnly, ct).ConfigureAwait(false); }
+        try { await CopySegmentAsync(client, stream, sequence, source, part, headOnly, ct).ConfigureAwait(false); }
         finally { _segmentReads.Release(); }
     }
 
@@ -477,9 +490,11 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
     /// Passes one segment on. A read that breaks off is made again and goes on where it broke: a
     /// segment never changes, so what went out already is skipped.
     /// </summary>
-    private async Task CopySegmentAsync(Socket client, NetworkStream stream, long sequence, Uri address, bool headOnly, CancellationToken ct)
+    private async Task CopySegmentAsync(Socket client, NetworkStream stream, long sequence, Source source, Part part, bool headOnly, CancellationToken ct)
     {
-        LiveTsRetimer? retimer = null;
+        var address = part == Part.Sound ? source.Sound! : source.Address;
+        LiveMp4Track? track = null;
+        ILiveRetimer? retimer = null;
         var moved = new ArrayBufferWriter<byte>(CopyBufferSize + 1024);
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         using var patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -495,6 +510,15 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
         }
         try
         {
+            if (part != Part.Stream)
+            {
+                track = await TrackOfAsync(source, part, patience.Token).ConfigureAwait(false);
+                if (track == null || (part == Part.Sound && !await LearnFromPictureAsync(sequence, source, patience.Token).ConfigureAwait(false)))
+                {
+                    await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
+                    return;
+                }
+            }
             for (var failures = 0; ; failures++)
             {
                 if (failures > 0 && HasHungUp(client)) return;
@@ -516,9 +540,10 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
                         {
                             length = total;
                             started = true;
-                            await HeaderAsync(stream, 200, "OK", "video/mp2t", length, ct).ConfigureAwait(false);
+                            // A picture grows on its way, by what is known only from its first box: it ends with the connection.
+                            await HeaderAsync(stream, 200, "OK", MediaType(part), part == Part.Picture ? null : length, ct).ConfigureAwait(false);
                             if (headOnly) return;
-                            retimer = new(_map.OffsetOf(sequence), picture => _map.Learn(sequence, picture));
+                            retimer = RetimerOf(sequence, part, track);
                         }
                         await using var body = await response.Content.ReadAsStreamAsync(patience.Token).ConfigureAwait(false);
                         var skip = consumed;
@@ -550,6 +575,7 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
                             Log($"load {Load} segment {sequence} kept its own times");
                             _map.MarkUnreliable();
                         }
+                        if (part != Part.Sound) Interlocked.Increment(ref _picturesSent);
                         return;
                     }
                     await ThrowIfOverAsync(response, isMaster: false, patience.Token).ConfigureAwait(false);

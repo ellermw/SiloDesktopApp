@@ -74,6 +74,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             .AddSingleton<EpisodeSpoilerPreferences>().AddSingleton<PlayerService>()
             .AddSingleton<TvPlaybackApi>().AddSingleton(sp => new TvPlaybackGate(api, sp.GetRequiredService<TvPlaybackApi>()))
             .AddSingleton<ILiveChannelPlayer, LiveChannelPlayer>()
+            .AddSingleton<ILiveCapabilityProvider>(sp => LiveHevcCapabilities.For(api, sp.GetRequiredService<TvPlaybackGate>(), static () => false))
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "live-images")))
             .AddSingleton<ItemDetailPrefetchCache>();

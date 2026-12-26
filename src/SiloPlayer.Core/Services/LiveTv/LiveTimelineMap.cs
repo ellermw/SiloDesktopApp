@@ -40,6 +40,7 @@ public sealed class LiveTimelineMap
     private long _last = -1;
     private long _run;
     private long _shift;
+    private long _delay = LiveTsRetimer.TicksPerSecond / 4;
     private bool _reliable = true;
     private LiveWindow? _window;
 
@@ -110,6 +111,16 @@ public sealed class LiveTimelineMap
             if (_offsets.TryGetValue(place.Run, out var known)) return known;
             return _offsets[place.Run] = (long)Math.Round(place.Start * LiveTsRetimer.TicksPerSecond) - firstPictureTicks;
         }
+    }
+
+    /// <summary>
+    /// How long before they are shown the pictures of this load are decoded, in 90 kHz ticks: a quarter of a
+    /// second, or as long as any of its segments needed. The same for all, because FFmpeg drops the
+    /// pictures of a segment that begins to be decoded before the one in front of it is.
+    /// </summary>
+    public long DelayOf(long needed)
+    {
+        lock (_gate) return _delay = Math.Max(_delay, needed);
     }
 
     /// <summary>A segment went to the player with the timestamps it had: places on the timeline may be wrong from here on.</summary>

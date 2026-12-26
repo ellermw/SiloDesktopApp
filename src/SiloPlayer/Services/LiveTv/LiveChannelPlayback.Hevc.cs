@@ -1,0 +1,64 @@
+using SiloPlayer.Core.Services.LiveTv;
+
+namespace SiloPlayer.Services.LiveTv;
+
+// The source's own HEVC may turn out not to play here: it is then left out for the channel, which starts
+// anew as H.264 (LiveSessionController.PlayerFailed), at the place the viewer had gone back to.
+public sealed partial class LiveChannelPlayback
+{
+    /// <summary>How long the picture may be missing. After an outage it often stands two or three seconds longer than the sound.</summary>
+    private const long PictureMissingMs = 8_000;
+
+    /// <summary>What has come to mpv since the picture moved last: how much, since when without a long gap, and when the newest of it.</summary>
+    private (Loaded? Load, long AdvancedMs, long Sent, long SinceMs, long NewestMs) _arriving;
+
+    /// <summary>The moment the viewer had gone back to in the HEVC that another stream takes over from.</summary>
+    private long? _leftAtMs;
+
+    /// <summary>
+    /// Whether a decoder gives no picture and reports no error: segments of the source's HEVC keep coming,
+    /// and the picture stands still or never showed. Asked with every look at the picture.
+    /// </summary>
+    private bool PictureMissing(Loaded load, long now)
+    {
+        if (!load.Hevc) return false;
+        // mpv has given up on the picture, and plays the sound alone.
+        if (load.FileLoaded && !_surface.HasVideo) return true;
+        var sent = load.Relay.PicturesSent;
+        if (_arriving.Load != load || _arriving.AdvancedMs != load.LastAdvanceMs) _arriving = (load, load.LastAdvanceMs, sent, 0, 0);
+        else if (sent != _arriving.Sent)
+        {
+            // Not counted from when the picture stopped: an outage has none to show, and one segment may be the end of it.
+            var goesOn = _arriving.NewestMs != 0 && now - _arriving.NewestMs < PictureMissingMs;
+            _arriving = _arriving with { Sent = sent, SinceMs = goesOn ? _arriving.SinceMs : now, NewestMs = now };
+        }
+        return _arriving.NewestMs > _arriving.SinceMs && now - _arriving.SinceMs >= PictureMissingMs;
+    }
+
+    /// <summary>Keeps the place of a viewer who has gone back, for the stream that may take over from this one.</summary>
+    private void NotePlace(Loaded load)
+    {
+        if (load.Hevc) _leftAtMs = !_following && !_paused && Place() is { } now ? _clock.NowMs - (long)((now.LiveNow - now.At) * 1000) : null;
+    }
+
+    /// <summary>
+    /// Under the cover still: a stream that takes over from the HEVC goes to the place the viewer had gone
+    /// back to first, or says that it is live again. True while it is on its way there.
+    /// </summary>
+    private bool ReturnsToPlace(Loaded load)
+    {
+        if (load.Hevc || _leftAtMs is not { } left) return false;
+        _leftAtMs = null;
+        if (Followed is not { ReliableSeeks: true } window || WindowSeconds < LiveTimelineView.MinWindowSeconds) return false;
+        var now = LivePosition.Of(window, _edge.End(_clock.NowMs), _surface.Position, WindowSeconds);
+        var place = now.LiveNow - (_clock.NowMs - left) / 1000d;
+        if (place < now.Earliest)
+        {
+            SayRestarted();
+            return false;
+        }
+        Seek(place);
+        _following = false;
+        return true;
+    }
+}
