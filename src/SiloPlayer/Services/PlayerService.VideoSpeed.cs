@@ -37,7 +37,8 @@ public partial class PlayerService
         ResetVideoPlaybackRateSession();
         // Temporary identities have no desktop preference side effects, and
         // audiobooks retain their separate per-title local preference path.
-        if (_closing || HasRemoteAuthority || IsAudiobook || string.IsNullOrWhiteSpace(ContentId)
+        // A channel's program keeps the channel's pace.
+        if (_closing || _tvProgram != null || HasRemoteAuthority || IsAudiobook || string.IsNullOrWhiteSpace(ContentId)
             || ActiveMediaFileId == null || string.IsNullOrWhiteSpace(_apiClient.DeviceId)) return;
         var authority = _activeAuthority;
         var manager = _playbackManager;

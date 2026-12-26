@@ -7,7 +7,7 @@ namespace SiloPlayer.Services;
 
 public partial class PlayerService
 {
-    private bool CanPresentNativeSpeed => !IsAudiobook && !HasRemoteAuthority && _videoPlaybackRateOwner?.Invoke() == true;
+    private bool CanPresentNativeSpeed => !IsAudiobook && _tvProgram == null && !HasRemoteAuthority && _videoPlaybackRateOwner?.Invoke() == true;
 
     private PlaybackChoiceMenu? CreateNativeSpeedMenu(NativeMenuOwner owner, PlaybackMenuRequest request,
         Action<PlaybackMenuCloseReason> finish)

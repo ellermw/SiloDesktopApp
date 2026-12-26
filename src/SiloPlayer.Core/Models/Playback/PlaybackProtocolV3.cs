@@ -42,6 +42,8 @@ public sealed class PlaybackStartRequestV3
     public string SubtitleFidelityPreference { get; set; } = "preserve";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? StartPosition { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProgressPersistence { get; set; }
+    /// <summary><c>tv</c> for a file a channel's tune named, else null: only a server that has channels knows the member.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Origin { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AudioTrackId { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? AudioTrackIndex { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SubtitleTrackId { get; set; }

@@ -52,7 +52,7 @@ public partial class PlaybackManager
         }
         // The server may find a playable sibling whenever the source is automatic.
         // Quality and connection measurements are independent of choosing a file.
-        request.AllowAlternateVersions = !SourceVersionPinned;
+        request.AllowAlternateVersions = !SourceVersionPinned && !ForChannel;
         KeptBufferingEstimateKbps = null;
         if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
     }

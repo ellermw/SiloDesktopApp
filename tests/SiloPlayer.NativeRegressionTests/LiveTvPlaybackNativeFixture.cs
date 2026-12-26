@@ -74,6 +74,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             .AddSingleton<EpisodeSpoilerPreferences>().AddSingleton<PlayerService>()
             .AddSingleton<TvPlaybackApi>().AddSingleton(sp => new TvPlaybackGate(api, sp.GetRequiredService<TvPlaybackApi>()))
             .AddSingleton<ILiveChannelPlayer, LiveChannelPlayer>()
+            .AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "live-images")))
             .AddSingleton<ItemDetailPrefetchCache>();
@@ -513,7 +514,14 @@ internal static partial class LiveTvPlaybackNativeFixture
     private sealed record Timeline(bool Seekable, double Behind, string Clock, bool Back, bool Forward, double From, double To, double Y, double Thumb, bool Held);
 
     private sealed record State(bool On, bool Cover, double Alpha, string Title, string Detail, string Status, bool Retry, string Name, string Program,
-        string Unlisted, bool AtLive, bool Ring, string Trouble, bool Logo, bool Copy, (double X, double Y) TileAt, double Width, Timeline Bar, Dictionary<string, Rect> Rects);
+        string Unlisted, bool AtLive, bool Ring, string Trouble, bool Logo, bool Copy, (double X, double Y) TileAt, double Width, Timeline Bar, Dictionary<string, Rect> Rects)
+    {
+        /// <summary>A scheduled channel's program has the library's controls, and this is where its channel is.</summary>
+        internal bool Scheduled { get; init; }
+        internal double Edge { get; init; }
+        internal double Length { get; init; }
+        internal (double From, double To, double Y) Seek { get; init; }
+    }
 
     /// <summary>The video window as the viewer sees it, and what the real controls script holds.</summary>
     private sealed class Screen : IDisposable
@@ -556,9 +564,11 @@ internal static partial class LiveTvPlaybackNativeFixture
                     mp.commandv('script-message', 'silo-fixture-live', request, require('mp.utils').format_json({
                         on = live.on == true, cover = live.cover.on == true, alpha = live.cover_alpha, title = live.cover.title or '', detail = live.cover.detail or '',
                         status = live.cover.status or '', retry = (live.cover.retry or '') ~= '', name = live.hud.name or '', program = live.hud.program or '',
-                        unlisted = live.hud.unlisted or '', at_live = live.bar.at_live == true, ring = live.stall.ring == true, trouble = live.stall.text or '',
+                        unlisted = live.hud.unlisted or '', at_live = (live.program or live.bar).at_live == true, ring = live.stall.ring == true, trouble = live.stall.text or '',
                         logo = live.tiles.cover ~= nil, copy = live.frame ~= nil, tile_x = column.tile_x or -1, tile_y = column.tile_y or -1,
                         width = state.osd_width or 0, rects = rects,
+                        scheduled = live.program ~= nil, edge = live.program and live.program.edge or 0, length = state.duration or 0,
+                        seek_from = (state.layout.seek_bar or {}).x1 or -1, seek_to = (state.layout.seek_bar or {}).x2 or -1, seek_y = (state.layout.seek_bar or {}).draw_y or -1,
                         bar = { seekable = live.bar.seekable == true, behind = live.bar.behind or 0, clock = live.bar.clock or '', back = live.bar.back == true,
                             forward = live.bar.forward == true, from = (state.layout.live_bar or {}).x1 or -1, to = (state.layout.live_bar or {}).x2 or -1,
                             y = (state.layout.live_bar or {}).y or -1, thumb = live.thumb_x or -1, held = state.dragging_seek == true } }))
@@ -600,7 +610,10 @@ internal static partial class LiveTvPlaybackNativeFixture
                     rect.Value.GetProperty("w").GetDouble(), rect.Value.GetProperty("h").GetDouble())) : [];
             return new(Is("on"), Is("cover"), Number("alpha"), Text("title"), Text("detail"), Text("status"), Is("retry"), Text("name"), Text("program"), Text("unlisted"),
                 Is("at_live"), Is("ring"), Text("trouble"), Is("logo"), Is("copy"), (Number("tile_x"), Number("tile_y")), Number("width"),
-                new(Has("seekable"), Of("behind"), bar.GetProperty("clock").GetString()!, Has("back"), Has("forward"), Of("from"), Of("to"), Of("y"), Of("thumb"), Has("held")), rects);
+                new(Has("seekable"), Of("behind"), bar.GetProperty("clock").GetString()!, Has("back"), Has("forward"), Of("from"), Of("to"), Of("y"), Of("thumb"), Has("held")), rects)
+            {
+                Scheduled = Is("scheduled"), Edge = Number("edge"), Length = Number("length"), Seek = (Number("seek_from"), Number("seek_to"), Number("seek_y")),
+            };
         }
 
         internal async Task<State> Until(Func<State, bool> wanted, string message, double seconds = 8)
@@ -793,7 +806,7 @@ internal static partial class LiveTvPlaybackNativeFixture
     }
 
     private static SiloPlayer.Services.LiveTv.LiveChannelPlayback? LiveChannelForTests(this PlayerService service)
-        => (SiloPlayer.Services.LiveTv.LiveChannelPlayback?)Get(service, "_live");
+        => (SiloPlayer.Services.LiveTv.LiveChannelPlayback?)Get(service, "_channel");
 
     private static object? Get(object target, string name) => target.GetType().GetField(name, Private)!.GetValue(target);
     private static void Set(object target, string name, object? value) => target.GetType().GetField(name, Private)!.SetValue(target, value);

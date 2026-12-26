@@ -13,6 +13,7 @@ using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.DirectConnections;
+using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Helpers;
 using SiloPlayer.Messaging;
 using SiloPlayer.Player;
@@ -1032,6 +1033,8 @@ public partial class PlayerService : IDisposable
 
     private void SeekCore(double positionSeconds, bool fast, bool forceResume)
     {
+        // A channel can be gone back in and caught up with, never run ahead of. Every seek comes through here.
+        if (_tvProgram is { } tv) positionSeconds = Math.Min(positionSeconds, tv.LivePosition);
         var mpv = _mpv;
         var plan = _activeTransportPlan;
         // A remux/HLS seek restart sets _switchingContent while it prepares
@@ -1603,6 +1606,8 @@ public partial class PlayerService : IDisposable
     /// </summary>
     private string? GetPrefsKey()
     {
+        // Watching a channel changes nothing the library remembers of a title.
+        if (_tvProgram != null) return null;
         var wd = _playbackManager?.WatchDetail;
         if (wd == null) return ContentId;
         if (!string.IsNullOrEmpty(wd.SeriesId)) return wd.SeriesId;
@@ -2440,7 +2445,7 @@ public partial class PlayerService : IDisposable
     private bool IsCurrentPlaybackSeriesEpisode()
     {
         var detail = WatchDetail;
-        return detail is not null &&
+        return detail is not null && _tvProgram == null &&
                string.Equals(detail.Type, "episode", StringComparison.OrdinalIgnoreCase) &&
                !string.IsNullOrWhiteSpace(detail.SeriesId) &&
                string.Equals(detail.ContentId, ContentId, StringComparison.Ordinal);
@@ -3032,7 +3037,8 @@ public partial class PlayerService : IDisposable
         PlayIntent? confirmedIntent = null,
         ShuffleStart? shuffleStart = null,
         bool committedShufflePick = false,
-        Func<bool>? tryAdmitContinuation = null)
+        Func<bool>? tryAdmitContinuation = null,
+        TvProgram? tvProgram = null)
     {
         if (cancellationToken.IsCancellationRequested) return;
         PlayIntent intent;
@@ -3135,7 +3141,7 @@ public partial class PlayerService : IDisposable
                 if (expectedOwner.HasValue && (!IsCurrentOwner() || (supersedesPreparation && closeGeneration != Volatile.Read(ref _closeGeneration))))
                 { ReportAbandonedPlayback(expectedOwner); return; }
                 // A live channel gives its stream and the player up before anything else starts, whoever asked for it.
-                if (_live != null) await CloseAsync();
+                if (_channel != null && tvProgram == null) await CloseAsync();
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(_activeAuthority, nextAuthority))
                 {
@@ -3227,8 +3233,12 @@ public partial class PlayerService : IDisposable
         _activeTransportPlan = null;
         ContentId = null;
         ActiveLibraryId = null;
-        _videoWindow?.Hide();
-        SetState(PlayerState.Idle);
+        // A channel stays, whatever becomes of one of its programs.
+        if (_channel == null)
+        {
+            _videoWindow?.Hide();
+            SetState(PlayerState.Idle);
+        }
         SetConnectionMediaActive(false);
     }
 
@@ -3331,6 +3341,8 @@ public partial class PlayerService : IDisposable
         ShuffleStart? shuffleStart = null,
         bool roomPlayback = false)
     {
+        // Any other start closes the channel first: while one has a program, this start is the program's.
+        var tvProgram = _tvProgram;
         var authority = _activeAuthority;
         // A resume can land in another library. Read the same inventory when
         // advancing that edition, while keeping the original navigation scope.
@@ -3541,14 +3553,15 @@ public partial class PlayerService : IDisposable
         _playbackCts = playbackCts;
         _roomPreparationOwner = roomOwner;
         // Retire detached preview surfaces without exposing the desktop during fullscreen replacement.
-        if (State is PlayerState.Idle or PlayerState.Minimized or PlayerState.PictureInPicture)
+        if (tvProgram == null && State is (PlayerState.Idle or PlayerState.Minimized or PlayerState.PictureInPicture))
             _videoWindow?.SuppressVisibility(playbackCts);
 
         var loadingWindow = App.MainWindowInstance;
         // Retain the same surface owner through preparation, native loading,
         // recovery, cancellation and close.
         var loadingOwner = playbackCts;
-        loadingWindow?.ShowLoadingOverlay(loadingOwner);
+        // A program is covered by its channel, from the press to the first picture.
+        if (tvProgram == null) loadingWindow?.ShowLoadingOverlay(loadingOwner);
 
         try
         {
@@ -3563,6 +3576,7 @@ public partial class PlayerService : IDisposable
                 : null;
             _playbackManager = requestManager = new PlaybackManager(_playbackApi, _catalogApi, _authService, _apiClient, passthrough)
             {
+                ForChannel = tvProgram != null,
                 IsMeteredConnection = () => PlaybackConnectionNetwork.CaptureForQuality().Metered,
                 FlushPlanSummaryBeforeStart = FlushBufferingSummaryBeforeStart,
                 // Direct connections belong to the signed-in desktop account only, never a SiloCast or room authority.
@@ -3608,14 +3622,20 @@ public partial class PlayerService : IDisposable
             }
             EnsureCurrentOwner();
             _playbackManager.UseWatchDetail(watchDetail);
-            SetTitleFromWatchDetail(watchDetail);
+            if (tvProgram == null) SetTitleFromWatchDetail(watchDetail);
+            else
+            {
+                // The player's title stays the channel's name.
+                _hudEpisode = null;
+                Subtitle = null;
+            }
             var legacySubtitleProfile = subtitleSelection == null && subtitleTrackSignature == null &&
                 !watchDetail.Type.Equals("audiobook", StringComparison.OrdinalIgnoreCase) &&
                 (string.IsNullOrWhiteSpace(watchDetail.EffectiveSubtitleMode) || !watchDetail.EffectiveShowForcedSubtitles.HasValue ||
                     watchDetail.EffectiveSubtitleLanguage == null && !string.IsNullOrWhiteSpace(authority.Auth.SelectedProfile?.SubtitleLanguage))
                 ? authority.SettingsApi.TryGetPlaybackProfileAsync(authority.ApiClient.CaptureContext(), requestToken)
                 : null;
-            if (!watchDetail.Type.Equals("audiobook", StringComparison.OrdinalIgnoreCase))
+            if (tvProgram == null && !watchDetail.Type.Equals("audiobook", StringComparison.OrdinalIgnoreCase))
                 BeginLoadingCover(watchDetail, loadingOwner, playbackCts.Token);
             IsAudiobook = watchDetail.Type.Equals("audiobook", StringComparison.OrdinalIgnoreCase);
             if (IsAudiobook)
@@ -3636,7 +3656,8 @@ public partial class PlayerService : IDisposable
             }
 
             var absoluteStartPosition = startPositionOverride.HasValue
-                ? Math.Max(0, startPositionOverride.Value)
+                // The channel has moved on while this was prepared.
+                ? Math.Max(0, tvProgram?.LivePosition ?? startPositionOverride.Value)
                 : DetermineStartPosition(watchDetail, fromStart);
             if (IsAudiobook && !fromStart && !startPositionOverride.HasValue &&
                 absoluteStartPosition > 0 && _settingsService.Load().AudiobookSmartRewind)
@@ -3667,6 +3688,13 @@ public partial class PlayerService : IDisposable
                 ?? throw new InvalidOperationException("No playable version found.");
             if (watchPartyPreparation != null && candidateVersion.FileId != fileId)
                 throw new InvalidOperationException("The room's selected file is unavailable.");
+            if (tvProgram != null)
+            {
+                if (candidateVersion.FileId != fileId)
+                    throw new PlaybackPlanTerminalException("source_unavailable", null, retryable: false);
+                // The schedule named the file: there is no other version to go to.
+                Versions = [candidateVersion];
+            }
             Resolution = candidateVersion.Resolution;
             _requestedMediaFileId = candidateVersion.FileId;
             // paused_timeout_v1 only for a video watched here: official #5180 leaves it off Cast (a SiloCast receiver
@@ -3827,7 +3855,8 @@ public partial class PlayerService : IDisposable
             }
 
             _videoWindow?.ReleaseVisibility(playbackCts);
-            SetState(IsAudiobook ? PlayerState.Minimized : PlayerState.Expanded);
+            // From program to program the player stays as it is, in fullscreen too.
+            if (tvProgram == null) SetState(IsAudiobook ? PlayerState.Minimized : PlayerState.Expanded);
             ApplyPreparedTransport(prepared);
 
             LogToFile(
@@ -3849,6 +3878,7 @@ public partial class PlayerService : IDisposable
             // command may release it after the media becomes playable.
             IsPaused = IsWatchTogetherPlayback;
             BeginMpvLoad(prepared, restorePaused: IsWatchTogetherPlayback);
+            if (tvProgram != null) tvProgram.Submitted = true;
             LogToFile("state_trace.txt", "Play() called");
 
             _mpv?.SendScriptMessage("osc-set-play-method", session.PlayMethod ?? "direct");
@@ -3907,7 +3937,7 @@ public partial class PlayerService : IDisposable
             _playbackCts?.Cancel();
             StopDirectStreamProxy();
             StopHlsProxy();
-            _videoWindow?.Hide();
+            if (tvProgram == null) _videoWindow?.Hide();
             if (_playbackManager != null)
             {
                 try { await _playbackManager.StopSessionAsync(); } catch (Exception stopEx) { LogToFile("state_trace.txt", $"StopSession error: {stopEx.Message}"); }
@@ -3919,6 +3949,14 @@ public partial class PlayerService : IDisposable
             }
             _playbackCts?.Dispose();
             _playbackCts = null;
+            if (tvProgram != null)
+            {
+                // The channel says so, and tries again or waits for the next program.
+                ContentId = null;
+                ErrorMessage = null;
+                FailTvProgram(tvProgram, ex);
+                return;
+            }
             SetState(PlayerState.Idle);
             if (watchPartyPreparation != null)
             {
@@ -4155,7 +4193,8 @@ public partial class PlayerService : IDisposable
                 prepared.ResumeAfterLoadSeconds > 0 ? prepared.ResumeAfterLoadSeconds : prepared.MpvLoadStartSeconds,
                 prepared.TimelineOffsetSeconds)) + _audiobookPartOffsetSeconds;
             SetConnectionMediaActive(true);
-            if (_sessionHasFramed)
+            // A program loads under its channel's cover, and one that is on again shows its last picture: never the library's.
+            if (_sessionHasFramed || _tvProgram != null)
             {
                 mpv.SendScriptMessage("osc-set-transport-reloading", "true");
                 // The freeze below is not a viewer pause; publish what this load restores.
@@ -4202,6 +4241,8 @@ public partial class PlayerService : IDisposable
             var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
             output.Plan = prepared.Plan;
             _nativeOutputOwner = output;
+            // From this load on mpv's events are the program's.
+            GiveMpvToTvProgram();
             WatchDirectTransport(prepared.DirectTransport);
             try
             {
@@ -4358,6 +4399,11 @@ public partial class PlayerService : IDisposable
                 return;
             }
 
+            if (_tvProgram is { } tv)
+            {
+                tv.Channel.OnProgramFailed(tv.Attempt, ProgramFailure.Passing);
+                return;
+            }
             const string detail = "The media stream did not become ready after two attempts.";
             ErrorMessage = detail;
             var dispatcher = App.MainWindowInstance?.DispatcherQueue;
@@ -5026,6 +5072,12 @@ public partial class PlayerService : IDisposable
         bool wasPaused,
         PlaybackStartResponse? restartSession = null)
     {
+        if (_tvProgram is { } tv)
+        {
+            // The channel brings it back, from where it is by then: no card of the library's ends one.
+            FailTvProgram(tv, error);
+            return;
+        }
         // Retiring a playing intent exposes the load freeze as a real pause.
         // mpv may already be paused and never send another property change.
         var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
@@ -5309,7 +5361,7 @@ public partial class PlayerService : IDisposable
     /// </summary>
     private async Task AutoDetectNextEpisodeAsync(CancellationToken ct)
     {
-        if (IsShufflePlayback) return;
+        if (IsShufflePlayback || _tvProgram != null) return;
         try
         {
             var ownerManager = _playbackManager;
@@ -6379,10 +6431,13 @@ public partial class PlayerService : IDisposable
         ProcessClaimedMpvEnd(end, pos, dur);
     }
 
+    private bool IsPrematureEnd(double pos, double dur) => dur > 0 && pos >= 0 &&
+        (_tvProgram != null ? ScheduledChannel.IsEarlyEnd(pos, dur) : !IsAtMediaEnd(pos, dur));
+
     private void ProcessClaimedMpvEnd(EpisodeEnd end, double pos, double dur)
     {
         var trigger = end.Trigger;
-        var premature = dur > 0 && pos >= 0 && !IsAtMediaEnd(pos, dur);
+        var premature = IsPrematureEnd(pos, dur);
         lock (_playbackBusyLock)
         {
             if (end.Load != Volatile.Read(ref _fileLoadGeneration) || end.Seek != Volatile.Read(ref _episodeSeek)) return;
@@ -6484,6 +6539,12 @@ public partial class PlayerService : IDisposable
         FlushEndedBufferingSummary();
         StopPlaybackStallWatchdog();
 
+        if (_tvProgram is { } tv)
+        {
+            // What follows is the schedule's to say. Until then the last picture stands.
+            tv.Channel.OnProgramEnded(tv.Attempt, new(pos, dur, Playing: false));
+            return;
+        }
         if (IsWatchTogetherPlayback)
         {
             // Room lifecycle owns completion. Keep reporting the final position
@@ -6662,7 +6723,7 @@ public partial class PlayerService : IDisposable
 
             // Next Up opens the viewer's Show Next Up lead time before the end of the
             // file (0 = only when playback ends), and waits for an item's last part.
-            if (!_playingNextShown &&
+            if (!_playingNextShown && _tvProgram == null &&
                 !IsWatchTogetherPlayback &&
                 !_closing &&
                 !IsSwitchingContent &&
@@ -6946,6 +7007,7 @@ public partial class PlayerService : IDisposable
                 App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
             LogToFile("state_trace.txt", "PlaybackRestarted fired (video output ready)");
             ReportFirstOutput();
+            if (_tvProgram is { } tv) tv.Channel.OnProgramShown(tv.Attempt);
         };
         _mpv.PlaybackRestarted += _mpvPlaybackRestartedHandler;
 
@@ -9541,7 +9603,7 @@ public partial class PlayerService : IDisposable
         var wd = _playbackManager.WatchDetail;
         var session = _playbackManager.CurrentSession;
 
-        var versions = (wd.Versions ?? []).Select(v => new Dictionary<string, object?>
+        var versions = (_tvProgram != null ? Versions : wd.Versions ?? []).Select(v => new Dictionary<string, object?>
         {
             ["file_id"] = v.FileId,
             ["label"] = $"{v.Resolution} {v.CodecVideo.ToUpperInvariant()}{(v.Hdr ? " HDR" : "")}".Trim(),
@@ -9654,6 +9716,8 @@ public partial class PlayerService : IDisposable
             dispatch.TryEnqueue(() => OnLiveScriptMessage(args));
             return;
         }
+
+        if (_tvProgram != null && NotOfAProgram.Contains(args[0])) return;
 
         switch (args[0])
         {
@@ -10288,6 +10352,7 @@ public partial class PlayerService : IDisposable
 
     private async Task SendSubtitleAiAvailabilityToOscAsync(CancellationToken ct)
     {
+        if (_tvProgram != null) return;
         var authority = _activeAuthority;
         // Capability belongs to the playback identity, not a refreshable read context.
         var context = authority.ApiClient.CaptureIdentityContext();
@@ -10389,7 +10454,7 @@ public partial class PlayerService : IDisposable
     public void HandleWindowMinimized(bool minimized)
     {
         if (State == PlayerState.Idle) return;
-        _live?.SetShown(!minimized);
+        _channel?.SetShown(!minimized);
         if (minimized && State != PlayerState.PictureInPicture)
             _videoWindow?.Hide();
         else if (_postRollActive && !_postRollVideoEnded)
@@ -10434,6 +10499,8 @@ public partial class PlayerService : IDisposable
     private async Task CloseCoreAsync()
     {
         Interlocked.Increment(ref _closeGeneration);
+        // A canceled program can leave its catalog id beside the previous picture's mpv sample.
+        var closingChannel = IsLiveTv;
         await StopLiveChannelAsync();
         EndBufferingQuality();
         var closingAuthority = _activeAuthority;
@@ -10479,7 +10546,7 @@ public partial class PlayerService : IDisposable
         // ItemDetail view models reflect the new position without waiting
         // for a full refetch. "Completed" = watched past 90% of duration,
         // matching the webui `isCompleted` heuristic.
-        if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(closedContentId) &&
+        if (!closingChannel && !HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(closedContentId) &&
             (closedPosition > 0 || multipartProgress))
         {
             if (closingIdentity is not { } owner || _localAuthority.ApiClient.IsCurrentIdentityContext(owner))
@@ -10618,7 +10685,7 @@ public partial class PlayerService : IDisposable
     public void Dispose()
     {
         _settingsService.TextWeightChanged -= OnOscTextWeightChanged;
-        if (_live is { } live) StopLiveChannel(live);
+        if (_channel is { } live) StopLiveChannel(live);
         DetachPlaybackLocalization();
         RetirePendingSubtitleReadyRefresh();
         RetireNativeMenus();

@@ -92,6 +92,8 @@ internal sealed class ChannelKit
     public Func<string, bool, Task> OnStar { get; set; } = (_, _) => Task.CompletedTask;
     public Action? OnDisabled { get; set; }
     public Action? Guide { get; init; }
+    /// <summary>What plays scheduled channels; none unless the test has some.</summary>
+    public IScheduledChannelPlayer? Scheduled { get; init; }
     public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
     /// <summary>How far back a session may go; none unless the test says so.</summary>
@@ -154,6 +156,7 @@ internal sealed class ChannelKit
         Times = () => new(TimeZoneInfo.Utc, "24h"),
         ZoneLabel = _ => "UTC",
         OpenGuide = Guide,
+        Scheduled = Scheduled,
         ShowInGuide = ShowInGuide,
         Tray = Tray,
     });
