@@ -14,6 +14,20 @@ using Ui = SiloPlayer.Controls.AdminMonitorUi;
 
 namespace SiloPlayer.Views.Admin.Tv;
 
+/// <summary>
+/// What is known of a channel before its page has read it, from its row in the list or from an earlier visit: the placeholders have the size of what
+/// comes. It holds nothing of the channel's own.
+/// </summary>
+internal sealed record AdminTvChannelPageExpected(bool IsLive = false, bool IsEnabled = true, AdminTvSourceNote? NameNote = null, AdminTvSourceNote? NumberNote = null)
+{
+    /// <summary>A note as long as one that names the source's own value.</summary>
+    internal static AdminTvSourceNote Name { get; } = new(Text.T("channels.live.sourceName", ("name", "Channel")), Text.T("channels.live.useSourceName"));
+    internal static AdminTvSourceNote Number { get; } = new(Text.T("channels.live.sourceNumber", ("number", "10")), Text.T("channels.live.useSourceNumber"));
+
+    internal static AdminTvChannelPageExpected Of(AdminTvChannelPageController controller, bool enabled) => new(controller.IsLive, enabled,
+        controller.NameNote == null ? null : Name, controller.NumberNote is { Action: { } action } && action == Number.Action ? Number : controller.NumberNote);
+}
+
 /// <summary>What the page does for the form in it.</summary>
 internal interface IAdminTvChannelPageHost
 {

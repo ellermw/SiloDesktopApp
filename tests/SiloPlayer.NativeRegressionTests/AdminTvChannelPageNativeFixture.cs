@@ -229,6 +229,49 @@ internal static partial class AdminTvChannelPageNativeFixture
                 server.Reset();
             });
 
+            await Step("a channel known to be off keeps the room of what is said of it", async () =>
+            {
+                await OpenAsync("8");
+                var held = server.Held["GET channels/8"] = new();
+                await OpenAsync("8", drawn: false);
+                await Task.Delay(150);
+                var before = Places([.. panels, "TvChannelPageScreenLogoPanel"]);
+                held.SetResult();
+                server.Held.Clear();
+                await Until(() => page.IsDrawn, "the channel");
+                await Task.Delay(300);
+                Stayed(before, "off");
+            });
+
+            await Step("an image is chosen, undone, and refused for its size", async () =>
+            {
+                await OpenAsync("8");
+                var pick = typeof(AdminTvChannelPage).GetProperty("PickImage", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var usual = pick.GetValue(null);
+                try
+                {
+                    SetPick(pick, "station.png", server.Pictures["light"], null);
+                    await Click(Get<Button>("TvChannelPageAppearanceHead"));
+                    await Click(Get<Button>("TvChannelPageLogoChoose"));
+                    await Until(() => Controller().Logo.IsStaged, "the image to be staged");
+                    await Until(() => Tree(Get<FrameworkElement>("TvChannelPageLogoTile")).OfType<Image>().Any(image => image is { Source: not null, Opacity: 1 }), "the image on the tile");
+                    Check(Get<TextBlock>("TvChannelPageLogoStatus").Text == "Selected station.png. Save to apply." && server.Writes.Count(write => write.Op == "PUT channels/8/logo") == 0, "the image is shown and not sent yet");
+                    await CaptureAsync(root, "channel-page-logo-chosen-1440.png");
+                    await Click(Get<Button>("TvChannelPageLogoUndo"));
+                    await Until(() => !Controller().IsDirty, "the choice undone");
+                    SetPick(pick, "poster.png", [], 11L * 1024 * 1024);
+                    await Click(Get<Button>("TvChannelPageLogoChoose"));
+                    await Until(() => IsShown(Find<TextBlock>(page, "TvChannelPageLogoError")), "that it is too large");
+                    SetPick(pick, "station.png", server.Pictures["light"], null);
+                    await Click(Get<Button>("TvChannelPageLogoChoose"));
+                    await Until(() => Controller().LogoProblem == null, "the smaller image");
+                    await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                    await Until(() => server.Writes.Any(write => write.Op == "PUT channels/8/logo") && !Controller().IsBusy && !Controller().IsDirty, "the image to be sent");
+                }
+                finally { pick.SetValue(null, usual); }
+                server.Reset();
+            });
+
             await Step("the on-screen logo", async () =>
             {
                 await OpenAsync("7");
@@ -298,7 +341,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 server.Held.Clear();
                 await Until(() => page.IsDrawn, "the channel");
                 await Task.Delay(300);
-                Stayed(before.Where(place => place.Key is not ("TvChannelPageDetails" or "TvChannelPageCollectionsPanel" or "TvChannelPageAppearancePanel")).ToDictionary(), "live");
+                Stayed(before, "live");
                 await OpenSectionsAsync();
                 await Until(() => IsShown(Find<TextBlock>(page, "TvChannelPageGuideMatch")), "the guide match");
                 await Task.Delay(400);
@@ -431,6 +474,18 @@ internal static partial class AdminTvChannelPageNativeFixture
     private static Border Ground(ContentDialog dialog) => Tree(dialog).OfType<Border>().First(border => border.Name == "BackgroundElement");
 
     // --- Driving it --------------------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>Puts an image in place of the computer's picker; its types are the app's own.</summary>
+    private static void SetPick(PropertyInfo pick, string name, byte[] bytes, long? size)
+    {
+        var app = typeof(AdminTvChannelPage).Assembly;
+        var picked = Activator.CreateInstance(app.GetType("SiloPlayer.Views.Admin.Tv.AdminTvPickedImage", throwOnError: true)!,
+            name, "image/png", size ?? bytes.Length, (Func<CancellationToken, Task<Stream>>)(_ => Task.FromResult<Stream>(new MemoryStream(bytes))))!;
+        var made = typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(picked.GetType()).Invoke(null, [picked])!;
+        var arguments = pick.PropertyType.GetGenericArguments();
+        var parameters = new[] { System.Linq.Expressions.Expression.Parameter(arguments[0]), System.Linq.Expressions.Expression.Parameter(arguments[1]) };
+        pick.SetValue(null, System.Linq.Expressions.Expression.Lambda(pick.PropertyType, System.Linq.Expressions.Expression.Constant(made, arguments[2]), parameters).Compile());
+    }
 
     private static void Choose(ComboBox select, string value) => select.SelectedItem = select.Items.Cast<ComboBoxItem>().Single(item => item.Tag as string == value);
 

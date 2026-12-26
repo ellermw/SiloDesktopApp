@@ -36,7 +36,7 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
 
     internal override bool IsLive => true;
 
-    internal AdminTvChannelPageLive(IAdminTvChannelPageHost host, AdminTvChannelPageController controller) : base(host, controller)
+    internal AdminTvChannelPageLive(IAdminTvChannelPageHost host, AdminTvChannelPageController controller, AdminTvChannelPageExpected expected) : base(host, controller)
     {
         // Under the title there is more room than between the panels.
         Root.Children.Add(BackLink());
@@ -64,10 +64,12 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         AutomationProperties.SetIsRequiredForForm(_name.Box, true);
         _nameNote = Note("TvChannelPageNameNote", () => controller.NameNote, controller.SetName);
         _nameField = new(Text.T("channels.field.name"), Cover.Over(Touch.Add(_name.Box), 36), _name.Box, null, _nameNote);
+        if (expected.NameNote is { } named) _nameNote.Hold(named);
         _kind = new("TvChannelPageKind", Text.T("channels.field.programKind"), controller.SetProgramKind, host.Redraw, Touch);
         _kindField = KindField(Cover.Over(PageUi.UpTo(224, _kind.Box), 36), _kind);
         _number = new("TvChannelPageNumberInput", Text.T("channels.field.number"), AdminTvChannelDraft.NumberLength, controller.SetNumber, number: true);
         _numberNote = Note("TvChannelPageNumberNote", () => controller.NumberNote, controller.SetNumber);
+        if (expected.NumberNote is { } numbered) _numberNote.Hold(numbered);
         _numberField = new(Text.T("channels.field.number"), Cover.Over(PageUi.UpTo(160, Touch.Add(_number.Box)), 36), _number.Box, null, _numberNote);
         foreach (var field in new[] { _nameField, _kindField, _numberField }) _identity.Add(field);
         var origin = new LogsWrapPanel

@@ -51,7 +51,7 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
     internal AdminTvChannelPageScreenLogo ScreenLogo => _screenLogo;
 
     /// <param name="scheduled">A section between the panels will say what the channel plays. Until it is there, nothing is drawn where it moves it.</param>
-    internal AdminTvChannelPageVirtual(IAdminTvChannelPageHost host, AdminTvChannelPageController controller, bool isNew, bool scheduled) : base(host, controller)
+    internal AdminTvChannelPageVirtual(IAdminTvChannelPageHost host, AdminTvChannelPageController controller, AdminTvChannelPageExpected expected, bool isNew, bool scheduled) : base(host, controller)
     {
         _isNew = isNew;
         Root.Spacing = 20;
@@ -94,7 +94,7 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
         // --- Channel details
         _enabled = new("TvChannelPageEnabled", Text.T("channels.field.enabled"), controller.SetEnabled);
         AutomationProperties.SetHelpText(_enabled.Box, _enabledHelp.Text);
-        _enabledHelp.Visibility = Visibility.Collapsed;
+        Kit.Show(_enabledHelp, !expected.IsEnabled);
         _nameBox = new("TvChannelPageNameInput", Text.T("channels.field.name"), AdminTvChannelDraft.NameLength, controller.SetName);
         AutomationProperties.SetIsRequiredForForm(_nameBox.Box, true);
         _nameField = new(Text.T("channels.field.name"), Cover.Over(Touch.Add(_nameBox.Box), 36), _nameBox.Box);

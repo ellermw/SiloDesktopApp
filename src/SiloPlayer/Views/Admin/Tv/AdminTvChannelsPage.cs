@@ -292,8 +292,8 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
     public void Open(string href)
     {
         if (!_active) return;
-        // A live channel's page is laid out otherwise: it opens with its own placeholders.
-        if (_controller?.Rows.FirstOrDefault(row => AdminTvChannelRow.ChannelHref(row) == href) is { } channel) AdminTvChannelPage.Expect(channel.Id, channel.Live != null);
+        // What the row knows of the channel gives its page placeholders of the right size.
+        if (_controller?.Rows.FirstOrDefault(row => AdminTvChannelRow.ChannelHref(row) == href) is { } channel) AdminTvChannelPage.Expect(channel);
         AdminShellPage.TryOpenHref(href);
     }
 

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
@@ -29,8 +30,7 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     /// <summary>What stands beside the channel is waited for this long after it, so that nothing of it moves the form.</summary>
     private static readonly TimeSpan RevealAfter = TimeSpan.FromMilliseconds(700);
 
-    /// <summary>Which channels are live, as far as this app has seen: the placeholders of their page are those of a live channel.</summary>
-    private static readonly HashSet<string> LiveChannels = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, AdminTvChannelPageExpected> Known = new(StringComparer.Ordinal);
 
     private readonly AdminTvChannelPageApi _api;
     private readonly AdminMonitorAuthority _authority;
@@ -128,10 +128,12 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     }
 
     /// <summary>What the list knows of a channel before its page is opened.</summary>
-    internal static void Expect(string id, bool live)
+    internal static void Expect(AdminTvListChannel channel)
     {
-        if (live) LiveChannels.Add(id);
-        else LiveChannels.Remove(id);
+        // How a source's numbers are used is known only from a visit.
+        var number = Known.GetValueOrDefault(channel.Id)?.NumberNote;
+        Known[channel.Id] = channel.Live is not { } live ? new(false, channel.Enabled) : new(true, channel.Enabled,
+            live.NameOverridden ? AdminTvChannelPageExpected.Name : null, live.NumberOverridden ? number ?? AdminTvChannelPageExpected.Number : number is { Action: null } ? number : null);
     }
 
     private string? ChannelId => _request.Segment(0) is { } id && id != New ? id : null;
@@ -187,7 +189,7 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     {
         _reveal.Stop();
         (_waited, _started, _discarded, _moved, _drawnState, _title) = (false, false, false, null, null, null);
-        Make(ChannelId is { } id && LiveChannels.Contains(id));
+        Make(ChannelId is { } id ? Known.GetValueOrDefault(id) : null);
         Kit.Show(_slot, true);
         Kit.Show(_unavailable, false);
         try { controller.Open(ChannelId); }
@@ -197,10 +199,12 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     }
 
     /// <summary>Puts a form with its placeholders in the page.</summary>
-    private void Make(bool live)
+    private void Make(AdminTvChannelPageExpected? expected)
     {
         if (_controller is not { } controller) return;
-        _form = live ? new AdminTvChannelPageLive(this, controller) : new AdminTvChannelPageVirtual(this, controller, ChannelId == null, _schedules != null);
+        expected ??= new();
+        _form = expected.IsLive ? new AdminTvChannelPageLive(this, controller, expected)
+            : new AdminTvChannelPageVirtual(this, controller, expected, ChannelId == null, _schedules != null);
         if (_window > 0) _form.Fit(_window);
         _slot.Children.Clear();
         _slot.Children.Add(_form.Root);
@@ -240,7 +244,7 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
         if (!_active || _controller is not { } controller) return;
         CloseDialog();
         if (_authority.IsAvailable) Start(controller);
-        else Make(live: _form?.IsLive == true);
+        else Make(new(_form?.IsLive == true));
     }
 
     private void OnWindowVisibilityChanged(object sender, WindowVisibilityChangedEventArgs args)
@@ -339,7 +343,7 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
         var was = _drawnState;
         _drawnState = state;
         // Another try starts from the placeholders again.
-        if (state == AdminTvChannelPageState.Loading && was is AdminTvChannelPageState.Failed or AdminTvChannelPageState.NotFound) Make(_form?.IsLive == true);
+        if (state == AdminTvChannelPageState.Loading && was is AdminTvChannelPageState.Failed or AdminTvChannelPageState.NotFound) Make(new(_form?.IsLive == true));
         var unavailable = state is AdminTvChannelPageState.NotFound or AdminTvChannelPageState.Failed;
         Kit.Show(_slot, !unavailable);
         Kit.Show(_unavailable, unavailable);
@@ -351,8 +355,9 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
             SyncDialog();
             return;
         }
-        if (controller.Channel is { } channel) Expect(channel.Id, controller.IsLive);
-        if (_form?.IsLive != controller.IsLive) Make(controller.IsLive);
+        // As it is stored, not as it is typed.
+        if (controller.Channel is { } channel && !controller.IsDirty) Known[channel.Id] = AdminTvChannelPageExpected.Of(controller, channel.Enabled);
+        if (_form?.IsLive != controller.IsLive) Make(controller.Channel is { } read ? Known.GetValueOrDefault(read.Id) ?? new(controller.IsLive) : new());
         if (_form is not { } form) return;
         if (!form.IsDrawn)
         {

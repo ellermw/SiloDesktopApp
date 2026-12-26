@@ -43,6 +43,7 @@ public sealed record AdminTvListLive
     /// <summary>False once the source stops listing the channel.</summary>
     public bool Present { get; init; }
     public bool NumberOverridden { get; init; }
+    public bool NameOverridden { get; init; }
     public string? SourceGroup { get; init; }
     public string? SourceLogoUrl { get; init; }
 }

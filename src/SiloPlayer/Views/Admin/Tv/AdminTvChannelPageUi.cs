@@ -145,7 +145,7 @@ internal sealed class AdminTvChannelPageTouch
     {
         control.Height = height;
         // The text of a box stands at its top.
-        if (control is TextBox) control.Padding = new(12, (height - 24) / 2, 12, (height - 24) / 2);
+        if (control is TextBox) control.Padding = AdminTvChannelPageInput.Room(height);
     }
 }
 
@@ -196,6 +196,7 @@ internal sealed class AdminTvChannelPageInput
         Box = AdminTvChannelPageUi.Typed(LogsNativeUi.Input("", id, double.NaN));
         Box.MinWidth = 0;
         Box.MinHeight = 0;
+        Box.Padding = Room(36);
         Box.MaxLength = length;
         AutomationProperties.SetName(Box, name);
         if (number) Box.InputScope = new() { Names = { new(Microsoft.UI.Xaml.Input.InputScopeNameValue.Number) } };
@@ -203,6 +204,9 @@ internal sealed class AdminTvChannelPageInput
         // It is raised inside the assignment, so the page's own writes are told apart.
         Box.TextChanging += (_, args) => { if (!_writing && args.IsContentChanging) typed(Box.Text); };
     }
+
+    /// <summary>The text of a box stands at its top: this puts its letters in the middle.</summary>
+    internal static Thickness Room(double height) => new(12, (height - 22) / 2, 12, (height - 28) / 2);
 
     internal void Show(string text, bool enabled)
     {
@@ -433,8 +437,16 @@ internal sealed class AdminTvChannelPageNote : Grid
         Children.Add(new LogsWrapPanel { Spacing = 8, RowSpacing = 4, CenterItemsVertically = true, Children = { _text, _action } });
     }
 
+    /// <summary>Takes the room of a note that is expected, before it is known.</summary>
+    internal void Hold(AdminTvSourceNote note)
+    {
+        Show(note.Note, note.Action, enabled: false);
+        Opacity = 0;
+    }
+
     internal void Show(string? text, string? action, bool enabled, bool warns = false)
     {
+        Opacity = 1;
         Kit.Show(this, !string.IsNullOrEmpty(text));
         AdminSettingsUi.UpdateLiveText(_text, text ?? "");
         _text.Foreground = warns ? Ui.Brush("WarningLabelBrush") : Kit.Muted;
