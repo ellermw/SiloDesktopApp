@@ -569,23 +569,50 @@ internal static class HeroTitleLogoNativeFixture
 
             // The same pixels must be cleared if either classification protects them. Hold the
             // replacement in a cold cache so a fast crossfade cannot mask an exposed layer.
-            foreach (var (wasStill, corrected) in new (bool, bool?)[] { (false, true), (false, null), (true, false) })
+            foreach (var (scenario, wasStill, corrected) in new (string, bool, bool?)[]
             {
-                var name = $"reclassified-{corrected}.png";
+                ("still", false, true), ("unknown", false, null), ("unwatched", true, false),
+                ("renewed", false, true), ("added-hash", false, true), ("placeholder", false, true)
+            })
+            {
+                var name = $"reclassified-{scenario}.png";
                 var artwork = "/backdrop/" + name;
                 wire[name] = wire.Logo("decode.png");
                 List<MediaItem> Episode(bool? still, bool watched) => [new() { ContentId = run + name, Type = "episode", Title = "Episode",
                     UserState = new() { Played = watched }, BackdropIsEpisodeStill = still,
                     BackdropUrl = Host + artwork, BackdropThumbhash = Convert.ToBase64String(hash) }];
+                var initial = Episode(wasStill, watched: wasStill);
+                var refreshed = Episode(corrected, watched: false);
+                if (scenario == "renewed")
+                {
+                    initial[0].BackdropUrl += "?v=1&Signature=old";
+                    refreshed[0].BackdropUrl += "?v=1&Signature=new";
+                    initial.Add(Slide("empty")[0]);
+                }
+                if (scenario == "added-hash") initial[0].BackdropThumbhash = null;
+                if (scenario == "placeholder") initial[0].BackdropUrl = null;
                 services.Images = original;
-                hero.ItemsSource = Episode(wasStill, watched: wasStill);
-                await Until(() => fade.GetValue(hero) == null && layers.Any(layer => layer.Source is BitmapImage && layer.Opacity > .99),
-                    "untreated episode before reclassification");
+                hero.ItemsSource = initial;
+                await Until(() => fade.GetValue(hero) == null && layers.Any(layer => layer.Opacity > .99 &&
+                    (scenario == "placeholder" ? layer.Source is WriteableBitmap : layer.Source is BitmapImage)),
+                    $"untreated episode before reclassification ({scenario})");
+                if (scenario == "renewed")
+                {
+                    Next(hero);
+                    await Until(() => fade.GetValue(hero) != null, "signed episode fading out");
+                    ((Storyboard)fade.GetValue(hero)!).Pause();
+                    var different = Episode(true, watched: false);
+                    different[0].BackdropUrl += "?v=2&Signature=new";
+                    different.Add(Slide("empty")[0]);
+                    hero.ItemsSource = different;
+                    Require(layers.Any(layer => layer.Source is BitmapImage && layer.Opacity > 0),
+                        "A different artwork version cleared the outgoing non-still.");
+                }
                 services.Images = retry;
                 var replacement = wire.BackdropGates[artwork] = new TaskCompletionSource();
-                hero.ItemsSource = Episode(corrected, watched: false);
-                Require(layers.All(layer => layer.Source == null), $"Reclassification to '{corrected}' left untreated artwork visible.");
-                await Until(() => wire.Requests.Count(p => p == artwork) == 2, "held replacement after reclassification");
+                hero.ItemsSource = refreshed;
+                Require(layers.All(layer => layer.Source == null), $"Reclassification ({scenario}) left untreated artwork visible.");
+                await Until(() => wire.Requests.Count(p => p == artwork) == (scenario == "placeholder" ? 1 : 2), "held replacement after reclassification");
                 Require(layers.All(layer => layer.Source == null), "Untreated artwork returned while the replacement was loading.");
                 hero.ItemsSource = null;
                 replacement.TrySetResult();

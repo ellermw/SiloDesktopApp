@@ -617,6 +617,10 @@ public class ImageService : IDisposable
         }
     }
 
+    /// <summary>Whether two URLs identify the same cached artwork for a given content ID and image type.</summary>
+    public static bool SameImageForCache(string url, string? otherUrl)
+        => !string.IsNullOrEmpty(otherUrl) && (url == otherUrl || NormalizeImageUrlForCache(url) == NormalizeImageUrlForCache(otherUrl));
+
     internal static string NormalizeImageUrlForCache(string url, string? serverBaseUrl = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))

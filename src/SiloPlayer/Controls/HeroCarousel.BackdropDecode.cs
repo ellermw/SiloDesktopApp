@@ -11,8 +11,13 @@ namespace SiloPlayer.Controls;
 // The backdrop is decoded at the size the hero draws it, and again only when the hero grows past those pixels.
 public sealed partial class HeroCarousel
 {
-    private sealed record BackdropPicture(BitmapImage Bitmap, int SourceWidth, int SourceHeight, int DecodeWidth);
-    private sealed record ShownBackdrop(MediaItem Item, BackdropImage Layer, BackdropPicture? Picture, bool Hidden);
+    private sealed record BackdropPicture(BitmapImage Bitmap, int SourceWidth, int SourceHeight, int DecodeWidth, string Url);
+    private sealed record ShownBackdrop(MediaItem Item, BackdropImage Layer, BackdropPicture? Picture, bool Hidden, string? PlaceholderHash)
+    {
+        public bool MatchesArtwork(MediaItem latest) => Picture != null
+            ? ImageService.SameImageForCache(Picture.Url, latest.BackdropUrl)
+            : PlaceholderHash != null && PlaceholderHash == latest.BackdropThumbhash;
+    }
 
     // Both layers can be visible during a fade, including when one holds only a thumbhash.
     private ShownBackdrop? _shownBackdrop;
@@ -27,25 +32,26 @@ public sealed partial class HeroCarousel
             watchState.UserState?.IsInProgress, watchState.PositionSeconds, _spoilerPreferences?.HideImages == true);
     }
 
-    private async Task<(byte[]? Bytes, bool Hidden)> ReadBackdropAsync(MediaItem item, CancellationToken ct)
+    private async Task<(byte[]? Bytes, bool Hidden, string? Url)> ReadBackdropAsync(MediaItem item, CancellationToken ct)
     {
         _spoilerPreferences ??= App.Services.GetService<EpisodeSpoilerPreferences>();
         if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
         var hidden = HideBackdrop(item);
-        if (string.IsNullOrEmpty(item.BackdropUrl)) return (null, hidden);
+        var url = item.BackdropUrl;
+        if (string.IsNullOrEmpty(url)) return (null, hidden, null);
 
         var imageService = App.Services.GetRequiredService<ImageService>();
         var httpClient = App.Services.GetRequiredService<HttpClient>();
-        var bytes = await imageService.GetImageAsync(item.ContentId, "backdrop", item.BackdropUrl, httpClient, ct);
+        var bytes = await imageService.GetImageAsync(item.ContentId, "backdrop", url, httpClient, ct);
         ct.ThrowIfCancellationRequested();
-        if (!hidden || bytes == null) return (bytes, hidden);
+        if (!hidden || bytes == null) return (bytes, hidden, url);
 
         // Win2D loads the original before scaling it for the blur. Reject unsafe inputs before that allocation.
         using var stream = new MemoryStream(bytes);
         var header = await BitmapDecoder.CreateAsync(stream.AsRandomAccessStream());
         ct.ThrowIfCancellationRequested();
-        if (!HeroBackdropDecode.FitsSource(header.PixelWidth, header.PixelHeight)) return (null, true);
-        return (await ArtworkEffects.BlurEpisodeStillAsync(bytes, ct), true);
+        if (!HeroBackdropDecode.FitsSource(header.PixelWidth, header.PixelHeight)) return (null, true, url);
+        return (await ArtworkEffects.BlurEpisodeStillAsync(bytes, ct), true, url);
     }
 
     // The hero's size in DIPs and the screen's scale. Before the first layout, the window's width and the height the
@@ -56,7 +62,7 @@ public sealed partial class HeroCarousel
             XamlRoot?.RasterizationScale ?? 0);
 
     // Complete when it returns, so assigning it never blanks the layer.
-    private async Task<BackdropPicture> DecodeBackdropAsync(byte[] bytes, CancellationToken ct)
+    private async Task<BackdropPicture> DecodeBackdropAsync(byte[] bytes, string url, CancellationToken ct)
     {
         using var stream = new MemoryStream(bytes);
         var source = stream.AsRandomAccessStream();
@@ -69,7 +75,7 @@ public sealed partial class HeroCarousel
         var width = BackdropWidth(sourceWidth, sourceHeight);
         var bitmap = new BitmapImage { DecodePixelWidth = width };
         await bitmap.SetSourceAsync(source);
-        return new(bitmap, sourceWidth, sourceHeight, width);
+        return new(bitmap, sourceWidth, sourceHeight, width, url);
     }
 
     private int BackdropWidth(int sourceWidth, int sourceHeight)
@@ -92,9 +98,9 @@ public sealed partial class HeroCarousel
         var ct = growth.Token;
         try
         {
-            var (bytes, hidden) = await ReadBackdropAsync(shown.Item, ct);
-            if (bytes == null || hidden != shown.Hidden || !NeedsGrowth()) return;
-            var picture = await DecodeBackdropAsync(bytes, ct);
+            var (bytes, hidden, url) = await ReadBackdropAsync(shown.Item, ct);
+            if (bytes == null || url == null || hidden != shown.Hidden || !NeedsGrowth()) return;
+            var picture = await DecodeBackdropAsync(bytes, url, ct);
             if (ct.IsCancellationRequested || !ReferenceEquals(_shownBackdrop, shown) || hidden != HideBackdrop(shown.Item)
                 || !ReferenceEquals(shown.Layer.Source, current.Bitmap) || !NeedsGrowth()) return;
             var wanted = BackdropWidth(picture.SourceWidth, picture.SourceHeight);

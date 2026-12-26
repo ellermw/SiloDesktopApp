@@ -605,8 +605,7 @@ public sealed partial class HeroCarousel : UserControl
         // Use the latest watch state. Either classification can protect the same artwork, but a
         // replacement image's classification says nothing about the pixels still on this layer.
         var latest = _items?.FirstOrDefault(item => item.ContentId == shown.Item.ContentId);
-        var newlyHidden = latest != null && latest.BackdropUrl == shown.Item.BackdropUrl
-            && latest.BackdropThumbhash == shown.Item.BackdropThumbhash && HideBackdrop(latest);
+        var newlyHidden = latest != null && HideBackdrop(latest) && shown.MatchesArtwork(latest);
         if (!newlyHidden && !HideBackdrop(shown.Item, latest)) return;
         shown.Layer.ClearValue(BackdropImage.SourceProperty);
         backdrop = null;
@@ -879,14 +878,14 @@ public sealed partial class HeroCarousel : UserControl
         if (!IsCurrentBackdropLoad(version, ct)) return;
         try
         {
-            var (bytes, hidden) = await ReadBackdropAsync(item, ct);
+            var (bytes, hidden, url) = await ReadBackdropAsync(item, ct);
             if (!IsCurrentBackdropLoad(version, ct) || hidden != HideBackdrop(item)) return;
             // Breadcrumbs reach ui_lag.txt and crash reports: operation names only, never an item id.
             if (bytes != null) App.SetPerfBreadcrumb("Hero backdrop decode start");
             BackdropPicture? picture;
             do
             {
-                picture = bytes == null ? null : await DecodeBackdropAsync(bytes, ct);
+                picture = bytes == null || url == null ? null : await DecodeBackdropAsync(bytes, url, ct);
                 if (!IsCurrentBackdropLoad(version, ct)) return;
                 await WaitForBackdropLayerAsync();
                 if (!IsCurrentBackdropLoad(version, ct) || hidden != HideBackdrop(item)) return;
@@ -971,7 +970,8 @@ public sealed partial class HeroCarousel : UserControl
     private void Crossfade(MediaItem item, bool hidden, BackdropPicture? picture)
     {
         ImageSource? source = picture?.Bitmap;
-        if (source == null && !hidden) source = BackdropPlaceholder(item.BackdropThumbhash);
+        var placeholderHash = picture == null && !hidden ? item.BackdropThumbhash : null;
+        if (placeholderHash != null) source = BackdropPlaceholder(placeholderHash);
         var incoming = _activeIsA ? BackdropImageB : BackdropImageA;
         var outgoing = _activeIsA ? BackdropImageA : BackdropImageB;
 
@@ -979,7 +979,7 @@ public sealed partial class HeroCarousel : UserControl
         else incoming.Source = source;
         CancelBackdropGrowth();
         _outgoingBackdrop = _shownBackdrop;
-        _shownBackdrop = new(item, incoming, picture, hidden);
+        _shownBackdrop = new(item, incoming, picture, hidden, source == null ? null : placeholderHash);
 
         if (!_animationsEnabled)
         {
