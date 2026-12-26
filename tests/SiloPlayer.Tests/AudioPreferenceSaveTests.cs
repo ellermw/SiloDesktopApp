@@ -18,10 +18,12 @@ public sealed class AudioPreferenceSaveTests
         Assert.Empty(failures);
     }
 
-    [Fact]
-    public async Task AFailureWithoutWordsForTheViewerSaysThePreferenceWasNotSaved()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{\"type\":\"about:blank\",\"status\":502}")]
+    public async Task AFailureWithoutWordsForTheViewerSaysThePreferenceWasNotSaved(string? body)
     {
-        var (message, failures) = await SaveAsync(HttpStatusCode.BadGateway);
+        var (message, failures) = await SaveAsync(HttpStatusCode.BadGateway, body);
 
         Assert.Equal("Failed to save audio preference", message);
         Assert.Single(failures);
@@ -55,6 +57,30 @@ public sealed class AudioPreferenceSaveTests
         Assert.Single(failures);
     }
 
+    [Theory]
+    [InlineData(true, HttpStatusCode.BadGateway)]
+    [InlineData(true, HttpStatusCode.NoContent)]
+    [InlineData(false, HttpStatusCode.BadGateway)]
+    [InlineData(false, HttpStatusCode.NoContent)]
+    public async Task SameProfileRefreshDuringTheWriteReportsOnlyRealFailures(bool transportCatchUp, HttpStatusCode status)
+    {
+        var refreshed = false;
+        var (message, failures) = await SaveAsync(status, duringSend: client =>
+            refreshed = client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp));
+
+        Assert.True(refreshed);
+        if (status == HttpStatusCode.NoContent)
+        {
+            Assert.Null(message);
+            Assert.Empty(failures);
+        }
+        else
+        {
+            Assert.Equal("Failed to save audio preference", message);
+            Assert.Equal((int)status, Assert.IsType<ApiException>(Assert.Single(failures)).StatusCode);
+        }
+    }
+
     [Fact]
     public void TheInPlayerPickReportsThroughTheSharedRule()
     {
@@ -65,11 +91,12 @@ public sealed class AudioPreferenceSaveTests
     }
 
     private static async Task<(string? Message, List<Exception> Failures)> SaveAsync(HttpStatusCode status, string? body = null,
-        bool switchProfile = false, bool timeout = false)
+        bool switchProfile = false, bool timeout = false, Action<SiloApiClient>? duringSend = null)
     {
         SiloApiClient? client = null;
         using var http = new HttpClient(new Handler(() =>
         {
+            duringSend?.Invoke(client!);
             if (switchProfile) client!.SetProfile("another-profile");
             if (timeout) throw new TaskCanceledException("The request timed out.", new TimeoutException());
             var response = new HttpResponseMessage(status);
@@ -79,13 +106,13 @@ public sealed class AudioPreferenceSaveTests
         client = new SiloApiClient(http);
         client.SetBaseUrl("https://audio-preference.invalid");
         client.SetProfile("picking-profile");
-        var owner = client.CaptureContext();
+        var owner = client.CaptureIdentityContext();
         var catalog = new CatalogApi(client);
         var failures = new List<Exception>();
 
         var message = await AudioPreferenceSave.RunAsync(
             () => catalog.SetAudioPrefsAsync(owner, "series-1", new AudioPreference { AudioTrackIndex = 1, AudioLanguage = "fr" }),
-            () => client.IsCurrentContext(owner),
+            () => client.IsCurrentIdentityContext(owner),
             failures.Add);
         return (message, failures);
     }

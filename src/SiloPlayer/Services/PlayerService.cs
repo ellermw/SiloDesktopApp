@@ -10721,7 +10721,7 @@ public partial class PlayerService : IDisposable
         }
     }
 
-    private sealed record CapturedAudioPreference(PlaybackAuthorityScope Authority, ApiRequestContext Owner,
+    private sealed record CapturedAudioPreference(PlaybackAuthorityScope Authority, ApiIdentityContext Owner,
         string Key, AudioPreference Preference, CancellationToken OwnerToken);
 
     private CapturedAudioPreference? CaptureAudioPreference(int trackIndex, string? language = null)
@@ -10730,7 +10730,7 @@ public partial class PlayerService : IDisposable
         var key = GetPrefsKey();
         if (string.IsNullOrEmpty(key)) return null;
         var track = ActiveVersion?.AudioTracks?.ElementAtOrDefault(trackIndex);
-        return new(authority, authority.ApiClient.CaptureContext(), key,
+        return new(authority, authority.ApiClient.CaptureIdentityContext(), key,
             new AudioPreference { AudioTrackIndex = trackIndex, AudioLanguage = track?.Language ?? language,
                 TrackSignature = CreateAudioTrackSignature(track) }, _authorityLifetimeCts.Token);
     }
@@ -10739,7 +10739,7 @@ public partial class PlayerService : IDisposable
     {
         if (captured == null) return;
         bool OwnerIsCurrent() => !captured.OwnerToken.IsCancellationRequested
-            && captured.Authority.ApiClient.IsCurrentContext(captured.Owner);
+            && captured.Authority.ApiClient.IsCurrentIdentityContext(captured.Owner);
         var notice = await AudioPreferenceSave.RunAsync(
             () => captured.Authority.CatalogApi.SetAudioPrefsAsync(captured.Owner, captured.Key,
                 captured.Preference, captured.OwnerToken),

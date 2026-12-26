@@ -152,10 +152,12 @@ internal static class PlaybackToastNativeFixture
         try
         {
             var type = typeof(PlayerService).GetNestedType("CapturedAudioPreference", BindingFlags.NonPublic)!;
-            var captured = Activator.CreateInstance(type, player.ActiveAuthority, client.CaptureContext(), "series-1",
+            var captured = Activator.CreateInstance(type, player.ActiveAuthority, client.CaptureIdentityContext(), "series-1",
                 new AudioPreference { AudioTrackIndex = 1, AudioLanguage = "fr" }, CancellationToken.None)!;
             var persist = typeof(PlayerService).GetMethod("PersistAudioPreferenceAsync", Private)!;
 
+            Require(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+                "Could not simulate a reconnect between the audio pick and the save.");
             await (Task)persist.Invoke(player, [captured])!;
             await Until(() => stack.Children.Count == 1, "A refused audio preference save said nothing.");
             var toast = (Border)stack.Children.Single();
