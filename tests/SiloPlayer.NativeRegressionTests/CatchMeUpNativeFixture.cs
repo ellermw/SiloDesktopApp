@@ -133,6 +133,7 @@ internal static class CatchMeUpNativeFixture
         var page = scope.Open("series-cu");
         var line = (Button)page.FindName("CatchUpLine");
         await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1 && Words(line).Contains("Catch up before S02E03"), "A revisit lost the offer line.");
+        await NoDialogAsync(page);
         Invoke(line);
         var dialog = await DialogAsync(page);
         var played = scope.Wire.Count("/api/v2/watch/ep-3");
@@ -255,8 +256,9 @@ internal static class CatchMeUpNativeFixture
         return $"dialogHeld={Field(page, "_catchUpDialog") != null} loaded={dialog.IsLoaded}; {held}; render={drawn}\ntexts={string.Join('|', Words(dialog))}\nsentences={SentenceText(dialog)}\nrequests:\n{scope.Wire.Table()}";
     }
 
-    private static Task NoDialogAsync(ItemDetailPage page) => Until(() => !VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
-        .Any(popup => popup.Child is ContentDialog), "An earlier dialog is still on screen.");
+    // A page paints its menu and offer line before it is attached; a person can press them only afterwards.
+    private static Task NoDialogAsync(ItemDetailPage page) => Until(() => page.IsLoaded && page.XamlRoot != null
+        && !VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Any(popup => popup.Child is ContentDialog), "The page is not ready to open a dialog.");
 
     private static async Task<CatchMeUpDialog> DialogAsync(ItemDetailPage page)
     {
