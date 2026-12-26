@@ -529,6 +529,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await LiveTvPlaybackNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-tray")
+            {
+                await LiveTvPlaybackNativeFixture.RunTrayAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-timeshift")
             {
                 await LiveTvPlaybackNativeFixture.RunTimeshiftAsync();
@@ -1070,6 +1075,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "activate-device")
             {
                 await ActivateDeviceNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "invite-link-entry")
+            {
+                await InviteLinkEntryNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "shell-localization")

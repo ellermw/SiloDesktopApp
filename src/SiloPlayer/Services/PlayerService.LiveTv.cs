@@ -193,6 +193,8 @@ public partial class PlayerService
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
             OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, browse, owner.ProfileId),
+            ShowInGuide = page?.CanShowInGuide != true ? null
+                : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Parse(browse).ShowInGuide(id, at).ToString(), owner.ProfileId),
             Tray = App.Services.GetService<ITvChannelTray>(),
             Scheduled = capabilities.PlaysScheduled ? App.Services.GetService<IScheduledChannelPlayer>() : null,
             Online = IsLiveOnline(owner.BaseUrl),
@@ -425,7 +427,9 @@ public partial class PlayerService
                 break;
             case "silo-live-favorite": live.ToggleFavorite(); break;
             case "silo-live-guide": live.OpenGuide(); break;
-            case "silo-live-list": live.ToggleList(); break;
+            case "silo-live-list" when args.Length < 2: live.ToggleList(); break;
+            case "silo-live-list" when args[1] == "close": live.CloseList(); break;
+            case "silo-live-list": live.TypeNumber(args[1]); break;
             case "silo-live-golive": live.Transport.GoLive(); break;
             case "silo-live-skip" when args.Length > 1: live.Transport.Skip(back: args[1] == "back"); break;
             case "silo-live-seek" when args.Length > 1:

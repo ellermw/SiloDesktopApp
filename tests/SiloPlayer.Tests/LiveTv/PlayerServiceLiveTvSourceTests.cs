@@ -101,6 +101,22 @@ public sealed class PlayerServiceLiveTvSourceTests
     }
 
     [Fact]
+    public void TheChannelListIsRegisteredAndGivesThePictureItsWindowBack()
+    {
+        Assert.Contains("AddSingleton<SiloPlayer.Services.LiveTv.ITvChannelTray, SiloPlayer.Services.LiveTv.LiveChannelTray>()", Read("App.xaml.cs"));
+        var window = Read("Services", "LiveTv", "ChannelTrayWindow.cs");
+        var close = window[window.IndexOf("internal void Close()", StringComparison.Ordinal)..];
+        // Every way out of the list comes through here, and leaving the channel is one of them.
+        Assert.Contains("_player.InsetLivePicture(0, 0);", close);
+        Assert.Contains("_live.SetBrowsing(false);", close);
+        // mpv draws anew for it: never on the UI thread.
+        var inset = Read("Services", "PlayerService.LiveTvTray.cs");
+        Assert.InRange(inset.IndexOf("_liveOutput.ContinueWith(", StringComparison.Ordinal), 0, inset.IndexOf("SetProperty(\"video-margin-ratio-right\"", StringComparison.Ordinal));
+        // The number pad's digits are digits as well.
+        Assert.Contains(">= 0x60 and <= 0x69 => ((char)(vk - 0x30)).ToString()", Read("Services", "MpvVideoWindow.cs"));
+    }
+
+    [Fact]
     public void TheRowInTheSidebarIsMadeOnlyWithoutALivePage()
     {
         var entry = Read("MainWindow.LiveTv.cs");

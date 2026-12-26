@@ -8414,6 +8414,8 @@ local function setup_key_bindings()
         move_controller_focus("right")
     end)
     mp.add_forced_key_binding("ESC", "silo-menu-escape", function()
+        -- The list has the keys while it is open; one that comes here all the same closes it, not the player.
+        if state.live_tv.on and state.live_tv.browsing then return mp.commandv("script-message", "silo-live-list", "close") end
         if not close_keyboard_surface() then
             if state.skip_visible and (state.skip_label == "Skip Intro" or state.skip_label == "Watch Intro") then
                 -- Dismiss Ask just like timer expiry, without retiring the
@@ -8523,7 +8525,7 @@ function state.define_live_tv()
         program = nil, program_names = {},
         on = false, hud = {}, bar = { at_live = true }, cover = { on = false }, shown_cover = {}, stall = {}, tiles = {}, widths = {}, margins = {},
         cover_alpha = 0, picture_alpha = 0, stall_alpha = 0, last_draw = 0, names = {},
-        overlay_ids = { head = 20, cover = 21, frame = 22 }, shown_bitmaps = {}, steps = 5, overhang = 4,
+        overlay_ids = { head = 20, cover = 21, frame = 22 }, shown_bitmaps = {}, steps = 5, overhang = 4, taken = { right = 0, bottom = 0 },
     }
     state.live_tv = live
     local paper, ash, ink = config.text_color, config.dim_text_color, "110E0E"
@@ -8610,6 +8612,12 @@ function state.define_live_tv()
     end
 
     ---------------------------------------------------------------- layout
+
+    -- What the picture has of the window: all of it, or what the channel list leaves.
+    local function room_of(W, H)
+        if not live.browsing then return W, H end
+        return math.max(1, math.floor(W * (1 - live.taken.right) + 0.5)), math.max(1, math.floor(H * (1 - live.taken.bottom) + 0.5))
+    end
 
     -- The cover is one column. The channel keeps its place from the press to the picture: what is said
     -- under it changes, and the room of the program's lines is kept while they are not known.
@@ -8701,7 +8709,8 @@ function state.define_live_tv()
         update_osd_dimensions()
         local W, H, sc = state.osd_width, state.osd_height, ui_scale()
         local hud, cover = live.hud, live.cover
-        local signature = table.concat({ W, H, tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
+        local RW, RH = room_of(W, H)
+        local signature = table.concat({ W, H, RW, RH, tostring(live.browsing), tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
             tostring(hud.live_text), tostring(hud.golive_text), tostring(live.bar.seekable), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
             tostring(cover.detail), tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
         if live.signature == signature and state.layout == live.rects then return end
@@ -8754,11 +8763,13 @@ function state.define_live_tv()
         for _, name in ipairs({ "btn_play", "btn_live_back", "btn_live_forward", "btn_live", "btn_volume", "volume_slider" }) do live.names[#live.names + 1] = name end
         for _, name in ipairs(live.extra_buttons) do live.names[#live.names + 1] = name end
         live.names[#live.names + 1] = "btn_fullscreen"
-        layout_cover(L, W, H, sc)
+        layout_cover(L, RW, RH, sc)
 
         -- The cover's bitmap leaves the buttons their own ground: it is made for where they are.
-        local told = { W, H, string.format("%.4f", sc), live.head_tile(sc, roomy), live.column.tile }
-        for _, hole in ipairs({ { L.btn_exit, L.btn_exit.h / 2 }, { L.live_card, 16 * sc }, L.btn_live_retry and { L.btn_live_retry, L.btn_live_retry.h / 2 } or nil }) do
+        local told = { RW, RH, string.format("%.4f", sc), live.head_tile(sc, roomy), live.column.tile }
+        local holes = live.browsing and {} or { { L.btn_exit, L.btn_exit.h / 2 }, { L.live_card, 16 * sc } }
+        if L.btn_live_retry then holes[#holes + 1] = { L.btn_live_retry, L.btn_live_retry.h / 2 } end
+        for _, hole in ipairs(holes) do
             for _, value in ipairs({ hole[1].x, hole[1].y, hole[1].w, hole[1].h, hole[2] }) do told[#told + 1] = string.format("%.1f", value) end
         end
         local layout = table.concat(told, " ")
@@ -8810,6 +8821,7 @@ function state.define_live_tv()
 
     function live.focusable()
         local result = {}
+        if live.browsing then return result end
         for _, name in ipairs(live.names) do
             local there = state.layout[name]
             if name == "volume_slider" then there = not live.cover.on and state.layout.volume_inline end
@@ -8996,7 +9008,8 @@ function state.define_live_tv()
     end
 
     local function draw_cover(now)
-        local cover, sc, W, H = live.shown_cover, ui_scale(), state.osd_width, state.osd_height
+        local cover, sc = live.shown_cover, ui_scale()
+        local W, H = room_of(state.osd_width, state.osd_height)
         local alpha, c = live.cover_alpha, live.column
         if alpha <= 0 or not c then
             show_overlay("cover_overlay", 44, "")
@@ -9066,7 +9079,8 @@ function state.define_live_tv()
 
     -- A picture that stands still: a ring at once, words and a dark layer once it is no passing stall.
     local function draw_stall(now, dt)
-        local stall, sc, W, H = live.stall, ui_scale(), state.osd_width, state.osd_height
+        local stall, sc = live.stall, ui_scale()
+        local W, H = room_of(state.osd_width, state.osd_height)
         local text = tostring(stall.text or "")
         local dark = stall.ring and text ~= ""
         live.stall_alpha = clamp(live.stall_alpha + (dark and dt or -dt) / config.fade_duration, 0, 1)
@@ -9464,6 +9478,15 @@ function state.define_live_tv()
 
     ---------------------------------------------------------------- from the host
 
+    -- Digits are nobody's without a channel: bound only while one is on, they open its list at that number.
+    local function bind_digits(on)
+        for digit = 0, 9 do
+            local key, name = tostring(digit), "silo-live-digit-" .. digit
+            if on then mp.add_forced_key_binding(key, name, function() send("silo-live-list", key) end, { repeatable = true })
+            else mp.remove_key_binding(name) end
+        end
+    end
+
     -- Nothing of the title before may stay on the screen or answer a press.
     local function quiet_library()
         state.dragging_seek, state.dragging_volume = false, false
@@ -9484,6 +9507,7 @@ function state.define_live_tv()
     function live.begin()
         if live.on or live.program then return end
         live.on = true
+        bind_digits(true)
         live.cover_alpha, live.stall_alpha, live.busy_since = 0, 0, nil
         live.last_draw = mp.get_time()
         live.told_shown, live.told_layout, live.signature, live.scrim, live.frame = nil, nil, nil, false, nil
@@ -9535,6 +9559,7 @@ function state.define_live_tv()
         if not live.on and not live.program then return end
         live.hide()
         live.on, live.program = false, nil
+        bind_digits(false)
         live.hud, live.cover, live.shown_cover, live.stall = {}, { on = false }, {}, {}
         live.frame, live.tiles, live.rects = nil, {}, nil
         -- The library's HUD lays itself out anew.
@@ -9588,8 +9613,14 @@ function state.define_live_tv()
         mp.register_script_message("osc-live-program", parsed(live.set_program))
         mp.register_script_message("osc-live-stall", parsed(function(data) live.stall = data end))
         mp.register_script_message("osc-live-clear", live.finish)
-        mp.register_script_message("osc-live-browsing", function(value)
+        -- With what the list takes of the window: a share of its right, or of its bottom.
+        mp.register_script_message("osc-live-browsing", function(value, right, bottom)
             live.browsing = value == "true"
+            live.taken = { right = clamp(tonumber(right) or 0, 0, 0.95), bottom = clamp(tonumber(bottom) or 0, 0, 0.95) }
+            if live.browsing then
+                live.cancel_drag()
+                state.dragging_volume = false
+            end
             show_osc()
             request_tick()
         end)

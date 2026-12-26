@@ -10788,7 +10788,7 @@ public partial class PlayerService : IDisposable
         }
     }
 
-    private sealed record CapturedAudioPreference(PlaybackAuthorityScope Authority, ApiRequestContext Owner,
+    private sealed record CapturedAudioPreference(PlaybackAuthorityScope Authority, ApiIdentityContext Owner,
         string Key, AudioPreference Preference, CancellationToken OwnerToken);
 
     private CapturedAudioPreference? CaptureAudioPreference(int trackIndex, string? language = null)
@@ -10797,7 +10797,7 @@ public partial class PlayerService : IDisposable
         var key = GetPrefsKey();
         if (string.IsNullOrEmpty(key)) return null;
         var track = ActiveVersion?.AudioTracks?.ElementAtOrDefault(trackIndex);
-        return new(authority, authority.ApiClient.CaptureContext(), key,
+        return new(authority, authority.ApiClient.CaptureIdentityContext(), key,
             new AudioPreference { AudioTrackIndex = trackIndex, AudioLanguage = track?.Language ?? language,
                 TrackSignature = CreateAudioTrackSignature(track) }, _authorityLifetimeCts.Token);
     }
@@ -10805,15 +10805,15 @@ public partial class PlayerService : IDisposable
     private async Task PersistAudioPreferenceAsync(CapturedAudioPreference? captured)
     {
         if (captured == null) return;
-        try
-        {
-            await captured.Authority.CatalogApi.SetAudioPrefsAsync(captured.Owner, captured.Key,
-                captured.Preference, captured.OwnerToken);
-        }
-        catch (Exception ex)
-        {
-            LogToFile("state_trace.txt", $"SetAudioPrefs error: {ex.Message}");
-        }
+        bool OwnerIsCurrent() => !captured.OwnerToken.IsCancellationRequested
+            && captured.Authority.ApiClient.IsCurrentIdentityContext(captured.Owner);
+        var notice = await AudioPreferenceSave.RunAsync(
+            () => captured.Authority.CatalogApi.SetAudioPrefsAsync(captured.Owner, captured.Key,
+                captured.Preference, captured.OwnerToken),
+            OwnerIsCurrent,
+            ex => LogToFile("state_trace.txt", $"SetAudioPrefs error: {ex.Message}"));
+        // The toast host moves above the video, windowed and fullscreen.
+        if (notice != null) App.Services.GetService<ToastService>()?.Error(notice, isCurrent: OwnerIsCurrent);
     }
 
     private static Core.Models.Catalog.AudioTrackSignature? CreateAudioTrackSignature(AudioTrackInfo? track)

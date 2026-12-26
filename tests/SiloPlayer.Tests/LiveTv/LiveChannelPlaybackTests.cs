@@ -29,6 +29,8 @@ internal sealed class ChannelKit
         public List<(string Text, bool IsError, int Ms)> Toasts { get; } = [];
         public Dictionary<string, JsonElement> Said { get; } = [];
         public List<string> Messages { get; } = [];
+        /// <summary>What the last message of each name carried.</summary>
+        public Dictionary<string, string> Carried { get; } = [];
         public string? Current { get; private set; }
         public double Position { get; set; } = 22;
         public double LoadedAhead { get; set; }
@@ -55,6 +57,7 @@ internal sealed class ChannelKit
         public void Send(string message, params string[] arguments)
         {
             Messages.Add(message);
+            Carried[message] = string.Join(' ', arguments);
             if (arguments is [['{', ..] json]) Said[message] = JsonDocument.Parse(json).RootElement;
         }
         public void Toast(string message, bool isError, int milliseconds) => Toasts.Add((message, isError, milliseconds));
@@ -91,6 +94,8 @@ internal sealed class ChannelKit
     public Action? Guide { get; init; }
     /// <summary>What plays scheduled channels; none unless the test has some.</summary>
     public IScheduledChannelPlayer? Scheduled { get; init; }
+    public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
+    public ITvChannelTray? Tray { get; init; }
     /// <summary>How far back a session may go; none unless the test says so.</summary>
     public double Rewind { get; set; }
     private readonly Dictionary<string, string> _channelOf = [];
@@ -152,6 +157,8 @@ internal sealed class ChannelKit
         ZoneLabel = _ => "UTC",
         OpenGuide = Guide,
         Scheduled = Scheduled,
+        ShowInGuide = ShowInGuide,
+        Tray = Tray,
     });
 
     public JsonElement Cover => Screen.Said["osc-live-cover"];

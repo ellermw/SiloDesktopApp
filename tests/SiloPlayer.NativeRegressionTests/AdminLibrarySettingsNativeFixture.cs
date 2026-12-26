@@ -62,13 +62,16 @@ internal static class AdminLibrarySettingsNativeFixture
         internal string[] Managed = [];
         /// <summary>False models an older server that sends the managed list but no managed_by_env_vars map.</summary>
         internal bool NamedVariables = true;
-        internal TaskCompletionSource? EffectiveGate;
+        internal TaskCompletionSource? EffectiveGate, ProfileLanguagesGate;
+        internal string[] ProfileLanguages = ["fr", "de"];
         internal string? LastPut, LastIfMatch;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             lock (Requests) Requests.Add(request.Method + " " + path);
+            if (path == "/api/v2/admin/settings/profile-metadata-languages" && ProfileLanguagesGate is { } languagesGate)
+                await languagesGate.Task.WaitAsync(cancellationToken);
             if (path == "/api/v2/admin/settings/effective")
             {
                 if (EffectiveGate is { } gate) await gate.Task.WaitAsync(cancellationToken);
@@ -95,6 +98,7 @@ internal static class AdminLibrarySettingsNativeFixture
             else body = path switch
             {
                 "/api/v2/admin/settings/effective" => Values,
+                "/api/v2/admin/settings/profile-metadata-languages" => new { languages = ProfileLanguages },
                 "/api/v2/admin/settings/sensitive-status" => NamedVariables
                     ? new { configured = Array.Empty<string>(), managed_by_env = Managed, managed_by_env_vars = Managed.ToDictionary(key => key, key => "SILO_" + key.ToUpperInvariant().Replace('.', '_')) }
                     : (object)new { configured = Array.Empty<string>(), managed_by_env = Managed },
@@ -219,6 +223,7 @@ internal static class AdminLibrarySettingsNativeFixture
                 await CaptureAsync(general, $"library-settings-general-{width}.png");
             }
             window.AppWindow.ResizeClient(new(1440, 900)); await Task.Delay(300);
+            await SavedLanguagesAsync(window, page, controller, server, general);
             Check(Select(page, R.UnratedContent).SelectedValue?.ToString() == "hide", "unrated maturity policy loads the saved choice");
             Check(Select(page, R.SubtitleSyncExecution).SelectedValue?.ToString() == "transcode_nodes_only", "subtitle execution loads its saved node-only mode");
             Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text == "No transcode nodes are connected"),
@@ -436,6 +441,143 @@ internal static class AdminLibrarySettingsNativeFixture
         if (Failures.Count > 0) throw new InvalidOperationException("Library settings fixture failures: " + string.Join("; ", Failures));
     }
 
+    /// <summary>Official #6879: the saved-languages choice replaces the titles switch and saves its list sorted.</summary>
+    private static async Task SavedLanguagesAsync(Window window, AdminLibrarySettingsPage page, AdminLibrarySettingsController controller,
+        Server server, FrameworkElement general)
+    {
+        bool Shown(string text) => Descendants(page).OfType<TextBlock>().Any(block => block.Text == text && IsEffectivelyVisible(block));
+        var picker = (Button)Field(page, "_languages")!;
+        var listRow = (FrameworkElement)Field(page, "_languagesRow")!;
+        Check(!server.Requests.Any(request => request.EndsWith("profile-metadata-languages", StringComparison.Ordinal)),
+            "a server without the saved-languages setting is not asked for profile languages");
+        Check(!IsEffectivelyVisible(Select(page, R.SavedLanguages)) && !IsEffectivelyVisible(picker),
+            "a server without the saved-languages setting offers no choice");
+        var fallbackTop = Select(page, R.FallbackLanguage).TransformToVisual(general).TransformPoint(default).Y;
+
+        server.Values[R.SavedLanguages] = "";
+        server.ProfileLanguagesGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reload = controller.ReloadAsync(false);
+        var mode = Select(page, R.SavedLanguages);
+        var selectedMode = mode.Items.OfType<ComboBoxItem>().Single(item => item.Tag is "selected");
+        await Eventually(() => controller.State.ProfileLanguagesLoading && mode.IsEnabled && !selectedMode.IsEnabled
+            && mode.Items.OfType<ComboBoxItem>().Where(item => item != selectedMode).All(item => item.IsEnabled)
+            && Input(page, R.ScannerWorkers).IsEnabled, "pending suggestions disable only Selected languages");
+        server.ProfileLanguagesGate.SetResult();
+        server.ProfileLanguagesGate = null;
+        await reload;
+        await Until(() => selectedMode.IsEnabled, "profile suggestions ready");
+        await Eventually(() => IsEffectivelyVisible(mode) && !IsEffectivelyVisible(Toggle(page, R.LocalizedTitles)),
+            "the saved-languages choice replaces the titles switch where the server reports it");
+        Check(mode.SelectedValue?.ToString() == "off" && listRow.Visibility == Visibility.Collapsed, "an empty value shows Off without a list");
+        Check(Math.Abs(Select(page, R.FallbackLanguage).TransformToVisual(general).TransformPoint(default).Y - fallbackTop) < 1,
+            "the rows above the choice keep their place");
+
+        mode.SelectedValue = "selected";
+        await Until(() => controller.State.DirtyKeys.Contains(R.SavedLanguages) && IsEffectivelyVisible(picker), "selected languages staged");
+        Check(controller.State.Values[R.SavedLanguages] == "de,fr", "Selected languages starts from the languages profiles use, sorted");
+        await Eventually(() => AutomationProperties.GetName(picker) is "German, French", "the trigger names the chosen languages");
+        Check(Shown("Languages to save") && Shown("Each language uses about 0.5 MB of database space per 1,000 items."),
+            "the list row carries the official text");
+        await CaptureAsync(general, "library-settings-languages.png");
+
+        Invoke(picker);
+        var list = (ListView)Field(picker, "_list")!;
+        await Until(() => list.IsLoaded && list.ContainerFromIndex(0) != null, "language list opened");
+        Check(list.ActualHeight <= 240.5 && list.ActualHeight > 200, "the list is capped at the official height");
+        Check(list.Items.Count == 47, "Clear all and the contract's 46 languages are offered");
+        DependencyObject presenter = list;
+        while (presenter is not FlyoutPresenter) presenter = VisualTreeHelper.GetParent(presenter);
+        await CapturePickerAsync((FrameworkElement)presenter, (FrameworkElement)Field(picker, "_panel")!, "library-settings-languages-picker.png");
+        var search = (TextBox)Field(picker, "_search")!;
+        // TextChanged arrives later, so each step waits for the very row it is about to press.
+        bool Row(int index, string name) => list.Items.Count > index
+            && list.Items[index].GetType().GetProperty("Label")!.GetValue(list.Items[index]) as string == name
+            && list.ContainerFromIndex(index) is ListViewItem container && AutomationProperties.GetName(container) == name;
+        search.Text = "ital";
+        await Until(() => list.Items.Count == 2 && Row(1, "Italian"), "language search");
+        Choose(picker, list, 1);
+        await Until(() => controller.State.Values[R.SavedLanguages] == "de,fr,it", "language added");
+        search.Text = "Japan";
+        await Until(() => list.Items.Count == 2 && Row(1, "Japanese"), "second language search");
+        Choose(picker, list, 1);
+        await Until(() => controller.State.Values[R.SavedLanguages] == "de,fr,it,ja", "second language added");
+        await Eventually(() => AutomationProperties.GetName(picker) == "4 selected", "more than three choices are counted");
+        search.Text = "zzzz";
+        await Eventually(() => Descendants(presenter).OfType<TextBlock>().Any(block => block.Text == "No results found" && IsEffectivelyVisible(block)),
+            "a search without matches says so");
+        search.Text = "";
+        await Until(() => list.Items.Count == 47 && Row(0, "Clear all"), "full list restored");
+        Choose(picker, list, 0);
+        await Until(() => controller.State.Values[R.SavedLanguages] == "", "cleared");
+        await Eventually(() => IsEffectivelyVisible(picker) && Shown("Choose at least one language. Until you do, the setting stays off.")
+            && list.Items.Count == 46, "an emptied list keeps the row with its warning and drops Clear all");
+        ((Flyout)Field(picker, "_flyout")!).Hide(); await Task.Delay(200);
+        await CaptureAsync(general, "library-settings-languages-empty.png");
+
+        mode.SelectedValue = "all";
+        await Until(() => controller.State.Values[R.SavedLanguages] == "all", "all languages staged");
+        await Eventually(() => !IsEffectivelyVisible(picker) && Shown("Uses about 10 MB of database space per 1,000 items."),
+            "All languages shows its size and no list");
+        await CaptureAsync(general, "library-settings-languages-all.png");
+        var saves = server.Saves;
+        await Click(page, "LibrarySettingsSave");
+        await Until(() => server.Saves == saves + 1 && controller.State.DirtyKeys.Count == 0, "saved languages saved");
+        using (var put = JsonDocument.Parse(server.LastPut!))
+            Check(put.RootElement.GetProperty("values").EnumerateObject().Select(property => property.Name + "=" + property.Value.GetString())
+                .SequenceEqual([R.SavedLanguages + "=all"]), "only the changed setting is saved");
+
+        server.Values[R.SavedLanguages] = "fr,nb,pt-br";
+        await controller.ReloadAsync(false);
+        await Until(() => IsEffectivelyVisible(picker) && AutomationProperties.GetName(picker).Contains("Bokmål"), "saved Bokmål shown");
+        Invoke(picker);
+        await Until(() => list.IsLoaded && list.ContainerFromIndex(0) != null, "saved list opened");
+        search.Text = "nb";
+        await Until(() => Row(1, R.SavedLanguageName("nb")), "Bokmål row found");
+        Check(AutomationProperties.GetItemStatus((ListViewItem)list.ContainerFromIndex(1)) == "Selected", "Bokmål is checked");
+        Choose(picker, list, 1);
+        await Until(() => controller.State.Values[R.SavedLanguages] == "fr,pt-br", "Bokmål removed individually");
+        search.Text = "pt-br";
+        await Until(() => Row(1, R.SavedLanguageName("pt-br")), "regional row found");
+        Check(AutomationProperties.GetItemStatus((ListViewItem)list.ContainerFromIndex(1)) == "Selected", "regional spelling is checked");
+        Choose(picker, list, 1);
+        await Until(() => controller.State.Values[R.SavedLanguages] == "fr", "regional spelling removed individually");
+        ((Flyout)Field(picker, "_flyout")!).Hide();
+
+        server.Values[R.SavedLanguages] = "es,fr";
+        await controller.ReloadAsync(false);
+        await Until(() => mode.SelectedValue?.ToString() == "selected" && IsEffectivelyVisible(picker)
+            && AutomationProperties.GetName(picker) == "Spanish, French", "saved list shown");
+        mode.SelectedValue = "off";
+        await Until(() => controller.State.Values[R.SavedLanguages] == "", "switched off");
+        mode.SelectedValue = "selected";
+        await Until(() => controller.State.Values[R.SavedLanguages] == "es,fr", "returned to selected");
+        await Eventually(() => controller.State.DirtyKeys.Count == 0, "returning to Selected restores the saved list unchanged");
+        window.AppWindow.ResizeClient(new(560, 900)); await Task.Delay(300);
+        await CaptureAsync(general, "library-settings-languages-560.png");
+        window.AppWindow.ResizeClient(new(1440, 900)); await Task.Delay(300);
+
+        server.Managed = [R.SavedLanguages]; await controller.ReloadAsync(false);
+        await Until(() => controller.State.ManagedByEnv.Contains(R.SavedLanguages), "saved languages managed");
+        await Eventually(() => !picker.IsEnabled && !mode.IsEnabled, "an environment-managed value locks the choice and the list");
+        server.Managed = []; server.Values[R.SavedLanguages] = ""; await controller.ReloadAsync(false);
+        await Until(() => controller.State.ManagedByEnv.Count == 0 && mode.SelectedValue?.ToString() == "off", "saved languages reset");
+        // The rest of the fixture counts its own writes from the first one.
+        server.Saves = 0; server.Version = 1; await controller.ReloadAsync(false);
+        await Until(() => controller.State is { Loading: false, Loaded: true, RatingSourcesLoaded: true, NodesKnown: true }, "saved languages finished");
+    }
+
+    private static void Choose(Button picker, ListView list, int index)
+    {
+        var item = (ListViewItem)list.ContainerFromIndex(index);
+        var peer = FrameworkElementAutomationPeer.CreatePeerForElement(list).GetChildren()
+            .FirstOrDefault(child => child.GetName() == AutomationProperties.GetName(item));
+        if (peer?.GetPattern(PatternInterface.Invoke) is IInvokeProvider invoke) { invoke.Invoke(); return; }
+        var row = list.Items[index];
+        Program.Log("STEP: the list item offers no Invoke pattern; choosing through the control");
+        picker.GetType().GetMethod("Choose", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(picker, [row.GetType().GetProperty("Value")!.GetValue(row)]);
+    }
+
     private static object? Field(object value, string name) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value);
     private static TextBox Input(DependencyObject page, string key) => Descendants(page).OfType<TextBox>().Single(control => AutomationProperties.GetAutomationId(control) == "LibrarySettings_" + key);
     private static ComboBox Select(DependencyObject page, string key) => Descendants(page).OfType<ComboBox>().Single(control => AutomationProperties.GetAutomationId(control) == "LibrarySettings_" + key);
@@ -459,6 +601,22 @@ internal static class AdminLibrarySettingsNativeFixture
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
             foreach (var child in Descendants(VisualTreeHelper.GetChild(root, index))) yield return child;
     }
+    /// <summary>A popup can render no pixels while it opens: wait, then try the flyout and its content.</summary>
+    private static async Task CapturePickerAsync(FrameworkElement presenter, FrameworkElement content, string name)
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            await Task.Delay(250);
+            foreach (var target in new[] { presenter, content })
+            {
+                var bitmap = new RenderTargetBitmap(); await bitmap.RenderAsync(target);
+                Program.Log($"STEP: {name} {target.GetType().Name} {target.ActualWidth:0}x{target.ActualHeight:0} rendered {bitmap.PixelWidth}x{bitmap.PixelHeight}");
+                if (bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0) { await CaptureAsync(target, name); return; }
+            }
+        }
+        Program.Log("NOTE: " + name + " not captured: the popup rendered no pixels");
+    }
+
     private static async Task CaptureAsync(FrameworkElement element, string name)
     {
         element.UpdateLayout(); await Task.Delay(60);

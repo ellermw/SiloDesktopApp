@@ -40,6 +40,5 @@ public partial class AuthApi
 
     /// <summary>Approves a Quick Connect request for a profile other than the active one.</summary>
     public Task<DeviceDecisionResult> ApproveQuickConnectAsync(CapturedProfileAuthority authority, string code, CancellationToken ct = default)
-        => client.SendCapturedProfileAsync<DeviceDecisionResult>(authority, HttpMethod.Post, "/api/v2/auth/device/approve-handoff",
-            new DeviceDecisionRequest { Code = code }, ct);
+        => client.SendCapturedQuickConnectApprovalAsync(authority, code, ct);
 }

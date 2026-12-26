@@ -488,6 +488,7 @@ public partial class App : Application
         services.AddSingleton(sp => new SiloPlayer.Core.Services.LiveTv.TvPlaybackGate(sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<TvPlaybackApi>()));
         services.AddSingleton<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer, LiveChannelPlayer>();
         services.AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>();
+        services.AddSingleton<SiloPlayer.Services.LiveTv.ITvChannelTray, SiloPlayer.Services.LiveTv.LiveChannelTray>();
         services.AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         services.AddSingleton<AccessibilityService>();
 

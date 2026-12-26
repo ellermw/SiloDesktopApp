@@ -8,6 +8,7 @@ public sealed class AdminLibrarySettingsApi(SiloApiClient client)
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(15);
     public const int MaxRatingSources = 512;
+    public const int MaxProfileLanguages = 512;
 
     public async Task<bool> SupportsPluginRatingSourcesAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
     {
@@ -53,6 +54,24 @@ public sealed class AdminLibrarySettingsApi(SiloApiClient client)
         return result.AsReadOnly();
     }
 
+    /// <summary>The metadata languages profiles use, which "Selected languages" starts from. A suggestion only: a
+    /// server without the operation, or a failed read, offers none.</summary>
+    public async Task<IReadOnlyList<string>> GetProfileMetadataLanguagesAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    {
+        using var timeout = Timeout(lease, ct);
+        try
+        {
+            var wire = await client.MonitorLogsSendAsync<ProfileLanguagesResponse>(lease, HttpMethod.Get,
+                "/api/v2/admin/settings/profile-metadata-languages", ct: timeout.Token).ConfigureAwait(false);
+            lease.ThrowIfRetired();
+            return wire.Body.Languages is { } languages
+                ? languages.Where(language => language is { Length: > 0 and <= 35 }).Select(language => language!).Take(MaxProfileLanguages).ToArray()
+                : [];
+        }
+        catch (OperationCanceledException) when (!lease.IsCurrent || ct.IsCancellationRequested) { throw; }
+        catch (Exception) { lease.ThrowIfRetired(); return []; }
+    }
+
     private static CancellationTokenSource Timeout(MonitorAuthorityLease lease, CancellationToken ct)
     {
         var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.Token, ct);
@@ -60,6 +79,7 @@ public sealed class AdminLibrarySettingsApi(SiloApiClient client)
         return timeout;
     }
 
+    private sealed record ProfileLanguagesResponse { public List<string?>? Languages { get; init; } }
     private sealed record CapabilitiesResponse { public bool? PluginDeclaredSources { get; init; } }
     private sealed record CollectionResponse { public List<RatingSourceResponse?>? Items { get; init; } }
     private sealed record RatingSourceResponse

@@ -48,6 +48,9 @@ internal static class ActivateDeviceNativeFixture
             await Guard("ResultsAsync", () => ResultsAsync(parent, field));
             await Guard("DecisionRulesAsync", () => DecisionRulesAsync(parent, field));
             await Guard("QuickConnectAsync", () => QuickConnectAsync(parent, field));
+            await Guard("QuickConnectCatchUpAsync", () => QuickConnectCatchUpAsync(parent, field));
+            await Guard("QuickConnectConflictAsync", () => QuickConnectConflictAsync(parent, field));
+            await Guard("BackAsync", () => BackAsync(parent, field));
             if (Failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, Failures));
             Program.Log("PASS Activate device page states, requests and captures (" + string.Join("/", Widths) + " wide)");
         }
@@ -81,6 +84,57 @@ internal static class ActivateDeviceNativeFixture
         Check(scene.Wire.Requests.Count(r => r.StartsWith("GET /api/v2/auth/device?code=" + NamedTv)) == 1, "Continue looks the compact code up once");
         Check(scene.Wire.Authenticated.Last(), "a signed-in lookup carries the session");
         Check(!scene.Find<TextBox>("CodeBox").IsVisibleOnPage(), "the code box leaves once the request is in play");
+    }
+
+    private static async Task BackAsync(StackPanel parent, FieldInfo field)
+    {
+        await using var scene = new Scene(field);
+        await scene.OpenAsync(parent, signedIn: true, token: null, code: null);
+        Check(!scene.Shown("BackButton"), "a page with nothing behind it offers no Back");
+        parent.Children.Remove(scene.Page);
+        var frame = new Frame { Width = Widths[0], Height = 900 };
+        parent.Children.Add(frame);
+        try
+        {
+            // The way Connect Apps and Signed-in sessions open it: through the shell's navigation, over a page to return to.
+            scene.Navigation.Frame = frame;
+            frame.Navigate(typeof(Page), "settings");
+            scene.Navigation.Navigate<ActivateDevicePage>();
+            scene.Page = (ActivateDevicePage)frame.Content;
+            await scene.LayoutAsync();
+            Check(scene.Shown("BackButton") && scene.Shown("CodeForm"), "opened from inside the app the page offers Back above code entry");
+            foreach (var width in Widths)
+            {
+                frame.Width = width; await scene.LayoutAsync();
+                await SaveAsync(frame, "activate-back-" + width + ".png");
+            }
+            var box = scene.Find<TextBox>("CodeBox");
+            await scene.TypeAsync(box, NamedTv);
+            scene.CatchUp();
+            Check(ReferenceEquals(frame.Content, scene.Page) && box.Text == "4821 7730", "catch-up preserves the typed code");
+            await scene.Vm.SubmitCodeCommand.ExecuteAsync(null);
+            scene.Wire.Lookups[NamedTv]["device_name"] = "Updated TV";
+            scene.CatchUp();
+            await WaitAsync(() => scene.Vm.DeviceDisplayName == "Updated TV", 3000, "in-place pending card refresh");
+            Check(scene.Vm.ShowApproval && scene.Vm.ActiveCode == NamedTv, "catch-up keeps the pending card");
+            var gate = scene.Wire.DecisionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var approval = scene.Vm.ApproveCommand.ExecuteAsync(null);
+            await WaitAsync(() => scene.Wire.Requests.Any(r => r.StartsWith("POST /api/v2/auth/device/approve ")), 3000, "approval before catch-up");
+            scene.CatchUp();
+            Check(scene.Vm.IsActing && ReferenceEquals(frame.Content, scene.Page), "catch-up leaves the decision mounted");
+            gate.SetResult(true);
+            await approval;
+            scene.CatchUp();
+            Check(scene.Vm.ApprovedHere && scene.Vm.ShowResult && scene.Wire.Requests.Count(r => r.StartsWith("POST")) == 1, "catch-up retains the approval without replay");
+            scene.Wire.Lookups[NamedTv]["status"] = "consumed";
+            await WaitAsync(() => scene.Vm.Details?.Status == "consumed", 6000, "approval watch after catch-up");
+            var back = scene.Find<Button>("BackButton");
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(back)
+                .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+            await Task.Delay(300);
+            Check(frame.Content is Page and not ActivateDevicePage && !frame.CanGoBack, "Back returns to the page that opened it");
+        }
+        finally { scene.Navigation.Frame = null; parent.Children.Remove(frame); }
     }
 
     private static async Task NotFoundAndFailuresAsync(StackPanel parent, FieldInfo field)
@@ -272,6 +326,15 @@ internal static class ActivateDeviceNativeFixture
     {
         await using (var scene = new Scene(field))
         {
+            await scene.OpenAsync(parent, signedIn: true, token: null, code: NamedTv);
+            scene.Wire.ErrorStatus[NamedTv] = 500;
+            await scene.Vm.DenyCommand.ExecuteAsync(null); await scene.LayoutAsync();
+            Check(scene.Wire.Requests.Count(r => r.StartsWith("GET /api/v2/auth/device?")) == 2 &&
+                scene.Vm.Details?.Status == "denied" && scene.Shown("ResultText") && !scene.Shown("ApprovalPanel"),
+                "a failed readback cannot reopen a declined TV request");
+        }
+        await using (var scene = new Scene(field))
+        {
             scene.Wire.DecisionStatus = 500;
             await scene.OpenAsync(parent, signedIn: true, token: null, code: NamedTv);
             await scene.Vm.ApproveCommand.ExecuteAsync(null); await scene.LayoutAsync();
@@ -362,11 +425,58 @@ internal static class ActivateDeviceNativeFixture
         await scene.CaptureAsync("activate-quick-connect-approved");
     }
 
+    private static async Task QuickConnectCatchUpAsync(StackPanel parent, FieldInfo field)
+    {
+        await using var scene = new Scene(field);
+        await scene.OpenAsync(parent, signedIn: true, token: null, code: QuickConnect);
+        await WaitAsync(() => scene.Vm.ShowQuickConnectChoices, 4000, "Quick Connect profiles before catch-up");
+        scene.Vm.ChooseQuickConnectProfile("p-kids");
+        scene.Vm.QuickConnectPin = "1234";
+        var gate = scene.Wire.DecisionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var approval = scene.Vm.ApproveQuickConnectCommand.ExecuteAsync(null);
+        const string handoff = "POST /api/v2/auth/device/approve-handoff ";
+        await WaitAsync(() => scene.Wire.Requests.Any(r => r.StartsWith(handoff)), 3000, "Quick Connect approval before catch-up");
+        scene.CatchUp();
+        gate.SetResult(true);
+        await approval;
+        Check(scene.Vm.ApprovedHere && scene.Vm.ShowResult && scene.Vm.QuickConnectError == null &&
+            scene.Vm.ResultText == ActivationText.Of("web.auth.activate.result.quickConnectDone", "Done. {device} is signing in as {profile}.", ("device", "Firefox"), ("profile", "Kids")).Render(),
+            "catch-up retains the accepted Kids approval without an error");
+        Check(scene.Wire.Requests.Count(r => r.StartsWith(handoff)) == 1 && scene.Wire.Requests.Count(r => r.StartsWith("GET /api/v2/auth/device?")) == 1,
+            "catch-up neither replays the handoff nor spends another Quick Connect lookup");
+    }
+
+    private static async Task QuickConnectConflictAsync(StackPanel parent, FieldInfo field)
+    {
+        foreach (var (decision, lookup) in new[] { (404, 404), (409, 500), (409, 200) })
+        {
+            await using var scene = new Scene(field);
+            await scene.OpenAsync(parent, signedIn: true, token: null, code: QuickConnect);
+            await WaitAsync(() => scene.Vm.CanApproveQuickConnect, 4000, "Quick Connect profile selection");
+            scene.Vm.RefreshForCurrentContext();
+            Check(scene.Wire.Requests.Count(r => r.StartsWith("GET /api/v2/auth/device?")) == 1, "refresh does not spend another Quick Connect lookup");
+            scene.Wire.DecisionStatus = decision;
+            if (lookup != 200) scene.Wire.ErrorStatus[QuickConnect] = lookup;
+            scene.Wire.DelayLookups = true;
+            var approval = scene.Vm.ApproveQuickConnectCommand.ExecuteAsync(null);
+            await WaitAsync(() => scene.Wire.Requests.Count(r => r.StartsWith("GET /api/v2/auth/device?")) == 2, 3000, "moved request readback");
+            Check(!approval.IsCompleted && !scene.Vm.CanDecide && !scene.Vm.CanApproveQuickConnect, "both decisions wait for the moved request");
+            scene.Wire.ReleaseLookups();
+            await approval; await scene.LayoutAsync();
+            if (lookup == 404)
+                Check(scene.Vm.LoadError == ActivationLoadError.NotFound && scene.Shown("LoadErrorPanel") && !scene.Shown("ApprovalPanel") &&
+                    ButtonTexts(scene.Page).Contains(AppStrings.Get("web.auth.activate.enterAnotherCode", fallback: "Enter another code")), "a missing Quick Connect request offers fresh entry");
+            else
+                Check(scene.Vm.ShowQuickConnectError && scene.Vm.QuickConnectErrorText.Length > 0, "a failed or unchanged conflict readback explains the failure");
+        }
+    }
+
     // ---- Scene: one page, its services and a scripted server ----
 
     private sealed class Scene(FieldInfo field) : IAsyncDisposable
     {
         internal Wire Wire { get; } = new();
+        internal NavigationService Navigation => _services!.GetRequiredService<NavigationService>();
         internal bool Impersonating;
         internal ActivateDevicePage Page = null!;
         internal ActivateDeviceViewModel Vm = null!;
@@ -376,6 +486,13 @@ internal static class ActivateDeviceNativeFixture
         private ServiceProvider? _services;
         private StackPanel? _parent;
         private int _width = Widths[0];
+
+        internal void CatchUp()
+        {
+            Check(_client!.TryInvalidateAccessContext(_client.CaptureContext(), out _, transportCatchUp: true), "catch-up retires the read context");
+            if (Navigation.Frame == null) Vm.RefreshForCurrentContext();
+            else Check(Navigation.RefreshCurrentEntry(), "catch-up refreshes the activation route");
+        }
 
         internal async Task OpenAsync(StackPanel parent, bool signedIn, string? token, string? code)
         {
