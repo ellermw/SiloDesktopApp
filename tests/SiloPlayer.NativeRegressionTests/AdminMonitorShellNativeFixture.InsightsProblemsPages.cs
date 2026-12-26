@@ -238,7 +238,7 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Summary("Problems") == "Showing 1–10 of 23 items" && Has(Part("Pager_Problems"), "Page 1"), $"pages: an empty page after the first returns to page 1 ({Summary("Problems")})");
             data.SweptProblemPages = false;
 
-            // ── Back from a session ──────────────────────────
+            // ── A session, and back from History ─────────────
             await Press(() => Pager("Groups", "Next"), "pages: the groups' second page");
             await Wait(() => Summary("Groups") == "Showing 11–14 of 14 items");
             await Press(() => Pager("Problems", "Next"), "pages: the second page before a session");
@@ -249,9 +249,28 @@ internal static partial class AdminMonitorShellNativeFixture
             var session = Find<Button>("AdminInsightsProblemsSession_page-21_ended_before_picture")!;
             session.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
             await Task.Delay(400);
-            var leftOffset = leftScroll.VerticalOffset;
+            var openedOffset = leftScroll.VerticalOffset;
             var leaving = insights;
+            // The session opens over the tab; its sheet is in the shell's overlay, not under the Insights page.
+            T? Overlay<T>(string id) where T : FrameworkElement => Descendants((Grid)Field(shell, "_root")!).OfType<T>()
+                .FirstOrDefault(element => AutomationProperties.GetAutomationId(element) == id && element.Visibility == Visibility.Visible);
             Invoke(session);
+            await Wait(() => Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-21"));
+            Check(shell.CurrentRequest.Route == AdminRoute.Insights && ReferenceEquals(inner.Content, leaving) && Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-21"),
+                "pages: a row opens its session over the third page");
+            async Task CloseSession()
+            {
+                // The page's own hidden title sheet has the same close button id, so look inside the session sheet.
+                await Press(() => Overlay<Grid>("AdminInsightsProblemSession") is { } open
+                    ? Descendants(open).OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == "LogsDetailClose") : null, "pages: closing the session");
+                await Wait(() => Overlay<Grid>("AdminInsightsProblemSession") == null);
+            }
+            await CloseSession();
+            await Task.Delay(400);
+            Check(Overlay<Grid>("AdminInsightsProblemSession") == null && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
+                Math.Abs(leftScroll.VerticalOffset - openedOffset) <= 2, $"pages: closing it leaves the lists and the scroll where they were ({leftScroll.VerticalOffset:0} of {openedOffset:0})");
+            var leftOffset = leftScroll.VerticalOffset;
+            shell.Navigate(new AdminRouteRequest(AdminRoute.PlaybackHistory));
             await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
             await Task.Delay(400);
             var kept = typeof(AdminInsightsPage).GetField("ProblemsReturns", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
@@ -266,7 +285,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => Math.Abs(returned.VerticalOffset - leftOffset) <= 2, 4000);
             Program.Log($"TRACE problems return: offset {returned.VerticalOffset:0} of {leftOffset:0}, scrollable {returned.ScrollableHeight:0}");
             Check(leftOffset > 0 && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
-                Summary("Refusals") == "Showing 1–10 of 12 items", $"pages: Back from a session returns to each list's page: {Summary("Groups")} | {Summary("Problems")} | {Summary("Refusals")}");
+                Summary("Refusals") == "Showing 1–10 of 12 items", $"pages: Back from History returns to each list's page: {Summary("Groups")} | {Summary("Problems")} | {Summary("Refusals")}");
             Check(Math.Abs(returned.VerticalOffset - leftOffset) <= 2, $"pages: and to the scroll position ({returned.VerticalOffset:0} of {leftOffset:0})");
             await CaptureAsync(frame, "insights-problems-pages-returned-page3-1440.png");
             await Press(() => Pager("Problems", "Previous"), "pages: Previous after returning");
@@ -468,6 +487,22 @@ internal static partial class AdminMonitorShellNativeFixture
                         if (offset >= view.ScrollableHeight) break;
                     }
                     view.ChangeView(null, 0, null, true);
+                }
+                if (scale == "x-large")
+                {
+                    await Press(() => Find<Button>("AdminInsightsProblemsSession_page-1_failed_start"), "pages: opening a session at x-large");
+                    await Wait(() => Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-1"));
+                    var problemSheet = Overlay<Grid>("AdminInsightsProblemSession")!;
+                    var historySheet = (Grid)Field(new AdminPlaybackHistoryPage(), "_detailSheet")!;
+                    accessibility.ApplySaved(historySheet);
+                    foreach (var (field, baseline) in new[] { ("_title", 16), ("_description", 14) })
+                    {
+                        var actual = ((TextBlock)Field(problemSheet, field)!).FontSize;
+                        var expected = ((TextBlock)Field(historySheet, field)!).FontSize;
+                        Check(actual > baseline && Math.Abs(actual - expected) < 0.01,
+                            $"pages: x-large session {field} matches Playback History ({actual} vs {expected})");
+                    }
+                    await CloseSession();
                 }
             }
             { var preferences = settings.Load(); preferences.UiTextScale = "default"; settings.Save(preferences); }

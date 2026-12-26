@@ -131,6 +131,7 @@ public sealed partial class MainWindow : Window
         // The entry follows every new status answer (and a forgotten one on a viewer change) without a restart.
         if (_issueStatus != null) _issueStatus.Changed += () => DispatcherQueue.TryEnqueue(UpdateIssuesNavItem);
         InitializeLive();
+        AddLiveChannelEntry();
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _realtimeMediaStateRefresh = new RealtimeMediaStateRefresh(_apiClient,
             callback => DispatcherQueue.TryEnqueue(() => callback()));
@@ -274,6 +275,8 @@ public sealed partial class MainWindow : Window
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        // Direct connections read their capability again on coming to the foreground (at most once a minute).
+        if (_isWindowActive) App.NotifyDirectConnectionsForeground();
         SyncHomeRealtimeActivity();
         if (_isWindowActive && CanExposeAuthenticatedNavigation && _hydratedShellKey is {} profileShellKey)
             _ = RunShellWorkAsync("profile_limits_focus", () => UpdateProfileDisplayAsync(profileShellKey, _shellHydrationCts?.Token ?? CancellationToken.None));
@@ -656,6 +659,7 @@ public sealed partial class MainWindow : Window
         _catalogApi.PinTitlesChanged -= OnPinTitlesChanged;
         _apiClient.LocalizedReads.Invalidated -= OnPinMetadataLanguageChanged;
         _realtimeMediaStateRefresh.Dispose();
+        RemoveLiveChannelEntry();
         DisposeAdminMonitor();
         ReleaseLive();
         _windowClosed = true;
@@ -2680,6 +2684,7 @@ public sealed partial class MainWindow : Window
             NotificationsNavItem.Visibility = Visibility.Collapsed;
         }
 
+        await RefreshLiveChannelEntryAsync(shellKey, cancellationToken);
         await RefreshIssuesNavItemAsync(shellKey, cancellationToken);
         await RefreshLiveNavItemAsync(shellKey, cancellationToken);
         UpdateSidebarPanePresentation(NavView.IsPaneOpen);
@@ -4612,6 +4617,8 @@ public sealed partial class MainWindow : Window
     {
         // Navigate to profile select, keeping existing auth
         DismissProfileFlyout();
+        // A live session is stopped by the profile that started it: its stop goes out before another one is chosen.
+        if (_playerService.IsLiveTv) _ = _playerService.CloseAsync();
         HideMainNavigation();
         _navigationService.Navigate<ProfileSelectPage>("switch");
     }

@@ -22,6 +22,8 @@ public sealed record AdminLibrariesSnapshot
     public bool Truncated { get; init; }
     public AdminLibraryCapabilities? Capabilities { get; init; }
     public AdminLibraryRealtimeMonitoring? Monitoring { get; init; }
+    /// <summary>Set while the server offers dialogue processing; the editor's consent card shows only then.</summary>
+    public AdminLibraryDialogue? Dialogue { get; init; }
     public IReadOnlyDictionary<string, AdminTrickplayLibrary> Trickplay { get; init; } = ImmutableDictionary<string, AdminTrickplayLibrary>.Empty;
     public IReadOnlyList<AdminLibraryJob> RefreshJobs { get; init; } = [];
     public bool RefreshJobsHasMore { get; init; }
@@ -47,6 +49,9 @@ public sealed record AdminLibrariesSnapshot
     /// <summary>Whether the whole order can be written now: a complete, unchanged read and no move or read in flight.</summary>
     public bool CanReorder => Owner != null && Complete != null && !Reordering && !Fetching && !Truncated;
 }
+
+/// <summary>What the consent card says: the text provider's name when known, or that none is set.</summary>
+public sealed record AdminLibraryDialogue(bool NoTextProvider, string? ProviderName);
 
 /// <summary>One library row's derived state (WebUI <c>LibraryRow</c>), shared by the table and the cards.</summary>
 public sealed record AdminLibraryRow(
@@ -120,10 +125,17 @@ public sealed class AdminLibrariesController : IDisposable
     private readonly Dictionary<string, IDisposable> _mountTimers = new(StringComparer.Ordinal);
     private bool _reloadAfterReorder;
     private bool _disposed;
+    private readonly AdminIntegrationsApi? _integrations;
+    private Task? _dialogueRead;
+    private long? _dialogueReadAt;
+    private static readonly long DialogueStaleAfter = 60_000;
+    /// <summary>Milliseconds that only move forward (tests replace it).</summary>
+    internal Func<long> Clock { get; set; } = () => Environment.TickCount64;
 
     public AdminLibrariesController(AdminLibrariesApi api, AdminMonitorAuthority authority, IAdminRealtimeChannel? channel = null, IAdminScheduler? scheduler = null,
-        ServerActivityStore? activity = null)
+        ServerActivityStore? activity = null, AdminIntegrationsApi? integrations = null)
     {
+        _integrations = integrations;
         _api = api;
         _channel = channel;
         _activity = activity;
@@ -221,7 +233,7 @@ public sealed class AdminLibrariesController : IDisposable
         }
         Changed?.Invoke();
         await Task.WhenAll(LoadLibrariesAsync(owner), LoadCapabilitiesAsync(owner), LoadMonitoringAsync(owner), LoadTrickplayAsync(owner),
-            LoadRefreshJobsAsync(owner, append: false)).ConfigureAwait(false);
+            LoadRefreshJobsAsync(owner, append: false), LoadDialogueAsync(owner)).ConfigureAwait(false);
     }
 
     public void Resume() => _lifetime.Resume();
@@ -332,6 +344,50 @@ public sealed class AdminLibrariesController : IDisposable
         {
             // WebUI: retry false, no UI; the editor then falls back to the library rows' own support flags.
         }
+    }
+
+    /// <summary>Re-reads the consent card's facts when the editor opens, so a provider just saved is named (WebUI staleTime).</summary>
+    public Task RefreshDialogueAsync()
+    {
+        MonitorAuthorityLease? owner;
+        lock (_gate)
+        {
+            owner = _state.Owner;
+            if (_disposed || owner == null || !IsOwnerCurrent(owner)) return Task.CompletedTask;
+            if (_dialogueRead is { IsCompleted: false }) return _dialogueRead;
+            if (_dialogueReadAt is { } at && Clock() - at < DialogueStaleAfter) return Task.CompletedTask;
+        }
+        return LoadDialogueAsync(owner);
+    }
+
+    private Task LoadDialogueAsync(MonitorAuthorityLease owner)
+    {
+        if (_integrations == null) return Task.CompletedTask;
+        return _dialogueRead = ReadDialogueAsync(owner);
+    }
+
+    private async Task ReadDialogueAsync(MonitorAuthorityLease owner)
+    {
+        try
+        {
+            var companion = await _integrations!.GetWatchCompanionAsync(owner, owner.Token).ConfigureAwait(false);
+            string? provider = null;
+            if (companion is { Available: true, NoTextProvider: false })
+            {
+                try
+                {
+                    var providers = await _integrations.GetProvidersAsync(owner, owner.Token).ConfigureAwait(false);
+                    provider = providers.Providers.FirstOrDefault(entry => entry.UsedBy.Contains("text"))?.Name;
+                }
+                catch (Exception) when (!owner.Token.IsCancellationRequested) { /* The card then names no provider. */ }
+            }
+            Update(owner, () =>
+            {
+                _dialogueReadAt = Clock();
+                _state = _state with { Dialogue = companion.Available ? new(companion.NoTextProvider, provider) : null };
+            });
+        }
+        catch (Exception) { /* A failed read keeps what is shown; the next editor opening reads again. */ }
     }
 
     private async Task LoadMonitoringAsync(MonitorAuthorityLease owner)

@@ -73,7 +73,7 @@ public static class AdminLibraryPresentation
         BoxSetMinMovieOptions.Append(current).Distinct().Order().ToArray();
 
     public sealed record SettingSupport(bool Trailers, bool ChapterThumbnails, bool Trickplay, bool IntroDetection, bool CreditsOnlyDetection,
-        bool MovieCreditsDetection, bool BoxSets, bool EpisodeOrder);
+        bool MovieCreditsDetection, bool BoxSets, bool EpisodeOrder, bool Dialogue);
 
     /// <summary>WebUI <c>librarySettingSupport</c>: which editor fields a library type offers.</summary>
     public static SettingSupport Support(string? type)
@@ -88,7 +88,9 @@ public static class AdminLibraryPresentation
             CreditsOnlyDetection: kind == "movies",
             MovieCreditsDetection: kind is "movies" or "mixed",
             BoxSets: kind is "movie" or "movies" or "mixed",
-            EpisodeOrder: kind is "series" or "tv" or "show" or "tvshows" or "mixed");
+            EpisodeOrder: kind is "series" or "tv" or "show" or "tvshows" or "mixed",
+            // Movies and shows are what previews and dialogue recaps cover.
+            Dialogue: kind is "movie" or "movies" or "series" or "tv" or "show" or "tvshows" or "mixed");
     }
 
     /// <summary>WebUI <c>markerDetectionCopy</c>: the Advanced section's marker-detection card text.</summary>

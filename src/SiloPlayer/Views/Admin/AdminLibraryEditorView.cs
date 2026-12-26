@@ -462,7 +462,7 @@ internal sealed class AdminLibraryEditorView : Grid
                 state.BoxSetsInSearch, string.Join(",", state.TrailerKinds), state.ChainLoading, state.ChainFailed, state.ChainDirty, ChainKey(state), state.CanSave,
                 state.IsEditing, owner.Capabilities?.EpisodeOrdering, state.EpisodeOrderChoice, state.EpisodeOrderChanged,
                 translation?.Enabled, translation?.CapabilityLoading, translation?.CapabilityError, translation?.Busy, translation?.Starting, translation?.Cancelling, string.Join(",", translation?.ActiveJobs.Select(job => job.Id + job.Progress + job.ProgressMessage) ?? [])),
-            _ => string.Join("|", _section, _phone, state.Type, state.ChapterThumbnailsEnabled, state.TrickplayEnabled, state.IntroDetectionEnabled, state.CanSave, ChapterSupported(state), TrickplaySupported(state), state.TrickplayGenerate, TrickplaySidecars(state)),
+            _ => string.Join("|", _section, _phone, state.Type, state.ChapterThumbnailsEnabled, state.TrickplayEnabled, state.IntroDetectionEnabled, state.CanSave, ChapterSupported(state), TrickplaySupported(state), state.TrickplayGenerate, TrickplaySidecars(state), state.DialogueEnabled, owner.Dialogue),
         };
     }
 
@@ -1316,7 +1316,31 @@ internal sealed class AdminLibraryEditorView : Grid
             toggle.Toggled += (_, _) => Session.SetIntroDetection(toggle.IsOn);
             stack.Children.Add(SettingCard(title, description, toggle));
         }
+        // Last, so a card that arrives late moves nothing above it.
+        if (state.Support.Dialogue && _controller.State.Dialogue is { } dialogue) stack.Children.Add(DialogueCard(state, dialogue));
         return stack;
+    }
+
+    /// <summary>Official LibraryDialogueCard: the consent switch for Watch Companion recaps and Ask.</summary>
+    private Border DialogueCard(AdminLibraryEditorState state, AdminLibraryDialogue dialogue)
+    {
+        const string prefix = "web.admin.common.libraryEditor.advanced.";
+        var title = T(prefix + "dialogueProcessing");
+        var toggle = Switch(title, "LibraryEditorDialogue", state.DialogueEnabled);
+        // Without a text provider the switch can still be turned off.
+        toggle.IsEnabled = (!dialogue.NoTextProvider || state.DialogueEnabled) && state.CanSave;
+        toggle.Toggled += (_, _) => Session.SetDialogue(toggle.IsOn);
+        var description = dialogue is { NoTextProvider: false, ProviderName: { } name }
+            ? AdminLibrariesText.T(prefix + "dialogueAskWithProviderDescription", ("provider", name))
+            : T(prefix + "dialogueAskWithProviderUnnamedDescription");
+        TextBlock? warning = null;
+        if (dialogue.NoTextProvider)
+        {
+            warning = Text(T(prefix + (state.DialogueEnabled ? "dialogueProcessingNoProviderEnabled" : "dialogueProcessingUnavailable")), 12);
+            warning.Foreground = Solid(Warning);
+            AutomationProperties.SetAutomationId(warning, "LibraryEditorDialogueWarning");
+        }
+        return SettingCard(title, description, toggle, warning);
     }
 
     // FrameworkElement.Parent is not reliable for code-built trees, so each reused control's host is tracked.

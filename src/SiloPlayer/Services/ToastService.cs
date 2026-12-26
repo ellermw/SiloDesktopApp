@@ -66,6 +66,9 @@ public class ToastService
         Show(message ?? exception.Message, ToastContainer.ToastKind.Error);
     }
     public void Info(string message) => Show(message, ToastContainer.ToastKind.Info);
+    /// <summary>A message that stays as long as it takes to read, over the picture too.</summary>
+    internal void Timed(string message, bool isError, int milliseconds)
+        => Show(message, isError ? ToastContainer.ToastKind.Error : ToastContainer.ToastKind.Info, durationMs: milliseconds);
     public void Warning(string message) => Show(message, ToastContainer.ToastKind.Warning);
     public void Warning(string message, string actionLabel, Func<Task> action)
         => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action);
