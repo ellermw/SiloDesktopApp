@@ -26,6 +26,8 @@ public sealed class AdminTvChannelsRegistrationTests
         Assert.NotEmpty(files);
         Assert.All(files, file => Assert.Contains(Path.GetRelativePath(TestRepository.Root, file).Replace('\\', '/'), approved));
         Assert.Contains("src/SiloPlayer/Views/Admin/AdminShellPage.TvTabs.cs", approved);
+        // The packaging check refuses a compiled Admin page that is not in its list.
+        Assert.Contains("'Views/Admin/Tv/AdminTvChannelsPage.xbf',", Read("installer/build.ps1"));
     }
 
     [Fact]
