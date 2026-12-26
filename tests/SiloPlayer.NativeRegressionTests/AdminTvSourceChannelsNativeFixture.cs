@@ -328,8 +328,8 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 Check(Find<Button>(page, "TvSourceChannelsMakeCollection") is { IsEnabled: true }, "a collection can be made of the group");
                 Find<ComboBox>(page, "TvSourceChannelsState")!.SelectedItem = "Disabled";
                 await Until(() => section.Drawn && Controller().State == AdminTvSourceChannelState.Off && Controller().Rows.All(row => !row.Enabled), "disabled channels");
-                Find<TextBox>(page, "TvSourceChannelsSearch")!.Text = "summit";
-                await Until(() => section.Drawn && section.Names.Count > 0 && section.Names.All(name => name.StartsWith("Summit")), "the search");
+                Find<TextBox>(page, "TvSourceChannelsSearch")!.Text = "old town";
+                await Until(() => section.Drawn && section.Names.Count > 0 && section.Names.All(name => name.StartsWith("Old Town")), "the search");
                 await CaptureAsync(root, "admin-tv-source-channels-filtered.png");
                 Find<TextBox>(page, "TvSourceChannelsSearch")!.Text = "nothing like it";
                 await Until(() => IsShown(Find<TextBlock>(page, "TvSourceChannelsNoMatch")) && Controller().Settled, "no rows");
@@ -370,7 +370,10 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 await CaptureAsync(root, "admin-tv-source-channels-selected.png");
                 await Click(Find<Button>(page, "TvSourceChannelsNext"));
                 await Until(() => section.Drawn && Controller().ChosenElsewhere == 2, "the next page");
-                Check(Texts(page).Contains("2 on other pages"), "those on another page are counted");
+                var elsewhere = (TextBlock)section.Own("_elsewhere")!;
+                var (count, whole) = (Bounds(Find<TextBlock>(page, "TvSourceChannelsChosen")!, page), Bounds(Find<Button>(page, "TvSourceChannelsSelectWhole")!, page));
+                Program.Log($"INFO: '{elsewhere.Text}' {elsewhere.Visibility} desired {elsewhere.DesiredSize} actual {elsewhere.ActualSize} at {Bounds(elsewhere, page)}, count {count}, whole {whole}");
+                Check(elsewhere.Text == "2 on other pages" && IsShown(elsewhere) && Bounds(elsewhere, page) is var said && said.Left >= count.Right && said.Right <= whole.Left, "those on another page are counted beside the count");
                 await TopAsync();
                 await CaptureAsync(root, "admin-tv-source-channels-selected-elsewhere.png");
                 await Click(Find<Button>(page, "TvSourceChannelsClear"));

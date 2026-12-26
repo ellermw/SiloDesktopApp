@@ -10,8 +10,9 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 internal sealed class AdminTvGuideOfferList
 {
-    private static readonly Lazy<DataTemplate> Slot = new(() => (DataTemplate)XamlReader.Load(
-        "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ContentControl IsTabStop='False' HorizontalAlignment='Stretch' HorizontalContentAlignment='Stretch' /></DataTemplate>"));
+    // Each list has its own: a repeater keeps the views it no longer needs with its template, and another list of the same template would be given them.
+    private readonly DataTemplate _slot = (DataTemplate)XamlReader.Load(
+        "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ContentControl IsTabStop='False' HorizontalAlignment='Stretch' HorizontalContentAlignment='Stretch' /></DataTemplate>");
 
     private readonly ItemsRepeater _repeater = new();
     private readonly ObservableCollection<AdminTvGuideOffer> _offers = [];
@@ -25,7 +26,7 @@ internal sealed class AdminTvGuideOfferList
         _create = create;
         _show = show;
         _repeater.Layout = new StackLayout { Spacing = spacing };
-        _repeater.ItemTemplate = Slot.Value;
+        _repeater.ItemTemplate = _slot;
         _repeater.ItemsSource = _offers;
         _repeater.ElementPrepared += (_, args) => Prepare((ContentControl)args.Element, args.Index);
     }

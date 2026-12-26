@@ -335,10 +335,14 @@ public sealed class AdminTvSourceChannelsControllerTests
         Assert.True(bench.Controller.IsOn(bench.Shown("ch-2")));
         Assert.Equal("Hides this channel from Live. 1 active viewer will be disconnected.", bench.Controller.AskingOffDescription);
         bench.Controller.CloseOff();
-        await bench.Controller.SetOnAsync(bench.Shown("ch-1"), false);
+        var before = bench.Shown("ch-1");
+        await bench.Controller.SetOnAsync(before, false);
         Assert.Null(bench.Controller.AskingOff);
         AdminTvSourceChannelsBench.Same("""{"enabled":false,"channel_ids":["ch-1"]}""", bench.Server.Writes.Single().Body);
         Assert.Empty(bench.Toasts);
+        // A row that has not been drawn since is pressed again: it goes by what the channel is now.
+        await bench.Controller.SetOnAsync(before, true);
+        AdminTvSourceChannelsBench.Same("""{"enabled":true,"channel_ids":["ch-1"]}""", bench.Server.Writes.Last().Body);
     }, AdminTvSourceChannelsServer.With(3, (row, _) => row.Enabled = true));
 
     [Fact]

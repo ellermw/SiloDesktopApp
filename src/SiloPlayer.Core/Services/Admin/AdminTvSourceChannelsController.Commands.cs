@@ -115,6 +115,8 @@ public sealed partial class AdminTvSourceChannelsController
     /// <summary>One channel by its own switch.</summary>
     public Task SetOnAsync(AdminTvSourceChannel channel, bool on)
     {
+        // As it is now: the row pressed can be one draw behind the switch that just ended.
+        channel = Rows.FirstOrDefault(row => row.ChannelId == channel.ChannelId) ?? channel;
         if (Working || IsPending || on == channel.Enabled)
         {
             // The switch goes back to what is so.
