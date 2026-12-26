@@ -18,7 +18,7 @@ public readonly record struct LiveDockLayout(double PictureWidth, double Picture
         // min(26vw, 24dvh, 16rem); below 23rem of width, min(21vw, 24dvh).
         var picture = width < 368 ? Math.Min(width * 0.21, height * 0.24) : Math.Min(Math.Min(width * 0.26, height * 0.24), 256);
         var pictureWidth = Math.Floor(picture);
-        var pictureHeight = Math.Round(pictureWidth * 9 / 16);
+        var pictureHeight = Math.Round(pictureWidth * 9 / 16, MidpointRounding.AwayFromZero);
         return new(pictureWidth, pictureHeight, Math.Max(pictureHeight, BarHeight), width >= 768, width < 480, width < 368);
     }
 }

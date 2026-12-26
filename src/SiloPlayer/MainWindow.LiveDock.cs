@@ -173,7 +173,7 @@ public sealed partial class MainWindow
     // Also for the page already under the guide, which no navigation would follow.
     private void OnLiveDockItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
-        if (args.InvokedItemContainer is { SelectsOnInvoked: true }) CloseLiveDockGuide();
+        if (args.InvokedItemContainer is NavigationViewItem { SelectsOnInvoked: true }) CloseLiveDockGuide();
     }
 
     private async void StopLiveDock()
