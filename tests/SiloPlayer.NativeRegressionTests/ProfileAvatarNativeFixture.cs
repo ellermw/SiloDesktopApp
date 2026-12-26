@@ -85,6 +85,7 @@ internal static partial class ProfileAvatarNativeFixture
     {
         /// <summary>Whether the profile list answers <c>farm_avatars_supported</c>.</summary>
         internal bool Farm { get; set; } = true;
+        internal SiloPlayer.Core.Models.Auth.Profile? OpeningProfile { get; set; }
         internal string? Catalog { get; set; }
         internal Task? CatalogDelay { get; set; }
         internal List<string> CatalogReads { get; } = [];
@@ -131,6 +132,15 @@ internal static partial class ProfileAvatarNativeFixture
                 if (request.Method == HttpMethod.Put && uri.AbsolutePath.EndsWith("/avatar", StringComparison.Ordinal)) Upload = await request.Content!.ReadAsByteArrayAsync(ct);
                 else LastWrite = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject();
                 bytes = Encoding.UTF8.GetBytes("{\"id\":\"p1\",\"name\":\"Avery\",\"avatar_source\":\"upload\"}"); contentType = "application/json";
+            }
+            else if (uri.AbsolutePath == "/api/v2/profiles" && OpeningProfile is { } profile)
+            {
+                OpeningProfile = null;
+                bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    items = new[] { profile }, avatar_upload_enabled = true, max_profiles = 10, farm_avatars_supported = Farm,
+                }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower });
+                contentType = "application/json";
             }
             else if (uri.AbsolutePath.EndsWith(".svg", StringComparison.Ordinal))
             {

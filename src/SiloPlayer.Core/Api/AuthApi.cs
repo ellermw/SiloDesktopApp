@@ -118,6 +118,7 @@ public partial class AuthApi(SiloApiClient client)
                 body["require_advisory_age"] = request.MaxAdvisoryAge.HasValue && request.RequireAdvisoryAge;
         }
         if (request.RequestsAllowedSupported) body["requests_allowed"] = request.RequestsAllowed;
+        if (request.ExcludedTagsSupported && request.ExcludedTags != null) body["excluded_tags"] = request.ExcludedTags.ToArray();
         if (request.Avatar != null)
             body["avatar"] = updating && request.Avatar.Length == 0 ? null : request.Avatar;
         if (!string.IsNullOrEmpty(request.Pin)) body["pin"] = request.Pin;
@@ -168,6 +169,16 @@ public partial class AuthApi(SiloApiClient client)
             CurrentRequest(ct);
             profile.AvatarUrl = SiloApiClient.ResolveServerUrl(profile.AvatarUrl, _authority.BaseUrl);
             return profile;
+        }
+
+        /// <summary>Exclusions are replaced as a whole. Check the opening list before sending an edit.</summary>
+        public async Task<bool> ExclusionsUnchangedAsync(Profile opening, CancellationToken ct = default)
+        {
+            var list = await _client.SendRequestAsync<ProfilesResponse>(CurrentRequest(ct), HttpMethod.Get, "/api/v2/profiles", null, ct).ConfigureAwait(false);
+            CurrentRequest(ct);
+            var current = list.Profiles.FirstOrDefault(profile => profile.Id == opening.Id);
+            return list.ExcludedTagsSupported && current != null &&
+                (current.ExcludedTags ?? []).SequenceEqual(opening.ExcludedTags ?? [], StringComparer.Ordinal);
         }
 
         public Task<Profile> SaveAsync(string? profileId, CreateProfileRequest request, CancellationToken ct = default)

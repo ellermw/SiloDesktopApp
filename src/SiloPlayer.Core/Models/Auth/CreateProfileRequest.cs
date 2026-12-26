@@ -18,6 +18,10 @@ public class CreateProfileRequest
     public bool RequireAdvisoryAge { get; set; }
     [JsonIgnore] public bool RequestsAllowedSupported { get; set; }
     public bool RequestsAllowed { get; set; } = true;
+    [JsonIgnore] public bool ExcludedTagsSupported { get; set; }
+    /// <summary>Null leaves the member out: nothing to set on a new profile, or unchanged on an edit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ExcludedTags { get; set; }
     public string MaxPlaybackQuality { get; set; } = "";
     public bool LibraryRestrictionsEnabled { get; set; }
     public List<int> AllowedLibraryIds { get; set; } = [];

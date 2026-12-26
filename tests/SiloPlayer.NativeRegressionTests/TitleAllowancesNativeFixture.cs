@@ -60,17 +60,21 @@ internal static partial class TitleAllowancesNativeFixture
         try
         {
             await Task.Delay(80);
+            wire.Tagged = true;
             await CallTask(page, "LoadTitleAllowanceActionsAsync", page.ViewModel.Item, navigation.Token);
             var menu = (MenuFlyout)page.FindName("MoreFlyout");
             var action = Actions(menu.Items).Single(item => item.Text.StartsWith("Allowed for "));
             Check(action.Text.Contains("Explicit") && action.Text.Contains("Collection"), "Detail lacks allowed names.");
             menu.ShowAt(page); await Task.Delay(50); Invoke(action);
             var dialog = await FindDialog<AllowTitleDialog>(parent);
-            await Until(() => Descendants(dialog).OfType<CheckBox>().Count() == 4);
+            await Until(() => Descendants(dialog).OfType<CheckBox>().Count() == 5);
             var checks = Descendants(dialog).OfType<CheckBox>().ToDictionary(check => (string)check.Tag);
             Check(!checks.ContainsKey("within"), "within_limits was offered.");
             Check(checks["collection"].IsChecked == true && !checks["collection"].IsEnabled, "Collection allowance checkbox differs.");
             Check(checks["no-library"].IsChecked == false && !checks["no-library"].IsEnabled, "No-library-access checkbox differs.");
+            Check(checks["tagged"].IsChecked == false && !checks["tagged"].IsEnabled, "Hidden-by-tag checkbox differs.");
+            // The row's own text is realized a layout pass after its checkbox.
+            await Until(() => Descendants(checks["tagged"]).OfType<TextBlock>().Any(text => text.Text.EndsWith("Hidden by a tag")));
             Check(checks["explicit"].IsChecked == true && checks["explicit"].IsEnabled, "Explicit allowance cannot be revoked.");
             wire.FailMutation = true;
             Toggle(checks["above"]);
@@ -95,6 +99,7 @@ internal static partial class TitleAllowancesNativeFixture
             Check(wire.Writes.Count == before, "Retired dialog wrote under refreshed access.");
             dialog.Hide(); await Task.Delay(80);
 
+            wire.Tagged = false;
             page.ViewModel.Item = new MediaItemDetail { ContentId = "series:fixture", Type = "series", Title = "Fixture series" };
             Set(page, "_currentContentId", "series:fixture");
             await CallTask(page, "LoadTitleAllowanceActionsAsync", page.ViewModel.Item, navigation.Token);
@@ -377,6 +382,8 @@ internal static partial class TitleAllowancesNativeFixture
         internal int CapabilityReads, HeldReads; internal TaskCompletionSource? Gate;
         internal List<string> Writes = [], Reads = [];
         internal string Picture = "/fixture-pictures/limited.png";
+        /// <summary>Adds a profile the title is hidden from by one of its custom tags (official #5820).</summary>
+        internal bool Tagged;
         internal bool LongNames;
         internal List<JsonElement> CopyBodies = [];
         private readonly HashSet<string> _titles = ["explicit"], _pausedRemoved = [];
@@ -437,7 +444,8 @@ internal static partial class TitleAllowancesNativeFixture
                 if (HoldStates && Gate != null) { ++HeldReads; await Gate.Task; }
                 if (FailTitleStates) return Json(new { detail = "Synthetic failed standing" }, HttpStatusCode.InternalServerError);
                 return Json(new { items = new[] { State("within", "Within", "within_limits"), State("above", "Above", _titles.Contains("above") ? "allowed" : "above_limit"),
-                    State("explicit", "Explicit", _titles.Contains("explicit") ? "allowed" : "above_limit"), State("collection", "Collection", "allowed_by_collection"), State("no-library", "No library", "no_library_access") } });
+                    State("explicit", "Explicit", _titles.Contains("explicit") ? "allowed" : "above_limit"), State("collection", "Collection", "allowed_by_collection"), State("no-library", "No library", "no_library_access") }
+                    .Concat(Tagged ? new[] { State("tagged", "Tagged", "hidden_by_tag") } : []).ToArray() });
             }
             if (path.EndsWith("allowed-server-collections"))
             {

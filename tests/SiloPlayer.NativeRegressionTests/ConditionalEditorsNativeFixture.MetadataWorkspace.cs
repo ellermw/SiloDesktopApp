@@ -70,10 +70,76 @@ internal static partial class ConditionalEditorsNativeFixture
             await CaseAsync("metadata workspace curator season artwork cards", () => CuratorSeasonArtworkAsync(owner, window, wire));
             wire.ListingFailure = HttpStatusCode.InternalServerError;
             await CaseAsync("failed curator listing preserves reset", () => StandaloneEditorAsync(owner, wire.Season, resetEnabled: true));
+            wire.ListingFailure = null; wire.Curator = false; Admin(auth);
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1320, 900));
+            await Task.Delay(120);
+            await CaseAsync("custom tags field, its suggestions and the save", () => CustomTagsAsync(owner, window, wire));
             if (Failures.Count != 0) throw new InvalidOperationException(string.Join(" | ", Failures));
         }
         finally { toast.Unregister(); servicesField.SetValue(null, previous); window.Close(); }
     }
+
+    /// <summary>Official #5820: a curator's movie gets its own tags, listed from those in use; a detail without them gets no field.</summary>
+    private static async Task CustomTagsAsync(FrameworkElement owner, Window window, WorkspaceWire wire)
+    {
+        Check(!Field<Dictionary<string, MetadataTagsInput>>(new EditMetadataDialog(new() { Type = "movie", ContentId = "movie", Title = "Fixture movie" }), "_tagInputs")
+            .ContainsKey("custom_tags"), "a detail without custom tags still got a field for them");
+        var item = new MediaItemDetail { Type = "movie", ContentId = "movie", Title = "Fixture movie", Genres = ["Drama"], Studios = ["Fixture studio"], CustomTags = ["gore"] };
+        var dialog = new EditMetadataDialog(item) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync();
+        try
+        {
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "tags"));
+            var input = Field<Dictionary<string, MetadataTagsInput>>(dialog, "_tagInputs")["custom_tags"];
+            await UntilAsync(() => ScrollbarGutterProbe.Shown(input, dialog));
+            var box = Descendants<TextBox>(input).Single();
+            var texts = Descendants<TextBlock>(dialog).Select(text => text.Text).ToArray();
+            Check(texts.Contains("Custom tags") && texts.Contains("Your own labels. A metadata refresh never changes them, and a profile can hide the titles that carry them.")
+                && input.Values.SequenceEqual(["gore"]), "the custom tags field lacks its label, hint or saved tag");
+            await CaptureAsync(dialog, "custom-tags-metadata-wide.png");
+            foreach (var (width, height, size) in new[] { (1320, 900, "wide"), (520, 760, "narrow") })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height));
+                await Task.Delay(160);
+                box.Focus(FocusState.Programmatic);
+                box.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                await Task.Delay(120);
+                await UntilAsync(() => Field<Popup?>(input, "_popup")?.IsOpen == true, () => size + ": focus did not list the tags in use");
+                var frame = Field<Border>(input, "_listFrame");
+                await Task.Delay(120);
+                Check(Field<string[]>(input, "_offered").SequenceEqual(["war", "family"]), size + ": the list does not hold the tags not yet added");
+                var field = BoundsOnScreen(input); var list = BoundsOnScreen(frame);
+                Program.Log($"TRACE {size} custom tags field {field}, list {list}, window {owner.XamlRoot.Size}");
+                Check((Math.Abs(list.Top - field.Bottom - 4) <= 1 || Math.Abs(field.Top - list.Bottom - 4) <= 1) && Math.Abs(list.Width - field.Width) <= 1
+                    && list.Top >= 0 && list.Bottom <= owner.XamlRoot.Size.Height, size + ": the list is not against the field and on screen");
+                await CaptureAsync(dialog, "custom-tags-metadata-open-" + size + ".png");
+                await CaptureAsync(frame, "custom-tags-metadata-list-" + size + ".png");
+            }
+            var writes = wire.Writes.Count;
+            // A tag still being typed is added by the save, in the form the server keeps.
+            box.Text = "  Slow   BURN ";
+            await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
+            Save(dialog);
+            await UntilAsync(() => wire.Writes.Count == writes + 1 && dialog.CloseButtonText == "Done");
+            var write = wire.Writes.Last();
+            Check(write.Path.EndsWith("/items/movie/metadata") && write.Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["custom_tags"])
+                && write.Body.GetProperty("custom_tags").EnumerateArray().Select(tag => tag.GetString()).SequenceEqual(["gore", "slow burn"]),
+                "the save did not send exactly the changed custom tags: " + write.Body);
+            // The fixture's authoritative movie refetch omits custom_tags.
+            await UntilAsync(() => !Field<Dictionary<string, MetadataTagsInput>>(dialog, "_tagInputs").ContainsKey("custom_tags"));
+            Check(!input.IsEnabled && !input.HasPending && Field<Popup?>(input, "_popup")?.IsOpen != true
+                && Field<string[]>(input, "_offered").Length == 0, "retired tag input still holds suggestions or accepts edits");
+            await UntilAsync(() => Descendants<TextBlock>(dialog).Any(text => text.Text.Contains("Custom tag editing is no longer available")),
+                () => "withdrawn tag editing was not explained in the open workspace");
+            Close(dialog);
+            await showing;
+        }
+        finally { ForceClose(dialog); await showing; }
+    }
+
+    private static Windows.Foundation.Rect BoundsOnScreen(FrameworkElement element)
+        => element.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
 
     private static Button WorkspaceButton(EditMetadataDialog dialog, string tag)
         => Descendants<Button>(dialog).First(button => Equals(button.Tag, tag) && button.Visibility == Visibility.Visible);
@@ -602,6 +668,8 @@ internal static partial class ConditionalEditorsNativeFixture
                     page = new { has_more = false },
                 });
             }
+            if (path.EndsWith("/catalog/custom-tags"))
+                return Ok(new { items = new[] { "gore", "war", "family" }.Select(tag => new { tag, title_count = 2 }) });
             if (path.Contains("metadata-ai")) return Ok(new { state = TranslationAvailable ? "available" : "disabled" });
             if (path.Contains("episode-order")) return Ok(new { inherited = true });
             var item = path.Contains("/items/episode") ? Episode : path.Contains("/items/season-one") ? FirstSeason
