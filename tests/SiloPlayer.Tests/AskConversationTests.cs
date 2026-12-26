@@ -246,6 +246,32 @@ public sealed class AskConversationTests : IDisposable
         Assert.Null(Exchange!.Replay);
     }
 
+    [Theory]
+    [InlineData(19.3, 19.55, 18)]
+    [InlineData(19.5, 19.6, 18)]
+    [InlineData(19.5, 19.7, 18)]
+    [InlineData(19.5, 19.6, 12)]
+    public void OldPlaybackAdvancingBeforeAReplayLandsKeepsTheAnswer(double from, double stale, double landing)
+    {
+        Open(100);
+        Send();
+        var answer = Exchange!.Response!;
+        Ask.Replay(answer.Sources[0]);
+        Player.At(18);
+        Player.At(from);
+        Ask.Replay(answer.Sources[0]);
+        Player.At(stale);
+        Assert.Equal(18d, Exchange!.Replay?.To);
+        Assert.Equal(18d, Exchange.Seen);
+
+        Player.At(landing);
+        Assert.Same(answer, Exchange!.Response);
+        Assert.Equal(1, Exchange.Replay?.N);
+        Player.At(18);
+        Assert.Null(Exchange!.Replay?.To);
+        Assert.Same(answer, Exchange.Response);
+    }
+
     [Fact]
     public void BackSupersedesACitationThatHasNotLanded()
     {

@@ -64,7 +64,7 @@ internal sealed class CompanionRead<T>(CompanionStore store, TimeProvider clock,
     {
         if (Retired || Fetching) return;
         var age = clock.GetUtcNow() - _readAt;
-        if (Data == null || age >= FreshFor || (Preparing && age >= PollInterval)) Start();
+        if (Data == null || Failed || age >= FreshFor || (Preparing && age >= PollInterval)) Start();
     }
 
     /// <summary>Reads now in place of any read under way. The task ends when this read, or one that replaced it, is settled.</summary>

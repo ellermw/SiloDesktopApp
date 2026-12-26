@@ -509,6 +509,50 @@ public sealed class WatchCompanionSessionTests : IDisposable
     }
 
     [Fact]
+    public void FailedReconnectKeepsJustSaidAndReopeningRetries()
+    {
+        Player.Start(1213);
+        Open(CompanionTab.JustSaid);
+        var answer = View.JustSaid!.Answer;
+        Api.OnLines = _ => Task.FromException<WatchDialogueLines>(Refused(503));
+        Session.Reload();
+        Player.Advance(3);
+
+        Assert.Equal(4, Api.LineReads.Count);
+        Assert.Equal(JustSaidBody.Lines, View.JustSaid!.Body);
+        Assert.Same(answer, View.JustSaid.Answer);
+
+        Session.Close();
+        Api.OnLines = _ => Task.FromResult(Lines("Updated."));
+        Session.Toggle();
+        Assert.Equal("Updated.", View.JustSaid!.Answer!.Lines[0].Text);
+    }
+
+    [Fact]
+    public void FailedReconnectKeepsLastSeasonAndReopeningRetries()
+    {
+        Api.OnSections = request => Task.FromResult(Sections(lastSeason: LastSeason(opened: request.OpenLastSeason)));
+        Player.Start();
+        Open(CompanionTab.Previously);
+        Session.SetLastSeasonOpen(true);
+        var section = View.Previously!.LastSeason!.Section;
+        Assert.NotNull(section);
+        Api.OnSections = _ => Task.FromException<WatchCompanionSections>(Refused(503));
+        Session.Reload();
+        Player.Advance(3);
+
+        Assert.Equal(4, Api.SectionReads.Count(request => request.OpenLastSeason));
+        Assert.Equal(RecapNotice.None, View.Previously!.LastSeason!.Notice);
+        Assert.Same(section, View.Previously.LastSeason.Section);
+
+        Session.SetLastSeasonOpen(false);
+        var updated = LastSeason(opened: true);
+        Api.OnSections = _ => Task.FromResult(Sections(lastSeason: updated));
+        Session.SetLastSeasonOpen(true);
+        Assert.Same(updated, View.Previously!.LastSeason!.Section);
+    }
+
+    [Fact]
     public void ReconnectKeepsPauseCardAndSharedLinesWhileLanguageChangeDropsThem()
     {
         Api.OnSections = _ => Task.FromResult(Sections(Previously(), soFar: SoFar("ready", 1200, "First.")));

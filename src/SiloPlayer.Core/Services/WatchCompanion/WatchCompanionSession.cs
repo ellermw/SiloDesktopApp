@@ -711,7 +711,8 @@ public sealed class WatchCompanionSession : IDisposable
             LaterPart = play.LaterPart,
             Previously = _shownTab == CompanionTab.Previously ? BuildPreviously() : null,
             SoFar = _shownTab == CompanionTab.SoFar ? BuildSoFar() : null,
-            JustSaid = _shownTab == CompanionTab.JustSaid && _panelLines is { } lines ? new(_point, lines.Data, lines.Failed) : null,
+            JustSaid = _shownTab == CompanionTab.JustSaid && _panelLines is { } lines
+                ? new(_point, lines.Data, lines.Failed && lines.Data?.State != WatchCompanionStates.Ready) : null,
             Ask = _shownTab == CompanionTab.Ask ? new(_ask.Draft, _ask.CanSend, Now, _ask.Exchange) : null,
             Chip = BuildChip(),
             Card = CardShowing ? BuildCard() : null,
@@ -774,7 +775,8 @@ public sealed class WatchCompanionSession : IDisposable
     {
         if (!_lastSeasonOpen) return new(closed.Range, false, null, RecapNotice.None, default);
         var translated = _lastSeason?.Data?.LastSeason;
-        if (_lastSeason?.Failed == true) return new(closed.Range, true, null, RecapNotice.Failed, default);
+        if (_lastSeason?.Failed == true && translated?.State != WatchCompanionStates.Ready)
+            return new(closed.Range, true, null, RecapNotice.Failed, default);
         if (translated == null) return new(closed.Range, true, null, RecapNotice.Preparing, default);
         var section = _originalLastSeason && _lastSeasonOriginal?.Data is { } original ? original.LastSeason : translated;
         return new(closed.Range, true, section, NoticeFor(section, true, Unwritable(WatchRecapRequest.LastSeason, read => read.LastSeason)),

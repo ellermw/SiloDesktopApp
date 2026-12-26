@@ -239,17 +239,23 @@ public sealed class AskConversation
         if (now < at && !arrived && !early && furthest - shownAt > SettleSeconds) return null;
 
         var seen = arrived || early ? shownAt : Math.Max(furthest, shownAt);
-        var next = seen == exchange.Seen ? exchange : exchange with { Seen = seen };
-        if (sought) next = next with { Seek = seek };
+        var next = sought ? exchange with { Seek = seek } : exchange;
         if (next.Replay is { } replay)
         {
             // Back (or another seek ahead) supersedes an outstanding citation even before the playhead moves.
             if (sought && !ownSeek) replay = replay with { To = null };
             else if (ownSeek) replay = replay with { DispatchedAt = now };
-            if (arrived && replay.DispatchedAt is { } from && (now != from || now == to)) replay = replay with { To = null };
+            if (replay.To is { } destination && replay.DispatchedAt is { } from)
+            {
+                // The old stream can still advance inside the arrival window. A seek back must move back;
+                // until then, that stream cannot raise the replay's high-water mark.
+                if (arrived && (destination < from ? now < from : now >= destination)) replay = replay with { To = null };
+                else seen = Math.Min(seen, destination);
+            }
             if (now >= at && replay.To == null) next = next with { Replay = null };
             else if (replay != exchange.Replay) next = next with { Replay = replay };
         }
+        if (seen != exchange.Seen) next = next with { Seen = seen };
         if (next.Phase == AskPhase.Preparing && next.Poll != AskPoll.Final && (!shown || next.Polls >= MaxPolls || now > at + PollLapseSeconds))
             next = next.Poll == AskPoll.Out ? next with { Poll = AskPoll.Final } : next with { Phase = AskPhase.Stopped };
         return next;
