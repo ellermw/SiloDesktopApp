@@ -2051,7 +2051,7 @@ public sealed partial class MainWindow : Window
             }
             if (ContentFrame.Content is IssueDetailPage or LivePage)
             {
-                // Keep drafts, filters, scroll and dialogs mounted. Live follows the TV snapshot in place.
+                // Catch up in place to keep drafts, filters, scroll and dialogs mounted.
                 _pendingDetailCatchUp = true;
                 ApplyPendingAccessRefresh();
                 return;
@@ -2163,7 +2163,8 @@ public sealed partial class MainWindow : Window
         using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
         // Access changes still remount the route. Reconnect alone preserves pages that refresh in place.
         var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
-        var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null || ContentFrame.Content is LivePage
+        var catchUpLive = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as LivePage : null;
+        var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null || catchUpLive != null
             || (!_pendingDetailCatchUpRequiresRemount
                 && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
                     || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect)));
@@ -2175,6 +2176,8 @@ public sealed partial class MainWindow : Window
         _pendingDetailCatchUpRequiresRemount = false;
         if (catchUpIssue != null)
             _ = RunShellWorkAsync("issue_detail_catch_up", catchUpIssue.CatchUpAfterReconnectAsync);
+        if (catchUpLive != null)
+            _ = RunShellWorkAsync("live_catch_up", catchUpLive.CatchUpAfterReconnectAsync);
         if (shellHydrationStarted || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal))
         {
             // A new request authority needs the complete hydration once. Show

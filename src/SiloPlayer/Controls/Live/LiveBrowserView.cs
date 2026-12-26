@@ -120,6 +120,8 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     /// <summary>Goes to an address on this page.</summary>
     internal void Open(LiveBrowse browse) => _model.Open(browse);
 
+    internal Task CatchUpAfterReconnectAsync() => _model.CatchUpAfterReconnectAsync();
+
     /// <summary>The page is on screen: it reads, and follows the clock.</summary>
     internal void Activate()
     {

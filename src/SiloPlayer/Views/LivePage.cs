@@ -52,6 +52,8 @@ public sealed partial class LivePage : Page
         Follow();
     }
 
+    internal Task CatchUpAfterReconnectAsync() => _browser?.CatchUpAfterReconnectAsync() ?? Task.CompletedTask;
+
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);

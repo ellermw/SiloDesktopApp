@@ -125,6 +125,59 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public async Task ReconnectWithTheSameLineupRecoversTheOpenPagesListsAndSettings()
+    {
+        using var p = new Page { Channels = 41, Settings = """{"key":"tv.timezone","value":"Europe/Berlin","source":"profile"},{"key":"tv.last_channel","value":"ch-7","source":"profile_device"}""" };
+        var h = p.H;
+        h.Snapshot(h.Revision);
+        var online = h.Respond;
+        h.Respond = _ => Task.FromResult(TvHarness.Problem(503, "unavailable"));
+        using var page = p.Open();
+        await h.Rest();
+        h.Advance(1.1);
+        await h.Until(() => h.Count("channels") == 4 && h.Count("collections") == 2 && h.Count("groups") == 2);
+        await h.Rest();
+        h.Advance(2.1);
+        await h.Until(() => !page.HasPicks && page.FavoritesFailed && h.Reads.Count(TvListFilter.Everything).State.Error != null);
+        Assert.Null(page.ChannelCount);
+        Assert.Equal(LivePageSettingsValues.None, page.Settings);
+        page.SetSearch("cup");
+        page.PickKind("news");
+        var browse = page.Browse;
+
+        h.Respond = online;
+        Assert.True(h.Client.TryInvalidateAccessContext(h.Client.CaptureContext(), out _, transportCatchUp: true));
+        h.Snapshot(h.Revision);
+        await page.CatchUpAfterReconnectAsync();
+        h.Pump();
+
+        Assert.Equal(browse, page.Browse);
+        Assert.Equal((41, 3, OnNowLayout.Shelves), (page.ChannelCount, page.FavoriteCount, page.Layout));
+        Assert.True(page.HasPicks);
+        Assert.Equal("Sports", Assert.Single(page.Groups!).Name);
+        Assert.Contains(page.Collections!.Items, collection => collection.Name == "Kids" && collection.ChannelCount > 0);
+        Assert.Equal(("Europe/Berlin", "ch-7"), (page.Zone, page.FollowedChannelId));
+    }
+
+    [Fact]
+    public async Task ReconnectRetriesAnErrorWithDataButLeavesFreshListsAloneUntilStale()
+    {
+        using var p = new Page();
+        using var page = p.Open();
+        var online = p.H.Respond;
+        p.H.Respond = _ => Task.FromResult(TvHarness.Problem(403, "forbidden"));
+        await p.H.Reads.Groups().RefreshAsync();
+        p.H.Respond = online;
+        await page.CatchUpAfterReconnectAsync();
+        Assert.Null(p.H.Reads.Groups().State.Error);
+        Assert.Equal((2, 1, 3), (p.H.Count("channels"), p.H.Count("collections"), p.H.Count("groups")));
+
+        p.H.Advance(61);
+        await page.CatchUpAfterReconnectAsync();
+        Assert.Equal((4, 2, 4), (p.H.Count("channels"), p.H.Count("collections"), p.H.Count("groups")));
+    }
+
+    [Fact]
     public void ACollectionThatIsNoLongerOfferedIsDroppedAndForgotten()
     {
         using var p = new Page();

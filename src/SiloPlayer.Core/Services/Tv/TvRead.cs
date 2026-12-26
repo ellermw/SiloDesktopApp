@@ -139,13 +139,18 @@ public sealed class TvRead<T> : TvRead where T : class
         }
     }
 
-    public override Task RefreshAsync()
+    public override Task RefreshAsync() => RefreshAsync(onlyIfNeeded: false);
+
+    /// <summary>Retries a failed read, even with data held, or reads a missing or stale answer.</summary>
+    public Task RefreshIfNeededAsync() => RefreshAsync(onlyIfNeeded: true);
+
+    private Task RefreshAsync(bool onlyIfNeeded)
     {
         Flight? started = null;
         Task done;
         lock (Owner.Gate)
         {
-            if (Retired) return Task.CompletedTask;
+            if (Retired || onlyIfNeeded && _state.Error == null && !StaleLocked) return Task.CompletedTask;
             if (_flight == null) started = BeginLocked();
             done = _flight!.Done.Task;
         }

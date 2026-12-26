@@ -109,6 +109,14 @@ public sealed class LiveViewModel : IDisposable
         Update();
     }
 
+    /// <summary>An unchanged lineup snapshot does not retry lists that failed while offline, or read the profile's settings.</summary>
+    public Task CatchUpAfterReconnectAsync()
+    {
+        if (_channels == null || !IsCurrent()) return Task.CompletedTask;
+        return Task.WhenAll(_channels.Read.RefreshIfNeededAsync(), _favorites!.Read.RefreshIfNeededAsync(),
+            _collections!.Read.RefreshIfNeededAsync(), _groups!.Read.RefreshIfNeededAsync(), LoadSettingsAsync());
+    }
+
     /// <summary>Stops watching. What is on its way finishes for the way back.</summary>
     public void Deactivate()
     {
