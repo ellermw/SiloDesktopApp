@@ -42,6 +42,12 @@ internal sealed class AdminUsersProfileForm : IDisposable
     private readonly ComboBox _rating = new() { HorizontalAlignment = HorizontalAlignment.Stretch }, _age = new() { HorizontalAlignment = HorizontalAlignment.Stretch }, _quality = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly Dictionary<string, ToggleSwitch> _libraryToggles = new(StringComparer.Ordinal);
     private readonly StackPanel _libraryList = new() { Spacing = 8 };
+    private readonly ToggleSwitch _hideTags = Switch();
+    private readonly TextBlock _tagsProblem = Problem();
+    private readonly StackPanel _tagsBody = new() { Spacing = 8 };
+    private readonly Func<CancellationToken, Task<IReadOnlyList<string>>>? _tagSuggestions;
+    private readonly CancellationTokenSource _tagReads = new();
+    private MetadataTagsInput? _tags;
     private Border _requireAgeRow = null!;
     private TextBlock _ageHelp = null!;
 
@@ -54,8 +60,9 @@ internal sealed class AdminUsersProfileForm : IDisposable
         AppStrings.Get(key, args.Length == 0 ? null : args.ToDictionary(pair => pair.Name, pair => pair.Value), fallback);
 
     internal AdminUsersProfileForm(JsonObject? saved, bool isPrimary, IReadOnlyList<JsonObject> libraries, AdminProfileSupport support,
-        SiloApiClient client, AdminUsersProfileForm? previous = null)
+        SiloApiClient client, AdminUsersProfileForm? previous = null, Func<CancellationToken, Task<IReadOnlyList<string>>>? tagSuggestions = null)
     {
+        _tagSuggestions = tagSuggestions;
         _saved = saved; _isPrimary = isPrimary; _libraries = libraries.OrderBy(row => row.Count("sort_order")).ToArray(); _support = support;
         _draft = AdminProfileDraft.From(saved);
         if (previous != null)
@@ -254,6 +261,7 @@ internal sealed class AdminUsersProfileForm : IDisposable
         AdaptiveColumns(grid);
         stack.Children.Add(grid);
         stack.Children.Add(LibraryAccess());
+        if (_support.ExcludedTags) stack.Children.Add(ExcludedTags());
         if (_support.RequestsAllowed)
         {
             _requests.Toggled += (_, _) => { if (_syncing) return; _requestsTouched = true; _draft = _draft with { RequestsAllowed = _requests.IsOn }; Changed?.Invoke(); };
@@ -314,6 +322,38 @@ internal sealed class AdminUsersProfileForm : IDisposable
         return new Border { Child = box, Padding = new(12), CornerRadius = new(6), BorderThickness = new(1), BorderBrush = Brush("BorderBrush") };
     }
 
+    /// <summary>
+    /// Official <c>ProfileExcludedTags</c> (#5820): a switch and, while it is on, the custom tags whose titles the profile
+    /// cannot see. Turning the switch off keeps the tags in the draft.
+    /// </summary>
+    private FrameworkElement ExcludedTags()
+    {
+        var title = S("web.profiles.excludedTags.title", "Hide titles with tags");
+        var input = _tags = new MetadataTagsInput(_draft.Tags, "web.item.editMetadata.addCustomTag", "Add tag...", CustomTags.Normalize);
+        input.NameInput(title);
+        AutomationProperties.SetAutomationId(input, "ProfileExcludedTags");
+        AutomationProperties.SetAutomationId(_hideTags, "ProfileHideTags");
+        _hideTags.Toggled += (_, _) =>
+        {
+            if (_syncing) return;
+            _draft = _draft with { ExcludedTagsEnabled = _hideTags.IsOn }; Say(_tagsProblem, null); SyncAccess(); Changed?.Invoke();
+        };
+        input.Changed += (_, _) => { _draft = _draft with { ExcludedTags = input.Values }; Say(_tagsProblem, null); Changed?.Invoke(); };
+        // A tag still being typed counts as a change, so Save stays reachable.
+        input.DraftChanged += (_, _) => Changed?.Invoke();
+        AutomationProperties.SetName(_hideTags, title);
+        var texts = new StackPanel { Spacing = 2 };
+        texts.Children.Add(Text(title, 14)); texts.Children.Add(Text(S("web.profiles.excludedTags.hint", "This profile can't see or play titles that carry any of these custom tags."), 12, true));
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.Children.Add(texts); Grid.SetColumn(_hideTags, 1); row.Children.Add(_hideTags);
+        _tagsBody.Children.Add(input); _tagsBody.Children.Add(_tagsProblem);
+        var box = new StackPanel { Spacing = 12, Children = { row, _tagsBody } };
+        return new Border { Child = box, Padding = new(12), CornerRadius = new(6), BorderThickness = new(1), BorderBrush = Brush("BorderBrush") };
+    }
+
+    internal bool HasPendingTag => _draft.ExcludedTagsEnabled && _tags?.HasPending == true;
+
     /// <summary>Puts the controls on the draft (a kids switch moves the rating, libraries and requests together).</summary>
     private void SyncAccess()
     {
@@ -331,6 +371,12 @@ internal sealed class AdminUsersProfileForm : IDisposable
         }
         _quality.SelectedItem = _quality.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _draft.Quality);
         _requests.IsOn = _draft.RequestsAllowed;
+        if (_tags != null)
+        {
+            _hideTags.IsOn = _draft.ExcludedTagsEnabled;
+            _tagsBody.Visibility = _draft.ExcludedTagsEnabled ? Visibility.Visible : Visibility.Collapsed;
+            if (_draft.ExcludedTagsEnabled && _tagSuggestions != null) _ = _tags.LoadSuggestionsAsync(_tagSuggestions, _tagReads.Token);
+        }
         if (!_isPrimary)
         {
             _restrict.IsOn = _draft.LibraryRestrictions;
@@ -352,18 +398,23 @@ internal sealed class AdminUsersProfileForm : IDisposable
     /// <summary>Shows what is wrong at its field and focuses the first; true when the form can be saved.</summary>
     internal bool Validate()
     {
+        _tags?.CommitPending();
         var (name, pin, libraries) = _draft.Problems(_isPrimary);
+        var tags = _draft.TagsMissing(_support);
+        Say(_tagsProblem, tags ? S("web.profiles.excludedTags.required", "Choose at least one tag.") : null);
+        if (tags && !name && !pin && !libraries) _tagsProblem.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         Say(_nameProblem, name ? S("web.profiles.editor.nameRequired", "Enter a profile name.") : null);
         Say(_pinProblem, pin ? S("web.profiles.editor.pinInvalid", "PIN must be exactly 4 digits.") : null);
         Say(_libraryProblem, libraries ? S("web.profiles.editor.librariesRequired", "Choose at least one library.") : null);
         if (name) _name.Focus(FocusState.Programmatic); else if (pin) _pin.Focus(FocusState.Programmatic);
-        return !name && !pin && !libraries;
+        return !name && !pin && !libraries && !tags;
     }
 
     internal JsonObject Body() => _saved == null ? _draft.CreateBody(_support, _isPrimary) : _draft.UpdateBody(_saved, _support, _isPrimary);
 
     public void Dispose()
     {
+        _tagReads.Cancel();
         if (_avatars != null)
         {
             _avatars.Pressed -= AvatarPressed;

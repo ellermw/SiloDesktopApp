@@ -214,6 +214,9 @@ public sealed partial class ProfileEditorDialog
         // The editor must have captured the same owner that loaded its capabilities.
         if (!client.IsCurrentContext(owner)) return new(null, "");
         editor.ConfigureRequestsPermission(profileResponse.RequestsAllowedSupported);
+        // The tags are listed as the acting profile; with none, the field takes typed tags only.
+        editor.ConfigureExcludedTags(profileResponse.ExcludedTagsSupported,
+            string.IsNullOrEmpty(owner.ProfileId) ? null : catalogApi.GetCustomTagsAsync);
         editor.ConfigureFarmAvatars(profileResponse.FarmAvatarsSupported);
         await editor._dialog.ShowAsync();
         if (!editor._editSession.IsCurrent) return new(null, "");
@@ -228,6 +231,8 @@ public sealed partial class ProfileEditorDialog
             App.Services.GetRequiredService<AuthApi>(), capabilities.MaxAdvisoryAgeSupported, capabilities.RequireAdvisoryAgeSupported)
         { _addSession = session };
         editor.ConfigureRequestsPermission(capabilities.RequestsAllowedSupported);
+        editor.ConfigureExcludedTags(capabilities.ExcludedTagsSupported,
+            ct => session.GetCustomTagsAsync(App.Services.GetRequiredService<CatalogApi>(), ct));
         editor.ConfigureFarmAvatars(capabilities.FarmAvatarsSupported);
         using var registration = session.CancellationToken.Register(() => editor._dialog.DispatcherQueue.TryEnqueue(() => editor._dialog.Hide()));
         await editor._dialog.ShowAsync();
@@ -419,6 +424,7 @@ public sealed partial class ProfileEditorDialog
         if (_isPrimary)
         {
             body.Children.Add(new TextBlock { Text = "This profile sees every library your account allows. Hide libraries in Settings.", TextWrapping = TextWrapping.Wrap, Foreground = Brush("SecondaryTextBrush") });
+            body.Children.Add(BuildExcludedTags());
             body.Children.Add(_requestsAllowedRow);
             return section;
         }
@@ -427,6 +433,7 @@ public sealed partial class ProfileEditorDialog
         libraryToggle.BorderThickness = new Thickness(0); libraryToggle.Padding = new Thickness(0);
         libraryGroup.Children.Add(libraryToggle); libraryGroup.Children.Add(_libraryRows);
         body.Children.Add(new Border { BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12), Child = libraryGroup });
+        body.Children.Add(BuildExcludedTags());
         body.Children.Add(_requestsAllowedRow);
         body.Children.Add(BuildAllowanceManagement());
         return section;
@@ -678,6 +685,7 @@ public sealed partial class ProfileEditorDialog
                 MaxAdvisoryAge = _advisoryBox.SelectedIndex > 0 ? _advisoryBox.SelectedIndex : null,
                 RequireAdvisoryAge = _requireAdvisory.IsOn,
                 RequestsAllowedSupported = _requestsAllowedSupported, RequestsAllowed = _requestsAllowed.IsOn,
+                ExcludedTagsSupported = _excludedTagsSupported, ExcludedTags = ExcludedTagsWrite(),
                 MaxPlaybackQuality = QualityOptions[Math.Max(0, _qualityBox.SelectedIndex)].Value,
                 IsPrimary = _isPrimary,
                 LibraryRestrictionsEnabled = !_isPrimary && _restrictLibrariesToggle.IsOn,
@@ -768,6 +776,7 @@ public sealed partial class ProfileEditorDialog
             ShowValidation(AppStrings.Get("web.profiles.editor.librariesRequired"));
             return false;
         }
+        if (!ValidateExcludedTags()) return false;
         _validationText.Visibility = Visibility.Collapsed;
         return true;
     }
