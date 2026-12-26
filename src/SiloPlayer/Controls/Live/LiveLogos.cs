@@ -41,13 +41,14 @@ internal static class LiveLogos
     /// <summary>What is known of a logo's art, also after its picture was let go.</summary>
     internal static LogoPalette? PaletteOf(string identity) => Palettes.TryGetValue(identity, out var palette) ? palette : null;
 
-    internal static bool IsBroken(string identity) => Broken.TryGetValue(identity, out var until) && until > DateTime.UtcNow;
+    internal static TimeSpan RetryIn(string identity) => Broken.TryGetValue(identity, out var until) ? until - DateTime.UtcNow : TimeSpan.Zero;
 
     /// <summary>The logo, or null when it cannot be had. Tiles asking for one on its way share it.</summary>
     internal static Task<Logo?> GetAsync(string identity, string url)
     {
         if (TryGet(identity, out var held)) return Task.FromResult(held);
-        if (IsBroken(identity)) return Task.FromResult<Logo?>(null);
+        if (RetryIn(identity) > TimeSpan.Zero) return Task.FromResult<Logo?>(null);
+        Broken.Remove(identity);
         if (Pending.TryGetValue(identity, out var pending)) return pending;
         pending = LoadAsync(identity, url);
         if (!pending.IsCompleted) Pending[identity] = pending;
@@ -56,10 +57,11 @@ internal static class LiveLogos
 
     private static async Task<Logo?> LoadAsync(string identity, string url)
     {
+        byte[]? bytes = null;
         try
         {
             var images = App.Services.GetRequiredService<ImageService>();
-            var bytes = await LiveImages.ReadAsync(images, "tv-logo", url, default);
+            bytes = await LiveImages.ReadAsync(images, "tv-logo", url, default);
             if (bytes == null)
             {
                 Broken[identity] = DateTime.UtcNow + (images.IsKnownUnavailable(LiveImages.Owner, "tv-logo", url) ? BrokenFor : UnknownFor);
@@ -73,10 +75,10 @@ internal static class LiveLogos
             Keep(identity, logo);
             return logo;
         }
-        // Art that cannot be decoded: the initials stand.
+        // Only a decode failure is lasting. A download or cache read can fail temporarily.
         catch (Exception)
         {
-            Broken[identity] = DateTime.UtcNow + BrokenFor;
+            Broken[identity] = DateTime.UtcNow + (bytes == null ? UnknownFor : BrokenFor);
             return null;
         }
         finally { Pending.Remove(identity); }
@@ -125,7 +127,12 @@ internal static class LiveImages
         var http = App.Services.GetRequiredService<HttpClient>();
         for (var retries = 0; ; retries++)
         {
-            var found = await images.GetImageDiskPathOrBytesAsync(Owner, type, url, http, ct, waitForSharedDownload: true);
+            (string? Path, byte[]? Bytes) found;
+            try { found = await images.GetImageDiskPathOrBytesAsync(Owner, type, url, http, ct, waitForSharedDownload: true); }
+            catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or IOException or TimeoutException or OperationCanceledException)
+            {
+                found = (null, null);
+            }
             if (found is not (null, null) || !TvImages.IsServed(url) || retries >= TvImages.RetryAfter.Count || images.IsKnownUnavailable(Owner, type, url)) return found;
             await Task.Delay(TvImages.RetryAfter[retries], ct);
         }

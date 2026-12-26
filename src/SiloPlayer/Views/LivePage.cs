@@ -115,15 +115,17 @@ public sealed partial class LivePage : Page
     {
         _asking?.Cancel();
         var asking = _asking = new CancellationTokenSource();
+        var owner = _client.CaptureIdentityContext();
+        var access = _client.CaptureContext().AccessGeneration;
         try
         {
             if (fresh) await _capability.GetFreshAsync(asking.Token);
             else await _capability.GetAsync(asking.Token);
         }
-        catch (OperationCanceledException) { return; }
         catch (Exception)
         {
-            if (!asking.IsCancellationRequested && _navigated && !_capability.IsAvailable) ShowUnavailable(failed: true);
+            if (!asking.IsCancellationRequested && _navigated && _client.IsCurrentIdentityContext(owner)
+                && access == _client.CaptureContext().AccessGeneration && !_capability.IsAvailable) ShowUnavailable(failed: true);
             return;
         }
         if (!asking.IsCancellationRequested && _navigated) Follow();

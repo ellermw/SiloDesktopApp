@@ -53,6 +53,21 @@ public sealed class OnNowBlocksTests
     private static string Ids(IReadOnlyList<TvOnNowItem>? items) => items == null ? "none" : string.Join(' ', items.Select(item => item.Channel.Id));
 
     [Fact]
+    public async Task CursorPagesKeepTheFirstPagesArtworkWidths()
+    {
+        var s = new Server { Cut = true };
+        using var _ = s.H;
+        s.H.Reads.OnNowArtwork = new(360, 135, 300);
+        var gate = s.Hold(0);
+        using var list = s.Show(0);
+        s.H.Reads.OnNowArtwork = new(720, 270, 300);
+        gate.SetResult();
+        await s.H.Until(() => list.Current.Items?.Count == 2);
+        Assert.Equal(["360", "360"], s.H.Requests.Select(request => request.Query["backdrop_width"]));
+        Assert.Equal(["135", "135"], s.H.Requests.Select(request => request.Query["poster_width"]));
+    }
+
+    [Fact]
     public void ReadsTheBlocksAskedForEachOpenedAtItsPlaceAndNoOther()
     {
         var s = new Server { Total = 16_000 };

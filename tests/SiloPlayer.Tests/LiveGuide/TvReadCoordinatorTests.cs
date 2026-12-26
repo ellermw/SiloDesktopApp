@@ -121,6 +121,25 @@ public sealed class TvReadCoordinatorTests
         Assert.NotNull(blocks.Read.State.Data);
     }
 
+    [Theory]
+    [InlineData(TvReadGroup.Programs)]
+    [InlineData(TvReadGroup.Lineup)]
+    public async Task AnInvalidationDuringAReadNeedsOnePostChangeAnswer(TvReadGroup group)
+    {
+        using var h = new TvHarness();
+        h.Snapshot();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new Probe(h, group) { Gate = gate }.Start();
+        var joined = probe.Read.RefreshAsync();
+        for (var i = 0; i < 3; i++) h.Event("tv.guide_changed", null);
+        Assert.Equal(1, probe.Reads);
+        Assert.True(probe.Read.State.IsInvalidated);
+        gate.SetResult();
+        await joined;
+        Assert.Equal(2, probe.Reads);
+        Assert.False(probe.Read.State.IsInvalidated);
+    }
+
     [Fact]
     public async Task AReadNobodyWatchesIsWaitedForAndThenMarkedStale()
     {
@@ -415,6 +434,46 @@ public sealed class TvReadCoordinatorTests
         Assert.Equal(reads, h.Requests.Count);
         Assert.True(blocks.Current.Items![0].Channel.Favorite);
         Assert.Equal(HttpMethod.Put, h.Requests.Single(request => request.Method != HttpMethod.Get).Method);
+    }
+
+    [Fact]
+    public async Task TwoRefusedStarsReturnToTheOriginalChoice()
+    {
+        var first = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (h, blocks, channel) = Starred(request => request.Method == HttpMethod.Put ? first.Task : second.Task);
+        using var _ = h;
+        var mark = h.Reads.SetFavoriteAsync("ch-1", true);
+        var unmark = h.Reads.SetFavoriteAsync("ch-1", false);
+        h.Pump();
+        Assert.False(channel.Current.Channel!.Favorite);
+        Assert.DoesNotContain(h.Requests, request => request.Method == HttpMethod.Delete);
+        first.SetResult(TvHarness.Problem(409, "conflict"));
+        await Assert.ThrowsAsync<ApiException>(() => mark);
+        await h.Until(() => h.Requests.Any(request => request.Method == HttpMethod.Delete));
+        second.SetResult(TvHarness.Problem(409, "conflict"));
+        await Assert.ThrowsAsync<ApiException>(() => unmark);
+        h.Pump();
+        Assert.False(channel.Current.Channel!.Favorite);
+        Assert.False(blocks.Current.Items![0].Channel.Favorite);
+        Assert.True(h.Count("on-now") > 2);
+    }
+
+    [Fact]
+    public async Task AReadySecondStarCannotOvertakeTheFirst()
+    {
+        var first = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (h, blocks, channel) = Starred(request => request.Method == HttpMethod.Put ? first.Task : null);
+        using var _ = h;
+        var mark = h.Reads.SetFavoriteAsync("ch-1", true);
+        var unmark = h.Reads.SetFavoriteAsync("ch-1", false);
+        Assert.DoesNotContain(h.Requests, request => request.Method == HttpMethod.Delete);
+        first.SetResult(new(System.Net.HttpStatusCode.NoContent));
+        await Task.WhenAll(mark, unmark);
+        h.Pump();
+        Assert.Equal([HttpMethod.Put, HttpMethod.Delete], h.Requests.Where(request => request.Method != HttpMethod.Get).Select(request => request.Method));
+        Assert.False(channel.Current.Channel!.Favorite);
+        Assert.False(blocks.Current.Items![0].Channel.Favorite);
     }
 
     [Fact]

@@ -167,6 +167,60 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public async Task CollectionUndoSurvivesARemakeButNotAViewerChange()
+    {
+        using var p = new Page();
+        var page = p.Open("collection=c1");
+        var owner = p.H.Reads.CaptureIdentityContext();
+        Assert.NotNull(await page.HideActiveCollectionAsync());
+        page.Dispose();
+        await page.SetCollectionHiddenAsync("c1", false);
+        p.H.Client.SetProfile("profile-2");
+        Assert.False(page.IsCurrent());
+        await Assert.ThrowsAsync<OperationCanceledException>(() => page.SetCollectionHiddenAsync("c1", false));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => p.H.Reads.SetCollectionHiddenAsync(owner, "c1", false));
+        Assert.Equal(["PUT /api/v2/tv/hidden-collections/c1", "DELETE /api/v2/tv/hidden-collections/c1"], p.Writes);
+    }
+
+    [Fact]
+    public async Task AHideThatFinishesUnderAnotherViewerOffersNoUndo()
+    {
+        using var p = new Page();
+        using var page = p.Open("collection=c1");
+        var answer = p.H.Respond;
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        p.H.Respond = request => request.Path.EndsWith("/collections") ? gate.Task : answer(request);
+        var hide = page.HideActiveCollectionAsync();
+        Assert.False(hide.IsCompleted);
+        p.H.Client.SetProfile("profile-2");
+        gate.SetResult(TvHarness.Json("""{"items":[]}"""));
+        Assert.Null(await hide);
+        Assert.Single(p.Writes);
+    }
+
+    [Fact]
+    public async Task APostedSettingsReadCannotUndoAZoneSave()
+    {
+        using var p = new Page { Settings = """{"key":"tv.timezone","value":"UTC","source":"profile"},{"key":"tv.last_channel","value":"ch-7","source":"profile_device"}""" };
+        using var page = new LiveViewModel(p.H.Reads, new LivePageSettings(new SettingsApi(p.H.Client), p.H.Client), p.Local, p.H.Post, Server, "profile-1");
+        page.Activate();
+        await page.SaveZoneAsync(null);
+        p.H.Pump();
+        Assert.True(page.ZoneMatches(null));
+        Assert.Null(page.Settings!.ChosenZone);
+        Assert.Equal("ch-7", page.FollowedChannelId);
+    }
+
+    [Fact]
+    public void AnUnsupportedZoneIsNotAConfirmedDeviceChoice()
+    {
+        using var p = new Page { Settings = """{"key":"tv.timezone","value":"Unknown/Zone","source":"profile"}""" };
+        using var page = p.Open();
+        Assert.Equal(TvTimeZones.DeviceZone, page.Zone);
+        Assert.False(page.ZoneMatches(null));
+    }
+
+    [Fact]
     public void TheZoneAndTheChannelToGoBackToAreTheProfilesOwnAndAPictureBesideThePageComesFirst()
     {
         using var p = new Page { Settings = """{"key":"tv.timezone","value":"Europe/Berlin","source":"profile"},{"key":"tv.last_channel","value":"ch-7","source":"profile_device"}""" };
@@ -186,6 +240,7 @@ public sealed class LiveViewModelTests
         p.H.Respond = request => request.Path.EndsWith("/effective") ? Task.FromResult(TvHarness.Problem(500, "internal")) : answer(request);
         using var page = p.Open();
         Assert.Equal(LivePageSettingsValues.None, page.Settings);
+        Assert.False(page.ZoneMatches(null));
         Assert.Equal(TvTimeZones.DeviceZone, page.Zone);
     }
 }

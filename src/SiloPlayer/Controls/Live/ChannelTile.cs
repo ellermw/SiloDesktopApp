@@ -21,6 +21,8 @@ internal sealed class ChannelTile : Grid
     private readonly Image _logo = new() { Stretch = Stretch.Uniform, Opacity = 0 };
     private string? _name, _color, _tone;
     private string _identity = "";
+    private string? _url;
+    private readonly DispatcherTimer _retry = new();
     private int _version;
 
     internal ChannelTile(double size, double radius, double textSize)
@@ -32,6 +34,9 @@ internal sealed class ChannelTile : Grid
         Children.Add(_plate);
         Children.Add(_initials);
         Children.Add(_logo);
+        _retry.Tick += (_, _) => TryLoad();
+        Loaded += (_, _) => TryLoad();
+        Unloaded += (_, _) => { if (!IsLoaded) { _retry.Stop(); _version++; } };
         this.Decorative();
         Resize(size, radius, textSize);
     }
@@ -56,6 +61,7 @@ internal sealed class ChannelTile : Grid
         }
         (_color, _tone) = (channel.Color, channel.LogoTone);
         var url = LiveImages.Resolve(channel.LogoUrl);
+        _url = url == null ? null : TvImages.Logo(url);
         var identity = url == null ? "" : TvImages.Identity(url);
         if (identity != _identity)
         {
@@ -64,10 +70,29 @@ internal sealed class ChannelTile : Grid
             _logo.OpacityTransition = null;
             _logo.Opacity = 0;
             _logo.Source = null;
-            if (LiveLogos.TryGet(identity, out var held)) Reveal(held!, fade: false);
-            else if (url != null && !LiveLogos.IsBroken(identity)) _ = LoadAsync(identity, TvImages.Logo(url), _version);
+            TryLoad();
         }
         Paint();
+    }
+
+    private void TryLoad()
+    {
+        _retry.Stop();
+        if (_url == null || _logo.Source != null) return;
+        if (LiveLogos.TryGet(_identity, out var held))
+        {
+            Reveal(held!, fade: false);
+            Paint();
+            return;
+        }
+        if (!IsLoaded) return;
+        var wait = LiveLogos.RetryIn(_identity);
+        if (wait <= TimeSpan.Zero) _ = LoadAsync(_identity, _url, ++_version);
+        else
+        {
+            _retry.Interval = wait;
+            _retry.Start();
+        }
     }
 
     private async Task LoadAsync(string identity, string url, int version)
@@ -78,7 +103,10 @@ internal sealed class ChannelTile : Grid
             await Task.Delay(40);
             if (version != _version) return;
             await ArtworkViewport.WaitAsync(this, default);
-            if (version != _version || await LiveLogos.GetAsync(identity, url) is not { } logo || version != _version) return;
+            if (version != _version) return;
+            var logo = await LiveLogos.GetAsync(identity, url);
+            if (version != _version) return;
+            if (logo == null) { TryLoad(); return; }
             Reveal(logo, fade: SystemMotion.AnimationsEnabled);
             Paint();
             PaletteKnown?.Invoke();

@@ -31,6 +31,22 @@ public sealed class LivePageSettingsTests
     }
 
     [Fact]
+    public async Task AReadStartedBeforeASaveCanStillSupplyTheLastChannel()
+    {
+        var (http, settings) = Create("");
+        using var _ = http;
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        http.Wire.RespondAsync = request => request.Method == HttpMethod.Get ? gate.Task : Task.FromResult(http.Wire.Respond(request));
+        var prefetch = settings.GetAsync();
+        await settings.SaveZoneAsync("Europe/Berlin");
+        gate.SetResult(IssueWire.Json("""{"items":[{"key":"tv.timezone","value":"UTC","source":"profile"},{"key":"tv.last_channel","value":"ch-7","source":"profile_device"}],"revision":1}"""));
+        Assert.Equal(new LivePageSettingsValues("Europe/Berlin", "ch-7"), await prefetch);
+        Assert.Equal("Europe/Berlin", settings.Known!.ChosenZone);
+        http.Client.SetProfile("profile-2");
+        Assert.Null(settings.Known);
+    }
+
+    [Fact]
     public async Task AZoneIsSavedForTheProfileAndFollowingTheDeviceDeletesIt()
     {
         var (http, settings) = Create("");

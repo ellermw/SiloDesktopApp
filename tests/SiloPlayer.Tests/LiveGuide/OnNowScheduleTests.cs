@@ -74,6 +74,26 @@ public sealed class OnNowScheduleTests
     }
 
     [Fact]
+    public void OnlyAnArmedTimerReceivesWindowAndClockEvents()
+    {
+        using var h = new TvHarness();
+        var posts = 0;
+        using var timer = new OnNowRefreshTimer(h.Reads, () => { }, _ => posts++);
+        h.Reads.WindowShown = false;
+        Assert.Equal(0, posts);
+        timer.Arm(null);
+        h.Reads.WindowShown = true;
+        Assert.Equal(1, posts);
+        timer.Disarm();
+        h.Clock.Note(TimeSpan.FromMinutes(1));
+        h.Reads.WindowShown = false;
+        Assert.Equal(1, posts);
+        timer.Arm(null);
+        h.Clock.Note(TimeSpan.FromMinutes(2));
+        Assert.Equal(2, posts);
+    }
+
+    [Fact]
     public void WithNothingToWaitForAsksEveryFiveMinutesAndNothingWhileDisarmedOrHidden()
     {
         var (h, timer, asked) = Timed();

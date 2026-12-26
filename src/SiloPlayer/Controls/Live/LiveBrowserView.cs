@@ -124,7 +124,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     internal void Activate()
     {
         if (_active || _disposed) return;
-        if (_client.CaptureIdentityContext().ProfileId != _model.ProfileId)
+        if (!_model.IsCurrent())
         {
             Remake(LiveBrowse.Everything);
             Activate();
@@ -196,7 +196,6 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
 
     private void Draw()
     {
-        if (_model.Settings is { } settings) _host.Keep(_model.ProfileId, settings);
         TellTime(force: false);
         DrawHeader();
         DrawFilters();

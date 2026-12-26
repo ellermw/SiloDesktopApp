@@ -261,11 +261,12 @@ internal sealed class LiveMarkBadge : Grid
 
     internal void Show(LiveMark mark, bool force = false)
     {
-        if (_mark == mark && !force) return;
+        var text = mark == LiveMark.None ? "" : Core.Localization.AppStrings.Uppercase(LiveMarks.Text(mark));
+        if (_mark == mark && !force && (mark == LiveMark.None || _text.Text == text)) return;
         _mark = mark;
         this.Show(mark != LiveMark.None);
         if (mark == LiveMark.None) return;
-        _text.Text = Core.Localization.AppStrings.Uppercase(LiveMarks.Text(mark));
+        _text.Text = text;
         var live = mark == LiveMark.Live;
         if (_overPicture)
         {

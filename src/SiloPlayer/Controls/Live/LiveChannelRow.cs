@@ -147,6 +147,7 @@ internal sealed class LiveChannelRow : LiveChannelCell
     private void Fit()
     {
         if (_columns == null || _width <= 0) return;
+        FitNumber();
         _channel.Width = Narrow ? double.NaN : ShowsNext ? 256 : 240;
         _columns.ColumnSpacing = Narrow ? 0 : 16;
         _columns.RowSpacing = Narrow ? 4 : 0;
@@ -166,6 +167,8 @@ internal sealed class LiveChannelRow : LiveChannelCell
         if (Item != null) DrawTime();
     }
 
+    private void FitNumber() => _number.Show(!string.IsNullOrEmpty(Item?.Channel.Number) || Context.Numbered && !Narrow);
+
     private void FitTitle()
     {
         var room = _words.ActualWidth;
@@ -182,7 +185,7 @@ internal sealed class LiveChannelRow : LiveChannelCell
         _tile.Show(channel);
         _tile.Opacity = Unplayable ? .5 : 1;
         _number.Set(channel.Number ?? "");
-        _number.Show(!string.IsNullOrEmpty(channel.Number) || Context.Numbered && !Narrow);
+        FitNumber();
         _name.Set(channel.Name);
         // A picture's place is kept where there is none, so every title starts at the same place.
         _art.Show(Said.Program != null);

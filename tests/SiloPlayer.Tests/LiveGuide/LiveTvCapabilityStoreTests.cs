@@ -49,6 +49,20 @@ public sealed class LiveTvCapabilityStoreTests
     }
 
     [Fact]
+    public async Task AnExpiredSharedDeadlineIsAFailureAndCanBeRetried()
+    {
+        using var h = new TvHarness();
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Respond = _ => gate.Task;
+        var read = h.Capability.GetAsync();
+        h.Advance(31);
+        gate.SetCanceled();
+        await Assert.ThrowsAsync<TimeoutException>(() => read);
+        h.Respond = _ => TvHarness.Answer(On);
+        Assert.True((await h.Capability.GetFreshAsync()).IsAvailable);
+    }
+
+    [Fact]
     public async Task AFailedReadKeepsTheAnswerThereIs()
     {
         using var h = Create(On);

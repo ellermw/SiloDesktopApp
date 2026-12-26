@@ -263,6 +263,21 @@ public sealed class OnNowViewModelTests
     }
 
     [Fact]
+    public async Task ADelayedNotFoundRemovesTheContinuePlaceholderWithoutOtherNews()
+    {
+        using var l = new Lineup();
+        l.Show(Cards);
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = l.H.Respond;
+        l.H.Respond = request => request.Query.ContainsKey("channel_id") ? gate.Task : answer(request);
+        l.Show(Cards with { FollowedChannelId = "gone" });
+        Assert.True(l.View.OffersContinue);
+        Assert.Null(l.View.ContinueItem);
+        gate.SetResult(TvHarness.Problem(404, "not_found"));
+        await l.H.Until(() => !l.View.OffersContinue);
+    }
+
+    [Fact]
     public void TheChannelWatchedLastHasItsPlaceBeforeItAnswersAndNoneWhenItIsGone()
     {
         using var l = new Lineup();

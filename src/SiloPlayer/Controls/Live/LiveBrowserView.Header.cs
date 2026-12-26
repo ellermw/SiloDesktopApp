@@ -334,8 +334,7 @@ internal sealed partial class LiveBrowserView
     {
         if (_dialogClose != null || XamlRoot == null) return;
         // The chip that opened the dialog is gone once its pick is taken off: the control as it is now has the focus.
-        Hold(LivePickerDialog.Create(XamlRoot, _model.Collections?.Items ?? [], _model.Browse.CollectionId, _model.Groups ?? [], _model.Browse.Group,
-            _model.DropPick, _model.PickCollection, _model.PickGroup, () => _picked.Visibility == Visibility.Visible ? _pickedName : _pick.Button));
+        Hold(LivePickerDialog.Create(XamlRoot, _model, () => _picked.Visibility == Visibility.Visible ? _pickedName : _pick.Button));
     }
 
     private void OpenCollections()
@@ -360,14 +359,17 @@ internal sealed partial class LiveBrowserView
         var model = _model;
         try
         {
-            if (await model.HideActiveCollectionAsync() is not { } hidden) return;
+            if (await model.HideActiveCollectionAsync() is not { } hidden || !model.IsCurrent()) return;
             // Long enough to read and reach. Collections is the way back after it.
             toasts.Success(LiveStrings.Get("web.tv.collections.hiddenToast", $"{hidden.Name} is hidden from your guide.", ("name", hidden.Name)) + "\n"
                 + LiveStrings.Get("web.tv.collections.hiddenToastHint", "Collections can show it again later."), LiveStrings.Get("web.tv.collections.undo", "Undo"), async () =>
             {
+                if (!model.IsCurrent()) return;
                 try { await model.SetCollectionHiddenAsync(hidden.Id, false); }
+                catch (OperationCanceledException) when (!model.IsCurrent()) { }
                 catch (Exception)
                 {
+                    if (!model.IsCurrent()) return;
                     toasts.Error(LiveStrings.Get("web.tv.collections.undoFailed", $"Couldn\u2019t show {hidden.Name} again. Turn it back on in Collections.", ("name", hidden.Name)));
                 }
             }, durationMs: 10_000);

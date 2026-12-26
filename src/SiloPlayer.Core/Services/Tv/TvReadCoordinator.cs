@@ -53,6 +53,7 @@ public sealed partial class TvReadCoordinator : IDisposable
     {
         public ApiIdentityContext Identity { get; } = identity;
         public TvLineupRevision Lineup { get; } = new();
+        public Dictionary<string, FavoriteWrites> Favorites { get; } = new(StringComparer.Ordinal);
         public bool SawSnapshot { get; set; }
         /// <summary>The reload after this profile's own write, while it runs.</summary>
         public Task? OwnReload { get; set; }
@@ -172,7 +173,8 @@ public sealed partial class TvReadCoordinator : IDisposable
     /// cursor expired or whose pages were of two lineups. <paramref name="beforeJudging"/> gets each answer before its
     /// revision is announced, with the key it is kept under (null for older news).
     /// </summary>
-    public async Task<T> OfLineupAsync<T>(Func<Task<T>> read, Func<T, string?> revisionOf, Action<T, string?>? beforeJudging = null)
+    public async Task<T> OfLineupAsync<T>(Func<Task<T>> read, Func<T, string?> revisionOf, Action<T, string?>? beforeJudging = null,
+        CancellationToken sourceFlight = default)
     {
         var viewer = Current();
         for (var attempt = 0; ; attempt++)
@@ -187,7 +189,7 @@ public sealed partial class TvReadCoordinator : IDisposable
             beforeJudging?.Invoke(answer, viewer.Lineup.KeyAfter(ticket, revision));
             var verdict = viewer.Lineup.Judge(ticket, revision);
             // The answer that brought the news is fresh as it is; everything else is read again.
-            if (verdict == TvRevisionVerdict.Newer) _ = ReloadAllAsync(viewer);
+            if (verdict == TvRevisionVerdict.Newer) _ = ReloadAllAsync(viewer, sourceFlight);
             if (verdict != TvRevisionVerdict.Older) return answer;
             if (attempt >= Restarts) throw new TvLineupStaleException();
         }
@@ -210,20 +212,21 @@ public sealed partial class TvReadCoordinator : IDisposable
     // ---- reloads ----------------------------------------------------------------------------------------------
 
     /// <summary>Marks the lists stale and reads the ones on screen again. Ends when they have answered.</summary>
-    private Task ReloadLineupAsync(Viewer viewer)
+    private Task ReloadLineupAsync(Viewer viewer, CancellationToken sourceFlight = default)
     {
         lock (Gate)
         {
             if (!ReferenceEquals(viewer, _viewer)) return Task.CompletedTask;
             viewer.LineupOwed = !_windowShown;
         }
-        return InvalidateAsync(viewer, static read => read.Group == TvReadGroup.Lineup);
+        return InvalidateAsync(viewer, read => read.Group == TvReadGroup.Lineup &&
+            (!sourceFlight.CanBeCanceled || read.FlightTokenLocked != sourceFlight));
     }
 
     /// <summary>The lists, and what follows the schedule but is not kept by lineup: that is read under the new key where it is shown.</summary>
-    private Task ReloadAllAsync(Viewer viewer)
+    private Task ReloadAllAsync(Viewer viewer, CancellationToken sourceFlight = default)
     {
-        var lists = ReloadLineupAsync(viewer);
+        var lists = ReloadLineupAsync(viewer, sourceFlight);
         ReloadSchedule(viewer, blocks: false);
         return lists;
     }

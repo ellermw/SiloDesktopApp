@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Tv;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Tv;
@@ -14,6 +15,7 @@ namespace SiloPlayer.ViewModels;
 public sealed class LiveViewModel : IDisposable
 {
     private readonly TvReadCoordinator _reads;
+    private readonly ApiIdentityContext _owner;
     private readonly LivePageSettings _settings;
     private readonly SettingsService _local;
     private readonly Action<Action> _post;
@@ -30,6 +32,7 @@ public sealed class LiveViewModel : IDisposable
         string? serverUrl, string? profileId, LivePageSettingsValues? known = null, string? dockedChannelId = null)
     {
         _reads = reads;
+        _owner = reads.CaptureIdentityContext();
         _settings = settings;
         _local = local;
         _post = post;
@@ -47,6 +50,8 @@ public sealed class LiveViewModel : IDisposable
     public event Action? Changed;
 
     public string? ProfileId { get; }
+    // Undo may outlive this model, but never the viewer it was made for.
+    public bool IsCurrent() => _reads.CaptureIdentityContext() == _owner;
     public LiveBrowse Browse { get; private set; }
     public LiveGuideChoices Choices { get; private set; }
 
@@ -184,39 +189,45 @@ public sealed class LiveViewModel : IDisposable
     /// <returns>The collection that was hidden, or null when there was none to hide.</returns>
     public async Task<TvCollection?> HideActiveCollectionAsync()
     {
-        if (IsWritingCollection || ActiveCollection is not { } collection) return null;
+        if (!IsCurrent() || IsWritingCollection || ActiveCollection is not { } collection) return null;
         Choose(Browse.DropList());
         try { await SetCollectionHiddenAsync(collection.Id, true); }
         catch
         {
+            if (!IsCurrent()) return null;
             if (!_disposed && !Browse.NamesFilter) Choose(Browse.PickCollection(collection.Id));
             throw;
         }
-        return collection;
+        return IsCurrent() ? collection : null;
     }
 
     /// <summary>Hides a collection from the profile's lists or shows it again. Throws when the server refuses.</summary>
     public async Task SetCollectionHiddenAsync(string id, bool hidden)
     {
+        if (!IsCurrent()) throw new OperationCanceledException("Live viewer changed.");
         IsWritingCollection = true;
         Raise();
         try
         {
-            await _reads.SetCollectionHiddenAsync(id, hidden);
-            if (hidden && !_disposed && Browse.CollectionId == id) Choose(Browse.DropList());
+            await _reads.SetCollectionHiddenAsync(_owner, id, hidden);
+            if (hidden && !_disposed && IsCurrent() && Browse.CollectionId == id) Choose(Browse.DropList());
         }
         finally
         {
             IsWritingCollection = false;
-            Raise();
+            if (IsCurrent()) Raise();
         }
     }
+
+    public bool ZoneMatches(string? zone) => IsCurrent() && _settings.Known is { ZoneKnown: true, UnsupportedZone: null } known && known.ChosenZone == zone;
 
     /// <summary>Saves the zone for the profile on all its devices, or goes back to this PC's. Throws when it could not be saved.</summary>
     public async Task SaveZoneAsync(string? zone)
     {
+        if (!IsCurrent()) throw new OperationCanceledException("Live viewer changed.");
         await _settings.SaveZoneAsync(zone);
-        Settings = (Settings ?? LivePageSettingsValues.None) with { ChosenZone = zone };
+        if (!IsCurrent()) return;
+        Settings = _settings.Known;
         Raise();
     }
 
@@ -224,15 +235,15 @@ public sealed class LiveViewModel : IDisposable
     {
         _settingsRead?.Cancel();
         var read = _settingsRead = new CancellationTokenSource();
-        LivePageSettingsValues? values = null;
-        try { values = await _settings.GetAsync(read.Token); }
+        try { await _settings.GetAsync(read.Token); }
         catch (OperationCanceledException) when (read.IsCancellationRequested) { return; }
         // Times stand in this PC's zone and nothing is offered to go back to.
         catch (Exception) { }
         _post(() =>
         {
-            if (read.IsCancellationRequested || _disposed) return;
-            var next = values ?? Settings ?? LivePageSettingsValues.None;
+            if (read.IsCancellationRequested || _disposed || !IsCurrent()) return;
+            // A save may have completed even after the GET but before this callback.
+            var next = _settings.Known ?? Settings ?? LivePageSettingsValues.None;
             if (next == Settings) return;
             Settings = next;
             Changed?.Invoke();

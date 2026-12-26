@@ -63,6 +63,7 @@ public abstract class TvRead
 
     /// <summary>The read on its way, or null.</summary>
     internal abstract Task? InFlightLocked { get; }
+    internal abstract CancellationToken FlightTokenLocked { get; }
     /// <summary>The last read was refused for what was asked (422): the schedule cannot correct the words of a search.</summary>
     internal abstract bool RefusedLocked { get; }
     internal abstract bool InvalidatedLocked { get; }
@@ -80,10 +81,11 @@ public sealed class TvRead<T> : TvRead where T : class
     private TvReadState<T> _state = new(null, default, null, default, false, false);
     private Flight? _flight;
 
-    private sealed class Flight
+    private sealed class Flight(TaskCompletionSource? completion)
     {
         public CancellationTokenSource Cancellation { get; } = new();
-        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Done { get; } = completion ?? new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Invalidated { get; set; }
     }
 
     internal TvRead(TvReadCoordinator owner, TvReadGroup group, TvReadOptions options, Func<CancellationToken, Task<T>> read, Func<T, T, T>? merge)
@@ -96,6 +98,7 @@ public sealed class TvRead<T> : TvRead where T : class
     public TvReadState<T> State { get { lock (Owner.Gate) return _state; } }
 
     internal override Task? InFlightLocked => _flight?.Done.Task;
+    internal override CancellationToken FlightTokenLocked => _flight?.Cancellation.Token ?? default;
     internal override bool RefusedLocked => _state.Error is Api.ApiException { StatusCode: 422 };
 
     /// <summary>
@@ -155,7 +158,7 @@ public sealed class TvRead<T> : TvRead where T : class
     {
         lock (Owner.Gate)
         {
-            if (_state.Data is not { } data) return false;
+            if (Retired || _state.Data is not { } data) return false;
             var next = patch(data);
             if (ReferenceEquals(next, data)) return false;
             _state = _state with { Data = next };
@@ -176,7 +179,12 @@ public sealed class TvRead<T> : TvRead where T : class
     }
 
     internal override bool InvalidatedLocked => _state.IsInvalidated;
-    internal override void InvalidateLocked() => _state = _state with { IsInvalidated = true };
+    internal override void InvalidateLocked()
+    {
+        _state = _state with { IsInvalidated = true };
+        // Schedule reads already get a coalesced second pass from ReloadSchedule.
+        if (_flight != null && Group is TvReadGroup.Programs or TvReadGroup.Lineup) _flight.Invalidated = true;
+    }
 
     internal override void CancelLocked(List<CancellationTokenSource> cancelled)
     {
@@ -191,15 +199,19 @@ public sealed class TvRead<T> : TvRead where T : class
     private bool StaleLocked => _state.Data == null || _state.IsInvalidated || Owner.Time.GetUtcNow() - _state.AnsweredAt >= Options.StaleAfter;
 
     // The same news keeps the same object, so a view that compares references leaves alone what did not change.
-    private T MergedLocked(T data) => _state.Data is not { } held ? data
-        : EqualityComparer<T>.Default.Equals(held, data) ? held
-        : _merge?.Invoke(held, data) ?? data;
+    private T MergedLocked(T data)
+    {
+        data = Owner.ApplyFavoritesLocked(data);
+        return _state.Data is not { } held ? data
+            : EqualityComparer<T>.Default.Equals(held, data) ? held
+            : _merge?.Invoke(held, data) ?? data;
+    }
 
     /// <summary>Null when one is on its way already.</summary>
-    private Flight? BeginLocked()
+    private Flight? BeginLocked(TaskCompletionSource? completion = null)
     {
         if (_flight != null) return null;
-        _flight = new();
+        _flight = new(completion);
         // With nothing held, asking again is waiting again, not failed.
         _state = _state.Data == null ? _state with { Error = null, IsFetching = true } : _state with { IsFetching = true };
         return _flight;
@@ -229,6 +241,7 @@ public sealed class TvRead<T> : TvRead where T : class
         }
         catch (Exception error) { failure = error; }
 
+        Flight? follow = null;
         lock (Owner.Gate)
         {
             // Left, retired or replaced meanwhile: its answer is let go.
@@ -237,14 +250,17 @@ public sealed class TvRead<T> : TvRead where T : class
             var now = Owner.Time.GetUtcNow();
             _state = failure switch
             {
-                null => new(MergedLocked(answer!), now, null, default, false, false),
+                null => new(MergedLocked(answer!), now, null, default, false, flight.Invalidated),
                 // Given up rather than failed (the viewer or the request context changed): asked again when it is next wanted.
                 OperationCanceledException when !Api.TvProblems.IsTransient(failure) => _state with { IsFetching = false, IsInvalidated = true },
                 _ => _state with { Error = failure, FailedAt = now, IsFetching = false },
             };
+            // Keep joiners waiting for the post-change answer, even if several events arrived.
+            if (flight.Invalidated && Watchers > 0 && Owner.WindowShown) follow = BeginLocked(flight.Done);
         }
-        flight.Done.TrySetResult();
         flight.Cancellation.Dispose();
+        if (follow != null) { Run(follow); return; }
+        flight.Done.TrySetResult();
         Raise();
     }
 

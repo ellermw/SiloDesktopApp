@@ -73,7 +73,7 @@ public sealed class ChannelPlayingFollower : IDisposable
     public event Action? Changed;
 
     /// <summary>The channel is not in this profile's lineup, or live TV is off: only a change of the lineup asks again.</summary>
-    public bool IsGone => _read.State.Error is { } error && (Api.TvProblems.IsNotFound(error) || Api.TvProblems.IsDisabled(error));
+    public bool IsGone { get; private set; }
 
     private void Post()
     {
@@ -91,7 +91,9 @@ public sealed class ChannelPlayingFollower : IDisposable
         var now = _reads.Clock.Now;
         if (state is { Data: not null, Error: null }) _attempts = 0;
         // Gone comes first: an answer from before the channel left is still held, and is not what it plays any more.
-        var item = Api.TvProblems.IsNotFound(state.Error) ? null : state.Data;
+        var wasGone = IsGone;
+        IsGone = Api.TvProblems.IsNotFound(state.Error) || Api.TvProblems.IsDisabled(state.Error);
+        var item = IsGone ? null : state.Data;
 
         var step = item == null ? null : OnNowSchedule.NextStep(item, now);
         _step.Change(step is { } at ? Longest(at - now, TimeSpan.FromMilliseconds(50)) : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -101,7 +103,7 @@ public sealed class ChannelPlayingFollower : IDisposable
         // A program that has started since replaces the reason, which was for the instant of the read.
         var next = item == null ? ChannelPlaying.Unknown
             : new(item.Channel, playing.Now, playing.Now != null ? null : item.Reason ?? "no_program", playing.Upcoming);
-        if (Same(Current, next)) return;
+        if (wasGone == IsGone && Same(Current, next)) return;
         Current = next;
         Changed?.Invoke();
     }

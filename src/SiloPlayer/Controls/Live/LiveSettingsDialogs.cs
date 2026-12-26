@@ -117,6 +117,7 @@ internal sealed class LiveCollectionsDialog
             // Only the viewer's own press is a write: a switch set to what the server says is not.
             if (_drawing || _watch.Read.State.Data?.Items.Find(held => held.Id == collection.Id)?.Hidden == !toggle.IsOn) return;
             try { await _model.SetCollectionHiddenAsync(collection.Id, hidden: !toggle.IsOn); }
+            catch (OperationCanceledException) when (!_model.IsCurrent()) { }
             catch (Exception error)
             {
                 App.Services.GetRequiredService<ToastService>().Error(LiveStrings.Failure(error, LiveStrings.Get("web.tv.collections.saveFailed", "Couldn\u2019t update the collection.")));
@@ -172,10 +173,15 @@ internal sealed class LiveTimeZoneDialog
             Children =
             {
                 new LiveDialogHead(title, LiveStrings.Get("web.tv.timeZone.description", $"Choose the time zone this profile\u2019s {live} times are shown in.", ("label", live)), () => _overlay!.Close()),
-                _device, new StackPanel { Spacing = 8, Children = { _specific, _list } }, foot,
+                _device, new StackPanel { Spacing = 8, Children = { _specific, _list } },
             },
         };
-        _overlay = new(root, title, content, (surface, width, tall) =>
+        var dialog = new Grid { RowSpacing = 16 };
+        dialog.RowDefinitions.Add(new() { Height = LiveUi.Star });
+        dialog.RowDefinitions.Add(new() { Height = LiveUi.Auto });
+        dialog.Children.Add(new ScrollViewer { Content = content, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        dialog.Children.Add(foot.At(1));
+        _overlay = new(root, title, dialog, (surface, width, tall) =>
         {
             LiveOverlay.Centered()(surface, width, tall);
             _list.Height = Math.Clamp(tall * .85 - 330, 120, 270);
@@ -233,7 +239,7 @@ internal sealed class LiveTimeZoneDialog
     {
         if (_saving) return;
         var zone = _specific.IsChecked == true ? _zone : null;
-        if (zone == _model.Settings?.ChosenZone)
+        if (_model.ZoneMatches(zone))
         {
             _overlay.Close();
             return;

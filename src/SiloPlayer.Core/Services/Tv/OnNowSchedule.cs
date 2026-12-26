@@ -90,8 +90,6 @@ public sealed class OnNowRefreshTimer : IDisposable
         _refresh = refresh;
         _post = post;
         _timer = reads.Time.CreateTimer(_ => Fired(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        _reads.WindowShownChanged += Rearm;
-        _reads.Clock.Changed += Rearm;
     }
 
     /// <summary>
@@ -102,6 +100,11 @@ public sealed class OnNowRefreshTimer : IDisposable
     public void Arm(DateTimeOffset? due, TimeSpan? gap = null)
     {
         if (_disposed || _armed && _due == due && _gap == (gap ?? MinimumGap)) return;
+        if (!_armed)
+        {
+            _reads.WindowShownChanged += Rearm;
+            _reads.Clock.Changed += Rearm;
+        }
         (_armed, _due, _gap, _idleFrom) = (true, due, gap ?? MinimumGap, _reads.Time.GetUtcNow());
         Schedule();
     }
@@ -111,6 +114,8 @@ public sealed class OnNowRefreshTimer : IDisposable
     {
         if (!_armed) return;
         _armed = false;
+        _reads.WindowShownChanged -= Rearm;
+        _reads.Clock.Changed -= Rearm;
         Schedule();
     }
 
@@ -151,8 +156,7 @@ public sealed class OnNowRefreshTimer : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _reads.WindowShownChanged -= Rearm;
-        _reads.Clock.Changed -= Rearm;
+        Disarm();
         _timer.Dispose();
     }
 }

@@ -17,7 +17,7 @@ internal static class LiveTvServices
         .AddSingleton(sp => new TvReadCoordinator(sp.GetRequiredService<TvApi>(), sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<LiveTvCapabilityStore>(),
             sp.GetRequiredService<TvServerClock>(), sp.GetRequiredService<AuthService>(), sp.GetRequiredService<EventChannelClient>()))
         .AddSingleton(sp => new LivePageSettings(sp.GetRequiredService<SettingsApi>(), sp.GetRequiredService<SiloApiClient>()))
-        .AddSingleton(sp => new LivePageHost(sp.GetRequiredService<NavigationService>(), sp.GetRequiredService<LivePageSettings>(), sp.GetRequiredService<SiloApiClient>()))
+        .AddSingleton(sp => new LivePageHost(sp.GetRequiredService<NavigationService>(), sp.GetRequiredService<LivePageSettings>()))
         .AddSingleton<ILivePage>(sp => sp.GetRequiredService<LivePageHost>());
 }
 
@@ -26,12 +26,10 @@ internal static class LiveTvServices
 /// drawn in place at once: the profile's zone and the channel it watched last, asked for as the sidebar's entry appears.
 /// UI thread only.
 /// </summary>
-internal sealed class LivePageHost(NavigationService navigation, LivePageSettings settings, SiloApiClient client) : ILivePage
+internal sealed class LivePageHost(NavigationService navigation, LivePageSettings settings) : ILivePage
 {
-    private (ApiIdentityContext Owner, LivePageSettingsValues Values)? _known;
-
     /// <summary>The acting profile's settings as last read; null when they have not been.</summary>
-    internal LivePageSettingsValues? KnownSettings => _known is { } known && known.Owner == client.CaptureIdentityContext() ? known.Values : null;
+    internal LivePageSettingsValues? KnownSettings => settings.Known;
 
     public void Open(string? browse, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(browse, profileId));
 
@@ -40,26 +38,9 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
     /// <summary>Asks for the page's settings ahead of it. A failure is the page's own to meet.</summary>
     internal async Task PrepareAsync()
     {
-        var owner = client.CaptureIdentityContext();
-        if (_known?.Owner == owner) return;
-        try
-        {
-            var values = await settings.GetAsync();
-            Keep(owner, values);
-        }
+        if (KnownSettings != null) return;
+        try { await settings.GetAsync(); }
         catch (Exception) { }
-    }
-
-    /// <summary>What the page itself read since.</summary>
-    internal void Keep(string? profileId, LivePageSettingsValues values)
-    {
-        var owner = client.CaptureIdentityContext();
-        if (owner.ProfileId == profileId) _known = (owner, values);
-    }
-
-    private void Keep(ApiIdentityContext owner, LivePageSettingsValues values)
-    {
-        if (client.IsCurrentIdentityContext(owner)) _known = (owner, values);
     }
 
     /// <summary>The page beside the picture. It opens on what the address says, and reads while it is in a window.</summary>

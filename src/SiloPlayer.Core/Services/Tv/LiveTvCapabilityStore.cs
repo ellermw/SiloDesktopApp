@@ -29,12 +29,12 @@ public sealed class LiveTvCapabilityStore : IDisposable
 
     private sealed record Owner(ApiIdentityContext Identity, long AccessGeneration);
     private sealed record Snapshot(Owner Owner, TvCapabilities Value, string? ETag, long ReadAt);
-    private sealed class Flight(Owner owner)
+    private sealed class Flight(Owner owner, TimeProvider time)
     {
         public Owner Owner { get; } = owner;
         /// <summary>The server said something changed while this read was out: another one follows it.</summary>
         public bool Again { get; set; }
-        public CancellationTokenSource Cancellation { get; } = new(ReadTimeout);
+        public CancellationTokenSource Cancellation { get; } = new(ReadTimeout, time);
         public TaskCompletionSource<TvCapabilities> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -102,7 +102,7 @@ public sealed class LiveTvCapabilityStore : IDisposable
             else
             {
                 superseded = _flight;
-                _flight = flight = new(owner);
+                _flight = flight = new(owner, _time);
                 start = true;
             }
         }
@@ -131,6 +131,7 @@ public sealed class LiveTvCapabilityStore : IDisposable
                 try
                 {
                     var read = await _api.GetCapabilitiesAsync(context, held?.ETag, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                     // A 304 confirms the copy this read named; one without a validator sent is a broken answer.
                     var value = read.NotModified ? held?.Value ?? throw new InvalidDataException("Not modified without a held answer.") : read.Value!;
                     lock (_gate)
@@ -152,10 +153,19 @@ public sealed class LiveTvCapabilityStore : IDisposable
             }
         }
         catch (Exception error) { failure = error; }
-        lock (_gate) { if (ReferenceEquals(_flight, flight)) _flight = null; }
+        lock (_gate)
+        {
+            if (ReferenceEquals(_flight, flight))
+            {
+                _flight = null;
+                if (failure is OperationCanceledException && IsCurrent(flight.Owner) &&
+                    (token.IsCancellationRequested || TvProblems.IsTransient(failure)))
+                    failure = new TimeoutException("Live TV capability read timed out.", failure);
+            }
+        }
         if (changed) Changed?.Invoke();
         if (failure is OperationCanceledException) flight.Result.TrySetCanceled();
-        else if (failure != null && last == null)
+        else if (failure != null && (last == null || failure is TimeoutException))
         {
             flight.Result.TrySetException(failure);
             _ = flight.Result.Task.Exception;

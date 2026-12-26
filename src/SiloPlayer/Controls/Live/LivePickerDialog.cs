@@ -3,9 +3,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Core.Localization;
-using SiloPlayer.Core.Models.Tv;
 using SiloPlayer.Core.Services.Tv;
 using SiloPlayer.Helpers;
+using SiloPlayer.ViewModels;
 using Windows.System;
 
 namespace SiloPlayer.Controls.Live;
@@ -256,11 +256,12 @@ internal static class LiveSearchField
 /// <summary>The profile's collections and the lineup's groups in one dialog (WebUI <c>GroupsDialog</c>): pick one, or every channel, and it closes.</summary>
 internal static class LivePickerDialog
 {
-    internal static LiveOverlay Create(XamlRoot root, IReadOnlyList<TvCollection> collections, string? collectionId, IReadOnlyList<TvGroup> groups, string? group,
-        Action all, Action<string> pickCollection, Action<string> pickGroup, Func<Control?> returnFocus)
+    internal static LiveOverlay Create(XamlRoot root, LiveViewModel model, Func<Control?> returnFocus)
     {
         // With no group in the lineup, or none offered, the words are of collections alone.
-        var both = groups.Count > 0;
+        var both = model.Groups?.Count != 0;
+        var collections = model.Collections;
+        var groups = model.Groups;
         var title = both ? LiveStrings.Get("web.tv.picker.title", "Collections and groups") : LiveStrings.Get("web.tv.picker.collections", "Collections");
         LiveOverlay? overlay = null;
         var list = new LivePickList(both ? LiveStrings.Get("web.tv.picker.find", "Find a collection or group") : LiveStrings.Get("web.tv.picker.findCollection", "Find a collection"), title,
@@ -271,26 +272,37 @@ internal static class LivePickerDialog
         content.Children.Add(new LiveDialogHead(title, null, () => overlay!.Close()));
         content.Children.Add(list.At(1));
         overlay = new(root, title, content, LiveOverlay.Centered(544)) { ReturnFocus = returnFocus };
+        model.Changed += Update;
+        overlay.Closed += () => model.Changed -= Update;
         overlay.Open(() => list.Box);
         return overlay;
+
+        void Update()
+        {
+            if (ReferenceEquals(collections, model.Collections) && ReferenceEquals(groups, model.Groups)) return;
+            (collections, groups) = (model.Collections, model.Groups);
+            list.Reopen();
+        }
 
         // Chosen before the dialog goes, so the focus returns to the control as it is then.
         Action Pick(Action choose) => () => { choose(); overlay!.Close(); };
 
         List<LivePickRow> Rows(string typed)
         {
-            var foundCollections = TvGroups.Matching(collections, collection => collection.Name, typed);
-            var foundGroups = TvGroups.Matching(groups, candidate => candidate.Name, typed);
+            var collectionId = model.Browse.CollectionId;
+            var group = model.Browse.Group;
+            var foundCollections = TvGroups.Matching(collections?.Items ?? [], collection => collection.Name, typed);
+            var foundGroups = TvGroups.Matching(groups ?? [], candidate => candidate.Name, typed);
             // Each kind under its heading when both are listed.
             var headed = foundCollections.Count > 0 && foundGroups.Count > 0;
-            var rows = new List<LivePickRow> { new(LiveStrings.Get("web.tv.picker.all", "All channels"), null, "", false, collectionId == null && group == null, Pick(all)) };
+            var rows = new List<LivePickRow> { new(LiveStrings.Get("web.tv.picker.all", "All channels"), null, "", false, collectionId == null && group == null, Pick(model.DropPick)) };
             void Head(string text) { if (headed) rows.Add(new(text, null, "", true, false, null)); }
             Head(LiveStrings.Get("web.tv.picker.collections", "Collections"));
             foreach (var collection in foundCollections)
-                rows.Add(new(collection.Name, LiveStrings.Count(collection.ChannelCount), LiveStrings.Channels(collection.ChannelCount), false, collection.Id == collectionId, Pick(() => pickCollection(collection.Id))));
+                rows.Add(new(collection.Name, LiveStrings.Count(collection.ChannelCount), LiveStrings.Channels(collection.ChannelCount), false, collection.Id == collectionId, Pick(() => model.PickCollection(collection.Id))));
             Head(LiveStrings.Get("web.tv.groups.title", "Groups"));
             foreach (var found in foundGroups)
-                rows.Add(new(found.Name, LiveStrings.Count(found.ChannelCount), LiveStrings.Channels(found.ChannelCount), false, collectionId == null && TvGroups.Same(found.Name, group), Pick(() => pickGroup(found.Name))));
+                rows.Add(new(found.Name, LiveStrings.Count(found.ChannelCount), LiveStrings.Channels(found.ChannelCount), false, collectionId == null && TvGroups.Same(found.Name, group), Pick(() => model.PickGroup(found.Name))));
             return rows;
         }
     }
