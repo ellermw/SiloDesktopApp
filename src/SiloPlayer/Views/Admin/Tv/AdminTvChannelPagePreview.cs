@@ -1,0 +1,238 @@
+using System.Numerics;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Composition;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
+using SiloPlayer.Core.Services.Admin;
+using Windows.Foundation;
+using Windows.Graphics.Imaging;
+using Presentation = SiloPlayer.Core.Services.Admin.AdminTvChannelsPresentation;
+using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelPageText;
+
+namespace SiloPlayer.Views.Admin.Tv;
+
+/// <summary>
+/// A television with a picture of the chosen shape and the channel's logo over it, as a viewer gets it (WebUI <c>OnScreenLogo</c> in
+/// <c>OnScreenLogoPanel</c>). A television is 16:9 whatever it shows: the bars are part of the preview. It has its size before there is any image.
+/// </summary>
+internal sealed class AdminTvChannelPagePreview : Panel
+{
+    /// <summary>The longest side an image is decoded at: a fifth of the preview's width at twice its pixels.</summary>
+    private const double Decoded = 256;
+
+    private readonly Border _picture = new();
+    private readonly Canvas _shade = new() { IsHitTestVisible = false };
+    private readonly Image _logo = new() { Stretch = Stretch.Uniform };
+    private readonly Func<AdminTvLogos?> _logos;
+    private AdminTvOnScreenLogo _set = AdminTvScreenLogo.Unset;
+    private double _aspect = AdminTvScreenLogo.Shapes[0].Aspect;
+    private bool? _bright;
+    private AdminTvImageFile? _file;
+    private string _identity = "";
+    private bool _white;
+    private int _version;
+    private (SoftwareBitmapSource Color, SoftwareBitmapSource White)? _art;
+    private SpriteVisual? _shadow;
+    private DropShadow? _drop;
+    private ImageSource? _masked;
+
+    /// <summary>The image over the picture is drawn, or there is none to draw.</summary>
+    internal bool IsDrawn { get; private set; } = true;
+    internal FrameworkElement Picture => _picture;
+    internal FrameworkElement Logo => _logo;
+
+    internal AdminTvChannelPagePreview(Func<AdminTvLogos?> logos)
+    {
+        _logos = logos;
+        Background = new SolidColorBrush(Microsoft.UI.Colors.Black);
+        // Left is left in the picture, whichever way the page is read.
+        FlowDirection = FlowDirection.LeftToRight;
+        AdminTvChannelsUi.Named(this, "TvChannelPagePreview");
+        AdminTvChannelsUi.Named(_logo, "TvChannelPagePreviewLogo", Text.T("channels.screenLogo.preview"));
+        Children.Add(_picture);
+        Children.Add(_shade);
+        Children.Add(_logo);
+        Loaded += (_, _) => Shade();
+        Unloaded += (_, _) => { if (!IsLoaded) DropShade(); };
+        SetPicture(false);
+        Align();
+    }
+
+    internal void SetShape(double aspect)
+    {
+        if (_aspect == aspect) return;
+        _aspect = aspect;
+        InvalidateArrange();
+    }
+
+    /// <summary>What a dark and a bright picture are drawn with (<c>slate-800, indigo-950, stone-900</c>; <c>sky-200, stone-100, amber-100</c>).</summary>
+    internal void SetPicture(bool bright)
+    {
+        if (_bright == bright) return;
+        _bright = bright;
+        uint[] colors = bright ? [0xB8E6FE, 0xF5F5F4, 0xFEF3C6] : [0x1D293D, 0x1E1A4D, 0x1C1917];
+        var ground = new LinearGradientBrush { StartPoint = new(0, 0), EndPoint = new(1, 1) };
+        for (var at = 0; at < colors.Length; at++) ground.GradientStops.Add(new() { Color = AdminTvChannelTile.ColorOf(colors[at]), Offset = at / 2d });
+        _picture.Background = ground;
+    }
+
+    internal void Show(AdminTvOnScreenLogo set, AdminTvShownLogo shown)
+    {
+        if (_set != set)
+        {
+            _set = set;
+            Align();
+        }
+        var white = set.Style == "white";
+        var url = shown.Url == null ? null : App.Services.GetRequiredService<SiloApiClient>().ResolveServerUrl(shown.Url);
+        var identity = url == null ? "" : Presentation.LogoIdentity(url);
+        if (identity != _identity || !ReferenceEquals(shown.File, _file))
+        {
+            (_identity, _file) = (identity, shown.File);
+            var version = ++_version;
+            if (shown.IsEmpty) Clear();
+            else
+            {
+                IsDrawn = false;
+                _ = LoadAsync(identity, url, shown.File, version);
+            }
+        }
+        if (_white == white) return;
+        _white = white;
+        if (_art is { } art) _logo.Source = white ? art.White : art.Color;
+    }
+
+    private void Align()
+    {
+        _logo.HorizontalAlignment = AdminTvScreenLogo.IsLeft(_set) ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        _logo.VerticalAlignment = AdminTvScreenLogo.IsTop(_set) ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        _logo.Opacity = _set.OpacityPercent / 100d;
+        InvalidateMeasure();
+        InvalidateArrange();
+    }
+
+    private void Clear()
+    {
+        _art = null;
+        _logo.Source = null;
+        IsDrawn = true;
+        Shade();
+    }
+
+    /// <summary>The image shown before stays until this one is there. One that cannot be read leaves the picture as it is.</summary>
+    private async Task LoadAsync(string identity, string? url, AdminTvImageFile? file, int version)
+    {
+        try
+        {
+            var bytes = file?.Bytes ?? (url != null && _logos() is { } logos && !AdminTvLogos.IsBroken(identity) ? await logos.ReadAsync(identity, url) : null);
+            if (version != _version) return;
+            if (bytes is not { Length: > 0 }) { Clear(); return; }
+            var (color, white) = await Task.Run(() => DecodeAsync(bytes));
+            if (version != _version) return;
+            var art = (Color: new SoftwareBitmapSource(), White: new SoftwareBitmapSource());
+            await art.Color.SetBitmapAsync(color);
+            await art.White.SetBitmapAsync(white);
+            if (version != _version) return;
+            _art = art;
+            _logo.Source = _white ? art.White : art.Color;
+            IsDrawn = true;
+            InvalidateMeasure();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { if (version == _version) Clear(); }
+    }
+
+    /// <summary>The image as it is, and with every pixel white under its own transparency.</summary>
+    private static async Task<(SoftwareBitmap Color, SoftwareBitmap White)> DecodeAsync(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        var decoder = await BitmapDecoder.CreateAsync(stream.AsRandomAccessStream());
+        var scale = Math.Min(1, Decoded / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
+        var transform = new BitmapTransform
+        {
+            ScaledWidth = (uint)Math.Max(1, Math.Round(decoder.PixelWidth * scale)), ScaledHeight = (uint)Math.Max(1, Math.Round(decoder.PixelHeight * scale)),
+            InterpolationMode = BitmapInterpolationMode.Fant,
+        };
+        var color = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform,
+            ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb);
+        var pixels = new byte[4 * color.PixelWidth * color.PixelHeight];
+        color.CopyToBuffer(pixels.AsBuffer());
+        for (var at = 0; at + 3 < pixels.Length; at += 4) pixels[at] = pixels[at + 1] = pixels[at + 2] = pixels[at + 3];
+        return (color, SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(), BitmapPixelFormat.Bgra8, color.PixelWidth, color.PixelHeight, BitmapAlphaMode.Premultiplied));
+    }
+
+    // --- Layout ---------------------------------------------------------------------------
+
+    protected override Size MeasureOverride(Size available)
+    {
+        var width = double.IsFinite(available.Width) ? available.Width : 480;
+        var size = new Size(width, width * 9 / 16);
+        var place = AdminTvScreenLogo.Place(_set, size.Width, size.Height, _aspect);
+        _picture.Measure(size);
+        _shade.Measure(size);
+        _logo.Measure(new(place.Width, place.Height));
+        return size;
+    }
+
+    protected override Size ArrangeOverride(Size final)
+    {
+        var picture = AdminTvScreenLogo.Picture(final.Width, final.Height, _aspect);
+        _picture.Arrange(new(picture.X, picture.Y, picture.Width, picture.Height));
+        _shade.Arrange(new(0, 0, final.Width, final.Height));
+        var place = AdminTvScreenLogo.Place(_set, final.Width, final.Height, _aspect);
+        _logo.Arrange(new(place.X, place.Y, place.Width, place.Height));
+        Shade();
+        return final;
+    }
+
+    // --- The soft shadow under the logo ---------------------------------------------------------
+
+    /// <summary>A shadow of the image's own shape, as thick as in the player: 0.15 percent of the frame's width.</summary>
+    private void Shade()
+    {
+        var size = _logo.DesiredSize;
+        if (_logo.Source == null || !IsLoaded || size.Width <= 0 || size.Height <= 0)
+        {
+            if (_shadow != null) _shadow.IsVisible = false;
+            return;
+        }
+        if (_shadow == null)
+        {
+            var compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
+            _drop = compositor.CreateDropShadow();
+            _drop.Color = Microsoft.UI.Colors.Black;
+            _drop.Opacity = .45f;
+            _drop.Offset = Vector3.Zero;
+            _shadow = compositor.CreateSpriteVisual();
+            _shadow.Shadow = _drop;
+            ElementCompositionPreview.SetElementChildVisual(_shade, _shadow);
+        }
+        if (!ReferenceEquals(_masked, _logo.Source))
+        {
+            _masked = _logo.Source;
+            _drop!.Mask = _logo.GetAlphaMask();
+        }
+        // The image stands in its corner of the square it is fitted into.
+        var (width, height) = (DesiredSize.Width, DesiredSize.Height);
+        var place = AdminTvScreenLogo.Place(_set, width, height, _aspect);
+        _drop!.BlurRadius = (float)((_set.Anchor == "screen" ? width : AdminTvScreenLogo.Picture(width, height, _aspect).Width) * .003);
+        _shadow.Size = new((float)size.Width, (float)size.Height);
+        _shadow.Offset = new((float)(AdminTvScreenLogo.IsLeft(_set) ? place.X : place.X + place.Width - size.Width),
+            (float)(AdminTvScreenLogo.IsTop(_set) ? place.Y : place.Y + place.Height - size.Height), 0);
+        _shadow.Opacity = (float)_logo.Opacity;
+        _shadow.IsVisible = true;
+    }
+
+    private void DropShade()
+    {
+        if (_shadow == null) return;
+        ElementCompositionPreview.SetElementChildVisual(_shade, null);
+        _shadow.Dispose();
+        _drop?.Dispose();
+        (_shadow, _drop, _masked) = (null, null, null);
+    }
+}
