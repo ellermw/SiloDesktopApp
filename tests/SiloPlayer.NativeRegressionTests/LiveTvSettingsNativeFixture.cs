@@ -85,7 +85,10 @@ internal static class LiveTvSettingsNativeFixture
             Check(Math.Abs(Bounds(mine, panel).Left - Bounds(theirs, panel).Left) < .5 && Math.Abs(mine.ActualWidth - theirs.ActualWidth) < .5,
                 "the rows sit in the same column as the neighbouring groups");
             var row = (FrameworkElement)page.FindName("LiveTvBufferRow");
-            Check(Math.Abs(combo.ActualWidth - 220) < .5 && Math.Abs(Bounds(combo, row).Right - row.ActualWidth) < 1, "the select is 220 wide at the right");
+            Check(Math.Abs(combo.ActualWidth - 280) < .5 && Math.Abs(Bounds(combo, row).Right - row.ActualWidth) < 1, "the select is 280 wide at the right");
+            var longest = new TextBlock { Text = LiveTvSettings.ServerDefaultLabel(10), FontSize = combo.FontSize, FontFamily = combo.FontFamily };
+            longest.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Check(longest.DesiredSize.Width + combo.Padding.Left + combo.Padding.Right + 32 <= combo.ActualWidth, $"the longest choice fits the select: {longest.DesiredSize.Width}");
             card.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
             await Task.Delay(300);
             await Capture(shell, "live-tv-settings-1440.png");
