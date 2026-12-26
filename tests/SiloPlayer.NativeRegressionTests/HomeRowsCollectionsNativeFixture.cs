@@ -263,7 +263,7 @@ internal static class HomeRowsCollectionsNativeFixture
             parent.Children.Add(surface);
             try
             {
-                editor.Load(new() { Groups = [new() { Rules = [new() { Field = "genre", Op = "is", Value = "Drama" }] }] });
+                editor.Load(new() { Groups = [new() { Rules = [new() { Field = "year", Op = "is", Value = 2020 }] }] });
                 await Until(() => All<TextBox>(editor).Any(box => AutomationProperties.GetAutomationId(box) == "Rule value" && box.ActualWidth > 0));
                 surface.UpdateLayout();
                 var value = All<TextBox>(editor).Single(box => AutomationProperties.GetAutomationId(box) == "Rule value");
