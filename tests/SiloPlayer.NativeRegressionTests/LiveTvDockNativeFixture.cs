@@ -96,6 +96,14 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Until(() => Mpv.GetPropertyDouble("time-pos") > at + 0.3, "The docked picture does not move.");
         }
 
+        // A page of its own for each name, so that the frame really goes there.
+        private async Task OpenAnotherPageAsync(string name)
+        {
+            var before = Pages.Content;
+            provider.GetRequiredService<NavigationService>().Navigate(typeof(Page), name);
+            await Until(() => Pages.Content is Page && !ReferenceEquals(Pages.Content, before), "The other page did not open.");
+        }
+
         private async Task TheNKeyDocksThePlayingChannel()
         {
             await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("a", auth.SelectedProfileId));
@@ -128,8 +136,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             Invoke(PlayOrPause);
             await Until(() => !Mpv.IsPaused && Said() == "Pause", "The bar did not play the channel on.");
             var bar = Bar;
-            provider.GetRequiredService<NavigationService>().Navigate(typeof(Page));
-            await Task.Delay(300);
+            await OpenAnotherPageAsync("elsewhere");
             Require(service.IsLiveDocked && ReferenceEquals(Bar, bar), "Another page took the bar.");
             await Until(PictureInSlot, "The picture left the bar as another page came.");
             await PictureRuns();
@@ -257,7 +264,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             await FullGuideBesideAsync();
             var bar = Bar;
-            provider.GetRequiredService<NavigationService>().Navigate(typeof(Page));
+            await OpenAnotherPageAsync("past the guide");
             await Until(() => GuideHost.Child == null && GuideHost.Visibility == Visibility.Collapsed && Pages.Visibility == Visibility.Visible, "The guide stayed over another page.");
             Require(service.IsLiveDocked && ReferenceEquals(Bar, bar), "Going elsewhere took the bar.");
             await Until(PictureInSlot, "The picture left the bar.");
