@@ -233,6 +233,9 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale <= 621 && BarFits() && PictureInSlot(), "The bar did not follow the window.");
             await Task.Delay(600);
             await CaptureShellAsync("live-dock-guide-narrow.png");
+            // Page Down pressed outside the page scrolls it.
+            var scroller = Descendants(GuideHost).OfType<ScrollViewer>().First(viewer => viewer.ScrollableHeight > 0);
+            await ShellKeyAsync(VirtualKey.PageDown, () => scroller.VerticalOffset > 0, "Page Down did not scroll the page beside the picture.");
             window.AppWindow.ResizeClient(new(1440, 900));
             await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale > 1400 && BarFits() && PictureInSlot(), "The bar did not follow the window back.");
 

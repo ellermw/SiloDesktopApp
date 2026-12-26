@@ -81,6 +81,7 @@ public sealed partial class MainWindow
         _liveDockKeys = null;
         LiveDockRow.Visibility = Visibility.Collapsed;
         LiveDockRow.Child = null;
+        LiveDockRow.Margin = new Thickness(0);
         MainServerActivityButton.Margin = new Thickness(0, ServerActivityTop, 20, 0);
     }
 
@@ -105,7 +106,13 @@ public sealed partial class MainWindow
 
     private void OnLiveDockPauseChanged(bool paused) => DispatcherQueue.TryEnqueue(ShowLiveDock);
 
-    private void OnLiveDockLayout(object? sender, object e) => PlaceLiveDockPicture();
+    private void OnLiveDockLayout(object? sender, object e)
+    {
+        // Under the narrow shell's header card the bar keeps its distance.
+        var gap = MobileShellHeader.Visibility == Visibility.Visible ? 8 : 0;
+        if (LiveDockRow.Margin.Top != gap) LiveDockRow.Margin = new Thickness(0, gap, 0, 0);
+        PlaceLiveDockPicture();
+    }
 
     /// <summary>Tells the player where the bar keeps room for the picture, when that has moved.</summary>
     private void PlaceLiveDockPicture()
@@ -202,7 +209,22 @@ public sealed partial class MainWindow
             _playerService.Expand();
             e.Handled = true;
         }
-        else if (_liveDockGuide?.TryHandleKey((int)e.Key) == true) e.Handled = true;
+        else if (_liveDockGuide is { } guide)
+        {
+            var key = (int)e.Key;
+            if (e.Key is not (>= VirtualKey.Number0 and <= VirtualKey.Number9 or >= VirtualKey.NumberPad0 and <= VirtualKey.NumberPad9))
+                e.Handled = guide.TryHandleKey(key);
+            else if (!IsKeyHeld(VirtualKey.Shift))
+            {
+                // The guide types the digit itself, once the key's own character has gone by: its search box, which has
+                // the keys from then on, would type it a second time.
+                e.Handled = true;
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (ReferenceEquals(_liveDockGuide, guide)) guide.TryHandleKey(key);
+                });
+            }
+        }
 
         static bool IsKeyHeld(VirtualKey key) => InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
     }
