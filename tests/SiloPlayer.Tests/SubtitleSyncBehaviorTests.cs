@@ -195,6 +195,28 @@ public class SubtitleSyncBehaviorTests
         Assert.True(entry.TryExpire(start + SubtitleSyncPolicy.PollLifetime));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Cue load failed")]
+    public void OneRunningPushAfterFailedPendingReadRestoresFallbackUntilOriginalDeadline(string? otherError)
+    {
+        var entry = new SubtitleSyncObservation { WatchedJobId = "4", Error = otherError };
+        entry.Observe(new() { Sync = new() { Id = "4", Status = "pending" } }, fromPush: false);
+        var start = entry.Started;
+        Assert.True(entry.TryBeginPoll(start.AddSeconds(3)));
+        Assert.True(entry.TryFailRead(entry, entry.Revision));
+        Assert.True(entry.PollStopped);
+        var running = new SubtitleSyncState { Sync = new() { Id = "4", Status = "running", Progress = .2 } };
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(running, fromPush: true));
+        Assert.False(entry.PollStopped);
+        Assert.Equal(otherError, entry.Error);
+        Assert.Equal(start, entry.Started);
+        Assert.True(entry.TryBeginPoll(start.AddSeconds(6)));
+        entry.Observe(running, fromPush: false);
+        Assert.True(entry.TryBeginPoll(start.AddSeconds(9)));
+        Assert.True(entry.TryExpire(start + SubtitleSyncPolicy.PollLifetime));
+    }
+
     [Fact]
     public void RunningPushesCannotReviveExpiredPollingOrClearOtherErrors()
     {

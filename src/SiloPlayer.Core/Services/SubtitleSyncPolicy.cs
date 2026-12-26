@@ -84,6 +84,7 @@ internal class SubtitleSyncObservation
     public SubtitleSyncState State = new();
     public long Revision;
     public DateTimeOffset Started;
+    public long PollGeneration { get; private set; }
     public DateTimeOffset? LastPush;
     public bool TimedOut { get; private set; }
     public bool PollStopped => TimedOut || _readFailed;
@@ -92,6 +93,7 @@ internal class SubtitleSyncObservation
 
     public void RestartPolling(DateTimeOffset now)
     {
+        PollGeneration++;
         Started = now;
         ClearPollingState();
     }
@@ -111,12 +113,14 @@ internal class SubtitleSyncObservation
         return true;
     }
 
-    // Called once per polling tick, only when there is no read in flight.
-    // A push can retry a transient read failure, but never extend the deadline.
+    // Checking eligibility must not consume a confirmation while all slots are busy.
+    public bool CanPoll(DateTimeOffset now) => !TimedOut && SubtitleSyncPolicy.InProgress(State.Sync) &&
+        now - Started < SubtitleSyncPolicy.PollLifetime &&
+        (_confirmationPending || (!_readFailed && SubtitleSyncPolicy.ShouldPoll(State.Sync, Started, LastPush, now)));
+
     public bool TryBeginPoll(DateTimeOffset now)
     {
-        if (TimedOut || !SubtitleSyncPolicy.InProgress(State.Sync) || now - Started >= SubtitleSyncPolicy.PollLifetime) return false;
-        if (!_confirmationPending && (PollStopped || !SubtitleSyncPolicy.ShouldPoll(State.Sync, Started, LastPush, now))) return false;
+        if (!CanPoll(now)) return false;
         _confirmationPending = false;
         return true;
     }
@@ -137,8 +141,9 @@ internal class SubtitleSyncObservation
 
         if (State.Sync?.Id != next.Sync?.Id) RestartPolling(DateTimeOffset.UtcNow);
         else if (!SubtitleSyncPolicy.InProgress(next.Sync)) ClearPollingState();
-        else if (!fromPush)
+        else if (!fromPush || (!TimedOut && State.Sync?.Status == "pending" && next.Sync?.Status == "running"))
         {
+            if (fromPush && _readFailed) _confirmationPending = true;
             _readFailed = false;
             if (Error == ReadError) Error = null;
         }
