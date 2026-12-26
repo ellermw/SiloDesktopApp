@@ -71,6 +71,7 @@ internal sealed class ChannelKit
     public FakeLiveClock Clock { get; } = new();
     public Surface Screen { get; } = new();
     public List<Relay> Relays { get; } = [];
+    public Func<Uri, long, ILiveRelay>? CreateRelay { get; set; }
     public List<(string ChannelId, TvPlaySessionStart Body)> Starts { get; } = [];
     public List<string> Reads { get; } = [];
     public List<string> Stops { get; } = [];
@@ -148,6 +149,7 @@ internal sealed class ChannelKit
         Resolve = address => new Uri(new Uri("https://silo.example/"), address),
         Relay = (master, number) =>
         {
+            if (CreateRelay != null) return CreateRelay(master, number);
             var relay = new Relay(master, number);
             Relays.Add(relay);
             return relay;

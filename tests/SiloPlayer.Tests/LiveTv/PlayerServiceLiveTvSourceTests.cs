@@ -34,7 +34,9 @@ public sealed class PlayerServiceLiveTvSourceTests
         // A handler added later has to say what a live channel makes of it.
         Assert.Equal(13, System.Text.RegularExpressions.Regex.Count(wiring, @"_mpv\.\w+ \+= "));
         Assert.Contains("if (_live != null) return;", Service[Service.IndexOf("private void HandleMpvFailure(", StringComparison.Ordinal)..][..300]);
-        Assert.Contains("if (_live is { } live) { live.OnInputFailed(failure.FileGeneration); return; }", Read("Services", "PlayerService.Preferences.cs"));
+        var preferences = Read("Services", "PlayerService.Preferences.cs");
+        Assert.Contains("if (_live is { } live) { live.OnInputFailed(failure.FileGeneration, failure.Failure); return; }", preferences);
+        Assert.Contains("ReportNativePlanFailure(failure.Failure == PlaybackRouteFailure.NothingToPlay ? PlaybackRouteFailure.MediaLoad : failure.Failure, output);", preferences);
     }
 
     [Fact]

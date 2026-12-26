@@ -670,7 +670,9 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         if (_load is { } load && load.Number == number)
             Fail(load, noPicture: load.Hevc && (failure == PlaybackRouteFailure.Decoder ||
-                failure == PlaybackRouteFailure.NothingToPlay && load.Relay.PicturesSent > 0));
+                // A previous good segment cannot rule out a broken fragment on this load.
+                failure == PlaybackRouteFailure.NothingToPlay && !load.Started && load.Relay.PicturesSent > 0 &&
+                load.Relay.Window is { ReliableSeeks: true }));
     });
 
     /// <summary>mpv came to the end of a file: a live stream has none. Called from its thread.</summary>

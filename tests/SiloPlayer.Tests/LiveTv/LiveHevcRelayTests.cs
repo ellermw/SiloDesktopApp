@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
 
@@ -153,6 +154,51 @@ public sealed class LiveHevcRelayTests
         Assert.Contains("seg_000004.m4s", kit.Upstream.Asked);
         Assert.Equal(16, FirstPicture(await kit.BytesAsync("seg/3.m4s")), 6);
         Assert.True(kit.Proxy.Window!.ReliableSeeks);
+    }
+
+    [Theory]
+    [InlineData("empty", false)]
+    [InlineData("malformed", false)]
+    [InlineData("truncated", false)]
+    [InlineData("short samples", false)]
+    [InlineData("empty", true)]
+    public async Task NothingToPlayAfterABrokenPictureRetriesTheSameHevcSession(string damage, bool goodFirst)
+    {
+        var picture = new LiveTvHevcStream(64, 64, 210, false).Segment(50).Picture;
+        var media = picture.AsSpan().IndexOf("mdat"u8);
+        byte[] broken = damage switch
+        {
+            "empty" => [],
+            "malformed" => [1, 2, 3],
+            "truncated" => picture[..^1],
+            _ => [.. picture[..(media - 4)], .. LiveMp4Reader.Box("mdat", new byte[] { 1 })],
+        };
+        using var first = new LiveHlsProxy(Master, 1, new Upstream
+        {
+            Instead = name => name == "seg_000001.m4s" ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(broken) } : null,
+        }, Quick);
+        using var retry = new LiveHlsProxy(Master, 2, new Upstream(), Quick);
+        var channel = LiveHevcPlaybackTests.Kit();
+        channel.CreateRelay = (_, number) => number == 1 ? first : retry;
+        channel.Player.Start("a");
+        channel.Clock.Flush();
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        var address = new Uri(channel.Screen.Current!);
+        await player.GetStringAsync(address);
+        if (goodFirst) await player.GetByteArrayAsync(new Uri(address, "seg/0.m4s" + address.Query));
+        await player.GetByteArrayAsync(new Uri(address, "seg/1.m4s" + address.Query));
+        Assert.Equal(goodFirst ? 1 : 0, first.PicturesSent);
+
+        channel.Player.OnInputFailed(first.Load, PlaybackRouteFailureClassifier.FromMpvError(-16));
+        channel.Clock.Advance(1_000);
+        Assert.Equal(["s1"], channel.Reads);
+        Assert.NotEmpty(Assert.Single(channel.Starts).Body.ClientCapabilities);
+        address = new Uri(channel.Screen.Current!);
+        await player.GetStringAsync(address);
+        Assert.Equal(10, FirstPicture(await player.GetByteArrayAsync(new Uri(address, "seg/0.m4s" + address.Query))), 6);
+        Assert.Equal(1, retry.PicturesSent);
+        channel.Show();
+        Assert.False(channel.Covered);
     }
 
     [Fact]

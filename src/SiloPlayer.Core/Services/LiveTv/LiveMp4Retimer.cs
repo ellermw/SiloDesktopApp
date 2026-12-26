@@ -40,6 +40,8 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
     private int _boxLength;
     // What is left of the media that passes as it is.
     private long _passing;
+    // Original media only: injected parameter sets are not evidence that picture samples arrived.
+    private long _mediaBytes, _pictureBytes;
     // The parameter sets are due with the next media, or have been given.
     private bool _setsDue, _setsGiven;
     private bool _moved;
@@ -54,7 +56,8 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
             {
                 var pass = (int)Math.Min(_passing, input.Length);
                 output.Write(input[..pass]);
-                _passing -= pass;
+                if (_passing != long.MaxValue) _passing -= pass;
+                _mediaBytes += pass;
                 input = input[pass..];
                 continue;
             }
@@ -75,8 +78,9 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
 
     public void Complete(IBufferWriter<byte> output)
     {
-        // It ends inside a box, or never said when it is.
-        if (_boxLength > 0 || !_moved) Failed = true;
+        // A complete moof alone is not a segment. A zero-sized mdat runs to EOF.
+        if (_boxLength > 0 || _passing is > 0 and < long.MaxValue || !_moved || _mediaBytes == 0 ||
+            (track.IsPicture && (_pictureBytes == 0 || _mediaBytes < _pictureBytes))) Failed = true;
         output.Write(_box.AsSpan(0, _boxLength));
         _boxLength = 0;
     }
@@ -219,7 +223,12 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
             if (run.Has(HasDataOffset) && BinaryPrimitives.ReadInt32BigEndian(body[8..]) > int.MaxValue - track.ParameterSets.Length) canInject = false;
             if (!track.IsPicture || run.Count == 0) continue;
             if (!run.Has(HasShown)) return false;
-            for (var i = 0; i < run.Count; i++) need = Math.Max(need, -run.Shown(body, i));
+            for (var i = 0; i < run.Count; i++)
+            {
+                need = Math.Max(need, -run.Shown(body, i));
+                // Even when sizes are inherited, every picture needs payload.
+                _pictureBytes += run.Has(HasSize) ? BinaryPrimitives.ReadUInt32BigEndian(body[run.SizeAt(i)..]) : 1;
+            }
         }
         var earlier = track.IsPicture ? Here(delay((long)Math.Ceiling(need * (double)LiveTsRetimer.TicksPerSecond / track.TimeScale))) : 0;
         var moved = begins + Here(ticks) - earlier;

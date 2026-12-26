@@ -479,7 +479,7 @@ public sealed class LiveHevcSessionTests
 /// <summary>The player of channels when a channel's own HEVC gives no picture here.</summary>
 public sealed class LiveHevcPlaybackTests
 {
-    private static ChannelKit Kit(bool rewind = false)
+    internal static ChannelKit Kit(bool rewind = false)
     {
         var kit = new ChannelKit { Capabilities = new LiveHevcCapabilities(() => Task.FromResult(true), () => Task.FromResult<int?>(null)), Rewind = rewind ? 600 : 0 };
         // The server gives what the start asked for.
@@ -601,6 +601,27 @@ public sealed class LiveHevcPlaybackTests
         kit.Last.PicturesSent += 3;
         kit.Clock.Advance(500);
         Assert.Equal([true, false], Hevc(kit));
+    }
+
+    [Theory]
+    [InlineData(8_500)]
+    [InlineData(9_000)]
+    public void TwoIsolatedSegmentsAreNotABurstEvenWithLongHoldBack(int gapMs)
+    {
+        var kit = Kit();
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        kit.Last.Window = new(10, 110, 2, 12, true);
+        kit.Last.PicturesSent++;
+        kit.Clock.Advance(gapMs);
+        kit.Last.PicturesSent++;
+        kit.Clock.Advance(500);
+        kit.Screen.Position = 98; // Twelve seconds behind the media edge.
+        kit.Show();
+        kit.Play(5);
+        Assert.Equal([true], Hevc(kit));
+        Assert.Single(kit.Relays);
+        Assert.False(kit.Covered);
     }
 
     [Fact]

@@ -578,7 +578,8 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
                             Log($"load {Load} segment {sequence} kept its own times");
                             _map.MarkUnreliable();
                         }
-                        if (part != Part.Sound) Interlocked.Increment(ref _picturesSent);
+                        else if (consumed > 0 && (part == Part.Stream || (part == Part.Picture && track is { IsPicture: true })))
+                            Interlocked.Increment(ref _picturesSent);
                         return;
                     }
                     await ThrowIfOverAsync(response, isMaster: false, patience.Token).ConfigureAwait(false);
