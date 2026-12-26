@@ -90,11 +90,23 @@ internal sealed class CompanionHarness : IWatchCompanionHost, IDisposable
     {
         // Without the runner's context every continuation runs where its answer arrives, so a check that nothing happened is certain.
         SynchronizationContext.SetSynchronizationContext(null);
+        RequireInlineContinuations();
         Api = api ?? new();
         Capabilities = new(Api, Clock);
         Session = new(Api, Capabilities, this, Clock);
         Session.Changed += () => Changes++;
         OnReport = () => Task.FromResult(Playing(Position));
+    }
+
+    // A check that nothing happened would pass by accident if continuations were still on their way.
+    private static void RequireInlineContinuations()
+    {
+        var gate = new TaskCompletionSource();
+        var ran = false;
+        async Task Wait() { await gate.Task.ConfigureAwait(false); ran = true; }
+        _ = Wait();
+        gate.SetResult();
+        if (!ran) throw new InvalidOperationException("Companion tests need continuations to run where their answer arrives.");
     }
 
     public double Position { get; private set; }

@@ -7,12 +7,14 @@ namespace SiloPlayer.Tests;
 public sealed class AskConversationTests : IDisposable
 {
     private const string Question = "Why did Oren lie?";
-    private readonly CompanionHarness _player = new();
-    private FakeCompanionApi Api => _player.Api;
-    private AskConversation Ask => _player.Session.Ask;
-    private AskExchange? Exchange => _player.View.Ask?.Exchange;
+    private CompanionHarness? _made;
+    // Made inside the test method: the runner installs its own context after the constructor.
+    private CompanionHarness Player => _made ??= new();
+    private FakeCompanionApi Api => Player.Api;
+    private AskConversation Ask => Player.Session.Ask;
+    private AskExchange? Exchange => Player.View.Ask?.Exchange;
 
-    public void Dispose() => _player.Dispose();
+    public void Dispose() => _made?.Dispose();
 
     private static WatchAnswer Answered() => new()
     {
@@ -29,11 +31,11 @@ public sealed class AskConversationTests : IDisposable
     private void Open(double position = 30, double? reported = null)
     {
         Api.OnAsk = (_, _) => Task.FromResult(Answered());
-        if (reported is { } value) _player.OnReport = () => Task.FromResult(CompanionHarness.Playing(value));
-        _player.Start(position);
-        _player.Session.Toggle();
-        _player.Session.SelectTab(CompanionTab.Ask);
-        Assert.Equal(CompanionTab.Ask, _player.View.ActiveTab);
+        if (reported is { } value) Player.OnReport = () => Task.FromResult(CompanionHarness.Playing(value));
+        Player.Start(position);
+        Player.Session.Toggle();
+        Player.Session.SelectTab(CompanionTab.Ask);
+        Assert.Equal(CompanionTab.Ask, Player.View.ActiveTab);
     }
 
     private void Send(string question = Question)
@@ -51,11 +53,11 @@ public sealed class AskConversationTests : IDisposable
     {
         Open();
         Ask.SetDraft(draft);
-        Assert.Equal(allowed, _player.View.Ask!.CanSend);
+        Assert.Equal(allowed, Player.View.Ask!.CanSend);
         Ask.SetDraft(string.Concat(Enumerable.Repeat("\U0001F600", 300)));
-        Assert.True(_player.View.Ask!.CanSend);
+        Assert.True(Player.View.Ask!.CanSend);
         Ask.SetDraft(new string('a', 301));
-        Assert.False(_player.View.Ask!.CanSend);
+        Assert.False(Player.View.Ask!.CanSend);
         Ask.Send();
         Assert.Empty(Api.Questions);
     }
@@ -65,19 +67,19 @@ public sealed class AskConversationTests : IDisposable
     {
         Open();
         var report = new TaskCompletionSource<AcceptedProgressReport>();
-        _player.OnReport = () => report.Task;
+        Player.OnReport = () => report.Task;
 
         Send();
         Assert.Empty(Api.Questions);
         Assert.Equal(AskPhase.Sending, Exchange!.Phase);
-        Assert.False(_player.View.Ask!.CanSend);
+        Assert.False(Player.View.Ask!.CanSend);
         report.SetResult(CompanionHarness.Playing(30.4));
 
         var asked = Assert.Single(Api.Questions).Question;
         Assert.Equal((CompanionHarness.Content, CompanionHarness.File, CompanionHarness.Attempt, 30.4, Question),
             (asked.ContentId, asked.FileId, asked.AttemptId, asked.AtSeconds, asked.Question));
         Assert.Equal(AskPhase.Answered, Exchange!.Phase);
-        Assert.Equal("", _player.View.Ask!.Draft);
+        Assert.Equal("", Player.View.Ask!.Draft);
     }
 
     [Fact]
@@ -85,13 +87,13 @@ public sealed class AskConversationTests : IDisposable
     {
         Open();
         var report = new TaskCompletionSource<AcceptedProgressReport>();
-        _player.OnReport = () => report.Task;
+        Player.OnReport = () => report.Task;
         Send();
-        _player.At(20);
+        Player.At(20);
         report.SetResult(CompanionHarness.Playing(30.4));
         Assert.Empty(Api.Questions);
         Assert.Null(Exchange);
-        Assert.Equal(Question, _player.View.Ask!.Draft);
+        Assert.Equal(Question, Player.View.Ask!.Draft);
     }
 
     [Theory]
@@ -115,15 +117,15 @@ public sealed class AskConversationTests : IDisposable
         Send();
         Assert.Equal((AskPhase.Failed, AskFailure.PositionMismatch), (Exchange!.Phase, Exchange.Failure));
         Assert.Empty(Api.Questions);
-        Assert.Equal(Question, _player.View.Ask!.Draft);
-        Assert.True(_player.View.Ask.CanSend);
+        Assert.Equal(Question, Player.View.Ask!.Draft);
+        Assert.True(Player.View.Ask.CanSend);
     }
 
     [Fact]
     public void AVideoWithNoPositionIsAMismatch()
     {
         Open();
-        _player.OnReport = () => Task.FromException<AcceptedProgressReport>(new PlaybackPositionException("none"));
+        Player.OnReport = () => Task.FromException<AcceptedProgressReport>(new PlaybackPositionException("none"));
         Send();
         Assert.Equal(AskFailure.PositionMismatch, Exchange!.Failure);
     }
@@ -139,10 +141,10 @@ public sealed class AskConversationTests : IDisposable
         Open();
         Api.OnAsk = (_, _) => Task.FromException<WatchAnswer>(FakeCompanionApi.Refused(status, retryAfter));
         Send();
-        _player.Advance(120);
+        Player.Advance(120);
         Assert.Equal((AskPhase.Failed, failure), (Exchange!.Phase, Exchange.Failure));
         Assert.Single(Api.Questions);
-        Assert.Equal(Question, _player.View.Ask!.Draft);
+        Assert.Equal(Question, Player.View.Ask!.Draft);
         if (failure == AskFailure.RateLimited) Assert.Equal(12, Exchange.RetryAfterSeconds);
     }
 
@@ -152,7 +154,7 @@ public sealed class AskConversationTests : IDisposable
         Open();
         Api.OnAsk = (_, _) => Task.FromException<WatchAnswer>(new HttpRequestException("gone"));
         Send();
-        _player.Advance(120);
+        Player.Advance(120);
         Assert.Equal(AskFailure.Failed, Exchange!.Failure);
         Assert.Single(Api.Questions);
     }
@@ -163,9 +165,9 @@ public sealed class AskConversationTests : IDisposable
         Open(reported: 30.4);
         Send();
         // The video settling back by itself is no seek.
-        _player.At(29.6);
+        Player.At(29.6);
         Assert.NotNull(Exchange);
-        _player.Session.NoteViewerSeek(29.5);
+        Player.Session.NoteViewerSeek(29.5);
         Assert.Null(Exchange);
     }
 
@@ -174,9 +176,9 @@ public sealed class AskConversationTests : IDisposable
     {
         Open(reported: 30.4);
         Send();
-        _player.At(29.4);
+        Player.At(29.4);
         Assert.NotNull(Exchange);
-        _player.At(28.8);
+        Player.At(28.8);
         Assert.Null(Exchange);
     }
 
@@ -187,11 +189,11 @@ public sealed class AskConversationTests : IDisposable
         var reply = new TaskCompletionSource<WatchAnswer>();
         Api.OnAsk = (_, _) => reply.Task;
         Send();
-        _player.At(26);
+        Player.At(26);
         Assert.True(Api.Questions[0].Token.IsCancellationRequested);
         reply.SetResult(Answered());
         Assert.Null(Exchange);
-        Assert.Equal(Question, _player.View.Ask!.Draft);
+        Assert.Equal(Question, Player.View.Ask!.Draft);
     }
 
     [Fact]
@@ -200,9 +202,9 @@ public sealed class AskConversationTests : IDisposable
         Open(reported: 30.4);
         Send();
         // An automatic intro skip, which is nobody's seek, and the viewer's own seek ahead.
-        _player.At(120);
-        _player.Session.NoteViewerSeek(600);
-        _player.At(600);
+        Player.At(120);
+        Player.Session.NoteViewerSeek(600);
+        Player.At(600);
         Assert.Equal(AskPhase.Answered, Exchange!.Phase);
     }
 
@@ -212,14 +214,14 @@ public sealed class AskConversationTests : IDisposable
         Open(reported: 30.4);
         Send();
         Ask.Replay(Exchange!.Response!.Sources[0]);
-        Assert.Equal((18d, 20d), _player.Seeks[^1]);
-        _player.At(18);
-        _player.At(19.5);
+        Assert.Equal((18d, 20d), Player.Seeks[^1]);
+        Player.At(18);
+        Player.At(19.5);
         Assert.Equal(1, Exchange!.Replay?.N);
 
         Ask.BackToAsked();
-        Assert.Equal((30.4, null), _player.Seeks[^1]);
-        _player.At(30.4);
+        Assert.Equal((30.4, null), Player.Seeks[^1]);
+        Player.At(30.4);
         Assert.Null(Exchange!.Replay);
         Assert.NotNull(Exchange.Response);
     }
@@ -230,12 +232,12 @@ public sealed class AskConversationTests : IDisposable
         Open(reported: 30.4);
         Send();
         Ask.Replay(Exchange!.Response!.Sources[0]);
-        _player.At(12);
-        _player.At(14.5);
-        _player.At(17);
+        Player.At(12);
+        Player.At(14.5);
+        Player.At(17);
         Assert.Equal(1, Exchange!.Replay?.N);
         // The viewer's own seek further back is still the viewer's.
-        _player.Session.NoteViewerSeek(10);
+        Player.Session.NoteViewerSeek(10);
         Assert.Null(Exchange);
     }
 
@@ -244,7 +246,7 @@ public sealed class AskConversationTests : IDisposable
     {
         Open(reported: 30.4);
         Send();
-        _player.SeekAccepted = false;
+        Player.SeekAccepted = false;
         Ask.Replay(Exchange!.Response!.Sources[0]);
         Assert.Null(Exchange!.Replay);
         Assert.NotNull(Exchange.Response);
@@ -260,16 +262,16 @@ public sealed class AskConversationTests : IDisposable
         var playhead = 30d;
         for (var poll = 0; poll < 12; poll++)
         {
-            _player.Advance(2.5);
+            Player.Advance(2.5);
             // Playing on while a poll waits does not start its wait again.
-            _player.At(playhead += 0.5);
-            _player.Advance(2.5);
+            Player.At(playhead += 0.5);
+            Player.Advance(2.5);
         }
         Assert.Equal(11, Api.Questions.Count);
         Assert.All(Api.Questions, asked => Assert.Equal(30.4, asked.Question.AtSeconds));
         Assert.Equal(AskPhase.Stopped, Exchange!.Phase);
-        Assert.Equal(1, _player.Reports);
-        Assert.True(_player.View.Ask!.CanSend);
+        Assert.Equal(1, Player.Reports);
+        Assert.True(Player.View.Ask!.CanSend);
     }
 
     [Fact]
@@ -278,18 +280,18 @@ public sealed class AskConversationTests : IDisposable
         Open(reported: 30.4);
         Api.OnAsk = (_, _) => Task.FromResult(Preparing());
         Send();
-        _player.At(51);
+        Player.At(51);
         Assert.Equal(AskPhase.Stopped, Exchange!.Phase);
-        _player.Advance(30);
+        Player.Advance(30);
         Assert.Single(Api.Questions);
 
-        _player.OnReport = () => Task.FromResult(CompanionHarness.Playing(51));
+        Player.OnReport = () => Task.FromResult(CompanionHarness.Playing(51));
         Ask.Send();
         Assert.Equal(2, Api.Questions.Count);
-        _player.Session.SelectTab(CompanionTab.JustSaid);
-        _player.Advance(30);
+        Player.Session.SelectTab(CompanionTab.JustSaid);
+        Player.Advance(30);
         Assert.Equal(2, Api.Questions.Count);
-        _player.Session.SelectTab(CompanionTab.Ask);
+        Player.Session.SelectTab(CompanionTab.Ask);
         Assert.Equal(AskPhase.Stopped, Exchange!.Phase);
     }
 
@@ -300,10 +302,10 @@ public sealed class AskConversationTests : IDisposable
         var paid = new TaskCompletionSource<WatchAnswer>();
         Api.OnAsk = (_, _) => Api.Questions.Count == 1 ? Task.FromResult(Preparing()) : paid.Task;
         Send();
-        _player.Advance(5);
+        Player.Advance(5);
         Assert.Equal(2, Api.Questions.Count);
-        _player.Session.Close();
-        _player.Session.Toggle();
+        Player.Session.Close();
+        Player.Session.Toggle();
         Assert.Equal(AskPhase.Preparing, Exchange!.Phase);
         paid.SetResult(Answered());
         Assert.Equal(AskPhase.Answered, Exchange!.Phase);
@@ -311,12 +313,12 @@ public sealed class AskConversationTests : IDisposable
         var unready = new TaskCompletionSource<WatchAnswer>();
         Api.OnAsk = (_, _) => Api.Questions.Count == 3 ? Task.FromResult(Preparing()) : unready.Task;
         Send();
-        _player.Advance(5);
-        _player.At(51);
+        Player.Advance(5);
+        Player.At(51);
         Assert.Equal(AskPhase.Preparing, Exchange!.Phase);
         unready.SetResult(Preparing());
         Assert.Equal(AskPhase.Stopped, Exchange!.Phase);
-        _player.Advance(30);
+        Player.Advance(30);
         Assert.Equal(4, Api.Questions.Count);
     }
 
@@ -326,21 +328,21 @@ public sealed class AskConversationTests : IDisposable
         Open();
         Send();
         Ask.SetDraft("Who is Sana?");
-        _player.Session.Reload();
+        Player.Session.Reload();
         Assert.NotNull(Exchange);
-        _player.Session.AccessChanged();
+        Player.Session.AccessChanged();
         Assert.Null(Exchange);
-        Assert.Equal("Who is Sana?", _player.View.Ask!.Draft);
+        Assert.Equal("Who is Sana?", Player.View.Ask!.Draft);
 
         var reply = new TaskCompletionSource<WatchAnswer>();
         Api.OnAsk = (_, _) => reply.Task;
         Ask.Send();
-        _player.Session.AccessChanged();
+        Player.Session.AccessChanged();
         Assert.True(Api.Questions[^1].Token.IsCancellationRequested);
         reply.SetResult(Answered());
         Assert.Null(Exchange);
-        Assert.Equal("", _player.View.Ask!.Draft);
-        Assert.True(_player.View.Open);
+        Assert.Equal("", Player.View.Ask!.Draft);
+        Assert.True(Player.View.Open);
     }
 
     [Theory]
@@ -352,16 +354,16 @@ public sealed class AskConversationTests : IDisposable
         Send();
         var play = CompanionHarness.Play(attempt: otherProfile ? CompanionHarness.Attempt : "attempt-2", session: "session-2");
         if (otherProfile) play = play with { Owner = CompanionHarness.Owner with { IdentityGeneration = 2, ProfileId = "profile-2" } };
-        _player.Session.SetPlay(play);
+        Player.Session.SetPlay(play);
         if (otherProfile)
         {
-            Assert.False(_player.View.Open);
-            _player.Session.Toggle();
-            _player.Session.SelectTab(CompanionTab.Ask);
+            Assert.False(Player.View.Open);
+            Player.Session.Toggle();
+            Player.Session.SelectTab(CompanionTab.Ask);
         }
-        Assert.True(_player.View.Open);
+        Assert.True(Player.View.Open);
         Assert.Null(Exchange);
-        Assert.Equal("", _player.View.Ask!.Draft);
+        Assert.Equal("", Player.View.Ask!.Draft);
     }
 
     [Fact]
@@ -369,13 +371,13 @@ public sealed class AskConversationTests : IDisposable
     {
         Open();
         Send();
-        _player.Session.SelectTab(CompanionTab.JustSaid);
-        _player.Session.Close();
-        _player.At(45);
-        _player.Session.Toggle();
-        _player.Session.SelectTab(CompanionTab.Ask);
+        Player.Session.SelectTab(CompanionTab.JustSaid);
+        Player.Session.Close();
+        Player.At(45);
+        Player.Session.Toggle();
+        Player.Session.SelectTab(CompanionTab.Ask);
         Assert.Equal(Question, Exchange!.Question);
-        Assert.Equal(45, _player.View.Ask!.Position);
+        Assert.Equal(45, Player.View.Ask!.Position);
     }
 
     [Fact]
@@ -384,18 +386,18 @@ public sealed class AskConversationTests : IDisposable
         Open(reported: 30.4);
         Send();
         var sources = Exchange!.Response!.Sources;
-        Assert.True(_player.Session.IsPlaying(sources[0]));
-        Assert.Null(_player.Session.TakeCitedLine(sources[0]));
+        Assert.True(Player.Session.IsPlaying(sources[0]));
+        Assert.Null(Player.Session.TakeCitedLine(sources[0]));
 
-        _player.Session.SetRoom(inRoom: true, canSeek: true);
-        Assert.Null(_player.Session.TakeCitedLine(sources[1]));
-        Assert.True(_player.View.Open);
-        _player.Session.SetRoom(inRoom: false, canSeek: true);
+        Player.Session.SetRoom(inRoom: true, canSeek: true);
+        Assert.Null(Player.Session.TakeCitedLine(sources[1]));
+        Assert.True(Player.View.Open);
+        Player.Session.SetRoom(inRoom: false, canSeek: true);
 
-        var start = _player.Session.TakeCitedLine(sources[1]);
+        var start = Player.Session.TakeCitedLine(sources[1]);
 
         Assert.Equal(new CitedLinePlay("episode:s02e03", 48200, 88, 90, new(CompanionHarness.Content, CompanionHarness.File, 30.4)), start);
-        Assert.False(_player.View.Open);
+        Assert.False(Player.View.Open);
         Assert.Equal(0, CitedLinePlay.StartFor(1.5));
     }
 
@@ -405,8 +407,8 @@ public sealed class AskConversationTests : IDisposable
         Open();
         Send();
         Ask.SetDraft(Question);
-        var printed = string.Join('|', _player.View, _player.View.Ask, Exchange, Exchange!.Response, Exchange.Response!.Sources[0],
-            Api.Questions[0].Question, $"{_player.View.Previously}");
+        var printed = string.Join('|', Player.View, Player.View.Ask, Exchange, Exchange!.Response, Exchange.Response!.Sources[0],
+            Api.Questions[0].Question, $"{Player.View.Previously}");
         foreach (var secret in new[] { "Oren", "Sana", "Say it was me" }) Assert.DoesNotContain(secret, printed);
     }
 }
