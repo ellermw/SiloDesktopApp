@@ -464,6 +464,10 @@ public partial class App : Application
 
         // Player service (owns mpv lifecycle, not tied to page navigation)
         services.AddSingleton<PlayerService>();
+        // Live channels: whether this profile has them, their routes, and the player the guide opens them in.
+        services.AddSingleton(sp => new SiloPlayer.Core.Api.TvPlaybackApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton(sp => new SiloPlayer.Core.Services.LiveTv.TvPlaybackGate(sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<TvPlaybackApi>()));
+        services.AddSingleton<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer, LiveChannelPlayer>();
         services.AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         services.AddSingleton<AccessibilityService>();
 

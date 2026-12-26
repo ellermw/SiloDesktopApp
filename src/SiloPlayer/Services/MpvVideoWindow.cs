@@ -902,6 +902,14 @@ public sealed class MpvVideoWindow : IDisposable
                 }
                 return IntPtr.Zero;
             }
+            // Page Up and Down change a live channel. A held key goes as fast as the player can follow
+            // and ends when it is let go, so its repeats say what they are.
+            if (isRepeat && vk is 0x21 or 0x22)
+            {
+                _mpv?.SendScriptMessage("osc-channel-key", vk == 0x21 ? "up" : "down", "true");
+                return IntPtr.Zero;
+            }
+
             // Forward all other keys to mpv
             var keyName = VkToMpvKey(vk);
             if (keyName != null) _mpv?.SendKeypress(keyName);

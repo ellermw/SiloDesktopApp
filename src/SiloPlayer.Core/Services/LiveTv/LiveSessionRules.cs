@@ -118,9 +118,11 @@ public sealed class LiveSessionDeps
 
     /// <summary>The server's own routes, as the profile that starts the channel.</summary>
     /// <param name="takesStalls">Whether the server said that a heartbeat takes stall counts.</param>
+    /// <param name="onStopping">Told of each stop as it goes out: closing the app waits a moment for the last one.</param>
     public static LiveSessionDeps For(TvPlaybackApi api, ApiIdentityContext owner, Func<bool> takesStalls,
         ILiveCapabilityProvider? capabilities = null, int? maxTimeshiftSeconds = null,
-        Func<bool>? hidden = null, Func<bool>? offline = null, Action<string>? onUnsupported = null, Action? onLineupChanged = null)
+        Func<bool>? hidden = null, Func<bool>? offline = null, Action<string>? onUnsupported = null, Action? onLineupChanged = null,
+        Action<Task>? onStopping = null)
     {
         Task<string>? installation = null;
         return new()
@@ -128,7 +130,12 @@ public sealed class LiveSessionDeps
             Start = (channelId, start, ct) => api.StartSessionAsync(owner, channelId, start, ct),
             Read = id => api.ReadSessionAsync(owner, id),
             Heartbeat = (id, paused, stalls, ct) => api.HeartbeatAsync(owner, id, paused, takesStalls() ? stalls : null, ct),
-            Stop = id => api.StopSessionAsync(owner, id),
+            Stop = id =>
+            {
+                var stopping = api.StopSessionAsync(owner, id);
+                onStopping?.Invoke(stopping);
+                return stopping;
+            },
             // Read once for the player's life; one that failed is read again by the next request.
             InstallationId = () => installation is { IsFaulted: false, IsCanceled: false } known ? known : (installation = api.InstallationIdAsync(owner)),
             InstallationChanged = () => installation = null,

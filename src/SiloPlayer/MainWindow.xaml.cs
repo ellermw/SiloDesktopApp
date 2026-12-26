@@ -130,6 +130,7 @@ public sealed partial class MainWindow : Window
         _issueStatus = App.Services.GetService<SiloPlayer.Core.Services.IssueStatusStore>();
         // The entry follows every new status answer (and a forgotten one on a viewer change) without a restart.
         if (_issueStatus != null) _issueStatus.Changed += () => DispatcherQueue.TryEnqueue(UpdateIssuesNavItem);
+        AddLiveChannelEntry();
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _realtimeMediaStateRefresh = new RealtimeMediaStateRefresh(_apiClient,
             callback => DispatcherQueue.TryEnqueue(() => callback()));
@@ -654,6 +655,7 @@ public sealed partial class MainWindow : Window
         _catalogApi.PinTitlesChanged -= OnPinTitlesChanged;
         _apiClient.LocalizedReads.Invalidated -= OnPinMetadataLanguageChanged;
         _realtimeMediaStateRefresh.Dispose();
+        RemoveLiveChannelEntry();
         DisposeAdminMonitor();
         _windowClosed = true;
         App.Services.GetRequiredService<ToastService>().Unregister();
@@ -2676,6 +2678,7 @@ public sealed partial class MainWindow : Window
             NotificationsNavItem.Visibility = Visibility.Collapsed;
         }
 
+        await RefreshLiveChannelEntryAsync(shellKey, cancellationToken);
         await RefreshIssuesNavItemAsync(shellKey, cancellationToken);
         UpdateSidebarPanePresentation(NavView.IsPaneOpen);
     }
@@ -4602,6 +4605,8 @@ public sealed partial class MainWindow : Window
     {
         // Navigate to profile select, keeping existing auth
         DismissProfileFlyout();
+        // A live session is stopped by the profile that started it: its stop goes out before another one is chosen.
+        if (_playerService.IsLiveTv) _ = _playerService.CloseAsync();
         HideMainNavigation();
         _navigationService.Navigate<ProfileSelectPage>("switch");
     }

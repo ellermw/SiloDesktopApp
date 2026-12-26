@@ -22,6 +22,19 @@ public enum LiveRelayEvent
     SessionGone,
 }
 
+/// <summary>What the player of a channel needs of the relay of one load.</summary>
+public interface ILiveRelay
+{
+    /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
+    LiveWindow? Window { get; }
+    /// <summary>Raised on a worker thread.</summary>
+    event Action<ILiveRelay, LiveRelayEvent>? Raised;
+    /// <summary>Starts reading the channel, and answers the address to give to mpv.</summary>
+    string Start();
+    /// <summary>Stops at once and closes every request mpv has open.</summary>
+    void Stop();
+}
+
 /// <summary>The relay's own waits, short in tests.</summary>
 internal sealed record LiveRelayTimings
 {
@@ -54,7 +67,7 @@ internal sealed record LiveRelayTimings
 /// Events are raised on a worker thread, and none after <see cref="Stop"/> has returned to a caller
 /// that then ignores this relay's <see cref="Load"/>.
 /// </summary>
-public sealed class LiveHlsProxy : IDisposable
+public sealed class LiveHlsProxy : ILiveRelay, IDisposable
 {
     private const int CopyBufferSize = 64 * 1024;
     private const int MaxPlaylistBytes = 4 * 1024 * 1024;
@@ -112,7 +125,7 @@ public sealed class LiveHlsProxy : IDisposable
     public LiveWindow? Window => _map.Window;
 
     /// <summary>At most one of the two endings is raised, once.</summary>
-    public event Action<LiveHlsProxy, LiveRelayEvent>? Raised;
+    public event Action<ILiveRelay, LiveRelayEvent>? Raised;
 
     /// <summary>Starts reading the channel, and answers the address to give to mpv.</summary>
     public string Start()

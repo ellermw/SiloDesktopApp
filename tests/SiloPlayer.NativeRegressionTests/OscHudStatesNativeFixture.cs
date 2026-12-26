@@ -48,7 +48,7 @@ internal static class OscHudStatesNativeFixture
         // A and directions to script messages and B to the OSC Escape binding.
         string[] oscKeys = ["n", "N", "i", "I", "z", "x", "m", "M", "k", "K", "c", "C", "j", "J", "f", "F", "p", "P",
             "LEFT", "RIGHT", "UP", "DOWN", "HOME", "END", "ENTER", "TAB", "ESC", "SPACE",
-            "MOUSE_MOVE", "MOUSE_ENTER", "MOUSE_LEAVE", "MBTN_LEFT_DBL", "MBTN_RIGHT", "WHEEL_UP", "WHEEL_DOWN"];
+            "PGUP", "PGDWN", "l", "L", "MOUSE_MOVE", "MOUSE_ENTER", "MOUSE_LEAVE", "MBTN_LEFT_DBL", "MBTN_RIGHT", "WHEEL_UP", "WHEEL_DOWN"];
         var registered = inventory.RootElement.EnumerateArray()
             .Where(binding => binding.GetProperty("cmd").GetString()!.Contains("osc_input_bindings/silo-", StringComparison.Ordinal))
             .Select(binding => binding.GetProperty("key").GetString()).ToHashSet();
@@ -71,7 +71,7 @@ internal static class OscHudStatesNativeFixture
         Require(eventThread.IsAlive, "Q sent through the video window shut down the mpv event pump.");
         Require(player.GetPropertyDouble("contrast") == contrast && player.GetPropertyDouble("volume") == volume &&
             player.GetPropertyFlag("sub-visibility") == subtitleVisibility, "A built-in key changed playback state.");
-        Program.Log("PASS: Q, number keys, loop, subtitle visibility and Page Down leave the embedded player in control.");
+        Program.Log("PASS: Q, number keys, loop, subtitle visibility and Page Down leave the embedded player in control while no live channel is on.");
         foreach (var (vk, intent) in new[] { (0x20, "silo-pause-toggle"), ((int)'K', "silo-pause-toggle"),
                      ((int)'N', "silo-minimize"), ((int)'J', "silo-subtitle-cycle"),
                      ((int)'F', "silo-fullscreen-toggle"), ((int)'P', "silo-pip-toggle"), (0x1b, "silo-escape-unhandled") })

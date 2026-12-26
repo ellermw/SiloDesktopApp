@@ -703,6 +703,7 @@ public partial class PlayerService : IDisposable
     /// <summary>Only viewer input enters this boundary. Server commands use SetPaused/SeekRoomTarget.</summary>
     public void RequestUserPauseToggle()
     {
+        if (_live is { } live) { live.TogglePause(); return; }
         _stillWatching.RecordViewerInteraction();
         var paused = !(IsWatchTogetherPlayback ? IsPaused : _subtitleReplanPauseIntent ?? IsPaused);
         // A continuing reload's freeze is not the viewer's pause state.
@@ -723,7 +724,7 @@ public partial class PlayerService : IDisposable
     // viewer's own seek is evidence that someone is still watching.
     private void RequestSeek(double seconds, bool forceResume, PlaybackStartTrigger trigger, string? intent = null)
     {
-        if (!double.IsFinite(seconds)) return;
+        if (!double.IsFinite(seconds) || _live != null) return;
         if (trigger == PlaybackStartTrigger.Viewer) _stillWatching.RecordViewerInteraction();
         if (IsWatchTogetherPlayback)
         {
@@ -891,6 +892,7 @@ public partial class PlayerService : IDisposable
     /// <summary>Pause / resume the local mpv player.</summary>
     public void SetPaused(bool paused)
     {
+        if (_live is { } live) { live.SetPaused(paused); return; }
         var manager = _playbackManager;
         var sessionId = manager?.SessionId;
         if (!paused && manager?.CurrentSessionEnded == true) return;
@@ -2338,7 +2340,8 @@ public partial class PlayerService : IDisposable
     /// <summary>All final writes, including retired identities, required by a normal update close.</summary>
     internal Task AllPendingProgressSaves
     {
-        get { lock (_progressSaveGate) return _pendingProgressSave; }
+        // The last live session's stop is such a write too: without it its stream stays taken for a while.
+        get { lock (_progressSaveGate) return Task.WhenAll(_pendingProgressSave, Volatile.Read(ref _liveStopping)); }
     }
 
     private ApiIdentityContext? ProgressIdentityFor(PlaybackManager? manager) =>
@@ -2810,6 +2813,8 @@ public partial class PlayerService : IDisposable
 
     public void Minimize()
     {
+        // A channel has no minimized player to go to.
+        if (IsLiveTv) return;
         if (State == PlayerState.Expanded || State == PlayerState.Fullscreen)
         {
             if (State == PlayerState.Fullscreen)
@@ -3096,6 +3101,9 @@ public partial class PlayerService : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 if (expectedOwner.HasValue && (!IsCurrentOwner() || (supersedesPreparation && closeGeneration != Volatile.Read(ref _closeGeneration))))
                 { ReportAbandonedPlayback(expectedOwner); return; }
+                // A live channel gives its stream and the player up before anything else starts, whoever asked for it.
+                if (_live != null) await CloseAsync();
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(_activeAuthority, nextAuthority))
                 {
                     await CloseAsync();
@@ -4555,6 +4563,7 @@ public partial class PlayerService : IDisposable
 
     private void CheckPlaybackStall()
     {
+        if (_live != null) return;
         // Timer callbacks may overlap when a native read outlasts the period.
         // Own the whole callback, including detector/recovery bookkeeping after
         // the buffering sample, without making UI callers wait for the owner.
@@ -6546,6 +6555,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPositionHandler = (pos) =>
         {
+            if (_live != null) return;
             if (IsSwitchingContent || _completedAudiobook != null)
                 return;
 
@@ -6589,6 +6599,7 @@ public partial class PlayerService : IDisposable
 
         _mpvDurationHandler = (dur) =>
         {
+            if (_live != null) return;
             if (_switchingContent)
                 return;
 
@@ -6605,6 +6616,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPauseHandler = (paused) =>
         {
+            if (_live != null) { OnLivePauseChanged(paused); return; }
             if (!_idleRemuxResume.IsReopening && !paused && TryReopenIdleRemux()) return;
             _idleRemuxResume.ObservePause(paused, _switchingContent || IsLoading, DateTimeOffset.UtcNow);
             IsPaused = paused;
@@ -6631,6 +6643,7 @@ public partial class PlayerService : IDisposable
 
         _mpvBufferingHandler = (buffering) =>
         {
+            if (_live is { } live) { live.OnBuffering(buffering); return; }
             if (ReferenceEquals(player, _mpv)) ObserveBufferingQualityCore(buffering);
             SynchronizeConnectionMediaActivity(buffering: buffering);
             LogToFile("state_trace.txt", $"BufferingForCache changed: {buffering} pos={_mpv?.Position:F1} paused={_mpv?.IsPaused}");
@@ -6641,6 +6654,7 @@ public partial class PlayerService : IDisposable
 
         _mpvFileLoadedHandler = () =>
         {
+            if (_live is { } live) { live.OnFileLoaded(); return; }
             var output = _nativeOutputOwner;
             (double MediaPosition, double Position, bool Fast, bool Resume)? copySeek = null;
             if (output != null)
@@ -6804,6 +6818,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPlaybackRestartedHandler = () =>
         {
+            if (_live is { } live) { live.OnPictureShown(); return; }
             var restartedAt = Environment.TickCount64;
             var output = _nativeOutputOwner;
             // Native events order FILE_LOADED before PLAYBACK_RESTART. An old
@@ -6840,10 +6855,19 @@ public partial class PlayerService : IDisposable
         };
         _mpv.PlaybackRestarted += _mpvPlaybackRestartedHandler;
 
-        _mpvPlaybackEndedHandler = () => HandleMpvEndSignal("end-file");
+        _mpvPlaybackEndedHandler = () =>
+        {
+            if (_live is { } live) { live.OnEnded(); return; }
+            HandleMpvEndSignal("end-file");
+        };
         _mpv.PlaybackEnded += _mpvPlaybackEndedHandler;
 
-        _mpvEofReachedHandler = () => HandleMpvEndSignal("eof-reached");
+        _mpvEofReachedHandler = () =>
+        {
+            // A live stream's end is told by the end of its file.
+            if (_live != null) return;
+            HandleMpvEndSignal("eof-reached");
+        };
         _mpv.EofReached += _mpvEofReachedHandler;
 
         _mpvPlaybackErrorHandler = HandleMpvPlaybackError;
@@ -6901,6 +6925,8 @@ public partial class PlayerService : IDisposable
 
     private void HandleMpvFailure(string message, bool directTransport)
     {
+        // A live channel hears of its own load's failure alone (ReportOwnedInputFailure).
+        if (_live != null) return;
         LogToFile(
             "state_trace.txt",
             $"PlaybackError: {message} _switchingContent={_switchingContent} " +
@@ -9513,6 +9539,11 @@ public partial class PlayerService : IDisposable
 
         var dispatch = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
         if (dispatch == null) return;
+        if (args[0].StartsWith("silo-live-", StringComparison.Ordinal))
+        {
+            dispatch.TryEnqueue(() => OnLiveScriptMessage(args));
+            return;
+        }
 
         switch (args[0])
         {
@@ -10237,6 +10268,7 @@ public partial class PlayerService : IDisposable
     public void HandleWindowMinimized(bool minimized)
     {
         if (State == PlayerState.Idle) return;
+        _live?.SetShown(!minimized);
         if (minimized && State != PlayerState.PictureInPicture)
             _videoWindow?.Hide();
         else if (_postRollActive && !_postRollVideoEnded)
@@ -10281,6 +10313,7 @@ public partial class PlayerService : IDisposable
     private async Task CloseCoreAsync()
     {
         Interlocked.Increment(ref _closeGeneration);
+        await StopLiveChannelAsync();
         EndBufferingQuality();
         var closingAuthority = _activeAuthority;
         await Task.WhenAny(FlushSubtitleOffsetAsync(), Task.Delay(2000));
@@ -10463,6 +10496,7 @@ public partial class PlayerService : IDisposable
     public void Dispose()
     {
         _settingsService.TextWeightChanged -= OnOscTextWeightChanged;
+        if (_live is { } live) StopLiveChannel(live);
         DetachPlaybackLocalization();
         RetirePendingSubtitleReadyRefresh();
         RetireNativeMenus();
