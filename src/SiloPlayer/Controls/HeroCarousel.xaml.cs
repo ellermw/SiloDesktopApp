@@ -50,6 +50,7 @@ public sealed partial class HeroCarousel : UserControl
     // - Hover-reveal nav arrows (fade 0 → 1 on PointerEntered).
     private bool _activeIsA = true;
     private Storyboard? _backdropFade;
+    private (MediaItem Item, bool Hidden, BackdropPicture? Picture)? _pendingBackdrop;
     // _isPaused is the viewer's own Pause choice. Pointing at the hero or focusing inside it only holds the
     // slideshow: it must not flip the button to "Play slideshow", and leaving must not clear a pause the viewer
     // chose (official #4923).
@@ -449,8 +450,8 @@ public sealed partial class HeroCarousel : UserControl
         Visibility = Visibility.Visible;
         var item = _items[_currentIndex];
         var isSameVisibleSlide = string.Equals(_lastDisplayedContentId, item.ContentId, StringComparison.Ordinal);
-        ClearExposedStill(ref _outgoingBackdrop, item);
-        ClearExposedStill(ref _shownBackdrop, item);
+        ClearExposedStill(ref _outgoingBackdrop);
+        ClearExposedStill(ref _shownBackdrop);
         var isSameBackdrop = isSameVisibleSlide && _displayedBackdrop == (item.BackdropUrl, item.BackdropThumbhash)
             && _shownBackdrop is { } displayed && displayed.Hidden == HideBackdrop(item);
         _lastDisplayedContentId = item.ContentId;
@@ -582,6 +583,7 @@ public sealed partial class HeroCarousel : UserControl
     private void CancelBackdropLoad(bool clearImages)
     {
         _imageLoadGate.Cancel();
+        _pendingBackdrop = null;
         try { _imageCts?.Cancel(); } catch { }
         _imageCts = null;
         CancelBackdropGrowth();
@@ -597,10 +599,12 @@ public sealed partial class HeroCarousel : UserControl
         _displayedBackdrop = null;
     }
 
-    private void ClearExposedStill(ref ShownBackdrop? backdrop, MediaItem current)
+    private void ClearExposedStill(ref ShownBackdrop? backdrop)
     {
-        if (backdrop is not { Hidden: false } shown
-            || !HideBackdrop(shown.Item.ContentId == current.ContentId ? current : shown.Item)) return;
+        if (backdrop is not { Hidden: false } shown) return;
+        // Watch state follows the refreshed episode, but the still flag describes the artwork on this layer.
+        var latest = _items?.FirstOrDefault(item => item.ContentId == shown.Item.ContentId);
+        if (!HideBackdrop(shown.Item, latest)) return;
         shown.Layer.ClearValue(BackdropImage.SourceProperty);
         backdrop = null;
     }
@@ -876,8 +880,7 @@ public sealed partial class HeroCarousel : UserControl
             if (!IsCurrentBackdropLoad(version, ct) || hidden != HideBackdrop(item)) return;
             if (bytes == null)
             {
-                Crossfade(item, hidden);
-                if (string.IsNullOrEmpty(item.BackdropUrl)) MarkBackdropDisplayed(item);
+                PresentBackdrop(item, hidden);
                 return;
             }
 
@@ -887,16 +890,7 @@ public sealed partial class HeroCarousel : UserControl
 
             if (!IsCurrentBackdropLoad(version, ct) || hidden != HideBackdrop(item)) return;
 
-            // Home and Library recommendations both host this carousel.
-            DependencyObject? owner = this;
-            while (owner is not null and not Page) owner = VisualTreeHelper.GetParent(owner);
-            using (UiStallLog.Shared.Measure("hero-backdrop", UiStallMonitor.LocationOf(owner)))
-            {
-                Crossfade(item, hidden, picture);
-                MarkBackdropDisplayed(item);
-            }
-            App.SetPerfBreadcrumb("Hero backdrop source end");
-            GrowBackdrop(); // The hero may have grown during the decode itself.
+            PresentBackdrop(item, hidden, picture);
         }
         catch (OperationCanceledException) when (!IsCurrentBackdropLoad(version, ct))
         {
@@ -904,15 +898,47 @@ public sealed partial class HeroCarousel : UserControl
         }
         catch
         {
-            if (IsCurrentBackdropLoad(version, ct)) Crossfade(item, HideBackdrop(item));
+            if (IsCurrentBackdropLoad(version, ct)) PresentBackdrop(item, HideBackdrop(item));
         }
     }
 
-    private void MarkBackdropDisplayed(MediaItem item) => _displayedBackdrop = (item.BackdropUrl, item.BackdropThumbhash);
+    private void PresentBackdrop(MediaItem item, bool hidden, BackdropPicture? picture = null)
+    {
+        // Both layers are still visible. Only the latest load may use the outgoing layer once it fades out.
+        if (_backdropFade != null)
+        {
+            _pendingBackdrop = (item, hidden, picture);
+            return;
+        }
+
+        // Home and Library recommendations both host this carousel.
+        DependencyObject? owner = this;
+        while (owner is not null and not Page) owner = VisualTreeHelper.GetParent(owner);
+        using (UiStallLog.Shared.Measure("hero-backdrop", UiStallMonitor.LocationOf(owner)))
+        {
+            Crossfade(item, hidden, picture);
+            if (picture != null || string.IsNullOrEmpty(item.BackdropUrl))
+                _displayedBackdrop = (item.BackdropUrl, item.BackdropThumbhash);
+        }
+        if (picture == null) return;
+        App.SetPerfBreadcrumb("Hero backdrop source end");
+        GrowBackdrop(); // The hero may have grown during decode or while waiting for the outgoing layer.
+    }
+
+    private void BackdropFadeCompleted(object? sender, object e)
+    {
+        if (!ReferenceEquals(sender, _backdropFade)) return;
+        SettleBackdropFade();
+        if (_pendingBackdrop is not { } pending) return;
+        _pendingBackdrop = null;
+        if (pending.Hidden == HideBackdrop(pending.Item))
+            PresentBackdrop(pending.Item, pending.Hidden, pending.Picture);
+    }
 
     private void SettleBackdropFade()
     {
         if (_backdropFade == null) return;
+        _backdropFade.Completed -= BackdropFadeCompleted;
         _backdropFade.Stop();
         _backdropFade = null;
         BackdropImageA.Opacity = _activeIsA ? 1 : 0;
@@ -924,15 +950,13 @@ public sealed partial class HeroCarousel : UserControl
     /// from 0 → 1 and the previous from 1 → 0 over 1000 ms. Mirrors the
     /// webui <c>transition-opacity duration-1000</c> hero crossfade.
     /// </summary>
-    private void Crossfade(MediaItem item, bool hidden, BackdropPicture? picture = null)
+    private void Crossfade(MediaItem item, bool hidden, BackdropPicture? picture)
     {
         ImageSource? source = picture?.Bitmap;
         if (source == null && !hidden) source = BackdropPlaceholder(item.BackdropThumbhash);
         var incoming = _activeIsA ? BackdropImageB : BackdropImageA;
         var outgoing = _activeIsA ? BackdropImageA : BackdropImageB;
 
-        // A rapid advance may reuse a still-visible layer. Finish the previous fade only at handoff.
-        SettleBackdropFade();
         if (source == null) incoming.ClearValue(BackdropImage.SourceProperty);
         else incoming.Source = source;
         CancelBackdropGrowth();
@@ -950,9 +974,9 @@ public sealed partial class HeroCarousel : UserControl
         var sb = _backdropFade = new Storyboard();
         sb.Children.Add(BuildOpacity(incoming, 1, 1000));
         sb.Children.Add(BuildOpacity(outgoing, 0, 1000));
-        sb.Begin();
-
+        sb.Completed += BackdropFadeCompleted;
         _activeIsA = !_activeIsA;
+        sb.Begin();
     }
 
     private static DoubleAnimation BuildOpacity(DependencyObject target, double to, int durationMs)

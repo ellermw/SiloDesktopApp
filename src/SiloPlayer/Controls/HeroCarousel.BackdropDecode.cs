@@ -20,8 +20,12 @@ public sealed partial class HeroCarousel
     private CancellationTokenSource? _backdropGrowth;
     private XamlRoot? _scaleRoot;
 
-    private bool HideBackdrop(MediaItem item) => EpisodeSpoilerPolicy.HideImage(item.Type, item.BackdropIsEpisodeStill,
-        item.UserState?.Played, item.UserState?.IsInProgress, item.PositionSeconds, _spoilerPreferences?.HideImages == true);
+    private bool HideBackdrop(MediaItem item, MediaItem? watchState = null)
+    {
+        watchState ??= item;
+        return EpisodeSpoilerPolicy.HideImage(item.Type, item.BackdropIsEpisodeStill, watchState.UserState?.Played,
+            watchState.UserState?.IsInProgress, watchState.PositionSeconds, _spoilerPreferences?.HideImages == true);
+    }
 
     private async Task<(byte[]? Bytes, bool Hidden)> ReadBackdropAsync(MediaItem item, CancellationToken ct)
     {
@@ -62,11 +66,16 @@ public sealed partial class HeroCarousel
         if (sourceWidth == 0 || sourceHeight == 0) throw new InvalidDataException("Invalid backdrop dimensions.");
         ct.ThrowIfCancellationRequested();
         source.Seek(0);
-        var frame = BackdropFrame();
-        var width = HeroBackdropDecode.Width(frame.Width, frame.Height, frame.Scale, sourceWidth, sourceHeight);
+        var width = BackdropWidth(sourceWidth, sourceHeight);
         var bitmap = new BitmapImage { DecodePixelWidth = width };
         await bitmap.SetSourceAsync(source);
         return new(bitmap, sourceWidth, sourceHeight, width);
+    }
+
+    private int BackdropWidth(int sourceWidth, int sourceHeight)
+    {
+        var frame = BackdropFrame();
+        return HeroBackdropDecode.Width(frame.Width, frame.Height, frame.Scale, sourceWidth, sourceHeight);
     }
 
     // The hero grew past the pixels of its backdrop: decode again at the next step. The picture stays until the sharper
@@ -75,9 +84,8 @@ public sealed partial class HeroCarousel
     {
         if (!IsLoaded || XamlRoot == null || _backdropGrowth != null || _shownBackdrop is not { Picture: { } current } shown
             || !ReferenceEquals(shown.Layer.Source, current.Bitmap)) return;
-        bool NeedsGrowth((double Width, double Height, double Scale) frame) => HeroBackdropDecode.Outgrown(current.DecodeWidth,
-            HeroBackdropDecode.Width(frame.Width, frame.Height, frame.Scale, current.SourceWidth, current.SourceHeight));
-        if (!NeedsGrowth(BackdropFrame())) return;
+        bool NeedsGrowth() => HeroBackdropDecode.Outgrown(current.DecodeWidth, BackdropWidth(current.SourceWidth, current.SourceHeight));
+        if (!NeedsGrowth()) return;
 
         using var growth = new CancellationTokenSource();
         _backdropGrowth = growth;
@@ -85,18 +93,23 @@ public sealed partial class HeroCarousel
         try
         {
             var (bytes, hidden) = await ReadBackdropAsync(shown.Item, ct);
-            if (bytes == null || hidden != shown.Hidden || !NeedsGrowth(BackdropFrame())) return;
+            if (bytes == null || hidden != shown.Hidden || !NeedsGrowth()) return;
             var picture = await DecodeBackdropAsync(bytes, ct);
             if (ct.IsCancellationRequested || !ReferenceEquals(_shownBackdrop, shown) || hidden != HideBackdrop(shown.Item)
-                || !ReferenceEquals(shown.Layer.Source, current.Bitmap) || !NeedsGrowth(BackdropFrame())
-                || (picture.DecodeWidth == 0 ? picture.SourceWidth : picture.DecodeWidth) <= current.DecodeWidth) return;
-            _shownBackdrop = shown with { Picture = picture };
-            shown.Layer.Source = picture.Bitmap;
+                || !ReferenceEquals(shown.Layer.Source, current.Bitmap) || !NeedsGrowth()) return;
+            var wanted = BackdropWidth(picture.SourceWidth, picture.SourceHeight);
+            var result = HeroBackdropDecode.AfterGrowth(current.DecodeWidth, picture.DecodeWidth, wanted, picture.SourceWidth);
+            if (result == HeroBackdropDecode.GrowthResult.Keep) return;
+            if (result == HeroBackdropDecode.GrowthResult.Replace)
+            {
+                _shownBackdrop = shown with { Picture = picture };
+                shown.Layer.Source = picture.Bitmap;
+            }
         }
         catch (OperationCanceledException) { return; }
         catch (Exception ex) { LocalLog.AppendException("ui_errors.txt", ex, "hero-backdrop-grow"); return; }
         finally { if (ReferenceEquals(_backdropGrowth, growth)) _backdropGrowth = null; }
-        GrowBackdrop(); // A larger frame may have arrived while this step was decoding.
+        GrowBackdrop(); // Reconcile only after releasing the slot, including a discarded stale decode.
     }
 
     private void CancelBackdropGrowth()

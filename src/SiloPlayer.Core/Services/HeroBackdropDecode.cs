@@ -48,5 +48,17 @@ public static class HeroBackdropDecode
     public static bool Outgrown(int decodedWidth, int wantedWidth)
         => decodedWidth > 0 && (wantedWidth == 0 || wantedWidth > decodedWidth);
 
+    public enum GrowthResult { Keep, Replace, Retry }
+
+    // A resize can change the bucket while SetSourceAsync owns the decoder. Compare both widths against
+    // the same source, including a whole-source request (zero). Only a changed target warrants a retry.
+    public static GrowthResult AfterGrowth(int displayedWidth, int candidateWidth, int wantedWidth, int sourceWidth)
+    {
+        var wanted = wantedWidth == 0 ? sourceWidth : wantedWidth;
+        if (displayedWidth == 0 || wanted <= displayedWidth) return GrowthResult.Keep;
+        var candidate = candidateWidth == 0 ? sourceWidth : candidateWidth;
+        return candidate > displayedWidth && candidate <= wanted ? GrowthResult.Replace : GrowthResult.Retry;
+    }
+
     private static bool Known(double value) => double.IsFinite(value) && value > 0;
 }

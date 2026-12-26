@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -497,10 +498,18 @@ internal static class HeroTitleLogoNativeFixture
             var firstSlide = next.Source;
             Next(hero);
             await Until(() => shown.Source is BitmapImage, "second rapid slide starting its fade");
+            var fade = typeof(HeroCarousel).GetField("_backdropFade", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var pending = typeof(HeroCarousel).GetField("_pendingBackdrop", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var firstFade = (Storyboard)fade.GetValue(hero)!;
+            firstFade.Pause();
             Next(hero);
             await Until(() => wire.Requests.Contains(rapidPath), "third rapid slide's pending read");
             Require(ReferenceEquals(next.Source, firstSlide), "The third slide cleared the still-fading first image before handoff.");
             thirdRead.SetResult();
+            await Until(() => pending.GetValue(hero) != null, "third slide ready during the first fade");
+            Require(ReferenceEquals(fade.GetValue(hero), firstFade) && ReferenceEquals(next.Source, firstSlide) && next.Opacity > .5,
+                "The ready third slide cut the first fade short or took its still-visible layer.");
+            firstFade.Resume();
             await Until(() => next.Opacity > .99 && next.Source is BitmapImage && !ReferenceEquals(next.Source, firstSlide), "third rapid slide");
 
             // Keep growth necessary, but reverse to a smaller bucket before the new bytes are available.
@@ -521,6 +530,33 @@ internal static class HeroTitleLogoNativeFixture
             Require(shown.Source == null, "A missing protected still exposed its untreated thumbhash.");
             hero.ItemsSource = null;
             Require(layers.All(layer => layer.Source == null), "Reset left a backdrop source on a layer.");
+
+            // A replacement DTO can change both watch state and artwork. Protect the still already on screen,
+            // even though the refreshed episode now advertises a non-still and the selected movie hasn't changed.
+            wire["watched.png"] = wire.Logo("decode.png");
+            var waiting = wire.BackdropGates["/backdrop/waiting.png"] = new TaskCompletionSource();
+            foreach (var duringFade in new[] { false, true })
+            {
+                List<MediaItem> Episodes(bool watched) => [new() { ContentId = "watched-" + run, Type = "episode", Title = "Episode",
+                    UserState = new() { Played = watched }, BackdropIsEpisodeStill = watched,
+                    BackdropUrl = Host + (watched ? "/backdrop/watched.png" : "/backdrop/revised.png") },
+                    Slide(duringFade ? "empty" : "waiting")[0]];
+                hero.ItemsSource = Episodes(true);
+                await Until(() => fade.GetValue(hero) == null && layers.Any(layer => layer.Source is BitmapImage), "watched episode still");
+                var episodeLayer = layers.Single(layer => layer.Source is BitmapImage);
+                Next(hero);
+                if (duringFade)
+                {
+                    await Until(() => fade.GetValue(hero) != null, "episode fading out");
+                    ((Storyboard)fade.GetValue(hero)!).Pause();
+                }
+                else await Until(() => wire.Requests.Contains("/backdrop/waiting.png"), "next movie awaiting artwork");
+                Require(episodeLayer.Source != null && episodeLayer.Opacity > 0, "The episode was not visible before refresh.");
+                hero.ItemsSource = Episodes(false);
+                Require(episodeLayer.Source == null, $"A refreshed unwatched episode remained exposed (during fade: {duringFade}).");
+                hero.ItemsSource = null;
+            }
+            waiting.TrySetResult();
         }
         finally
         {

@@ -82,4 +82,33 @@ public sealed class HomeHeroBackdropDecodeTests
     [InlineData(0, 0, false)]
     public void Only_growth_past_the_decoded_pixels_decodes_again(int decoded, int wanted, bool again)
         => Assert.Equal(again, HeroBackdropDecode.Outgrown(decoded, wanted));
+
+    [Theory]
+    [InlineData(960, 3200, 1280)] // Partial reversal during SetSourceAsync.
+    [InlineData(960, 3840, 1280)] // The obsolete candidate decoded the whole source.
+    [InlineData(960, 960, 1600)]  // Shrunk during the header read, grew back during SetSourceAsync.
+    [InlineData(1600, 1280, 2560)]
+    public void A_resize_after_width_selection_retries_without_publishing_the_stale_bitmap(int displayed, int atHeader, int atCompletion)
+    {
+        static int Target(int frame) => HeroBackdropDecode.Width(frame, 380, 1, 3840, 2160);
+        var candidate = Target(atHeader);
+        var wanted = Target(atCompletion);
+        Assert.Equal(HeroBackdropDecode.GrowthResult.Retry, HeroBackdropDecode.AfterGrowth(displayed, candidate, wanted, 3840));
+        Assert.Equal(HeroBackdropDecode.GrowthResult.Replace, HeroBackdropDecode.AfterGrowth(displayed, wanted, wanted, 3840));
+    }
+
+    [Fact]
+    public void A_useful_intermediate_decode_can_sharpen_while_the_frame_keeps_growing()
+    {
+        Assert.Equal(HeroBackdropDecode.GrowthResult.Replace, HeroBackdropDecode.AfterGrowth(960, 1280, 1600, 3840));
+        Assert.True(HeroBackdropDecode.Outgrown(1280, 1600));
+    }
+
+    [Fact]
+    public void Growth_stops_when_the_frame_or_the_entire_new_source_fits_the_displayed_picture()
+    {
+        Assert.Equal(HeroBackdropDecode.GrowthResult.Keep, HeroBackdropDecode.AfterGrowth(960, 3200, 960, 3840));
+        Assert.Equal(HeroBackdropDecode.GrowthResult.Keep, HeroBackdropDecode.AfterGrowth(960, 0, 0, 640));
+        Assert.Equal(HeroBackdropDecode.GrowthResult.Replace, HeroBackdropDecode.AfterGrowth(960, 0, 0, 3840));
+    }
 }
