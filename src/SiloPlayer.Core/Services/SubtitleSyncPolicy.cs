@@ -79,11 +79,47 @@ internal enum SubtitleSyncUpdate { Ignored, ReadCurrent, Applied }
 // Per-key observations are serialized by the player's subtitle sync gate.
 internal class SubtitleSyncObservation
 {
+    private const string ReadError = "Couldn't check sync status. Reload to try again.";
+    private const string DeadlineError = "Sync is taking longer than expected. Reload its status to check again.";
     public SubtitleSyncState State = new();
     public long Revision;
+    public DateTimeOffset Started;
     public DateTimeOffset? LastPush;
-    public bool PollStopped;
+    public bool TimedOut { get; private set; }
+    public bool PollStopped => TimedOut || _readFailed;
+    private bool _readFailed, _confirmationPending;
     public string? Error, WatchedJobId;
+
+    public void RestartPolling(DateTimeOffset now)
+    {
+        Started = now;
+        ClearPollingState();
+    }
+
+    private void ClearPollingState()
+    {
+        TimedOut = _readFailed = _confirmationPending = false;
+        if (Error is ReadError or DeadlineError) Error = null;
+    }
+
+    public bool TryExpire(DateTimeOffset now)
+    {
+        if (TimedOut || !SubtitleSyncPolicy.InProgress(State.Sync) || now - Started < SubtitleSyncPolicy.PollLifetime) return false;
+        TimedOut = true;
+        _confirmationPending = false;
+        if (Error is null or ReadError) Error = DeadlineError;
+        return true;
+    }
+
+    // Called once per polling tick, only when there is no read in flight.
+    // A push can retry a transient read failure, but never extend the deadline.
+    public bool TryBeginPoll(DateTimeOffset now)
+    {
+        if (TimedOut || !SubtitleSyncPolicy.InProgress(State.Sync) || now - Started >= SubtitleSyncPolicy.PollLifetime) return false;
+        if (!_confirmationPending && (PollStopped || !SubtitleSyncPolicy.ShouldPoll(State.Sync, Started, LastPush, now))) return false;
+        _confirmationPending = false;
+        return true;
+    }
 
     public SubtitleSyncUpdate Observe(SubtitleSyncState next, bool fromPush)
     {
@@ -94,8 +130,18 @@ internal class SubtitleSyncObservation
         // percentage can be from the previous track after an HTTP-observed retry.
         if (fromPush && State.Sync is { Status: "running" } current &&
             next.Sync is { Status: "running" } incoming && current.Id == incoming.Id)
+        {
+            if (!TimedOut) _confirmationPending = true;
             return SubtitleSyncUpdate.ReadCurrent;
+        }
 
+        if (State.Sync?.Id != next.Sync?.Id) RestartPolling(DateTimeOffset.UtcNow);
+        else if (!SubtitleSyncPolicy.InProgress(next.Sync)) ClearPollingState();
+        else if (!fromPush)
+        {
+            _readFailed = false;
+            if (Error == ReadError) Error = null;
+        }
         if (fromPush) LastPush = DateTimeOffset.UtcNow;
         State = next;
         Revision++;
@@ -105,8 +151,8 @@ internal class SubtitleSyncObservation
     public bool TryFailRead(SubtitleSyncObservation? current, long sentRevision)
     {
         if (!ReferenceEquals(this, current) || !SubtitleSyncPolicy.CanApplyObservation(sentRevision, Revision)) return false;
-        PollStopped = true;
-        Error = "Couldn't check sync status. Reload to try again.";
+        _readFailed = true;
+        Error ??= ReadError;
         return true;
     }
 }

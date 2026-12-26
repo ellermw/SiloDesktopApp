@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
@@ -13,7 +14,8 @@ internal static class SubtitleCueAuthorityNativeFixture
     internal static async Task RunAsync(StackPanel parent)
     {
         var mode = Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE") ?? "";
-        var modes = new[] { "integrated", "worker", "redirect", "declared", "stream", "worker-redirect", "worker-redirect-declared", "worker-redirect-stream", "switch-during-reload", "failed-reload-reselect" };
+        var modes = new[] { "integrated", "worker", "redirect", "declared", "stream", "worker-redirect", "worker-redirect-declared", "worker-redirect-stream", "switch-during-reload", "failed-reload-reselect",
+            "sync-progress-late-success", "sync-progress-late-failure" };
         if (mode.Length > 0 && !modes.Contains(mode)) throw new InvalidOperationException("Unknown cue authority scope.");
         foreach (var scenario in mode.Length == 0 ? modes : [mode]) await CheckAsync(scenario);
     }
@@ -31,7 +33,8 @@ internal static class SubtitleCueAuthorityNativeFixture
         using var worker = new CueServer(bytes);
         if (scenario == "redirect") { integrated.Mode = "redirect"; integrated.Redirect = worker.Origin + "/captions.srt"; worker.Mode = "normal"; }
         if (workerRedirect) { worker.Mode = "redirect"; worker.Redirect = integrated.Origin + "/captions.srt"; }
-        using var http = new HttpClient(new Wire());
+        var wire = new Wire();
+        using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl(integrated.Origin);
         // Generated proofs belong only to this isolated fixture; only header
         // presence is observed or recorded, never their random values.
@@ -80,6 +83,11 @@ internal static class SubtitleCueAuthorityNativeFixture
         Task? reload = null;
         try
         {
+            if (scenario.StartsWith("sync-progress-", StringComparison.Ordinal))
+            {
+                await CheckSyncProgressAsync(service, wire, integrated, entry, lifetime.Token, scenario == "sync-progress-late-failure");
+                return;
+            }
             if (reselect)
             {
                 await CheckStaleReselectionAsync(service, manager, mpv, integrated, track, entry, lifetime.Token,
@@ -124,6 +132,78 @@ internal static class SubtitleCueAuthorityNativeFixture
             if (reload != null) try { await reload.WaitAsync(TimeSpan.FromSeconds(5)); } catch (OperationCanceledException) { }
             Call(service, "StopSubtitleSync"); Set(service, "_mpv", null); Set(service, "_playbackManager", null);
         }
+    }
+
+    private static async Task CheckSyncProgressAsync(PlayerService service, Wire wire, CueServer server, object entry,
+        CancellationToken ct, bool fail)
+    {
+        var gate = Get(service, "_subtitleSyncGate")!;
+        var entries = (System.Collections.IDictionary)Get(service, "_subtitleSyncEntries")!;
+        var type = entry.GetType();
+        var key = ((SubtitleSyncState)type.GetField("State")!.GetValue(entry)!).Key;
+        type.GetField("WatchedJobId")!.SetValue(entry, "5");
+        var timing = new { offset_ms = 75, scale = 1 };
+        void Push(string status) => Call(service, "ApplySubtitleSyncEvent", JsonSerializer.SerializeToElement(new
+        {
+            session_id = "cue-session", file_id = 42, sync_key = key, timing,
+            job = new { id = "5", status, result = timing }
+        }), false);
+        async Task WaitForReadAsync(object target)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (true)
+            {
+                lock (gate) if (!(bool)type.GetField("Reading")!.GetValue(target)!) return;
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+
+        static HttpResponseMessage Snapshot(object subtitle)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                JsonSerializer.Serialize(new { subtitle }), System.Text.Encoding.UTF8, "application/json") };
+            response.Headers.ETag = new("\"sync-revision\"");
+            return response;
+        }
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        wire.Reply = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/stored-9", StringComparison.Ordinal))
+                return Task.FromResult(Snapshot(new { key = "stored-9", media_file_id = 42, sync = new { id = "6", status = "synced" } }));
+            if (Interlocked.Increment(ref reads) != 1) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            started.SetResult();
+            return held.Task;
+        };
+        server.Mode = "held";
+        Push("running");
+        var start = (DateTimeOffset)type.GetField("Started")!.GetValue(entry)!;
+        void Tick(int seconds) => Call(service, "PollSubtitleSync", start.AddSeconds(seconds), ct);
+        Push("running");
+        Require(reads == 0, "Progress bypassed the polling tick.");
+        Tick(3);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Require(reads == 1, "The pending confirmation did not start on the tick.");
+        lock (gate) Call(service, "ApplySubtitleSyncState", new SubtitleSyncState { Key = "stored-9", MediaFileId = 42,
+            Sync = new() { Id = "6", Status = "running" } }, ct, false);
+        for (var i = 0; i < 20; i++) Push("running");
+        Tick(6);
+        var other = entries["stored-9"]!;
+        await WaitForReadAsync(other);
+        Require(((SubtitleSyncState)type.GetField("State")!.GetValue(other)!).Sync?.Status == "synced" && reads == 1,
+            "A busy key blocked fallback polling or started overlapping confirmations.");
+
+        Push("synced");
+        await server.GateReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        held.SetResult(fail ? new HttpResponseMessage(HttpStatusCode.Forbidden) :
+            Snapshot(new { key, media_file_id = 42, timing, sync = new { id = "5", status = "running" } }));
+        await WaitForReadAsync(entry);
+        Tick(9);
+        Require(reads == 1 && type.GetField("Error")!.GetValue(entry) == null &&
+            Equals(Get(service, "_subtitleSyncApplyingKey"), key) && Equals(Get(service, "_subtitleSyncApplyingJob"), "5"),
+            "A superseded confirmation retried or replaced the applying notice.");
+        Program.Log($"PASS: queued progress retires on terminal push (late failure={fail}) while another key polls independently.");
     }
 
     private static async Task CheckStaleReselectionAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv,
@@ -198,8 +278,9 @@ internal static class SubtitleCueAuthorityNativeFixture
     private static void Set(object target, string name, object? value) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(target, value);
     private sealed class Wire : HttpMessageHandler
     {
+        public Func<HttpRequestMessage, Task<HttpResponseMessage>>? Reply;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") });
+            => Reply?.Invoke(request).WaitAsync(cancellationToken) ?? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") });
     }
     private sealed record HeaderPresence(bool Authorization, bool Profile, bool Proof);
     private sealed class CueServer : IDisposable

@@ -169,6 +169,62 @@ public class SubtitleSyncBehaviorTests
     }
 
     [Fact]
+    public void SuccessfulConfirmationResumesFallbackPollingWithoutRestartingTheDeadline()
+    {
+        static SubtitleSyncState Running(double progress) => new()
+        { Sync = new() { Id = "4", Status = "running", Phase = "analyzing", Progress = progress } };
+        var entry = new SubtitleSyncObservation { WatchedJobId = "4" };
+        entry.Observe(Running(.9), fromPush: true);
+        var start = entry.Started;
+        entry.Observe(Running(0), fromPush: true);
+        Assert.True(entry.TryBeginPoll(start.AddSeconds(3)));
+        Assert.True(entry.TryFailRead(entry, entry.Revision));
+        Assert.True(entry.PollStopped);
+        Assert.NotNull(entry.Error);
+        Assert.False(entry.TryBeginPoll(start.AddSeconds(6)));
+
+        entry.Observe(Running(.1), fromPush: true);
+        Assert.True(entry.TryBeginPoll(start.AddSeconds(9)));
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(Running(.1), fromPush: false));
+        Assert.Null(entry.Error);
+        Assert.False(entry.PollStopped);
+        Assert.Equal(start, entry.Started);
+        Assert.Equal(10, SubtitleSyncPolicy.ProgressPercent(entry.State.Sync!));
+        // No more websocket delivery: a normal poll is eligible again.
+        Assert.True(entry.TryBeginPoll(start.AddSeconds(12)));
+        Assert.True(entry.TryExpire(start + SubtitleSyncPolicy.PollLifetime));
+    }
+
+    [Fact]
+    public void RunningPushesCannotReviveExpiredPollingOrClearOtherErrors()
+    {
+        var running = new SubtitleSyncState { Sync = new() { Id = "4", Status = "running" } };
+        var entry = new SubtitleSyncObservation();
+        entry.Observe(running, fromPush: false);
+        var deadline = entry.Started + SubtitleSyncPolicy.PollLifetime;
+        entry.Observe(running, fromPush: true);
+        Assert.False(entry.TryBeginPoll(deadline));
+        Assert.True(entry.TryExpire(deadline));
+        var warning = entry.Error;
+        Assert.NotNull(warning);
+        entry.Observe(running, fromPush: true);
+        Assert.False(entry.TryBeginPoll(deadline.AddSeconds(3)));
+        entry.Observe(running, fromPush: false); // independent timing refresh
+        Assert.True(entry.PollStopped);
+        Assert.Equal(warning, entry.Error);
+
+        entry.RestartPolling(deadline);
+        Assert.Null(entry.Error);
+        Assert.True(entry.TryBeginPoll(deadline.AddSeconds(6)));
+        Assert.True(entry.TryFailRead(entry, entry.Revision));
+        entry.Error = "Cue load failed";
+        Assert.True(entry.PollStopped);
+        entry.Observe(running, fromPush: false);
+        Assert.False(entry.PollStopped);
+        Assert.Equal("Cue load failed", entry.Error);
+    }
+
+    [Fact]
     public void InventoryKeysAreOpaqueAndLiveEmbeddedOrExternalPathsCannotInventKeys()
     {
         var external = "external-" + new string('a', 64);
