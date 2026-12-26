@@ -52,7 +52,8 @@ internal static class HeroTitleLogoNativeFixture
         var settings = new SettingsApi(api);
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var original = (IServiceProvider)field.GetValue(null)!;
-        field.SetValue(null, new Services(original, images, http, api, settings));
+        var services = new Services(original, images, http, api, settings);
+        field.SetValue(null, services);
         var hero = new HeroCarousel();
         var stack = new StackPanel();
         stack.Children.Add(hero);
@@ -71,7 +72,7 @@ internal static class HeroTitleLogoNativeFixture
             catch (Exception ex) { failures.Add("ownership: " + ex.Message); Program.Log("FAIL: ownership: " + ex); }
             try { await CancelledReadsAsync(root, stack, wire, api); Program.Log("PASS: hero reads settle across cancellation, profile changes and reconnect catch-up."); }
             catch (Exception ex) { failures.Add("cancelled reads: " + ex.Message); Program.Log("FAIL: cancelled reads: " + ex); }
-            try { await BackdropDecodeAsync(window, root, stack, wire); Program.Log("PASS: HERO_BACKDROP_DECODE decoded at the drawn size, again only on growth, and never blank between."); }
+            try { await BackdropDecodeAsync(window, root, stack, wire, services); Program.Log("PASS: HERO_BACKDROP_DECODE decoded at the drawn size, again only on growth, and never blank between."); }
             catch (Exception ex) { failures.Add("backdrop decode: " + ex.Message); Program.Log("FAIL: backdrop decode: " + ex); }
             Require(!wire.Requests.Any(path => path.Contains("episode-series", StringComparison.Ordinal)), "An episode slide fetched its series' logo.");
             if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
@@ -354,19 +355,25 @@ internal static class HeroTitleLogoNativeFixture
         await CheckCatchUpAsync(() => image.Visibility == Visibility.Visible && ReferenceEquals(image.Source, shownLogo), "decoded logo");
     }
 
-    // A 3840-wide backdrop is decoded for the hero that draws it; a larger window decodes it again over the shown picture,
+    // A wide backdrop is decoded for the hero that draws it; a larger window decodes it again over the shown picture,
     // and a smaller one keeps what it has.
-    private static async Task BackdropDecodeAsync(Window window, Grid root, StackPanel stack, Wire wire)
+    private static async Task BackdropDecodeAsync(Window window, Grid root, StackPanel stack, Wire wire, Services services)
     {
         const string path = "/backdrop/decode.png";
-        wire["decode.png"] = await BackdropPngAsync(3840, 2160);
+        var scale = root.XamlRoot.RasterizationScale;
+        var sourceWidth = scale > 3.5 ? 5120 : 3840;
+        var initialWidth = Math.Max(700, (int)Math.Ceiling(400 * scale));
+        wire["decode.png"] = await BackdropPngAsync(sourceWidth, sourceWidth * 9 / 16);
+        var run = Guid.NewGuid().ToString("N");
+        List<MediaItem> Slide(string name) => [new() { ContentId = $"hero-backdrop-{run}-{name}", Type = "movie", Title = "Wide Country",
+            BackdropUrl = name == "empty" ? null : $"{Host}/backdrop/{name}.png", Year = 2026 }];
         var hero = new HeroCarousel();
         stack.Children.Clear();
         stack.Children.Add(hero);
-        window.AppWindow.ResizeClient(new(700, 900));
+        window.AppWindow.ResizeClient(new(initialWidth, 900));
         await Settle(root);
         var layers = new[] { (BackdropImage)hero.FindName("BackdropImageA"), (BackdropImage)hero.FindName("BackdropImageB") };
-        hero.ItemsSource = new List<MediaItem> { new() { ContentId = "hero-backdrop-decode", Type = "movie", Title = "Wide Country", BackdropUrl = Host + path, Year = 2026 } };
+        hero.ItemsSource = Slide("decode");
         BackdropImage? shown = null;
         await Until(() => (shown = layers.FirstOrDefault(layer => layer.Source is BitmapImage { PixelWidth: > 0 } && layer.Opacity > .99)) is not null, "the backdrop shown");
         // The width the decode was asked for, in physical pixels; PixelWidth reports the source's own size.
@@ -374,29 +381,106 @@ internal static class HeroTitleLogoNativeFixture
         double Drawn() => Math.Max(hero.ActualWidth, hero.ActualHeight * 16 / 9) * hero.XamlRoot.RasterizationScale;
         var small = Decoded();
         Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0} at {hero.XamlRoot.RasterizationScale}, decode asked {small} wide, bitmap reports {((BitmapImage)shown!.Source).PixelWidth}.");
-        Require(small >= Drawn() - 1 && small < 3840, $"A {Drawn():F0} pixel hero decoded its backdrop {small} wide.");
+        Require(small >= Drawn() - 1 && small < sourceWidth, $"A {Drawn():F0} pixel hero decoded its backdrop {small} wide.");
 
         var assigned = new List<int>();
+        int large;
         var watching = shown!.RegisterPropertyChangedCallback(BackdropImage.SourceProperty, (_, _) => assigned.Add((shown.Source as BitmapImage)?.PixelWidth ?? 0));
         try
         {
-            window.AppWindow.ResizeClient(new(1600, 900));
+            // At high DPI the minimum height alone can cover both 700 and 1600 physical pixels.
+            window.AppWindow.ResizeClient(new(small - 32, 900));
             await Settle(root);
+            Require(Drawn() <= small + .5 && Decoded() == small && assigned.Count == 0, "A resize within the same step replaced the backdrop.");
+            window.AppWindow.ResizeClient(new(small + 128, 900));
+            await Settle(root);
+            Require(Drawn() > small + .5, "The larger client did not cross the measured decode step.");
             await Until(() => Decoded() > small && Decoded() >= Drawn() - 1, "a larger decode for the larger window");
-            var large = Decoded();
+            large = Decoded();
             Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0}, decoded again {large} wide.");
-            Require(large < 3840, $"The larger hero decoded the whole {large} wide source.");
+            Require(large < sourceWidth, $"The larger hero decoded the whole {large} wide source.");
             Require(assigned.Count > 0 && assigned.All(width => width > 0), "The hero blanked while it decoded again: " + string.Join(",", assigned));
             await MediaParityNativeFixture.CaptureAsync(hero, "hero-backdrop-grown.png");
 
             var changes = assigned.Count;
-            window.AppWindow.ResizeClient(new(700, 900));
+            window.AppWindow.ResizeClient(new(initialWidth, 900));
             await Settle(root);
             await Task.Delay(400);
             Require(Decoded() == large && assigned.Count == changes, "A smaller window decoded the backdrop again.");
         }
         finally { shown.UnregisterPropertyChangedCallback(BackdropImage.SourceProperty, watching); }
         Require(wire.Requests.Count(entry => entry == path) == 1, "Decoding again read the backdrop from the server again.");
+
+        // Give growth a cold cache so its reads can be held independently of the initial pictures.
+        var original = services.Images;
+        using var cold = new ImageService(Path.Combine(Program.ResultDirectory, "hero-growth-" + run));
+        using var retry = new ImageService(Path.Combine(Program.ResultDirectory, "hero-refresh-" + run));
+        const string nextPath = "/backdrop/next.png";
+        wire["next.png"] = wire.Logo("decode.png");
+        var next = layers.Single(layer => layer != shown);
+        var outgoing = shown.Source;
+        var growth = typeof(HeroCarousel).GetField("_backdropGrowth", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        void Resize(int pixels) { hero.Width = pixels / scale; root.UpdateLayout(); }
+        var incomingRead = wire.BackdropGates[nextPath] = new TaskCompletionSource();
+        var lateRead = wire.BackdropGates[path] = new TaskCompletionSource();
+        try
+        {
+            hero.ItemsSource = Slide("next");
+            await Until(() => wire.Requests.Contains(nextPath), "the incoming slide's read");
+            services.Images = cold;
+            Resize(large + 128);
+            await Until(() => wire.Requests.Count(p => p == path) == 2, "outgoing growth during the incoming read");
+            Resize(initialWidth);
+            incomingRead.SetResult();
+            await Until(() => next.Source is BitmapImage && next.Opacity > .99, "the incoming slide before late growth");
+            var first = next.Source;
+            var reversed = wire.BackdropGates[nextPath] = new TaskCompletionSource();
+            Resize(small + 128);
+            await Until(() => wire.Requests.Count(p => p == nextPath) == 2, "new slide growth independent of outgoing growth");
+            lateRead.SetResult();
+            Resize(initialWidth);
+            reversed.SetResult();
+            await Until(() => growth.GetValue(hero) == null, "the reversed growth to settle");
+            Require(ReferenceEquals(first, next.Source) && ReferenceEquals(outgoing, shown.Source), "A shrink or late growth replaced a retained picture.");
+
+            services.Images = retry;
+            var refresh = wire.BackdropGates[nextPath] = new TaskCompletionSource();
+            Resize(small + 128);
+            await Until(() => wire.Requests.Count(p => p == nextPath) == 3, "growth before same-slide refresh");
+            await Settle(root);
+            hero.ItemsSource = Slide("next");
+            refresh.SetResult();
+            await Until(() => next.Source is BitmapImage image && image.DecodePixelWidth == large, "growth after same-slide replacement");
+            Require(ReferenceEquals(outgoing, shown.Source), "Late growth reclaimed the outgoing layer.");
+
+            // The read is now a synchronous cache hit. Reverse twice before the asynchronous decode resumes.
+            Resize(large + 128);
+            Resize(initialWidth);
+            Resize(large + 128);
+            var finalWidth = HeroBackdropDecode.Width(hero.ActualWidth, hero.ActualHeight, scale, sourceWidth, sourceWidth * 9 / 16);
+            Require(HeroBackdropDecode.Outgrown(large, finalWidth), "The reversal did not cross another step.");
+            await Until(() => next.Source is BitmapImage image && image.DecodePixelWidth == finalWidth, "the final grow-shrink-grow step");
+
+            hero.ItemsSource = Slide("empty");
+            await Until(() => shown.Opacity > .99 && shown.Source == null, "empty slide clears the reused layer");
+            Resize(small + 128);
+            hero.ItemsSource = Slide("next");
+            await Until(() => next.Opacity > .99 && next.Source is BitmapImage, "picture before missing artwork");
+            var beforeMissing = next.Source;
+            hero.ItemsSource = Slide("missing");
+            await Until(() => wire.Requests.Contains("/backdrop/missing.png") && shown.Opacity > .99 && shown.Source == null, "404 shows the empty placeholder");
+            Resize(large + 128);
+            await Settle(root);
+            Require(growth.GetValue(hero) == null && ReferenceEquals(next.Source, beforeMissing), "A missing slide grew its predecessor.");
+            hero.ItemsSource = null;
+            Require(layers.All(layer => layer.Source == null), "Reset left a backdrop source on a layer.");
+        }
+        finally
+        {
+            foreach (var gate in wire.BackdropGates.Values) gate.TrySetResult();
+            wire.BackdropGates.Clear();
+            services.Images = original;
+        }
     }
 
     private static async Task<byte[]> BackdropPngAsync(int width, int height)
@@ -485,6 +569,7 @@ internal static class HeroTitleLogoNativeFixture
         internal bool SettingsUnavailable { get; set; }
         internal TaskCompletionSource? SettingsGate { get; set; }
         internal TaskCompletionSource? SlowGate { get; set; }
+        internal ConcurrentDictionary<string, TaskCompletionSource> BackdropGates { get; } = new();
         internal byte[] this[string name] { set => _logos[name] = value; }
         internal byte[] Logo(string name) => _logos[name];
 
@@ -503,8 +588,12 @@ internal static class HeroTitleLogoNativeFixture
             }
             if (path.StartsWith("/backdrop/", StringComparison.Ordinal))
             {
+                BackdropGates.TryGetValue(path, out var gate);
                 Requests.Enqueue(path);
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_logos[path["/backdrop/".Length..]]) };
+                if (gate != null) await gate.Task.WaitAsync(ct);
+                return _logos.TryGetValue(path["/backdrop/".Length..], out var backdrop)
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(backdrop) }
+                    : new HttpResponseMessage(HttpStatusCode.NotFound);
             }
             if (path.StartsWith("/logo/", StringComparison.Ordinal))
             {
@@ -525,9 +614,11 @@ internal static class HeroTitleLogoNativeFixture
 
     private sealed class Services(IServiceProvider original, ImageService images, HttpClient http, SiloApiClient api, SettingsApi settings) : IServiceProvider
     {
+        internal ImageService Images { get; set; } = images;
+
         public object? GetService(Type type)
         {
-            if (type == typeof(ImageService)) return images;
+            if (type == typeof(ImageService)) return Images;
             if (type == typeof(HttpClient)) return http;
             if (type == typeof(SiloApiClient)) return api;
             if (type == typeof(SettingsApi)) return settings;

@@ -20,6 +20,33 @@ public sealed class HomeHeroBackdropDecodeTests
         => Assert.Equal(expected, HeroBackdropDecode.Width(width, height, scale, 3840, 2160));
 
     [Theory]
+    [InlineData(4096, 7680, 4320, 4480)]
+    [InlineData(4481, 7680, 4320, 5120)]
+    [InlineData(4096, 4200, 2363, 0)]
+    [InlineData(8192, 8192, 8192, 4096)]
+    [InlineData(0, 8192, 8192, 4096)]
+    [InlineData(20000, 20000, 1000, 8192)]
+    [InlineData(1000, 1000, 16000, 512)]
+    public void Large_backdrops_step_past_4K_within_both_edge_and_pixel_limits(int frame, int width, int height, int expected)
+        => Assert.Equal(expected, HeroBackdropDecode.Width(frame, 380, 1, width, height));
+
+    [Fact]
+    public void Unrepresentable_height_does_not_fall_back_to_a_full_decode()
+        => Assert.Throws<InvalidDataException>(() => HeroBackdropDecode.Width(960, 380, 1, 1, 10000));
+
+    [Theory]
+    [InlineData(2, 1600)]
+    [InlineData(2.5, 1920)]
+    public void High_dpi_height_can_keep_both_client_widths_in_one_step(double scale, int expected)
+    {
+        var small = HeroBackdropDecode.Width(700 / scale, 380, scale, 3840, 2160);
+        var larger = HeroBackdropDecode.Width(1600 / scale, 380, scale, 3840, 2160);
+        Assert.Equal(expected, small);
+        Assert.Equal(expected, larger);
+        Assert.False(HeroBackdropDecode.Outgrown(small, larger));
+    }
+
+    [Theory]
     // A blurred episode still is 640 wide: it is decoded as it is.
     [InlineData(640, 360)]
     [InlineData(1280, 720)]

@@ -38,8 +38,7 @@ public sealed partial class HeroCarousel : UserControl
     private double _restingArrowOpacity;
     private double _titleAvailableWidth = 768;
     private string? _lastDisplayedContentId;
-    private string? _lastDisplayedBackdropUrl;
-    private string? _lastDisplayedBackdropThumbhash;
+    private (string? Url, string? Thumbhash)? _displayedBackdrop;
     private PlayerService? _player;
     private bool _playerSubscribed;
     private bool _previousMetadataWasText;
@@ -447,9 +446,9 @@ public sealed partial class HeroCarousel : UserControl
         Visibility = Visibility.Visible;
         var item = _items[_currentIndex];
         var isSameVisibleSlide = string.Equals(_lastDisplayedContentId, item.ContentId, StringComparison.Ordinal);
-        var isSameBackdrop = isSameVisibleSlide
-            && string.Equals(_lastDisplayedBackdropUrl, item.BackdropUrl, StringComparison.Ordinal)
-            && string.Equals(_lastDisplayedBackdropThumbhash, item.BackdropThumbhash, StringComparison.Ordinal);
+        var isSameBackdrop = isSameVisibleSlide && _displayedBackdrop == (item.BackdropUrl, item.BackdropThumbhash);
+        var spoilerChanged = _shownBackdrop is { } previous && previous.Item.ContentId == item.ContentId
+            && previous.Hidden != HideBackdrop(item);
         _lastDisplayedContentId = item.ContentId;
 
         var ambient = ThumbhashDecoder.GetAmbientColor(item.BackdropThumbhash);
@@ -489,13 +488,28 @@ public sealed partial class HeroCarousel : UserControl
 
         UpdateDots();
 
-        if (!isSameBackdrop)
+        if (!isSameBackdrop || spoilerChanged)
         {
             // Load backdrop image into the INACTIVE layer, then crossfade.
             CancelBackdropLoad(clearImages: false);
+            _displayedBackdrop = null; // Only a successful load can be reused on the next refresh.
+            if (spoilerChanged && _shownBackdrop is { } old)
+            {
+                old.Layer.ClearValue(BackdropImage.SourceProperty);
+                _shownBackdrop = null;
+            }
             _imageCts = new CancellationTokenSource();
             var version = _imageLoadGate.BeginNextLoad();
             _ = LoadBackdropAsync(item, version, _imageCts.Token);
+        }
+        else if (_shownBackdrop is { } shown)
+        {
+            if (!ReferenceEquals(shown.Item, item))
+            {
+                CancelBackdropGrowth();
+                _shownBackdrop = shown with { Item = item };
+            }
+            GrowBackdrop(); // Reconcile a resize interrupted by ItemsSource replacement.
         }
     }
 
@@ -578,11 +592,10 @@ public sealed partial class HeroCarousel : UserControl
             return;
 
         _shownBackdrop = null;
-        BackdropImageA.ClearValue(Image.SourceProperty);
-        BackdropImageB.ClearValue(Image.SourceProperty);
+        BackdropImageA.ClearValue(BackdropImage.SourceProperty);
+        BackdropImageB.ClearValue(BackdropImage.SourceProperty);
         _lastDisplayedContentId = null;
-        _lastDisplayedBackdropUrl = null;
-        _lastDisplayedBackdropThumbhash = null;
+        _displayedBackdrop = null;
     }
 
     private bool HideHeroOverview(MediaItem item) => item.Type == "episode" && _spoilerPreferences?.HideOverviews == true
@@ -862,13 +875,13 @@ public sealed partial class HeroCarousel : UserControl
             catch
             {
                 if (IsCurrentBackdropLoad(version, ct))
-                    incoming.ClearValue(Image.SourceProperty);
+                    incoming.ClearValue(BackdropImage.SourceProperty);
             }
         }
         else
         {
             if (IsCurrentBackdropLoad(version, ct))
-                incoming.ClearValue(Image.SourceProperty);
+                incoming.ClearValue(BackdropImage.SourceProperty);
         }
 
         // Load the actual backdrop
@@ -876,7 +889,6 @@ public sealed partial class HeroCarousel : UserControl
         {
             if (IsCurrentBackdropLoad(version, ct))
             {
-                _shownBackdrop = null;
                 Crossfade();
                 MarkBackdropDisplayed(item);
             }
@@ -885,8 +897,13 @@ public sealed partial class HeroCarousel : UserControl
 
         try
         {
-            var bytes = await ReadBackdropAsync(item, ct);
-            if (!IsCurrentBackdropLoad(version, ct) || bytes == null) return;
+            var (bytes, hidden) = await ReadBackdropAsync(item, ct);
+            if (!IsCurrentBackdropLoad(version, ct)) return;
+            if (bytes == null)
+            {
+                Crossfade(); // Show the placeholder, but allow a later refresh to retry.
+                return;
+            }
 
             // Breadcrumbs reach ui_lag.txt and crash reports: operation names only, never an item id.
             App.SetPerfBreadcrumb("Hero backdrop decode start");
@@ -900,14 +917,13 @@ public sealed partial class HeroCarousel : UserControl
             using (UiStallLog.Shared.Measure("hero-backdrop", UiStallMonitor.LocationOf(owner)))
             {
                 incoming.Source = picture.Bitmap;
-                _shownBackdrop = new(item, incoming, picture);
-                Crossfade();
+                Crossfade(new(item, incoming, picture, hidden));
                 MarkBackdropDisplayed(item);
             }
             App.SetPerfBreadcrumb("Hero backdrop source end");
             GrowBackdrop(); // The hero may have grown during the decode itself.
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!IsCurrentBackdropLoad(version, ct))
         {
             // Expected
         }
@@ -915,27 +931,22 @@ public sealed partial class HeroCarousel : UserControl
         {
             // Backdrop load failed, placeholder remains — still crossfade so
             // at least the gradient moves.
-            if (IsCurrentBackdropLoad(version, ct))
-            {
-                _shownBackdrop = null;
-                Crossfade();
-            }
+            if (IsCurrentBackdropLoad(version, ct)) Crossfade();
         }
     }
 
-    private void MarkBackdropDisplayed(MediaItem item)
-    {
-        _lastDisplayedBackdropUrl = item.BackdropUrl;
-        _lastDisplayedBackdropThumbhash = item.BackdropThumbhash;
-    }
+    private void MarkBackdropDisplayed(MediaItem item) => _displayedBackdrop = (item.BackdropUrl, item.BackdropThumbhash);
 
     /// <summary>
     /// Animate opacity between the two backdrop layers: the new one fades
     /// from 0 → 1 and the previous from 1 → 0 over 800 ms. Mirrors the
     /// webui <c>transition-opacity duration-1000</c> hero crossfade.
     /// </summary>
-    private void Crossfade()
+    private void Crossfade(ShownBackdrop? shown = null)
     {
+        // The outgoing layer retains its bitmap during the fade, but no longer owns growth work.
+        CancelBackdropGrowth();
+        _shownBackdrop = shown;
         var incoming = _activeIsA ? BackdropImageB : BackdropImageA;
         var outgoing = _activeIsA ? BackdropImageA : BackdropImageB;
 
