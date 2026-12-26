@@ -5,6 +5,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Services;
 using Windows.System;
 using H = SiloPlayer.Views.Admin.AdminPlaybackHistoryPage;
 using P = SiloPlayer.Core.Services.Admin.AdminPlaybackHistoryPresentation;
@@ -97,6 +98,8 @@ internal sealed class AdminInsightsProblemSessionSheet(AdminInsightsPage page) :
         var host = new Grid();
         host.Children.Add(_navigation);
         sheet.AddHeadingActions(host);
+        // This sheet is created after the page's typography walk and moves to the shell overlay on Show.
+        App.Services.GetService<AccessibilityService>()?.ApplySavedToNew(sheet);
         sheet.Closed += OnClosed;
         sheet.PreviewKeyDown += OnKeyDown;
         return sheet;

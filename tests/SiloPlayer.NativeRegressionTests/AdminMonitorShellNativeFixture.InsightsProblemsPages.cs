@@ -258,10 +258,14 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-21"));
             Check(shell.CurrentRequest.Route == AdminRoute.Insights && ReferenceEquals(inner.Content, leaving) && Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-21"),
                 "pages: a row opens its session over the third page");
-            // The page's own hidden title sheet has the same close button id, so look inside the session sheet.
-            await Press(() => Overlay<Grid>("AdminInsightsProblemSession") is { } open
-                ? Descendants(open).OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == "LogsDetailClose") : null, "pages: closing the session");
-            await Wait(() => Overlay<Grid>("AdminInsightsProblemSession") == null);
+            async Task CloseSession()
+            {
+                // The page's own hidden title sheet has the same close button id, so look inside the session sheet.
+                await Press(() => Overlay<Grid>("AdminInsightsProblemSession") is { } open
+                    ? Descendants(open).OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == "LogsDetailClose") : null, "pages: closing the session");
+                await Wait(() => Overlay<Grid>("AdminInsightsProblemSession") == null);
+            }
+            await CloseSession();
             await Task.Delay(400);
             Check(Overlay<Grid>("AdminInsightsProblemSession") == null && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
                 Math.Abs(leftScroll.VerticalOffset - openedOffset) <= 2, $"pages: closing it leaves the lists and the scroll where they were ({leftScroll.VerticalOffset:0} of {openedOffset:0})");
@@ -483,6 +487,22 @@ internal static partial class AdminMonitorShellNativeFixture
                         if (offset >= view.ScrollableHeight) break;
                     }
                     view.ChangeView(null, 0, null, true);
+                }
+                if (scale == "x-large")
+                {
+                    await Press(() => Find<Button>("AdminInsightsProblemsSession_page-1_failed_start"), "pages: opening a session at x-large");
+                    await Wait(() => Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-1"));
+                    var problemSheet = Overlay<Grid>("AdminInsightsProblemSession")!;
+                    var historySheet = (Grid)Field(new AdminPlaybackHistoryPage(), "_detailSheet")!;
+                    accessibility.ApplySaved(historySheet);
+                    foreach (var (field, baseline) in new[] { ("_title", 16), ("_description", 14) })
+                    {
+                        var actual = ((TextBlock)Field(problemSheet, field)!).FontSize;
+                        var expected = ((TextBlock)Field(historySheet, field)!).FontSize;
+                        Check(actual > baseline && Math.Abs(actual - expected) < 0.01,
+                            $"pages: x-large session {field} matches Playback History ({actual} vs {expected})");
+                    }
+                    await CloseSession();
                 }
             }
             { var preferences = settings.Load(); preferences.UiTextScale = "default"; settings.Save(preferences); }
