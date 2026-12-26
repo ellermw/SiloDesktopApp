@@ -268,10 +268,11 @@ internal static class DetailLeaveReturnNativeFixture
             await Until(() => TitleShown(page, TitleOf(id)) && ((Panel)page.FindName("TrailersPanel")).Children.Count > 0, 10, "The trailer card never appeared.");
             int unhandledBefore; lock (Unhandled) unhandledBefore = Unhandled.Count;
             PressTrailer(page);
-            if (delay > 0) await Task.Delay(delay);
             var host = (Border)page.FindName("TrailerWebViewHost");
+            // The second pass leaves as soon as the WebView2 exists and its core does not. A fixed wait let a browser that was already warm finish first.
+            for (var waited = Stopwatch.StartNew(); delay > 0 && host.Child == null && waited.ElapsedMilliseconds < delay;) await Task.Delay(1);
             var starting = host.Child is not WebView2 { CoreWebView2: not null };
-            Check(starting, $"With a {delay} ms wait the web view was already ready; the fixture cannot test closing while it starts.");
+            Check(starting, $"Within {delay} ms of the press the web view was already ready; the fixture cannot test closing while it starts.");
             var childAtLeave = host.Child == null ? "no child yet" : "a WebView2 whose core was not ready";
             Leave(scope.Frame);
             // The start settles on its own: give its pending steps time, then look.

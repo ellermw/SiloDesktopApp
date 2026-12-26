@@ -436,7 +436,7 @@ internal static class AccountLatestNativeFixture
         wire.ProfileTitle = true; wire.DeviceTitle = false;
         Click((Button)page.FindName("DevicesTab")); await Until(() => !((ProgressRing)page.FindName("DevicesLoadingRing")).IsActive);
         var device = new UserDevice { DeviceId = "fixture-device", DeviceName = "Fixture device", DevicePlatform = "Windows", ProfileId = "fixture", ProfileName = "Primary", IsCurrentDevice = true, ChangedCount = 1 };
-        var host = (StackPanel)page.FindName("DevicesContentHost"); await Call(page, "LoadDeviceDetailAsync", device, host);
+        var host = (StackPanel)page.FindName("DevicesContentHost"); await Call(page, "LoadDeviceDetailAsync", device, host, (Func<Task>)(() => Task.CompletedTask), (Action<int>)(_ => { }), (Action<bool>)(_ => { }));
         frame.UpdateLayout(); await Task.Delay(100);
         var row = All<Grid>(host).Single(grid => grid.Children.OfType<StackPanel>().Any(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == "Show title art")));
         Check(All<TextBlock>(row).Any(text => text.Text.Contains("own choice (Off)")) && All<TextBlock>(row).Any(text => text.Text == "Changed here"), "Retained shadowed device choice/Changed here missing");
