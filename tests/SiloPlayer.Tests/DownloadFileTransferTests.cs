@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Tests;
@@ -170,6 +172,7 @@ public sealed class DownloadFileTransferTests : IDisposable
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.PartialContent)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
     public async Task RejectedResponseDoesNotCreateLocalOutput(HttpStatusCode status)
     {
         using var response = Response([1, 2, 3]);
@@ -289,6 +292,59 @@ public sealed class DownloadFileTransferTests : IDisposable
         Assert.Contains("permission", message);
         Assert.DoesNotContain("secret", message);
         Assert.DoesNotContain("https://", message);
+    }
+
+    private const string Limit = "This account has reached its download limit. Wait for another download to finish or try again later.";
+
+    [Fact]
+    public void ARefusalForTheDownloadLimitReadsAsInTheWebUiOnBothSavePaths()
+    {
+        var error = new HttpRequestException("429 https://server/download?token=secret", null, HttpStatusCode.TooManyRequests);
+        Assert.Equal(Limit, DownloadFileTransfer.LimitMessage);
+        Assert.Equal(Limit, DownloadFileTransfer.GetSaveErrorMessage(error));
+        Assert.Equal(Limit, DownloadFileTransfer.GetDirectSaveErrorMessage(error));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    public void ARefusedSingleFileDownloadReadsAsInTheWebUiVersionPicker(HttpStatusCode status)
+        => Assert.Equal("Download could not be started. Check access and try again.",
+            DownloadFileTransfer.GetDirectSaveErrorMessage(new HttpRequestException("refused", null, status)));
+
+    [Fact]
+    public async Task ATransferTheServerCutsOffLeavesTheChosenFileAloneAndSaysTheConnectionWasInterrupted()
+    {
+        var path = Path.Combine(_directory, "movie.mp4");
+        await File.WriteAllBytesAsync(path, [9]);
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var served = Task.Run(async () =>
+            {
+                using var connection = await listener.AcceptTcpClientAsync();
+                var stream = connection.GetStream();
+                using var reader = new StreamReader(stream, leaveOpen: true);
+                while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nhalf"u8.ToArray());
+                await stream.FlushAsync();
+            });
+            using var client = SiloHttpClientFactory.CreateClient();
+            using var response = await client.GetAsync(
+                $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/file", HttpCompletionOption.ResponseHeadersRead);
+
+            var failure = await Record.ExceptionAsync(() => DownloadFileTransfer.SaveAsync(response, path));
+            await served;
+
+            Assert.IsAssignableFrom<IOException>(failure);
+            Assert.Contains("interrupted", DownloadFileTransfer.GetDirectSaveErrorMessage(failure!));
+            Assert.Equal(new byte[] { 9 }, await File.ReadAllBytesAsync(path));
+            Assert.Single(Directory.GetFiles(_directory));
+        }
+        finally { listener.Stop(); }
     }
 
     [Fact]

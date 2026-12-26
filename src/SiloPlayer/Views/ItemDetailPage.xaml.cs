@@ -4347,27 +4347,35 @@ public sealed partial class ItemDetailPage : Page
             WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
             var file = await picker.PickSaveFileAsync();
             if (file == null) return false;
+            return await SaveDirectDownloadToAsync(version.FileId, file.Path);
+        }
+        catch (Exception ex)
+        {
+            toast.Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex));
+            return false;
+        }
+    }
 
+    // The file is staged beside the picked one and renamed only once complete, so a refused,
+    // cut off or short transfer never leaves a truncated file under the chosen name.
+    private async Task<bool> SaveDirectDownloadToAsync(int fileId, string destinationPath)
+    {
+        var toast = App.Services.GetRequiredService<Services.ToastService>();
+        try
+        {
             var apiClient = App.Services.GetRequiredService<SiloApiClient>();
-            var path = DownloadsApi.GetDirectDownloadPath(version.FileId);
+            var path = DownloadsApi.GetDirectDownloadPath(fileId);
             var http = App.Services.GetRequiredService<HttpClient>();
             using var request = apiClient.CreateAuthenticatedRequest(HttpMethod.Get, path);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
-                throw new InvalidOperationException("You are not allowed to download this file.");
-            if ((int)response.StatusCode == 429)
-                throw new InvalidOperationException("Download limit reached. Try again later.");
-            response.EnsureSuccessStatusCode();
-            await using var source = await response.Content.ReadAsStreamAsync();
-            await using var destination = await file.OpenStreamForWriteAsync();
-            destination.SetLength(0);
-            await source.CopyToAsync(destination);
+            await DownloadFileTransfer.SaveAsync(response, destinationPath);
             toast.Success("Download saved");
             return true;
         }
         catch (Exception ex)
         {
-            toast.Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex));
+            toast.Error(ex, DownloadFileTransfer.GetDirectSaveErrorMessage(ex)
+                + DownloadFileTransfer.GetEmptyDestinationNotice(destinationPath));
             return false;
         }
     }

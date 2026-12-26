@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using SiloPlayer.Core.Localization;
 
 namespace SiloPlayer.Core.Services;
 
@@ -148,14 +149,31 @@ public static class DownloadFileTransfer
         }
     }
 
+    /// <summary>Official #7046: what the WebUI says when the server refuses a download for the account's download limit (429).</summary>
+    public static string LimitMessage => AppStrings.Get("web.common.errors.downloadLimit",
+        fallback: "This account has reached its download limit. Wait for another download to finish or try again later.");
+
+    /// <summary>
+    /// The detail page's single-file save. A file the server did not start sending reads as in the WebUI's
+    /// version picker; a transfer that started and then failed reads as on the Downloads page.
+    /// </summary>
+    public static string GetDirectSaveErrorMessage(Exception error) => error switch
+    {
+        HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => LimitMessage,
+        HttpRequestException { StatusCode: not null } => AppStrings.Get("web.downloads.versionPicker.startFailed",
+            fallback: "Download could not be started. Check access and try again."),
+        _ => GetSaveErrorMessage(error)
+    };
+
     public static string GetSaveErrorMessage(Exception error) => error switch
     {
         DownloadCleanupException cleanup => $"Save failed. Remove the incomplete file at {cleanup.PartialPath}, then try again.",
         HttpRequestException { StatusCode: HttpStatusCode.Forbidden } => "Save failed: you no longer have permission to download this file. Check your profile permissions and try again.",
         HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } => "Save failed: your session expired. Sign in again and retry.",
         HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "Save failed: this download is no longer available. Refresh Downloads or request it again.",
-        HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "Save failed: the download limit was reached. Try again later.",
-        HttpRequestException or OperationCanceledException => "Save failed: the server connection was interrupted or returned an incomplete response. Check your connection and try again.",
+        HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => LimitMessage,
+        // HttpIOException: the server cut the response off, as it does when it cannot keep a held transfer.
+        HttpRequestException or HttpIOException or OperationCanceledException =>"Save failed: the server connection was interrupted or returned an incomplete response. Check your connection and try again.",
         UnauthorizedAccessException => "Save failed: the destination is not writable. Choose a folder you can write to and try again.",
         IOException => "Save failed: the transfer or disk write could not finish. Check free space, close any app using the destination file, and try again.",
         _ => "Save failed. Choose a writable destination and try again."
