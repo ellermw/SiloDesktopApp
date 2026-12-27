@@ -131,7 +131,7 @@ public sealed partial class AdminTvCollectionsPage
                 VerticalContentAlignment = VerticalAlignment.Top,
             };
             AutomationProperties.SetHelpText(choice, sentence.Text);
-            choice.Click += (_, _) => { if (fromGroup) creating.SetKeepsInSync(value); else creating.SetEveryone(value); };
+            choice.Checked += (_, _) => { if (fromGroup) creating.SetKeepsInSync(value); else creating.SetEveryone(value); };
             return Kit.Named(choice, "TvCollectionsCreate_" + label[(label.LastIndexOf('.') + 1)..], words.Text);
         }
     }

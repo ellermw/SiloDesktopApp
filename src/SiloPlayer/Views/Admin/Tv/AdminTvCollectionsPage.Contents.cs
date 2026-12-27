@@ -43,6 +43,9 @@ public sealed partial class AdminTvCollectionsPage
     /// <summary>The height of a row of the collection's own channels: its buttons, and 6 over and under them.</summary>
     private double OwnRowHeight => (_window < TvUi.Wide ? 44 : 32) + 14;
 
+    /// <summary>The height of a synced group: its name and source or the buttons beside them, and below 640 the menu button on a line of its own.</summary>
+    private double GroupRowHeight => _window >= TvUi.Wide ? 57 : _window >= TvUi.Small ? 65 : 117;
+
     private void BuildContents(AdminTvCollectionRecord? known)
     {
         _add = _touch.Add(Kit.Action(Text.T("collections.contents.add"), "TvCollectionAdd", "plus", "AccentButtonStyle"));
@@ -67,7 +70,7 @@ public sealed partial class AdminTvCollectionsPage
         _addFirst.Click += (_, _) => _editor?.OpenAdd();
         _empty = new StackPanel { Spacing = 12, Children = { Kit.Text(Text.T("collections.contents.empty"), muted: true), _addFirst } };
 
-        _groups = new(() => new AdminTvCollectionGroupView(this, _touch), () => 57);
+        _groups = new(() => new AdminTvCollectionGroupView(this, _touch), () => GroupRowHeight);
         _syncedPart = new(Text.T("collections.contents.synced"), "TvCollectionSynced", TvUi.ListFrame(_groups.Root));
 
         _own = new(() => new AdminTvCollectionOwnRow(this, _touch), () => OwnRowHeight, OwnGap);
@@ -80,7 +83,7 @@ public sealed partial class AdminTvCollectionsPage
             Spacing = 12, Children = { _ownFailed.Root, new Grid { Children = { _own.Root, Detached(_dropLine) } }, _ownPager.Root },
         });
 
-        _leftOut = new(() => new AdminTvCollectionLeftOutRow(() => _logos, row => _editor?.PutBack(row), _touch), () => 53);
+        _leftOut = new(() => new AdminTvCollectionLeftOutRow(() => _logos, row => _editor?.PutBack(row), _touch), () => _window < TvUi.Wide ? 61 : 53);
         _leftOutFailed = new("TvCollectionLeftOutFailed", _touch, () => _ = _editor?.LeftOut.RetryAsync());
         _leftOutPager = new("TvCollectionLeftOut", Text.T("collections.contents.leftOutPager"), _touch, () => _editor?.LeftOut.Previous(), () => _editor?.LeftOut.Next());
         _leftOutFrame = Kit.Named(TvUi.ListFrame(_leftOut.Root), "TvCollectionLeftOutList", Text.T("collections.contents.leftOut"));
@@ -120,7 +123,7 @@ public sealed partial class AdminTvCollectionsPage
         var waiting = new StackPanel { Spacing = 20 };
         var groups = known?.Groups.Count ?? 0;
         var own = known == null ? 6 : (int)Math.Clamp(known.ChannelCount - known.Groups.Sum(group => group.ChannelCount), 0, AdminTvCollectionRows.PageSize);
-        if (groups > 0) waiting.Children.Add(new StackPanel { Spacing = 8, Children = { Row(20, 6), Row(Math.Min(groups, 20) * 57 + 1, Kit.RadiusXl) } });
+        if (groups > 0) waiting.Children.Add(new StackPanel { Spacing = 8, Children = { Row(20, 6), Row(Math.Min(groups, 20) * GroupRowHeight + known!.Groups.Take(20).Count(group => group.IsMissing) * 20 + 1, Kit.RadiusXl) } });
         if (own > 0)
         {
             var rows = new StackPanel { Spacing = OwnGap };
@@ -274,9 +277,10 @@ internal sealed class AdminTvCollectionPart
 internal sealed class AdminTvCollectionGroupView : Grid
 {
     /// <summary>What is under the row starts where its name does.</summary>
-    private const double Indent = 40, ChannelHeight = 45, MostHeight = 320;
+    private const double Indent = 40, MostHeight = 320;
 
     private readonly AdminTvCollectionTouch _touch;
+    private double ChannelHeight => _touch.IsNarrow ? 53 : 45;
     private readonly Viewbox _folder = TvUi.Icon("folder", 16, Kit.Muted), _alert = Kit.Icon("triangle-alert", 16, Kit.Muted);
     private readonly TextBlock _name = TvUi.FromContent(Kit.Text("", wrap: false, medium: true));
     private readonly TextBlock _facts = TvUi.FromContent(Kit.Text("", 12, muted: true));
