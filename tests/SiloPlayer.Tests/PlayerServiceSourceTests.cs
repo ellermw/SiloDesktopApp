@@ -1896,8 +1896,9 @@ public sealed class PlayerServiceSourceTests
         // Slow extraction must use managed HTTP: mpv's per-file socket timeout
         // can expire before headers arrive. Stream bounded bytes to disk, then
         // cache only a complete file that still belongs to this read owner.
-        var download = fallback.IndexOf("await SubtitleSidecarDownloadClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, fallbackBudget.Token)", StringComparison.Ordinal);
+        var download = fallback.IndexOf("await PlaybackDeliveryHttp.SendSidecarAsync(SubtitleSidecarDownloadClient, url, serverOrigin, fallbackBudget.Token)", StringComparison.Ordinal);
         Assert.True(download >= 0, "Fallback must await headers with its own cancellation budget.");
+        AssertSidecarStreamsWithCallerToken();
         var busy = fallback.IndexOf("response.StatusCode is System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.TooManyRequests", download, StringComparison.Ordinal);
         var success = fallback.IndexOf("response.EnsureSuccessStatusCode();", StringComparison.Ordinal);
         var declaredCap = fallback.IndexOf("if (response.Content.Headers.ContentLength > maxBytes) return limitOutcome;", StringComparison.Ordinal);
@@ -1956,6 +1957,15 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("if (ct.IsCancellationRequested || fileRequest != _asyncSubtitleFileRequest || !added)", native);
     }
 
+    private static void AssertSidecarStreamsWithCallerToken()
+    {
+        var delivery = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer.Core", "Services", "PlaybackDeliveryHttp.cs"));
+        Assert.Contains("SendWithRedirectsAsync(client, url, destination =>", delivery);
+        Assert.Contains("CreateRequest(HttpMethod.Get, destination, serverOrigin)", delivery);
+        Assert.Contains("}, ct, refresh ?", delivery);
+        Assert.Contains("await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)", delivery);
+    }
+
     [Fact]
     public void RemoteSidecarsAreDownloadedBeforeTheSynchronousSubAdd()
     {
@@ -1968,15 +1978,15 @@ public sealed class PlayerServiceSourceTests
         // Retry busy text with the bounded shared reader before a local add.
         // Only non-busy failures/opaque formats may use the separately bounded
         // managed disk-streaming route, never a remote native sub-add.
-        Assert.Contains("SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient, url,", prefetch);
-        Assert.Contains("HttpClient SubtitleSidecarDownloadClient = new() { Timeout = Timeout.InfiniteTimeSpan }", source);
+        Assert.Contains("SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient, url, track.Codec, bounded.Token, serverOrigin: serverOrigin)", prefetch);
+        Assert.Contains("HttpClient SubtitleSidecarDownloadClient = new(PlaybackDeliveryHttp.CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan }", source);
         Assert.Contains("bounded.CancelAfter(TimeSpan.FromMinutes(10));", prefetch);
         Assert.DoesNotContain("CreateAuthenticatedRequest", prefetch);
         Assert.Contains("if (read.Outcome == SubtitleSidecarReadOutcome.Busy) return SubtitlePrefetchOutcome.Busy;", prefetch);
         Assert.Contains("return read.CanUseUrlFallback ? await ReadUrlFallbackAsync() : SubtitlePrefetchOutcome.Error;", prefetch);
         Assert.Contains("allowUrlFallback = !read.WasBusy;", prefetch);
         Assert.Contains("if (!allowUrlFallback) return SubtitlePrefetchOutcome.Error;", prefetch);
-        Assert.Contains("await SubtitleSidecarDownloadClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, fallbackBudget.Token)", prefetch);
+        Assert.Contains("await PlaybackDeliveryHttp.SendSidecarAsync(SubtitleSidecarDownloadClient, url, serverOrigin, fallbackBudget.Token)", prefetch);
         Assert.Contains("SubtitleSidecarFile.DownloadMaxBytes(extension)", prefetch);
         Assert.DoesNotContain("mpv.AddSubtitle(", prefetch);
         Assert.DoesNotContain("mpv.AddSubtitleUnselectedAsync(", prefetch);
@@ -1990,7 +2000,8 @@ public sealed class PlayerServiceSourceTests
         var bufferWrite = reader.IndexOf("buffer.Write(chunk, 0, read);", StringComparison.Ordinal);
         Assert.True(sizeCheck >= 0 && textLimitFailure > sizeCheck && bufferWrite > textLimitFailure,
             "Chunked text sidecars must enforce the cap before buffering each chunk.");
-        Assert.Contains("http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, bounded.Token)", reader);
+        Assert.Contains("await PlaybackDeliveryHttp.SendSidecarAsync(http, url, serverOrigin, bounded.Token)", reader);
+        AssertSidecarStreamsWithCallerToken();
         Assert.DoesNotContain("CreateAuthenticatedRequest", reader);
         Assert.Contains("if (read.Failure == SubtitleSidecarReadFailure.DownloadLimit) return SubtitlePrefetchOutcome.DownloadLimit;", prefetch);
         Assert.Contains("read.Failure == SubtitleSidecarReadFailure.Timeout ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Error", prefetch);

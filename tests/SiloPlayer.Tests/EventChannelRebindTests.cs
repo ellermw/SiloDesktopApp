@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
@@ -56,6 +57,7 @@ public sealed class EventChannelRebindTests
         await fixture.UntilSubscribed(["catalog", "notifications"]);
         Assert.Equal(2, fixture.Tickets);
         Assert.Equal(2, fixture.Sockets);
+        Assert.Equal(new[] { InstalledClientVersion.Current, InstalledClientVersion.Current }, fixture.UpgradeVersions.ToArray());
     }
 
     [Fact]
@@ -100,6 +102,7 @@ public sealed class EventChannelRebindTests
         private readonly object _gate = new();
         private string[] _lastSubscribed = [];
         internal int Tickets, Sockets, ClosedSockets, SubscribeFrames;
+        internal ConcurrentQueue<string?> UpgradeVersions { get; } = new();
         internal SiloApiClient Api { get; private set; } = null!;
         internal AuthService Auth { get; private set; } = null!;
         internal EventChannelClient Events { get; private set; } = null!;
@@ -137,6 +140,7 @@ public sealed class EventChannelRebindTests
                     context.Response.StatusCode = 404;
                     return;
                 }
+                fixture.UpgradeVersions.Enqueue(context.Request.Headers["X-Silo-Client-Version"].SingleOrDefault());
                 using var socket = await context.WebSockets.AcceptWebSocketAsync("silo.events.v2");
                 Interlocked.Increment(ref fixture.Sockets);
                 try

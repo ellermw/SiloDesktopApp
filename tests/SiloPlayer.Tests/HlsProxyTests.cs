@@ -80,6 +80,7 @@ public sealed class HlsProxyTests
         Assert.All(handler.Requests, sent =>
         {
             Assert.Equal("Bearer", sent.Headers.Authorization?.Scheme);
+            Assert.Equal(InstalledClientVersion.Current, sent.Headers.TryGetValues("X-Silo-Client-Version", out var values) ? values.Single() : null);
             Assert.Contains("st=reference", sent.RequestUri!.Query);
             Assert.DoesNotContain("token=", sent.RequestUri.Query);
         });
@@ -122,11 +123,13 @@ public sealed class HlsProxyTests
             redirected =>
             {
                 Assert.Null(redirected.Headers.Authorization);
+                Assert.False(redirected.Headers.Contains("X-Silo-Client-Version"));
                 Assert.Equal("?signature=a%2Fb", redirected.RequestUri?.Query);
             },
             segment =>
             {
                 Assert.Null(segment.Headers.Authorization);
+                Assert.False(segment.Headers.Contains("X-Silo-Client-Version"));
                 Assert.Equal("https://edge.test/path/segment.m4s?signature=edge-signature", segment.RequestUri?.AbsoluteUri);
             });
         Assert.All(handler.Requests, sent => Assert.DoesNotContain("token=", sent.RequestUri!.Query));

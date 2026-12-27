@@ -347,7 +347,7 @@ public partial class App : Application
                 "windows");
             client.SetClientMetadata(
                 SiloApiClient.DefaultClientName,
-                clientVersion: null);
+                SiloPlayer.Core.Services.InstalledClientVersion.Current);
 
             if (settings.Servers.Count > 0)
             {

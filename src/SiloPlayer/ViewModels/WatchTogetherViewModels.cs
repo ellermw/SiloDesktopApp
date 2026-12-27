@@ -648,6 +648,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
             throw new OperationCanceledException("Room authority changed.", ct);
         await RunOnUiThreadAsync(() => ConnectionState = "connecting");
         var ws = new ClientWebSocket();
+        InstalledClientVersion.ApplyTo(ws.Options);
         ws.Options.AddSubProtocol(ticket.Protocol);
         ws.Options.AddSubProtocol("silo.ticket." + ticket.Ticket);
         _ws = ws;

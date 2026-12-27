@@ -253,6 +253,48 @@ public sealed class SubtitleSidecarReaderTests
     }
 
     [Fact]
+    public async Task SidecarRetriesNameOnlyTheConnectedServerAndPreserveTheAdvertisedUrl()
+    {
+        var server = new Uri("https://server.test");
+        var source = new Uri(server, "/api/v2/stream/session/subtitles/0?st=a%2Fb&token=fixture");
+        using var wire = new Wire((n, request) =>
+        {
+            Assert.Null(request.Headers.Authorization);
+            Assert.Equal(n <= 2 ? InstalledClientVersion.Current : null,
+                request.Headers.TryGetValues("X-Silo-Client-Version", out var values) ? values.Single() : null);
+            return n switch
+            {
+                1 => Busy("0"),
+                2 => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = Url } },
+                _ => Ok(),
+            };
+        });
+        using var http = new HttpClient(wire);
+        var read = await SubtitleSidecarReader.ReadAsync(http, source, "srt", default, serverOrigin: server);
+        Assert.Equal(SubtitleSidecarReadOutcome.Ready, read.Outcome);
+        Assert.Equal(new[] { source, source, Url }, wire.Urls);
+    }
+
+    [Fact]
+    public async Task CueRefreshRedirectBackToServerAddsVersionButNoAccountHeaders()
+    {
+        var server = new Uri("https://server.test/captions.srt");
+        using var wire = new Wire((n, request) =>
+        {
+            Assert.Null(request.Headers.Authorization);
+            Assert.False(request.Headers.Contains("X-Profile-Id"));
+            Assert.True(request.Headers.CacheControl is { NoCache: true, NoStore: true });
+            Assert.Equal(n == 1 ? null : InstalledClientVersion.Current,
+                request.Headers.TryGetValues("X-Silo-Client-Version", out var values) ? values.Single() : null);
+            return n == 1 ? new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = server } } : Ok();
+        });
+        using var http = new HttpClient(wire);
+        using var response = await PlaybackDeliveryHttp.SendSidecarAsync(http, Url, server, default, refresh: true);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(new[] { Url, server }, wire.Urls);
+    }
+
+    [Fact]
     public async Task NonHttpUrlDoesNotMakeARequest()
     {
         using var wire = new Wire((_, _) => Ok()); using var http = new HttpClient(wire);

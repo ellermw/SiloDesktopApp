@@ -580,18 +580,19 @@ public sealed partial class MpvPlayer : IDisposable
     }
 
     /// <summary>
-    /// Loads <paramref name="url"/>; a signed direct stream is read through <paramref name="directHandlerFactory"/> for this
-    /// load (a direct-connection session's media handler). A separate name, not an overload: fixtures find
+    /// Loads a signed stream with the connected server's origin and an optional direct-connection gateway handler.
+    /// A separate name, not an overload: fixtures find
     /// <see cref="LoadFile"/> by name.
     /// </summary>
-    public void LoadFileWithMediaHandler(string url, double startSeconds, long? fileGeneration, Func<HttpMessageHandler> directHandlerFactory)
+    public void LoadFileWithMediaHandler(string url, double startSeconds, long? fileGeneration,
+        Func<HttpMessageHandler>? directHandlerFactory, Uri? serverOrigin = null)
     {
         ThrowIfNotInitialized();
-        SubmitSubtitleFileTransition(() => LoadFileAfterSubtitleRetirement(url, null, startSeconds, fileGeneration, directHandlerFactory));
+        SubmitSubtitleFileTransition(() => LoadFileAfterSubtitleRetirement(url, null, startSeconds, fileGeneration, directHandlerFactory, serverOrigin));
     }
 
     private void LoadFileAfterSubtitleRetirement(string url, string? authHeader, double startSeconds, long? fileGeneration,
-        Func<HttpMessageHandler>? directHandlerFactory = null)
+        Func<HttpMessageHandler>? directHandlerFactory = null, Uri? serverOrigin = null)
     {
         RotateLiveLogIfNeeded();
         ResetUpscalingForLoad();
@@ -605,7 +606,7 @@ public sealed partial class MpvPlayer : IDisposable
         SetNativeString("http-header-fields",
             !nativeDirect && !string.IsNullOrEmpty(authHeader) ? $"Authorization: {authHeader}" : "");
 
-        if (nativeDirect) url = PrepareNativeDirectInput(url, directHandlerFactory);
+        if (nativeDirect) url = PrepareNativeDirectInput(url, directHandlerFactory, serverOrigin);
         else Volatile.Write(ref _directRequest, null);
 
         string[] args = startSeconds > 0.001

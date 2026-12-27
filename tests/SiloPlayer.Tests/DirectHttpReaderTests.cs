@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Player;
 
 namespace SiloPlayer.Tests;
@@ -131,6 +132,31 @@ public sealed class DirectHttpReaderTests
         Assert.Throws<InvalidDataException>(() => reader.Read(new byte[64], 64));
         Assert.Equal(64, reader.Position);
         Assert.Equal(2, requests);
+    }
+
+    [Theory]
+    [InlineData("server.test", "node.test")]
+    [InlineData("node.test", "server.test")]
+    public void SignedReadsScopeVersionToServerOnRetryRedirectAndSeek(string source, string target)
+    {
+        var server = new Uri("https://server.test");
+        var requests = 0;
+        using var reader = new DirectHttpReader($"https://{source}/stream/direct/signed", () => 1, () => new Handler(request =>
+        {
+            var host = request.RequestUri!.Host;
+            Assert.Null(request.Headers.Authorization);
+            Assert.Equal(host == server.Host ? InstalledClientVersion.Current : null,
+                request.Headers.TryGetValues("X-Silo-Client-Version", out var values) ? values.Single() : null);
+            if (++requests == 1) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            if (host == source) return new HttpResponseMessage(HttpStatusCode.Found)
+                { Headers = { Location = new Uri($"https://{target}/stream/direct/other") } };
+            Assert.Equal(target, host);
+            return Response(request.Headers.Range!.Ranges.Single().From!.Value, 128, "original");
+        }), diagnostics: null, serverOrigin: server);
+        Assert.Equal(128, reader.Length);
+        reader.Seek(64);
+        Assert.Equal(64, reader.Read(new byte[64], 64));
+        Assert.Equal(5, requests);
     }
 
     [Fact]

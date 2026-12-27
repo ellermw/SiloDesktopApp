@@ -22,7 +22,7 @@ public static class SubtitleSidecarReader
     private const int MaxAttempts = 4;
 
     public static async Task<SubtitleSidecarRead> ReadAsync(HttpClient http, Uri url, string? codec, CancellationToken ct,
-        TimeSpan? readTimeout = null)
+        TimeSpan? readTimeout = null, Uri? serverOrigin = null)
     {
         if (!url.IsAbsoluteUri || url.Scheme is not ("http" or "https"))
             return new(SubtitleSidecarReadOutcome.Fallback);
@@ -42,9 +42,7 @@ public static class SubtitleSidecarReader
             for (var attempt = 0; attempt < MaxAttempts; attempt++)
             {
                 if (wasBusy && clock.Elapsed >= Budget) return Failure();
-                // Use the advertised URL verbatim. Account headers belong to
-                // API requests, never to a server-advertised CDN/worker URL.
-                using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, bounded.Token).ConfigureAwait(false);
+                using var response = await PlaybackDeliveryHttp.SendSidecarAsync(http, url, serverOrigin, bounded.Token).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
                 {
                     wasBusy = true;

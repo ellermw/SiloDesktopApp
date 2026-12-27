@@ -31,7 +31,7 @@ public partial class PlayerService
     private readonly SubtitleSyncFeedback _subtitleSyncFeedback = new();
     private readonly List<string> _subtitleSyncFiles = [];
     // Worker/CDN reads never carry account headers, including on redirect hops.
-    private static readonly HttpClient SubtitleSyncDownloadClient = new(new HttpClientHandler { MaxAutomaticRedirections = 5 })
+    private static readonly HttpClient SubtitleSyncDownloadClient = new(PlaybackDeliveryHttp.CreateHandler())
         { Timeout = TimeSpan.FromSeconds(8) };
     // Integrated requests carry profile proof and must never follow redirects.
     private static readonly HttpClient AuthenticatedSubtitleSyncDownloadClient = new(new HttpClientHandler { AllowAutoRedirect = false })
@@ -440,18 +440,18 @@ public partial class PlayerService
             var authenticated = PlaybackManager.RequiresSubtitleAccountAuthentication(authority.BaseUrl, pair.Value.FullUrl);
             using var request = authenticated
                 ? scope.ApiClient.CreateAuthenticatedRequest(authority, HttpMethod.Get, pair.Value.FullUrl)
-                : new HttpRequestMessage(HttpMethod.Get, pair.Value.FullUrl);
+                : null;
             if (!SyncCurrent(ct) || !scope.ApiClient.IsCurrentContext(authority)) return;
-            request.Headers.CacheControl = new() { NoCache = true, NoStore = true };
+            if (request != null) request.Headers.CacheControl = new() { NoCache = true, NoStore = true };
             // A direct session's cue reload goes through its gateway handler (no redirect is followed there); any other
             // URL keeps the same handler settings as the shared clients. A regular session uses the shared clients as before.
             using var directClient = _playbackManager?.CurrentSession?.DirectTransport is { } directTransport
-                ? new HttpClient(directTransport.CreateHandler(authenticated
-                    ? new HttpClientHandler { AllowAutoRedirect = false }
-                    : new HttpClientHandler { MaxAutomaticRedirections = 5 }), disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) }
+                ? new HttpClient(directTransport.CreateHandler(PlaybackDeliveryHttp.CreateHandler()), disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) }
                 : null;
             var downloadClient = directClient ?? (authenticated ? AuthenticatedSubtitleSyncDownloadClient : SubtitleSyncDownloadClient);
-            using var response = await downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, bounded.Token);
+            using var response = request != null
+                ? await downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, bounded.Token)
+                : await PlaybackDeliveryHttp.SendSidecarAsync(downloadClient, new Uri(pair.Value.FullUrl), new Uri(authority.BaseUrl), bounded.Token, refresh: true);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength > SubtitleSidecarFile.MaxBytes)
                 throw new InvalidDataException("Subtitle cues exceed the size limit.");

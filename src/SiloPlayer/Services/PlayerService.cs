@@ -4250,10 +4250,14 @@ public partial class PlayerService : IDisposable
             WatchDirectTransport(prepared.DirectTransport);
             try
             {
-                // A direct session's in-process reader goes through its gateway handler; every other load is unchanged.
-                if (prepared.DirectTransport is { } directTransport)
+                // Signed files use the captured server origin even when there is no gateway handler.
+                if (MpvPlayer.CanOpenSignedDirectStream(prepared.LocalUrl))
+                {
+                    Uri.TryCreate(identity.BaseUrl, UriKind.Absolute, out var serverOrigin);
                     mpv.LoadFileWithMediaHandler(prepared.LocalUrl, prepared.MpvLoadStartSeconds, fileOwner,
-                        () => CreateDirectReaderHandler(directTransport));
+                        prepared.DirectTransport is { } directTransport ? () => CreateDirectReaderHandler(directTransport) : null,
+                        serverOrigin);
+                }
                 else
                     mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner);
             }
@@ -8929,7 +8933,7 @@ public partial class PlayerService : IDisposable
     private long CurrentSubtitleSidecarGeneration() => Interlocked.Read(ref _subtitleSidecarGeneration);
 
     // Complete-track extraction can outlast the short timing-correction client.
-    private static readonly HttpClient SubtitleSidecarDownloadClient = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient SubtitleSidecarDownloadClient = new(PlaybackDeliveryHttp.CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan };
 
     // Disk-streaming URL reads have their own deadline, outside the text probe.
     // Managed HTTP, unlike mpv's reader, can wait minutes for extraction headers.
@@ -9032,9 +9036,10 @@ public partial class PlayerService : IDisposable
         // local deliberately takes the shared client's name, so every read below names "the sidecar download client" of
         // this session.
         using var directSidecarClient = session?.DirectTransport is { } directTransport
-            ? new HttpClient(directTransport.CreateHandler(new HttpClientHandler()), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan }
+            ? new HttpClient(directTransport.CreateHandler(PlaybackDeliveryHttp.CreateHandler()), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan }
             : null;
         var SubtitleSidecarDownloadClient = directSidecarClient ?? PlayerService.SubtitleSidecarDownloadClient;
+        Uri.TryCreate(identity.BaseUrl, UriKind.Absolute, out var serverOrigin);
         string? path = null;
         var allowUrlFallback = true;
         async Task<SubtitlePrefetchOutcome> ReadUrlFallbackAsync()
@@ -9052,7 +9057,7 @@ public partial class PlayerService : IDisposable
             // Do not hand slow extraction to mpv: its per-file socket timeout
             // also limits the header wait. Stream to disk without buffering a
             // second full copy of bitmap tracks or changing the applied SID.
-            using var response = await SubtitleSidecarDownloadClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, fallbackBudget.Token);
+            using var response = await PlaybackDeliveryHttp.SendSidecarAsync(SubtitleSidecarDownloadClient, url, serverOrigin, fallbackBudget.Token);
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             if (response.StatusCode is System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.TooManyRequests)
                 return SubtitlePrefetchOutcome.Busy;
@@ -9100,7 +9105,7 @@ public partial class PlayerService : IDisposable
                 return await ReadUrlFallbackAsync();
             // Same URL mpv would request; never attach account Authorization
             // to server-advertised CDN/worker sidecars.
-            var read = await SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient, url, track.Codec, bounded.Token);
+            var read = await SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient, url, track.Codec, bounded.Token, serverOrigin: serverOrigin);
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             allowUrlFallback = !read.WasBusy;
             if (read.Outcome == SubtitleSidecarReadOutcome.Busy) return SubtitlePrefetchOutcome.Busy;

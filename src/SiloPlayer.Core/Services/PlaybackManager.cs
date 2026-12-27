@@ -6,7 +6,7 @@ namespace SiloPlayer.Core.Services;
 
 public partial class PlaybackManager : IDisposable
 {
-    private static readonly string s_appVersion = ResolveAppVersion();
+    private static readonly string s_appVersion = InstalledClientVersion.Current ?? "unknown";
 
     private readonly PlaybackApi _playbackApi;
     private readonly AuthService _authService;
@@ -424,23 +424,6 @@ public partial class PlaybackManager : IDisposable
         catch (Exception ex)
         {
             LocalLog.AppendLine("progress_error.txt", $"Unadopted playback session cleanup failed: {ex.Message}");
-        }
-    }
-
-    private static string ResolveAppVersion()
-    {
-        try
-        {
-            var path = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(path))
-                return "unknown";
-            return System.Diagnostics.FileVersionInfo
-                .GetVersionInfo(path)
-                .ProductVersion?.Split('+')[0] ?? "unknown";
-        }
-        catch
-        {
-            return "unknown";
         }
     }
 
