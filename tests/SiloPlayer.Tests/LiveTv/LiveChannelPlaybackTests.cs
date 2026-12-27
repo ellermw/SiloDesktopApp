@@ -16,6 +16,11 @@ internal sealed class ChannelKit
         public string Url => $"http://127.0.0.1:1/live/{Number}/index.m3u8";
         public LiveWindow? Window { get; set; } = new(10, 34, 4, null, true);
         public bool Stopped { get; private set; }
+        public long PicturesSent { get; set; }
+        public double? SegmentDuration { get; set; }
+        private double Duration => SegmentDuration ?? Window?.Segment ?? 2;
+        public double PictureSecondsSent => PicturesSent * Duration;
+        public LivePictureDelivery PictureDelivery => new(0, PictureSecondsSent, Duration, false);
         public event Action<ILiveRelay, LiveRelayEvent>? Raised;
         public string Start() => Url;
         public void Stop() => Stopped = true;
@@ -34,6 +39,7 @@ internal sealed class ChannelKit
         public string? Current { get; private set; }
         public double Position { get; set; } = 22;
         public double LoadedAhead { get; set; }
+        public bool HasVideo { get; set; } = true;
         /// <summary>mpv takes a seek and has not named its second yet.</summary>
         public bool Lags { get; set; }
         public Func<Task> Hold { get; set; } = () => Task.CompletedTask;
@@ -69,6 +75,7 @@ internal sealed class ChannelKit
     public FakeLiveClock Clock { get; } = new();
     public Surface Screen { get; } = new();
     public List<Relay> Relays { get; } = [];
+    public Func<Uri, long, ILiveRelay>? CreateRelay { get; set; }
     public List<(string ChannelId, TvPlaySessionStart Body)> Starts { get; } = [];
     public List<string> Reads { get; } = [];
     public List<string> Stops { get; } = [];
@@ -96,6 +103,7 @@ internal sealed class ChannelKit
     public IScheduledChannelPlayer? Scheduled { get; init; }
     public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
+    public ILiveCapabilityProvider Capabilities { get; init; } = H264LiveCapabilities.Instance;
     /// <summary>How far back a session may go; none unless the test says so.</summary>
     public double Rewind { get; set; }
     private readonly Dictionary<string, string> _channelOf = [];
@@ -140,12 +148,14 @@ internal sealed class ChannelKit
             },
             InstallationId = () => Task.FromResult("install-1"),
             Random = () => 0.5,
+            Capabilities = Capabilities,
             MaxTimeshiftSeconds = hooks.MaxTimeshiftSeconds,
             Hidden = hooks.Hidden, Offline = hooks.Offline, OnUnsupported = hooks.OnUnsupported, OnLineupChanged = hooks.OnLineupChanged,
         },
         Resolve = address => new Uri(new Uri("https://silo.example/"), address),
         Relay = (master, number) =>
         {
+            if (CreateRelay != null) return CreateRelay(master, number);
             var relay = new Relay(master, number);
             Relays.Add(relay);
             return relay;
@@ -176,6 +186,8 @@ internal sealed class ChannelKit
     public ChannelKit Show()
     {
         Clock.Flush();
+        if (Screen.HasVideo && Relays.LastOrDefault() is { PicturesSent: 0 } relay && relay.Url == Screen.Current)
+            relay.PicturesSent = 1;
         Player.OnFileLoaded();
         Player.OnPictureShown();
         Clock.Flush();

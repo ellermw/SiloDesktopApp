@@ -32,7 +32,11 @@ public sealed record DashboardRouteNode(string Key, string Kind, string Label, s
 public sealed record DashboardScanGroup(string LibraryId, DashboardActiveScan Primary, int Count);
 
 /// <summary>A settings health item; State is ok, warn, off or info.</summary>
-public sealed record DashboardHealthItem(string Id, string Label, string State, string StateText, string Detail, string? ActionLabel, string? ActionPage);
+public sealed record DashboardHealthItem(string Id, string Label, string State, string StateText, string Detail, string? ActionLabel, string? ActionPage)
+{
+    /// <summary>The admin page the whole item opens; null for one that only says what is wrong.</summary>
+    public string? Href { get; init; }
+}
 
 public static class DashboardPresentation
 {

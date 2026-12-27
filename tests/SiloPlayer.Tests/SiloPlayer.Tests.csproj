@@ -38,9 +38,13 @@
     <Compile Include="..\..\src\SiloPlayer\Services\ToastHostPlacement.cs" Link="Production\ToastHostPlacement.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\HlsProxy.cs" Link="Production\HlsProxy.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveHlsProxy.cs" Link="Production\LiveHlsProxy.cs" />
+    <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveHlsProxy.Mp4.cs" Link="Production\LiveHlsProxy.Mp4.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveChannelPlayback.cs" Link="Production\LiveChannelPlayback.cs" />
+    <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveChannelPlayback.Hevc.cs" Link="Production\LiveChannelPlayback.Hevc.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveChannelPlayback.Scheduled.cs" Link="Production\LiveChannelPlayback.Scheduled.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveChannelPlayback.Captions.cs" Link="Production\LiveChannelPlayback.Captions.cs" />
+    <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveChannelPlayback.Dock.cs" Link="Production\LiveChannelPlayback.Dock.cs" />
+    <Compile Include="..\SiloPlayer.NativeRegressionTests\LiveTvHevcStream.cs" Link="LiveTv\LiveTvHevcStream.cs" />
     <Compile Include="..\..\src\SiloPlayer\Helpers\PlayingNextLayout.cs" Link="Production\PlayingNextLayout.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\PlaybackMenus\PlaybackQualityMenuModel.cs" Link="Production\PlaybackQualityMenuModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\PlaybackMenus\PlaybackSpeedMenuModel.cs" Link="Production\PlaybackSpeedMenuModel.cs" />

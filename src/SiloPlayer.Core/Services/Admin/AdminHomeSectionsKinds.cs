@@ -44,7 +44,7 @@ public static class AdminHomeSectionsKinds
     private static string T(string key, object? values = null) => AdminHomeSectionsText.T(key, values);
     public static string Label(string type) => T("web.home.rows.kinds." + (Kinds.TryGetValue(type, out var kind) ? kind.Key : "unknown"));
     public static string Name(string type) => Kinds.TryGetValue(type, out var kind) ? kind.Name : "Row";
-    public static string Group(string type) => Kinds.TryGetValue(type, out var kind) ? kind.Group : "collections";
+    public static string Group(string? type) => type != null && Kinds.TryGetValue(type, out var kind) ? kind.Group : "collections";
     public static string Sentence(string type) => T("web.home.rows.kindSentences." + (Kinds.TryGetValue(type, out var kind) ? kind.Key : "unknown"));
     public static int Rank(string type) { var index = Order.IndexOf(type); return index == -1 ? Order.Count : index; }
     public static string GroupLabel(string group) => T("web.home.rows.groups." + group);

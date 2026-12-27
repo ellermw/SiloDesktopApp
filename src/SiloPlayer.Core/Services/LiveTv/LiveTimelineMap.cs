@@ -18,6 +18,9 @@ public enum LiveTimelineChange
 /// <param name="ReliableSeeks">Every segment so far could be put on the timeline.</param>
 public sealed record LiveWindow(double Start, double End, double Segment, double? HoldBack, bool ReliableSeeks);
 
+/// <summary>One uninterrupted run of distinct picture deliveries, in seconds. Failed remembers any failed transfer on this load.</summary>
+public readonly record struct LivePictureDelivery(long Generation, double Seconds, double LastDuration, bool Failed);
+
 /// <summary>
 /// One continuous timeline over a live playlist. The server starts the stream's own timestamps over
 /// each time its source comes back, so a segment's place is counted here instead: the first one ever
@@ -32,7 +35,7 @@ public sealed class LiveTimelineMap
     // A player that is behind may still ask for a segment that has left the playlist.
     private const int KeptBehind = 64;
 
-    private readonly record struct Place(double Start, double Duration, long Run, long Discontinuity);
+    private readonly record struct Place(double Start, double Duration, long Run, long Discontinuity, bool Delivered = false);
 
     private readonly object _gate = new();
     private readonly SortedDictionary<long, Place> _places = [];
@@ -40,6 +43,10 @@ public sealed class LiveTimelineMap
     private long _last = -1;
     private long _run;
     private long _shift;
+    private double _pictureSeconds;
+    private long? _lastPicture;
+    private LivePictureDelivery _delivery;
+    private long _delay = LiveTsRetimer.TicksPerSecond / 4;
     private bool _reliable = true;
     private LiveWindow? _window;
 
@@ -48,6 +55,35 @@ public sealed class LiveTimelineMap
 
     /// <summary>The oldest segment still on this timeline, including those kept behind the playlist.</summary>
     public double? RetainedStart { get { lock (_gate) return _places.Count == 0 ? null : _places.Values.First().Start; } }
+
+    /// <summary>Actual media delivered, counted once per sequence even across playlist refreshes and seeks.</summary>
+    public double PictureSecondsSent { get { lock (_gate) return _pictureSeconds; } }
+
+    public LivePictureDelivery PictureDelivery { get { lock (_gate) return _delivery; } }
+
+    public void PictureFailed()
+    {
+        lock (_gate)
+        {
+            _lastPicture = null;
+            _delivery = new(_delivery.Generation + 1, 0, 0, true);
+        }
+    }
+
+    public void PictureSent(long sequence)
+    {
+        lock (_gate)
+        {
+            if (!_places.TryGetValue(sequence, out var place) || sequence == _lastPicture) return;
+            if (_lastPicture is { } last && (sequence != last + 1 || place.Delivered))
+                _delivery = new(_delivery.Generation + 1, 0, 0, _delivery.Failed);
+            _lastPicture = sequence;
+            if (place.Delivered) return;
+            _places[sequence] = place with { Delivered = true };
+            _pictureSeconds += place.Duration;
+            _delivery = _delivery with { Seconds = _delivery.Seconds + place.Duration, LastDuration = place.Duration };
+        }
+    }
 
     public LiveTimelineChange Apply(LivePlaylistDocument playlist)
     {
@@ -113,6 +149,16 @@ public sealed class LiveTimelineMap
             if (_offsets.TryGetValue(place.Run, out var known)) return known;
             return _offsets[place.Run] = (long)Math.Round(place.Start * LiveTsRetimer.TicksPerSecond) - firstPictureTicks;
         }
+    }
+
+    /// <summary>
+    /// How long before they are shown the pictures of this load are decoded, in 90 kHz ticks: a quarter of a
+    /// second, or as long as any of its segments needed. The same for all, because FFmpeg drops the
+    /// pictures of a segment that begins to be decoded before the one in front of it is.
+    /// </summary>
+    public long DelayOf(long needed)
+    {
+        lock (_gate) return _delay = Math.Max(_delay, needed);
     }
 
     /// <summary>A segment went to the player with the timestamps it had: places on the timeline may be wrong from here on.</summary>

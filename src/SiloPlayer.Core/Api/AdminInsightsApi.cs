@@ -39,6 +39,10 @@ public sealed class AdminInsightsUnsupportedException(string path) : Exception("
 public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadline = null)
 {
     public const string BasePath = "/api/v2/admin/insights";
+    /// <summary>The downloads list is not under <see cref="BasePath"/> (official 8007b626d).</summary>
+    public const string DownloadsBasePath = "/api/v2/admin/media-transfers";
+    /// <summary>Rows per Downloads page (<c>INSIGHTS_DOWNLOADS_PAGE_SIZE</c>).</summary>
+    public const int DownloadsPageSize = 50;
 
     /// <summary>The whole-call deadline of one read (retries included); a constructor argument replaces it, which is for tests.</summary>
     public static readonly TimeSpan ReadDeadline = TimeSpan.FromSeconds(90);
@@ -113,6 +117,22 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
     /// </summary>
     public static string ProblemsPath(AdminInsightsWindow window, AdminInsightsProblemsView? view = null, bool refresh = false)
         => Build("/problems", window, Scope.Account, refresh, (view ?? new AdminInsightsProblemsView()).Query().ToArray());
+
+    /// <summary>
+    /// Files sent outside a playback session (official <c>useAdminInsightsDownloads</c>, 8007b626d): the window and the account, the view's
+    /// filter, the page size and the cursor. The route refuses anything else, so it takes no library, profile or refresh flag.
+    /// </summary>
+    public static string DownloadsPath(AdminInsightsWindow window, bool active = false, bool atPlaybackSpeed = false, string? cursor = null)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        var extra = new List<(string, string)>(5);
+        if (PositiveId(window.UserId, "account") is { } user) extra.Add(("user_id", user));
+        if (active) extra.Add(("active", "true"));
+        if (atPlaybackSpeed) extra.Add(("at_playback_speed", "true"));
+        extra.Add(("limit", DownloadsPageSize.ToString(CultureInfo.InvariantCulture)));
+        if (!string.IsNullOrEmpty(cursor)) extra.Add(("cursor", cursor));
+        return DownloadsBasePath + Build("", window, Scope.None, refresh: false, extra.ToArray())[BasePath.Length..];
+    }
 
     // ── Reads ────────────────────────────────────────────────
 
@@ -204,6 +224,11 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
     public Task<AdminInsightsAI> GetAiAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool refresh = false,
         CancellationToken ct = default)
         => ReadAsync<AdminInsightsAI>(lease, AiPath(window, refresh), ct);
+
+    /// <summary>One page of the downloads list, only for a server whose capabilities report <c>downloads</c>.</summary>
+    public Task<AdminMediaTransferPage> GetDownloadsAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool active = false,
+        bool atPlaybackSpeed = false, string? cursor = null, CancellationToken ct = default)
+        => ReadAsync<AdminMediaTransferPage>(lease, DownloadsPath(window, active, atPlaybackSpeed, cursor), ct);
 
     // ── Transport ────────────────────────────────────────────
 

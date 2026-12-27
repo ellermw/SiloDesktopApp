@@ -93,6 +93,7 @@ public sealed partial class AdminPlaybackHistoryPage
         var line = new LogsWrapPanel { Spacing = 6 };
         line.Children.Add(MethodBadge(row));
         if (AP.IsJellyfinSession(session)) line.Children.Add(JellyfinBadge());
+        if (A.TvOriginPill(session.Origin) is { } live) line.Children.Add(live);
         line.Children.Add(StatusBadge(row));
         if (AP.FormatTranscodeModeSummary(session) is { } mode) line.Children.Add(DetailBadge(mode));
         if (AP.FormatToneMapSummary(session) is { } toneMap)

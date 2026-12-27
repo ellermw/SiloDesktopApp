@@ -134,9 +134,10 @@ public sealed partial class MpvOscRuntimeTests
         assert(key('silo-play-pause-space') == 'silo-pause-toggle', 'Space')
         assert(key('silo-seek-back') == 'silo-live-skip back' and key('silo-seek-fwd') == 'silo-live-skip forward', 'the arrows')
         assert(key('silo-captions-toggle') == 'silo-live-button captions' and key('silo-captions-toggle-shift') == 'silo-live-button captions', 'C')
-        for _, name in ipairs({'silo-window-minimize', 'silo-subtitle-cycle-forward', 'silo-menu-home'}) do
+        for _, name in ipairs({'silo-subtitle-cycle-forward', 'silo-menu-home'}) do
             assert(key(name) == '', name .. ' does something')
         end
+        assert(key('silo-window-minimize') == 'silo-minimize', 'N docks the channel')
         handlers['osc-toggle-stats']()
         assert(not s.stats_visible, 'the library playback info opened')
         assert(key('silo-menu-escape') == 'silo-escape-unhandled', 'Escape leaves')

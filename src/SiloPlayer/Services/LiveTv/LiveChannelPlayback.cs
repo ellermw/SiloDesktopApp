@@ -2,6 +2,7 @@ using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.LiveTv;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
 
 namespace SiloPlayer.Services.LiveTv;
@@ -23,6 +24,8 @@ public interface ILivePlayerSurface
     void Seek(double seconds);
     /// <summary>A picture that ran out of video goes on once this much is loaded.</summary>
     void SetRefill(double seconds);
+    /// <summary>False once mpv has given up on the picture of the file it opened, and plays the sound alone.</summary>
+    bool HasVideo => true;
     /// <summary>Whether mpv plays this address now. Called from mpv's own thread.</summary>
     bool IsCurrentInput(string url);
     /// <summary>
@@ -172,10 +175,15 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         public long Number { get; } = number;
         public ILiveRelay Relay { get; } = relay;
+        /// <summary>mpv received a whole picture segment and no picture failure explains its loss.</summary>
+        public bool PictureDelivered => Relay.PicturesSent > 0 && !Relay.PictureDeliveryFailed;
         public string Url { get; } = url;
+        /// <summary>It is the source's own HEVC.</summary>
+        public bool Hevc { get; set; }
         /// <summary>mpv has been given the address.</summary>
         public bool Submitted { get; set; }
         public bool FileLoaded { get; set; }
+        public long? NoVideoSinceMs { get; set; }
         /// <summary>The first picture has shown.</summary>
         public bool Started { get; set; }
         /// <summary>Its stream is over under a paused picture, which stays until Play.</summary>
@@ -371,6 +379,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _rememberTimer?.Dispose();
         _rememberTimer = null;
         DropPicture();
+        // A place in the channel before is none in this one.
+        _leftAtMs = null;
         _programs?.Reset();
         // It may go on to the next channel of a run of presses, from in here.
         _switching.On(channelId, by);
@@ -486,7 +496,9 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
                 _loadKey = playing.LoadKey;
                 Load(playing.Session);
                 return;
-            case LivePlaying:
+            case LivePlaying same:
+                // Its stream may have been set up anew in the other form.
+                if (_load is { } load) load.Hevc = same.Session.IsHevc;
                 FitWindow();
                 break;
             case LiveEnded { Reason: "outranked" }:
@@ -540,7 +552,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     // --- the stream in mpv
 
-    private void Load(TvPlaySession session)
+    private void Load(TvPlaySession session, ILiveRelay? previous = null)
     {
         DropPicture();
         if (_deps.Resolve(session.MasterUrl) is not { } master)
@@ -553,6 +565,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         try
         {
             relay = _deps.Relay(master, ++_loads);
+            if (previous != null) relay.ContinueFrom(previous);
             relay.Raised += OnRelay;
             url = relay.Start();
         }
@@ -561,7 +574,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             FailLater();
             return;
         }
-        var load = _load = new(_loads, relay, url, _clock.NowMs);
+        var load = _load = new(_loads, relay, url, _clock.NowMs) { Hevc = session.IsHevc };
         _lastWindow = SessionWindow;
         AfterHold(() =>
         {
@@ -588,7 +601,9 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     /// <summary>The same session's stream again, at live.</summary>
     private void Reload()
     {
-        if (Mine is LivePlaying playing) Load(playing.Session);
+        if (Mine is LivePlaying playing) Load(playing.Session, _load?.Relay);
+        // What a viewer who had gone back was watching went with the stream before.
+        _leftAtMs = null;
     }
 
     /// <summary>
@@ -597,6 +612,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     /// </summary>
     private void DropPicture()
     {
+        if (_load is { } leaving) NotePlace(leaving);
         _sampler?.Dispose();
         _sampler = null;
         // No wait of the abandoned picture's may show over the next.
@@ -671,6 +687,12 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             Publish();
             return;
         }
+        if (seek == null && ReturnsToPlace(load)) return;
+        if (seek != null)
+        {
+            _pendingSeek = null;
+            EndWait();
+        }
         load.LastAdvanceMs = _clock.NowMs;
         load.Started = true;
         load.LastPosition = _surface.Position;
@@ -684,9 +706,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     }
 
     /// <summary>mpv could not play a load, or not any further. Called from its thread.</summary>
-    public void OnInputFailed(long number) => _clock.Post(() =>
+    public void OnInputFailed(long number, PlaybackRouteFailure failure = PlaybackRouteFailure.MediaLoad) => _clock.Post(() =>
     {
-        if (_load is { } load && load.Number == number) Fail(load);
+        if (_load is { } load && load.Number == number)
+            Fail(load, noPicture: load.Hevc && (failure == PlaybackRouteFailure.Decoder ||
+                failure == PlaybackRouteFailure.NothingToPlay && !load.Started && load.PictureDelivered));
     });
 
     /// <summary>mpv came to the end of a file: a live stream has none. Called from its thread.</summary>
@@ -763,13 +787,14 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     }
 
     /// <summary>This stream plays no further: the session is read before anything is loaded again.</summary>
-    private void Fail(Loaded load)
+    /// <param name="noPicture">Its picture could not be shown.</param>
+    private void Fail(Loaded load, bool noPicture = false)
     {
         if (load.Over) return;
         // A paused picture stays as it is, and Play goes on from it.
         if (_paused) load.Over = true;
         else DropPicture();
-        _controller.PlayerFailed();
+        _controller.PlayerFailed(noPicture);
         Publish();
     }
 
@@ -803,14 +828,29 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         }
         if (_paused || load.Over)
         {
+            load.NoVideoSinceMs = null;
             load.LastAdvanceMs = now;
             return;
         }
-        var position = At;
+        // During the initial restoration, At can still be the requested second rather than the picture.
+        var position = load.Started ? At : _surface.Position;
         var advanced = (position - load.LastPosition) * 1000;
         load.LastPosition = position;
         // A jump is not playing.
-        if (load.Started && advanced > 0 && advanced <= elapsed * 1.25 + 250)
+        var moving = advanced > 0 && advanced <= elapsed * 1.25 + 250;
+        if (!load.Started && _pendingSeek is { } restoring && moving && now - _seekAtMs >= SeekNamedMs)
+        {
+            // The restart was missed or the seek ignored. Don't hide a playing replacement until the watchdog fires.
+            _seekTo = null;
+            if (position < restoring.Target - SeekNamedSeconds || position > restoring.Target + (now - _seekAtMs) / 1000d + SeekNamedSeconds)
+            {
+                _following = true;
+                SayRestarted();
+            }
+            PictureShown(load, restoring);
+            return;
+        }
+        if (load.Started && moving)
         {
             load.LastAdvanceMs = now;
             load.PlayedMs += advanced;
@@ -830,6 +870,23 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         else if (now - load.LastAdvanceMs >= GiveUpMs)
         {
             Fail(load);
+            return;
+        }
+        if (load.Hevc && load.FileLoaded && !_surface.HasVideo)
+        {
+            // mpv can drop the track while the relay is still sending the first segment.
+            if (load.Relay.PicturesSent == 0 && !load.Relay.PictureDeliveryFailed)
+            {
+                load.NoVideoSinceMs ??= now;
+                if (now - load.NoVideoSinceMs.Value < PictureMissingMs) return;
+            }
+            Fail(load, noPicture: load.PictureDelivered);
+            return;
+        }
+        load.NoVideoSinceMs = null;
+        if (PictureMissing(load, now))
+        {
+            Fail(load, noPicture: true);
             return;
         }
         // Until it has played, mpv may still name a second of the file before.
@@ -1379,6 +1436,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         PublishCaptions();
         var browsing = _browsing ? FormattableString.Invariant($"true {_besideList.Right:0.####} {_besideList.Bottom:0.####}") : "false";
         if (browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = browsing).Split(' '));
+        TellDock();
     }
 
     private void PublishHead(TvPlayChannel? channel)
@@ -1429,7 +1487,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["live"] = AppStrings.Get("web.tv.player.live", null, "Live"),
             ["live_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.live", null, "Live")),
             ["golive_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.goLive", null, "Go to live")),
-            ["guide_text"] = AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
+            ["guide_text"] = _deps.ShowInGuide == null ? AppStrings.Get("web.tv.view.onNow", null, "On Now")
+                : AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
             ["channels_text"] = AppStrings.Get("web.tv.player.channels", null, "Channels"),
             ["buttons"] = Buttons().Select(button => new Dictionary<string, object?>
             {
@@ -1475,7 +1534,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         _coverTimer?.Dispose();
         _coverTimer = null;
-        var cover = HasPicture ? null : Cover();
+        var cover = _coverSaid = HasPicture ? null : Cover();
         Say("osc-live-cover", new Dictionary<string, object?>
         {
             ["on"] = cover != null,
