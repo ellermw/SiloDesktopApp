@@ -550,7 +550,9 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
         var profile = ImportProfile(owner);
         if (local.SidebarPinImports.GetValueOrDefault(profile)) return;
         BeginPinImport(local, save, owner, profile);
-        await save();
+        try { await save(); }
+        catch (IOException) { /* Keep eligibility in memory so the server toggle can proceed. */ }
+        catch (UnauthorizedAccessException) { }
     }
 
     public async Task ImportLegacySidebarPinsAsync(AppSettings local, Func<Task> save, CancellationToken cancellationToken = default)

@@ -262,6 +262,22 @@ public sealed class SidebarShortcutPinsTests
     private const string OnePin = """{"1":[{"type":"section","id":"old","label":"Old"}]}""";
 
     [Fact]
+    public async Task FailedLocalSaveDoesNotBlockAPinDuringImport()
+    {
+        using var server = new Server();
+        var service = server.Service(out _);
+        var settings = new AppSettings();
+        var pin = Section(1, "new");
+
+        await service.EnsureLoadedForPinToggleAsync(settings, () => Task.FromException(new IOException()));
+        await service.SetShortcutPresenceAsync(pin, present: true);
+
+        Assert.Equal("PUT", Assert.Single(server.Writes).Method);
+        Assert.Equal(pin.SemanticKey, Assert.Single(server.Items).SemanticKey);
+        Assert.Contains(pin.SemanticKey, Assert.Single(settings.SidebarPinImportProgress.Values).Excluded);
+    }
+
+    [Fact]
     public async Task FailedInitialValuesReadRemainsEligibleAfterAddingANewPin()
     {
         using var server = new Server { Legacy = OnePin, FailValues = true };
