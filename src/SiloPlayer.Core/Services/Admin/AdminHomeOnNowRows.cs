@@ -59,8 +59,8 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
         Changed?.Invoke();
     }
 
-    /// <summary>The Retry of a failed read: the rows last answered stay on screen while they are read.</summary>
-    public async Task RetryAsync()
+    /// <summary>Reads again (Retry, Reload rows, after a section goes): the rows last answered stay on screen while they are read.</summary>
+    public async Task ReloadAsync()
     {
         if (_session is not { Loading: false, Retrying: false } session) return;
         session.Retrying = true;

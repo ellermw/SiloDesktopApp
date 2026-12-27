@@ -189,7 +189,7 @@ public sealed partial class AdminHomeSectionsPage
             var targets = all ? others.Select(library => new AdminHomeSectionScope("library", library.Id)).ToArray() : null;
             var result = await controller.RestoreAsync(snapshot, resetSupported && reset, targets);
             if (!_active || !owner.IsCurrent) return true;
-            if (result.PrimaryRestored) { _ = ReloadOnNowAsync(); ReportRestore(others, all, result); return true; }
+            if (result.PrimaryRestored) { await ReloadOnNowAsync(); ReportRestore(others, all, result); return true; }
             var state = controller.State;
             if (state.Failure == AdminHomeSectionsFailure.Conflict) { conflict.Visibility = Visibility.Visible; dialog.IsPrimaryButtonEnabled = false; return false; }
             if (state.Failure == AdminHomeSectionsFailure.Refused) { error.Text = state.Error ?? T("web.admin.homeRows.restore.failed"); error.Visibility = Visibility.Visible; return false; }
