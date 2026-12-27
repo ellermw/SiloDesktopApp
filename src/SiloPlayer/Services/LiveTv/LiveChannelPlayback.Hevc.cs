@@ -38,10 +38,11 @@ public sealed partial class LiveChannelPlayback
         var segment = window?.Segment ?? 2;
         // As in LiveFollow, hold-back beyond three segments allows for a whole burst.
         var burst = Math.Max(0, (window?.HoldBack ?? 0) - 3 * segment);
-        // At the live edge a longer segment takes its own duration to arrive. Only the previous
-        // segment sets the jitter allowance; buffered media cannot extend it.
+        // The relay waits one target duration between polls when the playlist grows, so a gap
+        // that long between batches of shorter segments is normal, not an outage. Only the
+        // previous segment sets the jitter allowance; buffered media cannot extend it.
         var last = _arriving.Delivery.LastDuration;
-        var cadence = Math.Max(Math.Max(last, delivery.LastDuration), burst);
+        var cadence = Math.Max(Math.Max(Math.Max(last, delivery.LastDuration), segment), burst);
         var jitterMs = last * 500 + SampleMs;
         var gapMs = Math.Clamp(cadence * 1_000 + jitterMs, 3_000, GiveUpMs / 2);
         if (_arriving.NewestMs == 0 || now - _arriving.NewestMs > gapMs ||

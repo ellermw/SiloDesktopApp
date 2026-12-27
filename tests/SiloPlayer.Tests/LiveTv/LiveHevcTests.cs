@@ -586,17 +586,23 @@ public sealed class LiveHevcPlaybackTests
         Assert.Equal([true, false], Hevc(kit));
     }
 
-    [Fact]
-    public void SixSecondBurstsWithoutAPictureLeadToFallbackOnlyOnAFreshDelivery()
+    [Theory]
+    [InlineData(2, 12, 0)]
+    [InlineData(6, null, 0)]
+    [InlineData(6, null, 500)]
+    public void SixSecondBurstsWithoutAPictureLeadToFallbackOnlyOnAFreshDelivery(int target, int? holdBack, int splitMs)
     {
         var kit = Kit();
         kit.Player.Start("a");
         kit.Clock.Flush();
-        kit.Last.Window = new(10, 110, 2, 12, true);
+        kit.Last.Window = new(10, 110, target, holdBack, true);
+        kit.Last.SegmentDuration = 2;
         kit.Last.PicturesSent += 3;
         kit.Clock.Advance(6_000);
-        kit.Last.PicturesSent += 3;
-        kit.Clock.Advance(6_000);
+        kit.Last.PicturesSent++;
+        if (splitMs > 0) kit.Clock.Advance(splitMs);
+        kit.Last.PicturesSent += 2;
+        kit.Clock.Advance(6_000 - splitMs);
         Assert.Single(kit.Starts);
         kit.Last.PicturesSent += 3;
         kit.Clock.Advance(500);
