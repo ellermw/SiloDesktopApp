@@ -209,6 +209,42 @@ public sealed class LiveInfoSectionsTests
     }
 
     [Fact]
+    public void EquivalentLocaleRefreshKeepsScheduledPlaybackInfoAnnouncementsWorking()
+    {
+        var locales = new LocaleService();
+        var original = locales.Create(AppLocaleResolution.Resolve(null, ["de"], "de-DE"));
+        Assert.True(locales.Apply(original));
+        // The scheduled program's OSC keeps the stamp it received before the refresh.
+        var published = original.PresentationGeneration;
+        string Snapshot(string dropped) => JsonSerializer.Serialize(new[] { new
+        {
+            locale_generation = published, header = "VIDEO",
+            rows = new[] { new { id = "video.droppedFrames", label = original.Get("web.player.info.droppedFrames"), value = dropped } },
+        } });
+
+        var refreshed = locales.Create(AppLocaleResolution.Resolve("de", ["de"], "de-DE"));
+        Assert.False(locales.Apply(refreshed));
+        Assert.Same(refreshed, locales.Current);
+        Assert.True(refreshed.Generation > original.Generation);
+        Assert.Equal(published, refreshed.PresentationGeneration);
+        using var applied = AppStrings.UseForCurrentFlow(locales.Current);
+        var opening = PlaybackStatsSnapshot.Parse(Snapshot("0"));
+        Assert.NotNull(opening);
+        var clock = new FakeLiveClock();
+        var spoken = new List<string>();
+        using var panel = new PlaybackStatsAnnouncements(clock, opening, changes => spoken.Add(Assert.Single(changes).Value));
+        var update = PlaybackStatsSnapshot.Parse(Snapshot("1"));
+        Assert.NotNull(update);
+        panel.Update(update);
+        clock.Advance(15_000);
+        Assert.Equal("1", Assert.Single(spoken));
+
+        Assert.True(locales.Apply(locales.Create(AppLocaleResolution.Resolve("en", ["de"], "de-DE"))));
+        using var translated = AppStrings.UseForCurrentFlow(locales.Current);
+        Assert.Null(PlaybackStatsSnapshot.Parse(Snapshot("2")));
+    }
+
+    [Fact]
     public void BrowsingCancelsTheDeadlineUntilThePanelDisplaysItsCurrentCounters()
     {
         var kit = new ChannelKit().On("a");

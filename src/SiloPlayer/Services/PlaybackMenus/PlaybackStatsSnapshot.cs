@@ -109,7 +109,7 @@ internal static class PlaybackStatsSnapshot
                     !section.TryGetProperty("rows", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() > 128) return null;
                 // A cached or queued live snapshot must not establish the new language's spoken baseline.
                 if (section.TryGetProperty("locale_generation", out var locale) &&
-                    (locale.ValueKind != JsonValueKind.Number || !locale.TryGetDouble(out var generation) || generation != AppStrings.Current.Generation)) return null;
+                    (locale.ValueKind != JsonValueKind.Number || !locale.TryGetDouble(out var generation) || generation != AppStrings.Current.PresentationGeneration)) return null;
                 foreach (var row in items.EnumerateArray())
                 {
                     if (!Text(row, "label", 256, out var label) || !Text(row, "value", 2048, out var value)) return null;

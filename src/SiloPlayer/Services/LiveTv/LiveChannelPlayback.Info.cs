@@ -52,7 +52,7 @@ public sealed partial class LiveChannelPlayback
             : new LivePlayerReading(reading.PlayerWidth, reading.PlayerHeight);
         Say("osc-live-info", new Dictionary<string, object?>
         {
-            ["locale_generation"] = AppStrings.Current.Generation,
+            ["locale_generation"] = AppStrings.Current.PresentationGeneration,
             ["title"] = AppStrings.Get("web.player.info.heading", null, "Playback info"),
             ["sections"] = LiveInfoSections.Build(session.Id, session.Playback, player, _controller.Stalls),
         }, ref _saidInfo);
