@@ -225,6 +225,7 @@ internal static class PlayerMarkerEditorNativeFixture
         Invoke(stage.Button("Intro, "));
         Invoke(stage.Button("Set start"));
         Invoke(stage.Button("Credits / Outro, "));
+        await stage.Settle();
         Invoke(stage.Button("Clear Credits / Outro marker"));
         var held = stage.Wire.Held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Invoke(stage.Button("Save"));
@@ -322,11 +323,12 @@ internal static class PlayerMarkerEditorNativeFixture
         stage.Language("de");
         await Until(() => stage.Find("Speichern") != null, "The open panel kept its English words.");
         await stage.Settle();
+        Require(!Descendants<TextBlock>(stage.Root).Any(block => Shows(block) && block.IsTextTrimmed), "Words of the German panel are cut.");
         await stage.Picture("10-german-1440");
         stage.Language("ar");
         await stage.Settle();
         await Until(() => stage.Root.FlowDirection == FlowDirection.RightToLeft, "The panel was not mirrored.");
-        Require(Math.Abs(stage.Frame().X + stage.Frame().Width - (1440 - 24)) <= 1, $"The mirrored panel is not at the start side: {stage.Frame()}.");
+        Require(Math.Abs(stage.Frame().X - 24) <= 1, $"The mirrored panel left its side of the player: {stage.Frame()}.");
         await stage.Picture("11-arabic-1440");
         LocaleService.Shared.Apply(LocaleService.Shared.Create(locale.Resolution));
         Call(stage.Service, "RefreshPlaybackText");
@@ -344,7 +346,7 @@ internal static class PlayerMarkerEditorNativeFixture
             Call(stage.Service, "RetireMarkerEditor");
         }
         finally { saved.UiTextScale = "default"; settings.Save(saved); }
-        Program.Log("PASS: the open panel follows the interface language, mirrors with it, and grows with the text size.");
+        Program.Log("PASS: the open panel follows the interface language, mirrors in its place, cuts no word, and grows with the text size.");
     }
 
     // -- Escape and the player's keys. Last, because it moves the keyboard to the panel --
@@ -730,7 +732,7 @@ internal static class PlayerMarkerEditorNativeFixture
     private static bool Shows(UIElement element)
     {
         for (DependencyObject? at = element; at != null; at = VisualTreeHelper.GetParent(at))
-            if (at is UIElement { Visibility: Visibility.Collapsed }) return false;
+            if (at is UIElement { Visibility: Visibility.Collapsed } or UIElement { Opacity: 0 }) return false;
         return element is not FrameworkElement sized || sized.ActualWidth > 0 && sized.ActualHeight > 0;
     }
 

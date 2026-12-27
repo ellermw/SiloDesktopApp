@@ -63,7 +63,8 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
     private readonly List<KindRow> _rows = [];
     private readonly StackPanel _list = new() { Spacing = 4, Padding = new Thickness(8, 0, 8, 8) };
     private long _language = -1;
-    private double _scale = 1, _height;
+    private readonly Grid _foot = new() { ColumnSpacing = 6 };
+    private double _scale = 1, _height, _wordsWidth;
     private RectInt32 _window;
     private (double X, double Y) _offset, _dragBase;
     private (int X, int Y) _dragFrom;
@@ -80,7 +81,7 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         _head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var grip = WebUiIcon.Create("grip-horizontal", 16, White(.3));
+        var grip = Icon("grip-horizontal", 16, White(.3));
         grip.VerticalAlignment = VerticalAlignment.Top; grip.Margin = new Thickness(0, 2, 0, 0);
         _head.Children.Add(grip);
         AutomationProperties.SetHeadingLevel(_title, AutomationHeadingLevel.Level2);
@@ -108,30 +109,28 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
 
         _resetAll = TextButton(Light(.6), 10, () => { _editor.ResetAll(); _actions.Changed(); });
         _resetAllText.TextTrimming = TextTrimming.CharacterEllipsis;
-        _resetAll.Content = IconAndText(WebUiIcon.Create("rotate-ccw", 14, White(.6)), _resetAllText, 4);
+        _resetAll.Content = IconAndText(Icon("rotate-ccw", 14, White(.6)), _resetAllText, 4);
         _resetAll.HorizontalAlignment = HorizontalAlignment.Right;
         _cancel = TextButton(Light(.7), 12, actions.Close);
         _cancel.Content = _cancelText;
         _save = Plain(new(Light(1), Light(.9), Light(.9), NeutralColor, NeutralColor), 8, actions.Save);
         _save.Padding = new Thickness(14, 6, 14, 6);
-        _saveIcon = WebUiIcon.Create("check", 14, Neutral);
+        _saveIcon = Icon("check", 14, Neutral);
         _saving = new ProgressRing { Width = 12, Height = 12, MinWidth = 0, MinHeight = 0, IsActive = false, Foreground = Neutral, Visibility = Visibility.Collapsed };
         var slot = new Grid { Width = 14, Height = 14 };
         slot.Children.Add(_saveIcon); slot.Children.Add(_saving);
         _save.Content = IconAndText(slot, _saveText, 6);
         _clock.FontFamily = Mono; _clock.VerticalAlignment = VerticalAlignment.Center;
-        // Reset all gives way first where the words of a language are long.
-        var foot = new Grid { ColumnSpacing = 6 };
-        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) foot.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) _foot.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
         FrameworkElement[] parts = [_clock, _resetAll, _cancel, _save];
-        for (var column = 0; column < parts.Length; column++) { Grid.SetColumn(parts[column], column); foot.Children.Add(parts[column]); }
+        for (var column = 0; column < parts.Length; column++) { Grid.SetColumn(parts[column], column); _foot.Children.Add(parts[column]); }
 
         var body = new StackPanel();
         body.Children.Add(_head); body.Children.Add(_list); body.Children.Add(_errorBox);
         body.Children.Add(new Border
         {
             BorderBrush = White(.06), BorderThickness = new Thickness(0, 1, 0, 0), Background = PlaybackMenuStyle.Rgb(51, 0, 0, 0),
-            CornerRadius = new CornerRadius(0, 0, PlaybackMenuStyle.PanelRadius - 1, PlaybackMenuStyle.PanelRadius - 1), Padding = new Thickness(16, 12, 16, 12), Child = foot,
+            CornerRadius = new CornerRadius(0, 0, PlaybackMenuStyle.PanelRadius - 1, PlaybackMenuStyle.PanelRadius - 1), Padding = new Thickness(16, 12, 16, 12), Child = _foot,
         });
         _frame = new Border
         {
@@ -178,13 +177,19 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         if (_language != AppStrings.Current.Generation)
         {
             Relabel();
-            if (Shown) Place(); // The start side can be the other one now.
+            MeasureWords();
+            if (Shown) Place();
         }
         foreach (var row in _rows) row.Apply();
         CompanionParts.SetText(_error, _editor.Error ?? "");
         CompanionParts.Show(_errorBox, _editor.Error != null);
         CompanionParts.SetText(_clock, PlayerService.FormatTime(_actions.Playhead()));
-        CompanionParts.Show(_resetAll, _editor.Dirty);
+        // Its place is kept while there is nothing to reset, so the panel has one width.
+        if (_resetAll.IsEnabled != _editor.Dirty || _resetAll.Opacity != (_editor.Dirty ? 1 : 0))
+        {
+            Enable(_resetAll, _editor.Dirty, 0);
+            AutomationProperties.SetAccessibilityView(_resetAll, _editor.Dirty ? AccessibilityView.Content : AccessibilityView.Raw);
+        }
         Enable(_save, _editor.Dirty && !_editor.Saving, .4);
         if (_saving.IsActive != _editor.Saving) _saving.IsActive = _editor.Saving;
         CompanionParts.Show(_saving, _editor.Saving);
@@ -212,7 +217,17 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
     protected override void OnLaidOut()
     {
         App.Services?.GetService<AccessibilityService>()?.ApplySavedToNew(_root);
+        MeasureWords();
         if (IsForeground && !CompanionParts.HasFocus(_root)) FocusSelected();
+    }
+
+    // The lower row in words of the interface language: the panel is never narrower than it.
+    private void MeasureWords()
+    {
+        if (!_foot.IsLoaded) return;
+        _foot.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        _wordsWidth = Math.Ceiling(_foot.DesiredSize.Width) + 34;
+        _foot.InvalidateMeasure();
     }
 
     // -- Where it is --
@@ -223,12 +238,12 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         _scale = scale;
         double videoWidth = video.Width / scale, videoHeight = video.Height / scale;
         var text = Math.Max(1, CompanionParts.TextScale);
-        var width = Math.Max(1, Math.Min(PanelWidth * text, videoWidth - 2 * EdgeMargin));
-        // Official: 1.5rem from the start and 11rem from the bottom; 1rem and 10rem on a narrow player.
+        var width = Math.Max(1, Math.Min(Math.Max(PanelWidth * text, _wordsWidth), videoWidth - 2 * EdgeMargin));
+        // Official: 1.5rem from the start and 11rem from the bottom; 1rem and 10rem on a narrow player. Like the other panels of
+        // the player it keeps its side in a right-to-left language: the controls under it do not mirror, and the skip pill is opposite.
         var wide = videoWidth >= PlaybackCompanionPanel.NarrowWidth;
-        double side = wide ? 24 : 16, bottom = wide ? 176 : 160;
+        double left = wide ? 24 : 16, bottom = wide ? 176 : 160;
         var height = _height > 0 ? _height : 300;
-        var left = _root.FlowDirection == FlowDirection.RightToLeft ? videoWidth - side - width : side;
         var top = videoHeight - bottom - height;
         // The panel stays inside the player, however it was dragged and whatever size the player has now.
         var x = Math.Max(EdgeMargin, Math.Min(videoWidth - width - EdgeMargin, left + _offset.X));
@@ -321,7 +336,16 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
     {
         var line = new TextBlock { FontSize = size, FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center };
         if (brush != null) line.Foreground = brush;
-        return line;
+        // A line that is first shown later takes the viewer's text size then.
+        return CompanionParts.Sized(line);
+    }
+
+    // A picture of a thing keeps its direction in a right-to-left panel.
+    private static Viewbox Icon(string name, double size, Brush brush)
+    {
+        var icon = WebUiIcon.Create(name, size, brush);
+        icon.FlowDirection = FlowDirection.LeftToRight;
+        return icon;
     }
 
     private static void Enable(Button button, bool enabled, double dimmed)
@@ -374,7 +398,7 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         button.Padding = new Thickness(padding);
         // The icon's own brush follows the pointer: its strokes do not take the button's foreground.
         var stroke = new SolidColorBrush(colour);
-        button.Content = WebUiIcon.Create(icon, size, stroke);
+        button.Content = Icon(icon, size, stroke);
         button.PointerEntered += (_, _) => { if (button.IsEnabled) stroke.Color = hover; };
         button.PointerExited += (_, _) => stroke.Color = colour;
         button.PointerCanceled += (_, _) => stroke.Color = colour;
@@ -430,7 +454,8 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
             Grid.SetColumn(_range, 2); line.Children.Add(_range);
             Select = new SelectableButton
             {
-                MinWidth = 0, MinHeight = 27, Padding = new Thickness(0, 4, 0, 4), CornerRadius = new CornerRadius(6), Content = line, SelectionContainer = panel._list,
+                // The button is cut to its corners, and the selected dot's ring stands two pixels out of its slot.
+                MinWidth = 0, MinHeight = 27, Padding = new Thickness(2, 4, 0, 4), Margin = new Thickness(-2, 0, 0, 0), CornerRadius = new CornerRadius(6), Content = line, SelectionContainer = panel._list,
                 Role = AutomationControlType.ListItem, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Choose = Choose,
             };
