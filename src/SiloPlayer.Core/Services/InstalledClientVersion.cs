@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.WebSockets;
 
 namespace SiloPlayer.Core.Services;
 
@@ -10,6 +11,13 @@ public static class InstalledClientVersion
 {
     /// <summary>Null when the running program says no version.</summary>
     public static string? Current { get; } = Read(Environment.ProcessPath);
+
+    internal const string HeaderName = "X-Silo-Client-Version";
+
+    internal static void ApplyTo(ClientWebSocketOptions options)
+    {
+        if (Current is { } release) options.SetRequestHeader(HeaderName, release);
+    }
 
     /// <summary>"1.2.3-beta.1+source" is release "1.2.3-beta.1"; nothing, or build metadata alone, is no version.</summary>
     internal static string? FromProductVersion(string? productVersion)

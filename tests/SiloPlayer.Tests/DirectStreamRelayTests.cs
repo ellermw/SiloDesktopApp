@@ -237,7 +237,25 @@ public sealed class DirectStreamRelayTests
         {
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             Assert.Equal("access-token", request.Headers.Authorization?.Parameter);
+            Assert.Equal(InstalledClientVersion.Current, request.Headers.TryGetValues("X-Silo-Client-Version", out var values) ? values.Single() : null);
         });
+    }
+
+    [Fact]
+    public async Task RelayAsync_AddsVersionOnRedirectBackToServerEvenWithoutAccountToken()
+    {
+        var handler = new SequenceHandler(request => request.RequestUri!.Host == "cdn.test"
+            ? new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri("https://server.test/api/v2/stream/session") } }
+            : CreateResponse(HttpStatusCode.OK, new MemoryStream([1]), 1, null));
+        using var client = new HttpClient(handler);
+        var relay = new DirectStreamRelay(client, new Uri("https://cdn.test/media"), () => null,
+            maxRetries: 0, serverOrigin: new Uri("https://server.test"));
+
+        await relay.RelayAsync(Stream.Null, null, null, CancellationToken.None);
+
+        Assert.Collection(handler.Requests,
+            cdn => Assert.False(cdn.Headers.Contains("X-Silo-Client-Version")),
+            server => Assert.Equal(InstalledClientVersion.Current, server.Headers.TryGetValues("X-Silo-Client-Version", out var values) ? values.Single() : null));
     }
 
     [Fact]

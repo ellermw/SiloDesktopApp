@@ -100,6 +100,7 @@ public sealed class PlaybackWebSocket : IDisposable
             // Tickets are single-use and must be freshly minted on every reconnect.
             var ticket = await _playbackApi.CreateControlTicketAsync(_sessionId, ct);
             if (!_apiClient.IsCurrentContext(_authority)) return false;
+            InstalledClientVersion.ApplyTo(ws.Options);
             ws.Options.AddSubProtocol(ticket.Protocol);
             ws.Options.AddSubProtocol("silo.ticket." + ticket.Ticket);
             var logUrl = wsUrl.Contains('?') ? wsUrl[..wsUrl.IndexOf('?')] : wsUrl;

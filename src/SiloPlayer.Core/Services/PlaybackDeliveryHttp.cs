@@ -13,10 +13,12 @@ internal static class PlaybackDeliveryHttp
     };
 
     internal static HttpRequestMessage CreateRequest(HttpMethod method, Uri destination,
-        Uri? serverOrigin, Func<string?> accessTokenProvider)
+        Uri? serverOrigin, Func<string?>? accessTokenProvider = null)
     {
         var request = new HttpRequestMessage(method, destination);
-        if (PlaybackDeliveryUrl.AllowsAccountToken(serverOrigin, destination) &&
+        if (PlaybackDeliveryUrl.IsServerOrigin(serverOrigin, destination) && InstalledClientVersion.Current is { } release)
+            request.Headers.TryAddWithoutValidation(InstalledClientVersion.HeaderName, release);
+        if (accessTokenProvider != null && PlaybackDeliveryUrl.AllowsAccountToken(serverOrigin, destination) &&
             accessTokenProvider() is { } token && !string.IsNullOrWhiteSpace(token))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return request;

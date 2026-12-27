@@ -85,6 +85,7 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
     }
 
     private readonly Uri _master;
+    private readonly Uri? _serverOrigin;
     private readonly HttpClient _http;
     private readonly LiveRelayTimings _timings;
     private readonly string _routeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -108,12 +109,15 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
 
     /// <param name="master">The session's master playlist, absolute. It is a bearer address.</param>
     /// <param name="load">Numbers this load: requests and events of an earlier one belong to nobody.</param>
-    public LiveHlsProxy(Uri master, long load) : this(master, load, PlaybackDeliveryHttp.CreateHandler(), new()) { }
+    /// <param name="serverOrigin">The connected server, not necessarily the host of the master playlist.</param>
+    public LiveHlsProxy(Uri master, long load, Uri? serverOrigin = null)
+        : this(master, load, PlaybackDeliveryHttp.CreateHandler(), new(), serverOrigin) { }
 
-    internal LiveHlsProxy(Uri master, long load, HttpMessageHandler handler, LiveRelayTimings timings)
+    internal LiveHlsProxy(Uri master, long load, HttpMessageHandler handler, LiveRelayTimings timings, Uri? serverOrigin = null)
     {
         if (!PlaybackDeliveryUrl.IsHttpUrl(master)) throw new ArgumentException("The live stream must have an absolute HTTP or HTTPS address.");
         _master = master;
+        _serverOrigin = serverOrigin;
         Load = load;
         _timings = timings;
         _http = new(handler) { Timeout = Timeout.InfiniteTimeSpan };
@@ -268,7 +272,8 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
 
     /// <summary>The path is the authorization: no account credential goes with it, and nothing is added to the address.</summary>
     private Task<HttpResponseMessage> SendAsync(Uri address, CancellationToken ct)
-        => PlaybackDeliveryHttp.SendAsync(_http, address, static destination => new(HttpMethod.Get, destination), ct);
+        => PlaybackDeliveryHttp.SendAsync(_http, address,
+            destination => PlaybackDeliveryHttp.CreateRequest(HttpMethod.Get, destination, _serverOrigin), ct);
 
     private static Uri? Resolve(Uri from, string address)
         => Uri.TryCreate(from, address, out var resolved) && PlaybackDeliveryUrl.IsHttpUrl(resolved) ? resolved : null;

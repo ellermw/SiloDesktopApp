@@ -80,7 +80,7 @@ public sealed class LiveHlsProxyTests
         public Kit(Upstream? upstream = null, LiveRelayTimings? timings = null, long load = 7)
         {
             Upstream = upstream ?? new();
-            Proxy = new(Master, load, Upstream, timings ?? Quick);
+            Proxy = new(Master, load, Upstream, timings ?? Quick, new Uri("https://server.test"));
             Proxy.Raised += (_, what) =>
             {
                 _events.Enqueue(what);
@@ -131,6 +131,8 @@ public sealed class LiveHlsProxyTests
         Assert.Equal($"/api/v2/tv/live/s/{Grant}/master.m3u8", asked[0].RequestUri!.PathAndQuery);
         Assert.Equal($"/api/v2/tv/live/s/{Grant}/e/3/index.m3u8?behind=6", asked[1].RequestUri!.PathAndQuery);
         Assert.All(asked, request => Assert.True(request.Headers.Authorization == null && !request.Headers.Contains("X-Profile-Id") && !request.RequestUri!.Query.Contains("silo_v")));
+        Assert.All(asked, request => Assert.Equal(InstalledClientVersion.Current,
+            request.Headers.TryGetValues("X-Silo-Client-Version", out var values) ? values.Single() : null));
     }
 
     [Fact]

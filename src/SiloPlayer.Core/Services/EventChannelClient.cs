@@ -619,6 +619,7 @@ public sealed class EventChannelClient : IDisposable
         if (!_apiClient.IsCurrentContext(context)) throw new AuthorityChangedException(ct);
 
         var ws = new ClientWebSocket();
+        InstalledClientVersion.ApplyTo(ws.Options);
         ws.Options.AddSubProtocol("silo.events.v2");
         ws.Options.AddSubProtocol("silo.ticket." + ticket);
         lock (_lock) { _ws = ws; _activeSocketContext = context; }

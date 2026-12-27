@@ -23,13 +23,15 @@ public static class PlaybackDeliveryUrl
     }
 
     public static bool AllowsAccountToken(Uri? serverOrigin, Uri destination) =>
+        IsServerOrigin(serverOrigin, destination) && !IsSignedNodeUrl(destination);
+
+    internal static bool IsServerOrigin(Uri? serverOrigin, Uri destination) =>
         serverOrigin is not null &&
         IsHttpUrl(serverOrigin) &&
         IsHttpUrl(destination) &&
         serverOrigin.Scheme == destination.Scheme &&
         string.Equals(serverOrigin.IdnHost, destination.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-        serverOrigin.Port == destination.Port &&
-        !IsSignedNodeUrl(destination);
+        serverOrigin.Port == destination.Port;
 
     internal static bool IsHttpUrl(Uri uri) =>
         uri.IsAbsoluteUri &&

@@ -101,6 +101,7 @@ public sealed class LogsStreamClient(AdminMonitorApi api, Func<ILogsSocket>? soc
         public int? CloseStatus { get; private set; }
         public async Task ConnectAsync(Uri address, IReadOnlyList<string> protocols, CancellationToken ct)
         {
+            InstalledClientVersion.ApplyTo(_socket.Options);
             foreach (var protocol in protocols) _socket.Options.AddSubProtocol(protocol);
             await _socket.ConnectAsync(address, ct).ConfigureAwait(false);
             if (_socket.SubProtocol != Protocol) throw new InvalidDataException("The log server selected an unexpected protocol.");
