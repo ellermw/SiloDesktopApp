@@ -190,15 +190,25 @@ public sealed class AdminLiveViewersStoreTests
 
     [Theory]
     [InlineData("/api/v2/tv/channel-logos/news?sig=a", "https://silo.test/api/v2/tv/channel-logos/news?sig=a")]
+    [InlineData("/api/v2/tv/channel-logos/0017/ab?exp=1&sig=2", "https://silo.test/api/v2/tv/channel-logos/0017/ab?exp=1&sig=2")]
+    [InlineData("https://silo.test/api/v2/tv/channel-logos/c/ab?exp=1&sig=a", "https://silo.test/api/v2/tv/channel-logos/c/ab?exp=1&sig=a")]
+    [InlineData("/api/v2/artwork/logos/news.webp?sig=a%2Fb", "https://silo.test/api/v2/artwork/logos/news.webp?sig=a%2Fb")]
+    [InlineData("https://other.test/api/v2/artwork/logos/news.webp", null)]
     [InlineData("//other.test/api/v2/tv/channel-logos/news", null)]
     [InlineData("https://silo.test:8443/api/v2/tv/channel-logos/news", null)]
     [InlineData("http://silo.test/api/v2/tv/channel-logos/news", null)]
     [InlineData("https://other.test/api/v2/tv/channel-logos/news", null)]
     [InlineData("/api/v2/admin/users?next=/api/v2/tv/channel-logos/news", null)]
     [InlineData("/api/v2/tv/channel-logos/..%2fsecret", null)]
+    [InlineData("/api/v2/tv/channel-logos/c//ab", null)]
+    [InlineData("/api/v2/tv/channel-logos/c/./ab", null)]
+    [InlineData("/api/v2/tv/channel-logos/c/../ab", null)]
+    [InlineData("/api/v2/artwork/logos/%2e%2e/ab", null)]
+    [InlineData("/api/v2/tv/channel-logos/c%5Cab", null)]
+    [InlineData(@"/api/v2/tv/channel-logos/c\ab", null)]
     public async Task OnlyServerLogosArePublishedAndTheirLifetimeEndsWithDemand(string url, string? expected)
     {
-        using var h = new Harness { Body = Viewers("s").Replace("\"channel_id\"", $"\"channel_logo_url\":\"{url}\",\"channel_id\"") };
+        using var h = new Harness { Body = Viewers("s").Replace("\"channel_id\"", $"\"channel_logo_url\":{System.Text.Json.JsonSerializer.Serialize(url)},\"channel_id\"") };
         using var reads = h.Store.AcquireReads();
         await h.Until(() => h.Clock.Pending == 1);
         var entry = Assert.Single(h.Store.Current.Entries);

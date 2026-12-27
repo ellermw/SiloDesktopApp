@@ -26,14 +26,20 @@ public sealed class AdminLiveViewersApi(SiloApiClient client, AdminMonitorApi mo
         };
     }
 
-    // Only a signed server logo, never a URL resolved later against another account's server.
+    // Bind source logos and uploaded artwork to this lease's server before publishing them.
     private static string? Logo(Uri origin, string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(origin, url, out var logo) || logo.Scheme is not ("http" or "https") ||
             logo.Scheme != origin.Scheme || logo.IdnHost != origin.IdnHost || logo.Port != origin.Port || logo.UserInfo.Length != 0 ||
-            logo.Fragment.Length != 0 || !logo.AbsolutePath.StartsWith(TvImages.LogoPath, StringComparison.Ordinal)) return null;
-        var key = logo.AbsolutePath[TvImages.LogoPath.Length..];
-        return key.Length > 0 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') ? logo.AbsoluteUri : null;
+            logo.Fragment.Length != 0) return null;
+        var path = logo.AbsolutePath;
+        if (!path.StartsWith(TvImages.LogoPath, StringComparison.Ordinal) && !path.StartsWith("/api/v2/artwork/", StringComparison.Ordinal)) return null;
+
+        // Uri normalizes dot segments and backslashes. Check the original spelling, not the signed query.
+        var raw = url.Split('?', 2)[0];
+        if (raw.Contains('\\') || raw.Contains('%') || raw.Split('/').Any(segment => segment is "." or "..")) return null;
+        return path[1..].Split('/').All(segment => segment.Length > 0 &&
+            segment.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')) ? logo.AbsoluteUri : null;
     }
 
     /// <summary>Every account's name by its id. A live viewer carries the id alone.</summary>

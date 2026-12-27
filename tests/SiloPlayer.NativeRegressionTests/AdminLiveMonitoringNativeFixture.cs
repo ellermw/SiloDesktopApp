@@ -35,6 +35,7 @@ using Windows.Storage;
 internal static class AdminLiveMonitoringNativeFixture
 {
     private const string Settings = "/api/v2/admin/tv/settings", Streams = "/api/v2/admin/tv/streams";
+    private const string LogoPath = "/api/v2/tv/channel-logos/c-live-2/ab";
     private static readonly List<string> Failures = [];
 
     private sealed class Realtime : IAdminRealtimeChannel
@@ -66,7 +67,7 @@ internal static class AdminLiveMonitoringNativeFixture
             await Task.Yield();
             var path = request.RequestUri!.AbsolutePath;
             Reads.Enqueue(path);
-            if (path == "/api/v2/tv/channel-logos/channel-logo.bmp")
+            if (path == LogoPath)
             {
                 var picture = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Logo()) };
                 picture.Content.Headers.ContentType = new("image/bmp");
@@ -151,7 +152,7 @@ internal static class AdminLiveMonitoringNativeFixture
         server.Viewers =
         [
             Server.Viewer("live-1", "21", "in-1", "4.1", "Harbour News", "Evening Report", color: "blue", profile: "Kids"),
-            Server.Viewer("live-2", "22", "in-2", "12", "Lakeside Movies Around The Clock With A Very Long Channel Name", "A Feature Film With An Equally Long Title That Ends In An Ellipsis", logo: "/api/v2/tv/channel-logos/channel-logo.bmp?sig=a", paused: true, profile: "A profile with a long name"),
+            Server.Viewer("live-2", "22", "in-2", "12", "Lakeside Movies Around The Clock With A Very Long Channel Name", "A Feature Film With An Equally Long Title That Ends In An Ellipsis", logo: LogoPath + "?exp=1&sig=a", paused: true, profile: "A profile with a long name"),
             Server.Viewer("live-3", "23", "in-3", "31", "Meadow Kids", null),
             // Starting: nothing is known of its stream yet, and its account is not in the list.
             Server.Viewer("live-4", "99", null, null, null, null, watched: 3),
