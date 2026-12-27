@@ -379,16 +379,23 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     private async Task RereadAsync()
     {
         if (Record is not { } asked || Owner is not { IsCurrent: true } owner) return;
+        var listed = Status?.Etag;
         try
         {
             var (latest, read) = await ReadDetailAsync(owner);
-            // A write that landed meanwhile is newer than this read: the read is dropped. The form is as it is now, not as it was when this was asked.
-            if (!IsMine(owner) || Record.Etag != asked.Etag || HasConflict || IsDeleting || IsDeleted) return;
+            if (!IsMine(owner)) return;
+            // Even a discarded detail can disprove the listed policy, but not a newer row or write that arrived during the read.
+            if (Record.Etag != asked.Etag || HasConflict || IsDeleting || IsDeleted)
+            {
+                if (listed != latest.Etag && Status?.Etag == listed) ConfigurationChanged(listed);
+                return;
+            }
             var previous = Record;
             if (previous.Etag != latest.Etag || previous.Id != latest.Id || previous.Name != latest.Name) CloseDelete();
             // A write-only address cannot be compared. Only an explicit reload may move its precondition.
             if (Address.Replaces && previous.Etag != latest.Etag)
             {
+                if (listed != latest.Etag && Status?.Etag == listed) ConfigurationChanged(listed);
                 if (IsBusy) ConfigurationChanged(previous.Etag);
                 else EnterConflict(previous.Etag);
                 return;

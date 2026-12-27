@@ -603,6 +603,49 @@ public sealed class AdminTvSourceEditorTests
         Assert.Equal(AdminTvSourceHealth.HeldQuestion(page.Held!, 0), page.AskingHeld);
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADiscardedRefreshDetailInvalidatesTheListedRemovalPolicy(bool replacingAddress) => Run(async () =>
+    {
+        using var bench = Bench();
+        var page = await bench.OpenSourceAsync();
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-2\""), ("updated_at", "2026-11-14T11:00:00Z"),
+            ("status", "held"), ("status_code", "shrank"), ("held", AdminTvSourcesServer.Parse("""{"absent":5,"listed":1,"new":0,"since":"2026-11-14T11:00:00Z"}""")))];
+        if (replacingAddress)
+        {
+            page.SetAddress(new(AdminTvAddressMode.Url, "https://example.test/mine"));
+            await bench.Store.Sources.ReadAgainAsync();
+        }
+        else
+        {
+            page.SetName("Mine");
+            bench.Server.On(Patch, _ => AdminTvSourcesServer.Problem(412, "precondition_failed", "Changed."));
+            await page.SaveAsync();
+            Assert.True(page.HasConflict);
+        }
+        await UntilAsync(() => page.Status?.Etag == "\"s1-2\"", "the listed hold");
+        Assert.True(page.CanApplyHeld);
+        Assert.Equal(7, page.Status!.RemoveUnlistedAfterDays);
+
+        AdminTvSourcesServer.With(bench.Server.Sources[0], ("etag", "\"s1-3\""), ("updated_at", "2026-11-14T12:00:00Z"), ("remove_unlisted_after_days", 0));
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded", ("held", AdminTvSourcesServer.Parse("""{"code":"shrank","from":6,"to":1,"absent":5,"new":0}"""))));
+        bench.Server.On("GET /sources", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        await page.RefreshAsync();
+        await UntilAsync(() => bench.Store.Sources.Error != null, "the failed list read");
+        Assert.True(page.HasConflict);
+        Assert.Equal("\"s1-2\"", page.Status!.Etag);
+        Assert.False(page.CanApplyHeld);
+        page.AskHeld();
+        Assert.Null(page.AskingHeld);
+        await page.ConfirmHeldAsync();
+        Assert.Empty(Assert.Single(bench.Server.Calls(Refresh)).Query);
+
+        await page.ReloadAsync();
+        page.AskHeld();
+        Assert.Equal(AdminTvSourceHealth.HeldQuestion(page.Held!, 0), page.AskingHeld);
+    });
+
     [Fact]
     public void AHoldThatEndsEndsItsQuestion() => Run(async () =>
     {
