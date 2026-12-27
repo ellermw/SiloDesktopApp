@@ -1441,8 +1441,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     }
 
     /// <summary>
-    /// The timeline: read again while its bar is seen, and said only when it shows something else. With the
-    /// controls hidden, how much the channel holds is not looked at: it grows all the while a playlist fills.
+    /// The timeline: read again while its bar is seen. Hidden controls keep their last available span,
+    /// but captions still need to know when the relay lets go of older segments.
     /// </summary>
     private void PublishBar()
     {
@@ -1454,7 +1454,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         var available = _controlsShown || _saidBar == null ? Math.Round(view.Available, MidpointRounding.AwayFromZero) : _saidBar.Available;
         var seekable = view.Seekable && !OnPlayStartsAnew;
         var bar = new LiveBar(seekable, view.AtLive, _cushion > 0, view.CanBack && seekable, view.CanForward && seekable,
-            behind, behind < 1 ? "" : LiveTimelineView.Clock(behind), available, view.Span);
+            behind, behind < 1 ? "" : LiveTimelineView.Clock(behind), available, view.Span,
+            _captionsWanted && HasCaptions ? _load?.Relay.RetainedStart : null);
         if (bar != _saidBar) _surface.Send("osc-live-bar", JsonSerializer.Serialize(_saidBar = bar, BarJson));
         _barTimer?.Dispose();
         _barTimer = _controlsShown && seekable && HasPicture ? _clock.After(BarMs, PublishBar) : null;
@@ -1465,7 +1466,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     /// <param name="Clock">The same as a clock; empty at live.</param>
     /// <param name="Available">What of the bar can be reached, from its live end.</param>
     /// <param name="Span">All of the bar.</param>
-    private sealed record LiveBar(bool Seekable, bool AtLive, bool CanGoCloser, bool Back, bool Forward, double Behind, string Clock, double Available, double Span);
+    /// <param name="RetainedStart">For caption history only: an absolute media time, not seconds behind live.</param>
+    private sealed record LiveBar(bool Seekable, bool AtLive, bool CanGoCloser, bool Back, bool Forward, double Behind, string Clock, double Available, double Span, double? RetainedStart);
     private static readonly JsonSerializerOptions BarJson = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     /// <summary>What stands in place of the picture until the first one shows, and whenever there is none.</summary>

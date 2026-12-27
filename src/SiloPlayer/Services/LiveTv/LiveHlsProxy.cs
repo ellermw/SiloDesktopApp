@@ -27,6 +27,8 @@ public interface ILiveRelay
 {
     /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
     LiveWindow? Window { get; }
+    /// <summary>The earliest media time still retained, independent of the session's current rewind allowance.</summary>
+    double? RetainedStart => Window?.Start;
     /// <summary>Raised on a worker thread.</summary>
     event Action<ILiveRelay, LiveRelayEvent>? Raised;
     /// <summary>Starts reading the channel, and answers the address to give to mpv.</summary>
@@ -123,6 +125,7 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
 
     /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
     public LiveWindow? Window => _map.Window;
+    public double? RetainedStart => _map.RetainedStart;
 
     /// <summary>At most one of the two endings is raised, once.</summary>
     public event Action<ILiveRelay, LiveRelayEvent>? Raised;

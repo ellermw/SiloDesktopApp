@@ -57,6 +57,21 @@ public sealed class LiveCaptionTests
     }
 
     [Fact]
+    public void CaptionHistoryUsesTheRelayTimelineRatherThanTheBarSpan()
+    {
+        var kit = Kit(new() { ["a"] = ["CC1"] });
+        kit.Rewind = 120;
+        kit.On("a");
+        kit.Last.Window = new(110, 230, 2, 30, true);
+        kit.Screen.Position = 225;
+        kit.Player.PressExtra("captions");
+        Assert.Equal(90, kit.Bar.GetProperty("span").GetDouble());
+        Assert.Equal(110, kit.Bar.GetProperty("retained_start").GetDouble());
+        kit.Player.SeekBehind(double.PositiveInfinity);
+        Assert.Equal(112, kit.Screen.Position);
+    }
+
+    [Fact]
     public void AnotherPartsButtonStandsBesideIt()
     {
         var kit = Kit(new() { ["a"] = ["CC1"] }).On("a");

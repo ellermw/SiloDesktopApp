@@ -200,6 +200,38 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void TrimmingKeepsReplacementsAcrossStallsAndWindowGrowth() => Assert.Equal("passed", LiveCaptions("""
+        local number, property, at, snapshot = mp.get_property_number, mp.get_property, 0, ''
+        mp.get_property_number = function(name, default) if name == 'time-pos' then return at end return number(name, default) end
+        mp.get_property = function(name, default) if name == 'sub-text/ass-full' then return snapshot end return property(name, default) end
+        handlers['osc-live-captions']('true')
+        local function stamp(t) return string.format('0:%02d:%02d.00', math.floor(t / 60), t % 60) end
+        local function check(span, retained, old, replacement, latest, landing, expanded)
+            at, snapshot = retained - 40, ''
+            live.captions.new_file() live.captions.restarted()
+            bar({span=span, retained_start=10})
+            hear('sub-text/ass-full', event(stamp(at), open, {15, 0, 'LONG GONE'}))
+            at, snapshot = old, event(stamp(old), open, {15, 0, 'OLD'})
+            hear('sub-text/ass-full', snapshot)
+            at = replacement
+            hear('sub-text/ass-full', event(stamp(at), stamp(landing), {15, 0, 'NEW'}))
+            bar({span=span, retained_start=retained})
+            at = latest
+            hear('sub-text/ass-full', event(stamp(at), open, {15, 0, 'LATEST'}))
+            assert(live.captions.starts[1] == old, 'did not trim just the unreachable history')
+            if expanded then bar({span=expanded, retained_start=retained}) end
+            at = landing
+            live.captions.discontinuity() live.captions.restarted() hidden(1)
+            assert(#drawn() == 0, 'a seek to ' .. landing .. ' revived the old screen')
+        end
+        -- Stalled playlists ending at 600 and 230, with six and thirty seconds of hold-back.
+        check(114, 478, 466, 468, 599, 480)
+        check(90, 110, 110, 111, 225, 112)
+        -- A heartbeat expands the same load's window after the trim.
+        check(60, 90, 105, 110, 205, 112, 120)
+        """));
+
+    [Fact]
     public void LiveCaptionsBeingTypedStayWhereTheyBegan() => Assert.Equal("passed", LiveCaptions("""
         handlers['osc-live-captions']('true')
         local x, foot
@@ -289,6 +321,23 @@ public sealed partial class MpvOscRuntimeTests
         """, 1280, 720));
 
     [Fact]
+    public void PortraitLetterboxChangesMoveUnchangedCaptionsWithThePicture() => Assert.Equal("passed", LiveCaptions("""
+        local dims = letterbox(656, 656)
+        dims.w, dims.h = 1080, 1920
+        handlers['osc-live-captions']('true')
+        says({1, 12, 'TOP'}, {14, 12, 'LOW'}) hidden(1)
+        local before = drawn()
+        dims.mt, dims.mb = 735, 735
+        hidden(1)
+        local rows, half = drawn(), live.captions.look.step / 2
+        assert(near(rows[1].y, before[1].y + 79) and rows[1].y - half >= 735, 'top stayed in the black bar')
+        assert(rows[2].y < before[2].y and rows[2].y + half <= 1920 - 735, 'lower margin ignored')
+        dims.mt, dims.mb = 900, 900
+        says({1, 12, 'TOP'}, {2, 12, 'NEXT'}) hidden(1)
+        assert(near(live.captions.look.step, 2 * half) and drawn()[2].y + half <= 1020, 'the inset crowded out a line')
+        """, 1080, 1920));
+
+    [Fact]
     public void AddingRowSevenKeepsRowFiveAndTheBlankLine() => Assert.Equal("passed", LiveCaptions("""
         letterbox(90, 90)
         handlers['osc-live-captions']('true')
@@ -298,6 +347,35 @@ public sealed partial class MpvOscRuntimeTests
         local rows = drawn()
         assert(near(rows[1].y, upper), 'row five moved when row seven appeared')
         assert(near(rows[2].y - rows[1].y, 2 * live.captions.look.step), 'lost the intervening blank row')
+        """, 1280, 720));
+
+    [Fact]
+    public void ACaptionBlockFollowsItsRowsAcrossRowFiveInBothDirections() => Assert.Equal("passed", LiveCaptions("""
+        letterbox(90, 90)
+        handlers['osc-live-captions']('true')
+        local function block(first)
+            says({first, 12, 'UPPER'}, {first + 2, 12, 'LOWER'}) hidden(1)
+            return drawn()
+        end
+        local upper = block(5)
+        local lower = block(6)
+        local back = block(5)
+        for i = 1, 2 do
+            assert(lower[i].y > upper[i].y and near(back[i].y, upper[i].y), 'row moved the wrong way')
+        end
+        """, 1280, 720));
+
+    [Fact]
+    public void AGroupSpanningThePictureKeepsBothAnchorsAndItsBlankRows() => Assert.Equal("passed", LiveCaptions("""
+        letterbox(0, 0)
+        mp.set_property('sub-font-size', '24')
+        handlers['osc-live-captions']('true')
+        says({5, 12, 'TOP'}) hidden(1)
+        local top = drawn()[1].y
+        says({5, 12, 'TOP'}, {7, 12, 'A'}, {9, 12, 'B'}, {11, 12, 'C'}, {13, 12, 'D'}, {15, 12, 'FOOT'}) hidden(1)
+        local rows, step = drawn(), live.captions.look.step
+        assert(#rows == 6 and near(rows[1].y, top) and near(rows[6].y + step / 2, 698), 'lost an anchor')
+        for i = 2, #rows do assert(rows[i].y - rows[i-1].y >= 2 * step - 0.2, 'lost a blank row') end
         """, 1280, 720));
 
     [Fact]

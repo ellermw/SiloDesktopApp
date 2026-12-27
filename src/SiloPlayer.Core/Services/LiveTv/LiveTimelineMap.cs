@@ -46,6 +46,9 @@ public sealed class LiveTimelineMap
     /// <summary>Null until a playlist with a segment was read.</summary>
     public LiveWindow? Window { get { lock (_gate) return _window; } }
 
+    /// <summary>The oldest segment still on this timeline, including those kept behind the playlist.</summary>
+    public double? RetainedStart { get { lock (_gate) return _places.Count == 0 ? null : _places.Values.First().Start; } }
+
     public LiveTimelineChange Apply(LivePlaylistDocument playlist)
     {
         if (playlist.Segments.Count == 0) return LiveTimelineChange.Same;

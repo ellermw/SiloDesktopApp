@@ -8990,9 +8990,12 @@ function state.define_live_tv()
         local index = after_start(starts, start)
         if starts[index - 1] == start then return end
         table.insert(starts, index, start)
-        -- Keep the whole rewind span plus screens that can overlap its beginning.
+        -- The displayed span excludes live delay and can grow without a reload.
+        -- Keep every screen that could overlap media the relay still holds.
         -- Trim in batches, not on every letter typed at the live edge.
-        local cutoff = start - (tonumber(live.bar.span) or math.huge) - caption_lifetime
+        local retained = tonumber(live.bar.retained_start)
+        if not retained then return end
+        local cutoff = math.min(start, retained) - caption_lifetime
         if starts[1] < cutoff - caption_lifetime then
             local kept = {}
             for i = after_start(starts, cutoff), #starts do kept[#kept + 1] = starts[i] end
@@ -9157,7 +9160,7 @@ function state.define_live_tv()
             end
             local x = math.min(row.column * look.column, left + math.max(0, look.room - look.size * 1.2))
             for _, text in ipairs(caption_parts(row.text, look, look.room - (x - left))) do
-                lines[#lines + 1] = { x = x, text = text, width = caption_width(text, look), slot = slots, group = group }
+                lines[#lines + 1] = { x = x, text = text, width = caption_width(text, look), row = row.row, slot = slots, group = group }
                 slots = slots + 1
                 right = math.max(right, x + lines[#lines].width)
             end
@@ -9174,26 +9177,42 @@ function state.define_live_tv()
         local below = goes_on and captions.foot - foot == 1 and 1 or 0
         slots = slots + below
         group.last, group.after = foot + below, slots
-        local top, bottom = look.margin + captions.picture_top, H - look.margin
-        local picture_bottom = captions.picture_bottom - look.margin
+        -- Give up the picture inset before shrinking text in a shallow picture.
+        -- A block at the window foot can also use the space below the picture.
+        local window_foot = not look.top and group.last >= 15
+        local needed = slots * look.step
+        local in_picture = window_foot and look.step or needed
+        local inset = math.min(look.margin, math.max(0, (captions.picture_bottom - captions.picture_top - in_picture) / 2))
+        local top, picture_bottom = captions.picture_top + inset, captions.picture_bottom - inset
+        local bottom = window_foot and H - look.margin or picture_bottom
         local pitch = math.max(0, (picture_bottom - top - look.step) / 14)
         -- Express each anchor relative to the packed slots. Nondecreasing offsets
         -- keep blocks apart even when the controls reduce the available height.
         local offset = top
         for _, block in ipairs(groups) do
             if not look.top then
-                -- Roll-up captions at the foot still rest at the window margin.
-                local preferred
-                if block.first <= 5 then preferred = top + math.max(0, block.first - 1) * pitch - block.slot * look.step
-                elseif block.last >= 15 then preferred = bottom - block.after * look.step
-                else preferred = picture_bottom - (15 - block.last) * pitch - block.after * look.step end
+                -- Follow the first authored row continuously until the block runs out of picture.
+                local preferred = top + math.max(0, block.first - 1) * pitch - block.slot * look.step
+                if block.last >= 15 then
+                    -- Roll-up rows rest at the window margin. A block spanning both anchors
+                    -- shares spare space between authored rows, never between wrapped parts.
+                    local at_foot = bottom - block.after * look.step
+                    if block.first <= 5 then
+                        block.extra = math.max(0, at_foot - math.max(offset, preferred)) / (block.last - block.first)
+                    end
+                    preferred = at_foot
+                else
+                    preferred = math.min(preferred, picture_bottom - block.after * look.step)
+                end
                 offset = math.max(offset, preferred)
             end
             block.offset = offset
         end
-        local needed, resting = slots * look.step, bottom
+        local resting = bottom
         local function position(line, limit)
-            return math.max(top, math.min(line.group.offset, limit - needed)) + line.slot * look.step
+            local block = line.group
+            local anchor = block.offset - (block.last - line.row) * (block.extra or 0)
+            return math.max(top, math.min(anchor, limit - needed)) + line.slot * look.step
         end
         if controls then
             if live.head_top then bottom = math.min(bottom, live.head_top - 16 * ui_scale()) end
@@ -9310,8 +9329,9 @@ function state.define_live_tv()
         captions.lift = not lift and toward or lift < toward and math.min(toward, lift + dt / 0.2) or math.max(toward, lift - dt / 0.2)
         local controls = not live.browsing and (toward > 0 or captions.lift > 0)
         local dims = mp.get_property_native("osd-dimensions") or {}
-        local picture_top = clamp(tonumber(dims.mt) or 0, 0, H / 3)
-        local picture_bottom = math.min(H, state.osd_height - clamp(tonumber(dims.mb) or 0, 0, H / 3))
+        local picture_top = math.max(0, tonumber(dims.mt) or 0)
+        local picture_bottom = math.min(H, state.osd_height - math.max(0, tonumber(dims.mb) or 0))
+        if picture_bottom <= picture_top then picture_top, picture_bottom = 0, H end
         if captions.stale or captions.w ~= W or captions.h ~= H or captions.controls ~= controls
             or captions.layout ~= state.layout or captions.head_top ~= live.head_top
             or captions.picture_top ~= picture_top or captions.picture_bottom ~= picture_bottom then
