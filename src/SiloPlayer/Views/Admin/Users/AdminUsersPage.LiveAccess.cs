@@ -34,7 +34,7 @@ public sealed partial class AdminUsersPage
     {
         if (_liveGate == null || _liveGate.Availability != null) return;
         await _liveGate.ProbeAsync();
-        if (LiveSupported && CanPublish(generation) && !_loading && _review != null && _preview == null) RenderAt();
+        if (LiveSupported && CanPublish(generation) && !_loading && _review != null) RenderAt();
     }
 
     private void BindLiveWrites(AdminTvAllowancesCard card, ContentDialog? profileDialog = null)
