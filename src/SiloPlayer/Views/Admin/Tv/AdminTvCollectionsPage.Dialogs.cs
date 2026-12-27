@@ -95,13 +95,14 @@ public sealed partial class AdminTvCollectionsPage
     /// <summary>A dialog of the WebUI's width, with its content filling it.</summary>
     private ContentDialog NewDialog(string title, FrameworkElement content, double width, string id)
     {
-        var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = content };
+        // The dialog's own title ends after two lines, without a sign that there is more: the name of a collection can be longer.
+        var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = TvUi.FromContent(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap }), Content = content };
         // Never wider than the window leaves: a long title wraps then, over its content.
         width = Math.Max(290, Math.Min(width, (XamlRoot?.Size.Width ?? width) - 32));
         dialog.Resources["ContentDialogMaxWidth"] = width;
         // The template's own padding (24) and edge.
         content.Width = width - 50;
-        return Kit.Named(dialog, id);
+        return Kit.Named(dialog, id, title);
     }
 
     /// <summary>The buttons of a dialog at its end, with something at its start when there is.</summary>

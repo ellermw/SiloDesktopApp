@@ -50,12 +50,18 @@ internal static partial class AdminTvCollectionsNativeFixture
 
     /// <summary>Closes what a group that failed left open, so that the next one starts from the page.</summary>
     private static Func<Task>? Recover;
+    /// <summary>What is captured when a group fails.</summary>
+    private static FrameworkElement? Screen;
 
     private static async Task Step(string name, Func<Task> body)
     {
         Program.Log("GROUP: " + name);
         try { await body(); return; }
-        catch (Exception error) { Check(false, name + " threw " + error.GetType().Name + ": " + error.Message + " " + error.StackTrace?.Split('\n').Skip(1).FirstOrDefault()?.Trim()); }
+        catch (Exception error)
+        {
+            if (Screen != null) try { await CaptureAsync(Screen, "failed-" + Failures.Count + ".png"); } catch (Exception) { }
+            Check(false, name + " threw " + error.GetType().Name + ": " + error.Message + " " + error.StackTrace?.Split('\n').Skip(1).FirstOrDefault()?.Trim());
+        }
         try { if (Recover != null) await Recover(); }
         catch (Exception error) { Program.Log("INFO: not recovered: " + error.Message); }
     }
@@ -99,7 +105,7 @@ internal static partial class AdminTvCollectionsNativeFixture
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         try
         {
-            window.Content = root;
+            window.Content = Screen = root;
             navigation.Frame = outer;
             toasts.Register(toastHost, window.DispatcherQueue);
             field.SetValue(null, services);
@@ -339,7 +345,8 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await Task.Delay(300);
                     Dictionary<string, Rect> Places() => new()
                     {
-                        ["the title's line"] = Bounds((FrameworkElement)VisualTreeHelper.GetParent(Part<FrameworkElement>("_heading")), page), ["Delete"] = Bounds(Find<Button>(page, "TvCollectionDelete")!, page),
+                        // As wide as what is in it.
+                        ["the title's line"] = Bounds((FrameworkElement)VisualTreeHelper.GetParent(Part<FrameworkElement>("_heading")), page) with { Width = 0 }, ["Delete"] = Bounds(Find<Button>(page, "TvCollectionDelete")!, page),
                         ["the details"] = Bounds(Card("_details"), page), ["the name"] = Bounds(Find<TextBox>(page, "TvCollectionName")!, page), ["the preview"] = Bounds(Card("_preview"), page),
                         ["Add"] = Bounds(Find<Button>(page, "TvCollectionAdd")!, page),
                     };
@@ -381,9 +388,10 @@ internal static partial class AdminTvCollectionsNativeFixture
                     if (width < 1024) { Check(!IsShown(pinned), width + ": the preview scrolls away"); return; }
                     var (place, first) = (Bounds(pinned!, page), Bounds(Card("_details"), page));
                     Check(IsShown(pinned) && Math.Abs(place.Y - 8) < 1 && Math.Abs(place.X - first.X) < 1 && Math.Abs(place.Width - first.Width) < 1, $"{width}: the preview stays at the top, in the page's column ({place} / {first})");
+                    Check(Card("_preview").Opacity == 0, width + ": its place in the page is empty meanwhile");
                     Check(Math.Abs(place.Height - Card("_preview").ActualHeight) < 1, width + ": what stays is as high as its place in the page");
                     await ScrollAsync(0);
-                    Check(!IsShown(pinned), width + ": it goes back into the page");
+                    Check(!IsShown(pinned) && Card("_preview").Opacity == 1, width + ": it goes back into the page");
                 });
 
             // --- What it holds -----------------------------------------------------------------------------------------------------------
@@ -705,6 +713,7 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), 400);
                     await CaptureAsync(root, $"admin-tv-collections-who-closed-{width}.png");
                     await Click(head);
+                    await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), width >= 1024 ? 160 : 16);
                     await Until(() => Find<Button>(page, "TvCollectionAccount_7") is { ActualHeight: > 0 } && Find<CheckBox>(page, "TvCollectionGranted_5_p2") is { ActualHeight: > 0 }, "who holds it, and the accounts");
                     await Click(Find<Button>(page, "TvCollectionAccount_7"));
                     await Until(() => Find<CheckBox>(page, "TvCollectionAccount_7_p7c") is { ActualHeight: > 0 } && IsShown(Find<Button>(page, "TvCollectionGrantAll_7")), "the profiles of an account");
@@ -802,7 +811,7 @@ internal static partial class AdminTvCollectionsNativeFixture
         }
         finally
         {
-            Recover = null;
+            (Recover, Screen) = (null, null);
             foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) (popup.Child as ContentDialog)?.Hide();
             page?.SuspendAdminPage();
             outer.Navigate(typeof(Page));
@@ -865,7 +874,8 @@ internal static partial class AdminTvCollectionsNativeFixture
             if (at is Control or TextBlock && at is FrameworkElement { ActualWidth: > 0, IsLoaded: true } element && AutomationProperties.GetAutomationId(element) != "TvCollectionBack")
             {
                 var bounds = Bounds(element, box);
-                if (bounds.X < -1 || bounds.Right > box.ActualWidth + 1)
+                // A list keeps the rows it no longer shows far outside.
+                if (bounds.X is > -5000 and < -1 || bounds.X >= 0 && bounds.Right > box.ActualWidth + 1)
                     over.Add($"{element.GetType().Name} {AutomationProperties.GetAutomationId(element)} {(element as TextBlock)?.Text} {bounds.X:0}..{bounds.Right:0} of {box.ActualWidth:0}");
             }
             for (var i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++) Add(VisualTreeHelper.GetChild(at, i));

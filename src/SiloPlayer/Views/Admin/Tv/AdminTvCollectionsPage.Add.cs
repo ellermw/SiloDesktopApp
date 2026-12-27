@@ -44,7 +44,6 @@ public sealed partial class AdminTvCollectionsPage
         content.Height = Math.Clamp(window.Height - 32 - 120, 240, 680);
         var dialog = NewDialog(add.Title, content, 672, "TvCollectionAddDialog");
         dialog.Resources["ContentDialogMaxHeight"] = Math.Max(320, window.Height - 32);
-        dialog.Opened += (_, _) => channels.Search.Focus(FocusState.Programmatic);
         dialog.Closed += (_, _) => channels.Close();
         return new()
         {
@@ -115,6 +114,8 @@ internal sealed class AdminTvCollectionChannelsView
 {
     /// <summary>From this width the kinds stand before the search.</summary>
     private const double OneLineFrom = 608;
+    /// <summary>From this width the search has the menus beside it.</summary>
+    private const double MenusBesideFrom = 430;
     private const double ListHeight = 320;
     private const string AllChoices = "__all", VirtualOrigin = "__scheduled", LiveOrigin = "__live", NoCollection = "__none";
 
@@ -168,14 +169,15 @@ internal sealed class AdminTvCollectionChannelsView
         AutomationProperties.SetName(_kinds, Text.T("channels.live.source"));
         _kindGroup = new Border { Child = _kinds, Padding = new(4), CornerRadius = new(Kit.RadiusXl), Background = Ui.Solid(Ui.ColorOf("MutedBrush", Ui.Surface), .6) };
         Search = touch.Add(TvUi.SearchBox("TvCollectionAddSearch", Text.T("builder.collection.addSearch"), AdminTvChannelFilter.MaxSearchLength, picker.SetTyped));
-        _mostly = new("TvCollectionAddMostly", Text.T("collections.contents.mostly"), 160);
+        _mostly = new("TvCollectionAddMostly", Text.T("collections.contents.mostly"), 178);
         touch.Add(_mostly.Box);
         _mostly.Set([(AllChoices, AdminTvCollectionChannelPicker.KindText(null)), .. AdminTvCollectionChannelPicker.Kinds.Select(kind => (kind, AdminTvCollectionChannelPicker.KindText(kind)))], AllChoices);
         _mostly.Chosen += value => picker.SetMostly(value == AllChoices ? null : value);
         _filterDot = Kit.Decorative(new Border { Width = 6, Height = 6, CornerRadius = new(3), Background = Ui.Brush("AccentBrush"), VerticalAlignment = VerticalAlignment.Center });
         _filters = touch.Add(Kit.Action("", "TvCollectionAddFilters", height: 36));
-        _filters.Padding = new(12, 0, 12, 0);
+        _filters.Padding = new(12, 0, 6, 0);
         // The dot has its place when it is not shown.
+        _filterDot.Margin = new(-2, 0, 0, 0);
         _filters.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { TvUi.Icon("sliders-horizontal", 16), Kit.Text(Text.T("setup.filters"), wrap: false, medium: true), _filterDot } };
         AutomationProperties.SetName(_filters, Text.T("setup.filters"));
         _filters.Click += (_, _) => { _expanded = !_expanded; Draw(); };
@@ -229,29 +231,36 @@ internal sealed class AdminTvCollectionChannelsView
             Spacing = 12,
             Children =
             {
-                _title, FirstRow(width - 14 >= OneLineFrom), _panel, _mostlyHelp, new LogsWrapPanel { Spacing = 8, Children = { _addSelected, _addAll } }, _limit, _hint, _error, _failed.Root, _none, _bar,
+                _title, FirstRow(width - 14), _panel, _mostlyHelp, new LogsWrapPanel { Spacing = 8, Children = { _addSelected, _addAll } }, _limit, _hint, _error, _failed.Root, _none, _bar,
                 _frame, _pager.Root,
             },
         };
     }
 
     /// <summary>The kinds, the search, the type and the Filters button; where they do not fit on one line, the kinds and then the menus go under the search.</summary>
-    private Grid FirstRow(bool wide)
+    private Grid FirstRow(double room)
     {
         var search = TvUi.Searched(Search);
         var row = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
-        if (wide)
+        if (room >= MenusBesideFrom)
         {
+            var wide = room >= OneLineFrom;
             // Each as wide as its word: the search has the rest.
-            foreach (var kind in _kinds.ColumnDefinitions) kind.Width = GridLength.Auto;
-            var parts = new FrameworkElement[] { _kindGroup, search, _mostly.Box, _filters };
+            if (wide) foreach (var kind in _kinds.ColumnDefinitions) kind.Width = GridLength.Auto;
+            var parts = wide ? new FrameworkElement[] { _kindGroup, search, _mostly.Box, _filters } : [search, _mostly.Box, _filters];
             for (var at = 0; at < parts.Length; at++)
             {
-                row.ColumnDefinitions.Add(new() { Width = at == 1 ? new(1, GridUnitType.Star) : GridLength.Auto });
+                row.ColumnDefinitions.Add(new() { Width = ReferenceEquals(parts[at], search) ? new(1, GridUnitType.Star) : GridLength.Auto });
                 parts[at].VerticalAlignment = VerticalAlignment.Center;
                 Grid.SetColumn(parts[at], at);
                 row.Children.Add(parts[at]);
             }
+            if (wide) return row;
+            row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            Grid.SetRow(_kindGroup, 1);
+            Grid.SetColumnSpan(_kindGroup, parts.Length);
+            row.Children.Add(_kindGroup);
             return row;
         }
         var stacked = new FrameworkElement[] { search, new LogsWrapPanel { Spacing = 8, Children = { _mostly.Box, _filters } }, _kindGroup };
@@ -276,6 +285,8 @@ internal sealed class AdminTvCollectionChannelsView
         for (var at = 0; at < Kinds.Length; at++) Kit.SetPressed((Button)_kinds.Children[at], choice.Origin == Kinds[at].Value);
         for (var at = 0; at < States.Length; at++) Kit.SetPressed((Button)_states.Children[at], choice.State == States[at].Value);
         Kit.Show(_kindGroup, live);
+        // The longest of them is wider than the box.
+        Kit.SetTip(_mostly.Box, picker.Mostly == null ? null : AdminTvCollectionChannelPicker.KindText(picker.Mostly));
         _filterDot.Opacity = picker.IsLimited ? 1 : 0;
         _filters.Background = picker.IsLimited ? Ui.Brush("SecondaryBackgroundBrush") : Kit.Clear;
         AutomationProperties.SetItemStatus(_filters, _expanded ? "expanded" : "collapsed");
@@ -411,7 +422,7 @@ internal sealed class AdminTvCollectionGroupFilter
         Box.BorderBrush = Ui.Brush("InputBorderBrush");
         AutomationProperties.SetName(Box, Text.T("live.channels.group"));
 
-        _search = LogsNativeUi.Input(Text.T("live.field.followedGroupsFind"), id + "Search", double.NaN);
+        _search = touch.Add(LogsNativeUi.Input(Text.T("live.field.followedGroupsFind"), id + "Search", double.NaN));
         _search.BorderBrush = Ui.Brush("InputBorderBrush");
         _search.TextChanging += (box, args) => { if (args.IsContentChanging) _ = _groups()?.SearchAsync(box.Text); };
         _scroll = TvUi.ListScroll(_options, 288);
@@ -482,11 +493,17 @@ internal sealed class AdminTvCollectionGroupsView
         _source = new("TvCollectionAddGroupSource", Text.T("channels.live.source"), 200);
         touch.Add(_source.Box);
         _source.Chosen += picker.SetSource;
-        var first = new Grid { ColumnSpacing = 8 };
-        first.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        first.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        Panel first = new StackPanel { Spacing = 8 };
+        // The source goes under the search where the search would have no room beside it.
+        if (width - 14 >= 380)
+        {
+            var line = new Grid { ColumnSpacing = 8 };
+            line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            Grid.SetColumn(_source.Box, 1);
+            first = line;
+        }
         first.Children.Add(TvUi.Searched(_search));
-        Grid.SetColumn(_source.Box, 1);
         first.Children.Add(_source.Box);
 
         _failed = new("TvCollectionAddGroupsFailed", touch, () => _ = picker.RetryAsync(), Text.T("collections.contents.groupsFailed"));

@@ -236,6 +236,8 @@ public sealed partial class AdminTvCollectionsPage
             _pinned.Draw(editor, _logos);
         }
         Kit.Show(_pinned.Root, pinned);
+        // Its place in the page is empty meanwhile, as that of something that sticks to the top is.
+        _preview.Root.Opacity = pinned ? 0 : 1;
         // Both show the same part of the row.
         var (from, to) = pinned ? (_preview, _pinned) : (_pinned, _preview);
         if (from.Offset == to.Offset) return;

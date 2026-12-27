@@ -120,10 +120,12 @@ public sealed partial class AdminTvCollectionsPage
             row.CornerRadius = new(radius);
             return row;
         }
+        // What is said of a group that is gone takes two lines on a phone's width.
+        double MissingLine(AdminTvCollectionGroup group) => !group.IsMissing ? 0 : group.IsSourceMissing || _window >= 500 ? 20 : 36;
         var waiting = new StackPanel { Spacing = 20 };
         var groups = known?.Groups.Count ?? 0;
         var own = known == null ? 6 : (int)Math.Clamp(known.ChannelCount - known.Groups.Sum(group => group.ChannelCount), 0, AdminTvCollectionRows.PageSize);
-        if (groups > 0) waiting.Children.Add(new StackPanel { Spacing = 8, Children = { Row(20, 6), Row(Math.Min(groups, 20) * GroupRowHeight + known!.Groups.Take(20).Count(group => group.IsMissing) * 20 + 1, Kit.RadiusXl) } });
+        if (groups > 0) waiting.Children.Add(new StackPanel { Spacing = 8, Children = { Row(20, 6), Row(Math.Min(groups, 20) * GroupRowHeight + known!.Groups.Take(20).Sum(group => MissingLine(group)) + 1, Kit.RadiusXl) } });
         if (own > 0)
         {
             var rows = new StackPanel { Spacing = OwnGap };

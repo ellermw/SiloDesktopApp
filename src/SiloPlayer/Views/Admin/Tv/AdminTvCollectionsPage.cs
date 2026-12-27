@@ -119,8 +119,8 @@ public sealed partial class AdminTvCollectionsPage : Page, IAdminGutterScrollPag
         _logos = new();
         _canOpen = AdminShellPage.CreateHrefProbe();
         // The page is not in the window yet: it is laid out for it from the start all the same.
-        if (_window <= 0 && App.MainWindowInstance is { } window) _window = window.Bounds.Width;
-        _touch.Fit(_window > 0 ? _window : AdminTvCollectionsUi.Wide);
+        _window = Frame?.XamlRoot?.Size.Width is > 0 and var width ? width : _window > 0 ? _window : App.MainWindowInstance?.Bounds.Width ?? AdminTvCollectionsUi.Wide;
+        _touch.Fit(_window);
         if (CollectionId == null)
         {
             _list = new(_store);

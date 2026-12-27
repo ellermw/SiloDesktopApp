@@ -96,6 +96,7 @@ internal sealed class AdminTvCollectionListRowView : Button
     private readonly TextBlock _visibility = Kit.Text("", muted: true), _granted = Kit.Text("", muted: true);
     private readonly Viewbox _arrow = Kit.Icon("chevron-right", 16, Kit.Muted);
     private readonly Grid _columns = new(), _whole = new() { ColumnSpacing = 12, MinHeight = 64, Padding = new(20, 12, 20, 12) };
+    private readonly Border _markBar = AdminSettingsUi.Skeleton(40, 40);
     private readonly FrameworkElement[] _cells;
     private readonly Border[] _bars;
     private AdminTvCollectionListRow? _row;
@@ -111,6 +112,7 @@ internal sealed class AdminTvCollectionListRowView : Button
         _mark.Background = Ui.Brush("MutedBrush");
         _mark.Children.Add(_own);
         _mark.Children.Add(_synced);
+        _mark.Children.Add(_markBar);
         Kit.Decorative(_mark);
         _syncTag = new Border { Child = _sync, Padding = new(8, 1, 8, 1), CornerRadius = new(Kit.RadiusMd), BorderThickness = new(1), VerticalAlignment = VerticalAlignment.Center };
         var name = new LogsWrapPanel { Spacing = 8, RowSpacing = 4, CenterItemsVertically = true, Children = { _name, _syncTag } };
@@ -199,7 +201,7 @@ internal sealed class AdminTvCollectionListRowView : Button
     {
         IsHitTestVisible = IsTabStop = !waits;
         foreach (var cell in _cells) Kit.Show(cell, !waits);
-        foreach (var bar in _bars) Kit.Show(bar, waits);
+        foreach (var bar in _bars.Append(_markBar)) Kit.Show(bar, waits);
         _own.Opacity = _synced.Opacity = _arrow.Opacity = waits ? 0 : 1;
         AutomationProperties.SetAccessibilityView(this, waits ? AccessibilityView.Raw : AccessibilityView.Content);
     }

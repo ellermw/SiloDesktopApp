@@ -196,7 +196,7 @@ internal sealed class AdminTvCollectionTouch
     {
         var square = control.Width == control.Height;
         _controls.Add((new(control), control.Height, square));
-        if (IsNarrow) Size(control, 44, square);
+        if (IsNarrow || control is TextBox) Size(control, IsNarrow ? 44 : control.Height, square);
         return control;
     }
 
@@ -231,7 +231,8 @@ internal sealed class AdminTvCollectionHeading : ContentControl
         Label = text;
         Content = text;
         IsTabStop = false;
-        UseSystemFocusVisuals = true;
+        // Nothing can be done with it: no frame is drawn around it.
+        UseSystemFocusVisuals = false;
         VerticalAlignment = VerticalAlignment.Center;
         Kit.Named(this, id);
         LostFocus += (_, _) => IsTabStop = false;
