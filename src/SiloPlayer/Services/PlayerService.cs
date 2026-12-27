@@ -11866,33 +11866,45 @@ public partial class PlayerService : IDisposable
     {
         try
         {
-            if (payload.ValueKind != JsonValueKind.Object) return;
-            if (!payload.TryGetProperty("file_id", out var fileIdEl) || !fileIdEl.TryGetInt32(out var fileId))
-                return;
-
-            var versions = MarkerVersions().Where(version => version.FileId == fileId).ToArray();
-            if (versions.Length == 0) return;
-
-            foreach (var candidate in versions) PlaybackMarkerUpdate.Apply(candidate, payload);
-            var version = versions[0];
-
-            var activeFileId = _playbackManager?.CurrentSession?.MediaFileId ?? 0;
-            if (activeFileId == fileId && _playbackManager?.WatchDetail != null)
+            if (MarkerEditPlan.DisplayedFileId(payload, null) is not long id || id > int.MaxValue) return;
+            var fileId = (int)id;
+            lock (_markerDetailsGate)
             {
-                if (payload.TryGetProperty("intro", out _)) _playbackManager.WatchDetail.Intro = version.Intro;
-                if (payload.TryGetProperty("credits", out _)) _playbackManager.WatchDetail.Credits = version.Credits;
-                if (payload.TryGetProperty("recap", out _)) _playbackManager.WatchDetail.Recap = version.Recap;
-                if (payload.TryGetProperty("preview", out _)) _playbackManager.WatchDetail.Preview = version.Preview;
-                SendMarkersToOsc();
-                InvokeSubscribersSafely(MarkersChanged, nameof(MarkersChanged));
+                if (_markerReceipt is { } receipt && receipt.FileId == fileId)
+                {
+                    receipt.Revision++;
+                    // A complete occurrence list also replaces kinds omitted from the timing fields.
+                    var allSegments = payload.TryGetProperty("marker_segments", out var segments) && segments.ValueKind == JsonValueKind.Array;
+                    foreach (var kind in MarkerEditPlan.Kinds)
+                        if (allSegments || payload.TryGetProperty(kind, out _)) receipt.Announced.Add(kind);
+                }
+                if (!ApplyMarkerUpdateLocked(fileId, payload)) return;
             }
-
-            LogToFile("state_trace.txt", $"Realtime markers_updated applied: fileId={fileId} intro={FormatMarker(version.Intro)} recap={FormatMarker(version.Recap)} credits={FormatMarker(version.Credits)} preview={FormatMarker(version.Preview)}");
+            InvokeSubscribersSafely(MarkersChanged, nameof(MarkersChanged));
         }
         catch (Exception ex)
         {
             LogToFile("state_trace.txt", $"markers_updated handling failed: {ex.Message}");
         }
+    }
+
+    // Under _markerDetailsGate, update every copy of the file, but only publish the active one.
+    private bool ApplyMarkerUpdateLocked(int fileId, JsonElement payload)
+    {
+        var versions = MarkerVersions().Where(version => version.FileId == fileId).ToArray();
+        if (versions.Length == 0) return false;
+        foreach (var candidate in versions) PlaybackMarkerUpdate.Apply(candidate, payload);
+        var version = versions[0];
+        LogToFile("state_trace.txt", $"Realtime markers_updated applied: fileId={fileId} intro={FormatMarker(version.Intro)} recap={FormatMarker(version.Recap)} credits={FormatMarker(version.Credits)} preview={FormatMarker(version.Preview)}");
+
+        var manager = _playbackManager;
+        if (manager?.CurrentSession?.MediaFileId != fileId || manager.WatchDetail is not { } detail) return false;
+        if (payload.TryGetProperty("intro", out _)) detail.Intro = version.Intro;
+        if (payload.TryGetProperty("credits", out _)) detail.Credits = version.Credits;
+        if (payload.TryGetProperty("recap", out _)) detail.Recap = version.Recap;
+        if (payload.TryGetProperty("preview", out _)) detail.Preview = version.Preview;
+        SendMarkersToOsc();
+        return true;
     }
 
     private static string FormatMarker(TimeRange? marker)

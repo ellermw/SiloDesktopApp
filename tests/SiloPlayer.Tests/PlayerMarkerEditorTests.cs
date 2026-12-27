@@ -35,7 +35,9 @@ public sealed class PlayerMarkerEditorTests
     [InlineData(false, 100, 40, 100)]
     [InlineData(true, 1480, 1480, 1500)]
     [InlineData(false, 20, 0, 20)]
-    [InlineData(true, 9000, 1500, 1500)]
+    [InlineData(true, 9000, 1499.5, 1500)]
+    [InlineData(true, 1500, 1499.5, 1500)]
+    [InlineData(false, 0, 0, 0.5)]
     public void ANewMarkerSpansAMinuteInsideTheFile(bool start, double at, double from, double to)
     {
         var editor = Open();
@@ -58,6 +60,29 @@ public sealed class PlayerMarkerEditorTests
         editor.SetEdge("intro", start, at);
         Assert.Equal(new MarkerSpan(from, to), editor["intro"]);
         Assert.True(editor.Dirty);
+    }
+
+    [Theory]
+    [InlineData(true, 1300, 1300, 1500)]
+    [InlineData(true, 1500, 1499.5, 1500)]
+    [InlineData(false, 1500, 1499.5, 1500)]
+    public void EditingAStoredRangeBeyondTheFileKeepsAPositiveGap(bool start, double at, double from, double to)
+    {
+        var editor = Open(new(1600, 1700));
+        editor.SetEdge("intro", start, at);
+        Assert.Equal(new MarkerSpan(from, to), editor.BeginSave()!.Ranges["intro"]);
+    }
+
+    [Fact]
+    public void ASaveRechecksTheDurationWithoutDiscardingAnInvalidDraft()
+    {
+        var editor = Open();
+        editor.SetEdge("intro", true, 100);
+        editor.Duration = 50;
+        Assert.Null(editor.BeginSave());
+        Assert.True(editor.Editing && editor.Dirty && !editor.Saving);
+        editor.SetEdge("intro", false, 50);
+        Assert.Equal(new MarkerSpan(49.5, 50), editor.BeginSave()!.Ranges["intro"]);
     }
 
     [Fact]
@@ -139,6 +164,40 @@ public sealed class PlayerMarkerEditorTests
         Assert.Equal(new MarkerSpan(20, 90), editor["intro"]);
         editor.SetEdge("intro", true, 21);
         Assert.Null(editor.Error);
+    }
+
+    [Fact]
+    public void ADelayedSaveKeepsLaterEditsAndResetsInTheSameOpening()
+    {
+        var editor = Open(new(10, 90), new(1400, 1490));
+        editor.SetEdge("intro", true, 20);
+        editor.Clear("credits");
+        var save = editor.BeginSave()!;
+
+        editor.SetEdge("intro", true, 30);
+        editor.Reset("credits");
+        editor.SetEdge("recap", true, 200);
+        editor.CompleteSave(save);
+
+        Assert.True(editor.Editing);
+        Assert.False(editor.Saving);
+        Assert.Equal(new MarkerSpan(30, 90), editor["intro"]);
+        Assert.Equal(new MarkerSpan(1400, 1490), editor["credits"]);
+        Assert.Equal(new MarkerSpan(200, 260), editor["recap"]);
+        Assert.True(editor.IsKindDirty("credits"));
+        editor.ResetAll();
+        Assert.Equal(new MarkerSpan(20, 90), editor["intro"]);
+        Assert.Null(editor["credits"]);
+        Assert.Null(editor["recap"]);
+        Assert.False(editor.Dirty);
+
+        editor.SetEdge("intro", true, 30);
+        var next = editor.BeginSave()!;
+        editor.Reset("intro");
+        editor.SetEdge("intro", true, 30);
+        editor.CompleteSave(next);
+        Assert.False(editor.Editing);
+        Assert.False(editor.Dirty);
     }
 
     // Official #4108: the panel was closed and opened again while the save was under way.

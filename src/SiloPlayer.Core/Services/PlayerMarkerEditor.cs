@@ -81,24 +81,26 @@ public sealed class PlayerMarkerEditor
     public void SetEdge(string kind, bool start, double seconds)
     {
         if (!Editing || !_draft.TryGetValue(kind, out var existing) || !double.IsFinite(seconds)) return;
-        var upper = Math.Max(0, _duration > 0 ? _duration : seconds);
-        var at = Math.Clamp(seconds, 0, upper);
+        if (_duration <= 0) return;
+        var gap = Math.Min(MinimumGap, _duration);
+        var at = Math.Clamp(seconds, 0, _duration);
         MarkerSpan next;
         if (existing is not { } range)
         {
-            var span = _duration > 0 ? Math.Min(NewMarkerSpan, _duration) : NewMarkerSpan;
-            next = start ? new(at, Math.Min(upper, at + span)) : new(Math.Max(0, at - span), at);
+            next = start ? new(at, at + NewMarkerSpan) : new(at - NewMarkerSpan, at);
         }
-        else next = start ? range with { Start = Math.Min(at, range.End - MinimumGap) } : range with { End = Math.Max(at, range.Start + MinimumGap) };
-        var first = Math.Clamp(next.Start, 0, upper);
-        _draft[kind] = new(first, Math.Clamp(next.End, first, upper));
+        else next = start ? range with { Start = Math.Min(at, range.End - gap) } : range with { End = Math.Max(at, range.Start + gap) };
+        var first = Math.Clamp(next.Start, 0, _duration - gap);
+        var last = Math.Min(_duration, Math.Max(next.End, first + gap));
+        if (!(last > first)) return;
+        _draft[kind] = new(first, last);
         ActiveKind = kind;
         Error = null;
     }
 
     public void Clear(string kind) => Put(kind, null);
 
-    /// <summary>Gives a kind the range it had when the editor was opened.</summary>
+    /// <summary>Gives a kind its last saved range.</summary>
     public void Reset(string kind) => Put(kind, _original.GetValueOrDefault(kind));
 
     public void ResetAll()
@@ -115,30 +117,39 @@ public sealed class PlayerMarkerEditor
 
     public bool IsKindDirty(string kind) => _draft[kind] != _original[kind];
 
-    /// <summary>Starts a save. Null when there is nothing to send: then the editor has closed, or a save is under way.</summary>
+    /// <summary>Starts a save if the draft has valid changes and no save is under way.</summary>
     public MarkerSave? BeginSave()
     {
         if (!Editing || Saving) return null;
         var changed = MarkerEditPlan.Kinds.Where(IsKindDirty).ToDictionary(kind => kind, kind => _draft[kind]);
         if (changed.Count == 0) { Cancel(); return null; }
+        // The duration may have changed since the last edit. Never submit an invalid range.
+        if (changed.Values.Any(value => value is { } span && !(span.Start >= 0 && span.End > span.Start && span.End <= Duration)))
+        {
+            Error = Localization.AppStrings.Get("web.markers.saveFailed", fallback: "Failed to save markers");
+            return null;
+        }
         Saving = true;
         Error = null;
         return new(FileId, Opening, changed);
     }
 
-    /// <summary>The server took the save. The draft it was made of closes; one opened since on the same file gets the saved ranges as its "before".</summary>
+    /// <summary>Release a pending save without applying a result from a retired owner.</summary>
+    public void AbandonSave() => Saving = false;
+
+    /// <summary>Advance the saved baseline, closing only if the submitted draft has no further changes.</summary>
     public void CompleteSave(MarkerSave save)
     {
         Saving = false;
-        if (save.FileId != FileId) return;
-        if (Editing && save.Opening == Opening) { Cancel(); return; }
-        if (!Editing) return;
+        if (!Editing || save.FileId != FileId) return;
+        var sameOpening = save.Opening == Opening;
         foreach (var (kind, range) in save.Ranges)
         {
-            // A kind the viewer has not touched since shows what was saved.
-            if (_draft[kind] == _original[kind]) _draft[kind] = range;
+            // Only a reopened draft inherits untouched ranges. In the original draft even a reset is a new edit.
+            if (!sameOpening && _draft[kind] == _original[kind]) _draft[kind] = range;
             _original[kind] = range;
         }
+        if (sameOpening && !Dirty) Cancel();
     }
 
     /// <summary>The save failed. An editor on the same file says so, also one opened since; on another file it would be about the wrong one.</summary>

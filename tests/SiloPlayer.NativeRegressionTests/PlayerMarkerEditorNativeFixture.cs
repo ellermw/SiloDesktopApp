@@ -90,7 +90,11 @@ internal static class PlayerMarkerEditorNativeFixture
                 ("offer", () => OfferAsync(stage, auth)), ("edit", () => EditAsync(stage, version)), ("drag", () => DragAsync(stage)),
                 ("save", () => SaveAsync(stage, version)), ("refuse", () => RefuseAsync(stage)), ("sizes", () => SizesAsync(stage)),
                 ("ownership", () => OwnershipAsync(stage, manager)), ("language", () => LanguageAndTextSizeAsync(stage, settings, locale)),
+                ("save ownership", () => SaveOwnershipAsync(stage, api, auth)),
+                ("save reload", () => SaveReloadAsync(stage, manager, version)),
+                ("save ordering", () => SaveOrderingAsync(stage, version)),
                 ("keyboard", () => KeyboardAsync(stage)),
+                ("save after close", () => SaveAfterCloseAsync(stage)),
             })
             {
                 try { await run(); }
@@ -309,10 +313,101 @@ internal static class PlayerMarkerEditorNativeFixture
             session.MediaFileId = 7;
             Call(service, "SyncCompanion");
             await Until(() => !stage.Shown && !stage.Editor.Editing, "A draft outlived the file it was made on.");
+            Call(service, "ToggleMarkerEditor", false);
+            Require(!stage.Editor.Editing, "An unknown playing file inherited another version's markers.");
         }
         finally { session.MediaFileId = file; }
         Require(stage.Wire.Saves.Count == 2, "Something saved by itself.");
         Program.Log("PASS: a minimized player hides the panel and keeps the draft, and another file closes it.");
+    }
+
+    private static async Task SaveOwnershipAsync(Stage stage, SiloApiClient api, AuthService auth)
+    {
+        var count = stage.Wire.Saves.Count;
+        await stage.OpenAsync();
+        stage.Editor.SetEdge("intro", true, 20);
+        var user = auth.CurrentUser!;
+        auth.SetCurrentUser(new UserInfo { Id = "fixture", Role = "user", Permissions = [] });
+        try
+        {
+            await (Task)Call(stage.Service, "SaveMarkersAsync")!;
+            Require(!stage.Editor.Editing && !stage.Editor.Saving && stage.Wire.Saves.Count == count, "Revoked access still allowed a save.");
+        }
+        finally { auth.SetCurrentUser(user); }
+
+        await stage.OpenAsync();
+        stage.Editor.SetEdge("intro", true, 20);
+        api.SetProfile("replacement");
+        await (Task)Call(stage.Service, "SaveMarkersAsync")!;
+        Require(!stage.Editor.Editing && !stage.Editor.Saving && stage.Wire.Saves.Count == count, "A replacement profile submitted the old draft.");
+
+        await stage.OpenAsync();
+        var saving = await stage.HoldSaveAsync(20);
+        Call(stage.Service, "CloseMarkerEditor");
+        api.SetProfile("synthetic");
+        await stage.OpenAsync();
+        stage.Editor.SetEdge("intro", true, 30);
+        await saving();
+        Require(stage.Editor is { Editing: true, Saving: false, Error: null, Dirty: true } && stage.Editor["intro"] is { Start: 30 },
+            "The retired save affected the next profile's draft.");
+        Call(stage.Service, "CloseMarkerEditor");
+    }
+
+    private static async Task SaveReloadAsync(Stage stage, PlaybackManager manager, FileVersion version)
+    {
+        await stage.OpenAsync();
+        var session = manager.CurrentSession!;
+        var finish = await stage.HoldSaveAsync(25);
+        try
+        {
+            Property(manager, "CurrentSession", null!);
+            stage.Editor.SetEdge("intro", true, 35);
+            await finish();
+            Require(version.Intro?.Start == 25 && stage.Editor is { Editing: true, Dirty: true, Saving: false }, "A session gap lost a successful save or subsequent edit.");
+            stage.Editor.Reset("intro");
+            Require(stage.Editor["intro"]?.Start == 25, "Reset kept the pre-save baseline across a reload.");
+        }
+        finally { Property(manager, "CurrentSession", session); }
+
+        finish = await stage.HoldSaveAsync(28);
+        try
+        {
+            session.MediaFileId = 7;
+            await finish();
+            Require(!stage.Editor.Editing && !stage.Editor.Saving && version.Intro?.Start == 28, "A version switch discarded the accepted edit.");
+        }
+        finally { session.MediaFileId = PlayingFile; }
+    }
+
+    private static async Task SaveOrderingAsync(Stage stage, FileVersion version)
+    {
+        await stage.OpenAsync();
+        var finish = await stage.HoldSaveAsync(20);
+        Call(stage.Service, "ApplyRealtimeMarkersUpdated", JsonSerializer.SerializeToElement(new { file_id = PlayingFile, intro = new { start_seconds = 20, end_seconds = 185 } }));
+        using var newer = JsonDocument.Parse(Wire.CurrentMarkers);
+        Call(stage.Service, "ApplyRealtimeMarkersUpdated", newer.RootElement);
+        await finish();
+        Require(stage.Wire.MarkerReads == 1 && version.Intro is { Start: 30, Source: "manual" } && version.MarkerSegments?.Count == 2,
+            "A late save replayed old timing over a newer announcement or dropped its occurrences.");
+    }
+
+    private static async Task SaveAfterCloseAsync(Stage stage)
+    {
+        await stage.OpenAsync();
+        var finish = await stage.HoldSaveAsync(45);
+        var service = stage.Service;
+        var content = service.ContentId!;
+        var freshness = (WatchDetailFreshness<WatchDetailResponse>)Get(service, "_watchDetailFreshness")!;
+        Property(service, "State", PlayerState.Idle);
+        Property(service, "ContentId", null!);
+        try
+        {
+            var cached = await freshness.ReadAsync(content, _ => Task.FromResult(new WatchDetailResponse { ContentId = content }), CancellationToken.None);
+            Require(freshness.IsCurrent(cached), "The pre-save watch snapshot was not current.");
+            await finish();
+            Require(!freshness.IsCurrent(cached), "A save after close left the cached watch snapshot current.");
+        }
+        finally { Property(service, "ContentId", content); Property(service, "State", PlayerState.Expanded); }
     }
 
     private static async Task LanguageAndTextSizeAsync(Stage stage, SettingsService settings, AppLocale locale)
@@ -504,6 +599,16 @@ internal static class PlayerMarkerEditorNativeFixture
             await Settle();
         }
 
+        internal async Task<Func<Task>> HoldSaveAsync(double start)
+        {
+            Editor.SetEdge("intro", true, start);
+            var count = Wire.Saves.Count;
+            var held = Wire.Held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var saving = (Task)Call(Service, "SaveMarkersAsync")!;
+            await Until(() => Wire.Saves.Count == count + 1, "The marker PUT did not start.");
+            return () => { Wire.Held = null; held.SetResult(); return saving; };
+        }
+
         internal async Task<object> MoreAsync()
         {
             Mpv.SendScriptMessage("osc-show");
@@ -652,6 +757,8 @@ internal static class PlayerMarkerEditorNativeFixture
 
     private sealed class Wire : HttpMessageHandler
     {
+        internal const string CurrentMarkers = """{"file_id":48213,"intro":{"start_seconds":30,"end_seconds":185,"source":"manual"},"marker_segments":[{"kind":"intro","start_seconds":30,"end_seconds":185},{"kind":"intro","start_seconds":700,"end_seconds":720}]}""";
+        internal int MarkerReads;
         internal readonly List<string> Saves = [];
         internal volatile TaskCompletionSource? Held;
         internal volatile bool Refuse;
@@ -662,6 +769,7 @@ internal static class PlayerMarkerEditorNativeFixture
             var path = request.RequestUri.AbsolutePath;
             if (path.Contains("/markers/", StringComparison.Ordinal))
             {
+                if (request.Method == HttpMethod.Get) { MarkerReads++; return Json(CurrentMarkers); }
                 Saves.Add($"{request.Method} {path} {await request.Content!.ReadAsStringAsync(ct)}");
                 if (Held is { } held) await held.Task.WaitAsync(ct);
                 return Refuse ? Json("""{"type":"about:blank","title":"Conflict","status":409,"detail":"The file is locked by a scan.","code":"conflict"}""", HttpStatusCode.Conflict)

@@ -1,9 +1,12 @@
 using System.Globalization;
 using System.Text.Json;
+using CommunityToolkit.Mvvm.Messaging;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
 using SiloPlayer.Player;
 using SiloPlayer.Services.PlaybackMenus;
 
@@ -18,7 +21,17 @@ public partial class PlayerService
     private PlaybackMarkerPanel? _markerPanel;
     private MpvVideoWindow? _markerVideo;
     private MpvPlayer? _markerPlayer;
-    private string? _markerContent;
+    private sealed record MarkerEditOwner(PlaybackAuthorityScope Authority, ApiIdentityContext Identity, string Content, int FileId);
+    private MarkerEditOwner? _markerOwner;
+
+    // Only one PUT can be pending. Record intervening announcements for its file under _markerDetailsGate.
+    private sealed class MarkerReceipt(int fileId)
+    {
+        public int FileId { get; } = fileId;
+        public HashSet<string> Announced { get; } = [];
+        public int Revision;
+    }
+    private MarkerReceipt? _markerReceipt;
     private string _sentMarkerEdit = "null";
     private long _markerEdgeSerial;
     private int _markerViewQueued;
@@ -29,7 +42,21 @@ public partial class PlayerService
     private bool MayEditMarkers => !_closing && _channel == null && _tvProgram == null && !IsAudiobook && !HasRemoteAuthority &&
         AuthorizationPolicy.CanEditMarkers(_authService);
     private bool MarkerEditorVisible => State is PlayerState.Expanded or PlayerState.Fullscreen && !_postRollActive && _playbackTerminalState == null;
-    private bool MarkerEditingOffered => MayEditMarkers && MarkerEditorVisible && Duration > 0 && _playbackManager?.CurrentSession is { MediaFileId: > 0 };
+    private bool MarkerEditingOffered => MayEditMarkers && MarkerEditorVisible && Duration > 0 && CurrentMarkerVersion is { FileId: > 0 };
+
+    private bool MarkerContentCurrent(MarkerEditOwner owner) => ReferenceEquals(owner.Authority, _activeAuthority) &&
+        owner.Authority.ApiClient.IsCurrentIdentityContext(owner.Identity) && owner.Content == ContentId;
+
+    private bool MarkerOwnerCurrent(MarkerEditOwner owner, bool allowReload = false)
+    {
+        if (State == PlayerState.Idle || !MayEditMarkers || !MarkerContentCurrent(owner)) return false;
+        var manager = _playbackManager;
+        var file = manager?.CurrentSession?.MediaFileId;
+        // A reload may briefly have no session. Keep the draft, but don't dispatch a write in that gap.
+        if (allowReload) return file is null or <= 0 || file == owner.FileId;
+        return file == owner.FileId && manager is { SessionRetirementPending: false, CurrentSessionEnded: false, CurrentSessionMissing: false } &&
+            manager.WatchDetail?.ContentId == owner.Content && ReferenceEquals(manager, _playbackManager);
+    }
 
     /// <summary>A message of the on-screen controls: the More menu's switch, a dragged handle, or the pointer over one.</summary>
     private void HandleMarkerMessage(string[] args)
@@ -54,13 +81,36 @@ public partial class PlayerService
         }
     }
 
+    private static MarkerSpan? MarkerSpanFor(FileVersion version, string kind)
+    {
+        var range = kind switch { "intro" => version.Intro, "recap" => version.Recap, "credits" => version.Credits, _ => version.Preview };
+        return range == null ? null : new MarkerSpan(range.Start, range.End);
+    }
+
     private void ToggleMarkerEditor(bool fromKeyboard)
     {
         if (_markerEditor.Editing) { CloseMarkerEditor(); return; }
-        if (!MarkerEditingOffered) return;
-        _markerContent = ContentId;
-        _markerEditor.Begin(_playbackManager!.CurrentSession!.MediaFileId, Duration,
-            kind => MarkerTimingFor(kind) is { } range ? new MarkerSpan(range.Start, range.End) : null);
+        var authority = _activeAuthority;
+        var identity = authority.ApiClient.CaptureIdentityContext();
+        var manager = _playbackManager;
+        var session = manager?.CurrentSession;
+        var duration = Duration;
+        if (session is not { MediaFileId: > 0 } || ContentId is not { Length: > 0 } content || !MarkerEditorVisible ||
+            !double.IsFinite(duration) || duration <= 0) return;
+        var owner = new MarkerEditOwner(authority, identity, content, session.MediaFileId);
+        lock (_markerDetailsGate)
+        {
+            // Never use the display fallback to another version for a writable draft.
+            var version = MarkerVersions().FirstOrDefault(item => item.FileId == owner.FileId);
+            if (version == null || !MarkerOwnerCurrent(owner)) return;
+            _markerEditor.Begin(owner.FileId, duration, kind => MarkerSpanFor(version, kind));
+        }
+        if (!ReferenceEquals(manager, _playbackManager) || !ReferenceEquals(session, manager?.CurrentSession) || !MarkerOwnerCurrent(owner))
+        {
+            _markerEditor.Cancel();
+            return;
+        }
+        _markerOwner = owner;
         _markerEdgeSerial = 0;
         _markersEdited = true;
         ShowMarkerEditor(activate: fromKeyboard);
@@ -97,9 +147,7 @@ public partial class PlayerService
         {
             if (_markerEditor.Editing)
             {
-                // A draft belongs to the file it was opened on. A reload of the same file has no session for a moment.
-                var file = _playbackManager?.CurrentSession?.MediaFileId ?? 0;
-                if (State == PlayerState.Idle || !MayEditMarkers || ContentId != _markerContent || (file > 0 && file != _markerEditor.FileId)) _markerEditor.Cancel();
+                if (_markerOwner == null || !MarkerOwnerCurrent(_markerOwner, allowReload: true)) _markerEditor.Cancel();
                 else _markerEditor.Duration = Duration;
             }
             _markersEdited = _markerEditor.Editing;
@@ -160,29 +208,85 @@ public partial class PlayerService
 
     private async Task SaveMarkersAsync()
     {
+        if (_markerOwner is not { } owner || !MarkerOwnerCurrent(owner)) { ShowMarkerEditor(); return; }
+        _markerEditor.Duration = Duration;
         var save = _markerEditor.BeginSave();
         ShowMarkerEditor();
         if (save == null) return;
-        var client = _activeAuthority.ApiClient;
+        var client = owner.Authority.ApiClient;
+        var context = client.CaptureContext();
+        var receipt = new MarkerReceipt(owner.FileId);
+        lock (_markerDetailsGate) _markerReceipt = receipt;
         try
         {
-            await new MediaMarkerApi(client).SetFileMarkersAsync(client.CaptureContext(), save.FileId, save.Body());
-        }
-        catch (Exception ex)
-        {
-            LogToFile("state_trace.txt", $"Marker save failed: {ex.GetType().Name} status={(ex as ApiException)?.StatusCode}");
-            var message = ex is OperationCanceledException ? "" : ex.DisplayMessage();
-            _markerEditor.FailSave(save, message.Length > 0 ? message : AppStrings.Get("web.markers.saveFailed", fallback: "Failed to save markers"));
+            // Rendering can retire the draft. Check its original identity after capturing the request context.
+            if (!_markerEditor.Editing || !ReferenceEquals(owner, _markerOwner) || save.FileId != owner.FileId || !MarkerOwnerCurrent(owner))
+            {
+                _markerEditor.AbandonSave();
+                ShowMarkerEditor();
+                return;
+            }
+            var api = new MediaMarkerApi(client);
+            try { await api.SetFileMarkersAsync(context, save.FileId, save.Body()); }
+            catch (Exception ex)
+            {
+                LogToFile("state_trace.txt", $"Marker save failed: {ex.GetType().Name} status={(ex as ApiException)?.StatusCode}");
+                if (MarkerOwnerCurrent(owner, allowReload: true))
+                {
+                    var message = ex is OperationCanceledException ? "" : ex.DisplayMessage();
+                    _markerEditor.FailSave(save, message.Length > 0 ? message : AppStrings.Get("web.markers.saveFailed", fallback: "Failed to save markers"));
+                }
+                else _markerEditor.AbandonSave();
+                ShowMarkerEditor();
+                return;
+            }
+
+            var hadKeyboard = _markerPanel?.IsForeground == true;
+            if (MarkerOwnerCurrent(owner, allowReload: true)) _markerEditor.CompleteSave(save);
+            else _markerEditor.AbandonSave();
+            // The accepted write retires snapshots of the edited content even after playback has moved on.
+            if (client.IsCurrentContext(context))
+            {
+                try { WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.ItemMetadataRefreshed, owner.Content, context: context)); }
+                catch (Exception ex) { LogToFile("state_trace.txt", $"Marker metadata notification failed: {ex.GetType().Name}"); }
+            }
+            var update = ApplySavedMarkersAsync(owner, save, receipt, api, context);
             ShowMarkerEditor();
-            return;
+            if (hadKeyboard && !_markerEditor.Editing) _markerPanel?.ReturnToVideo();
+            try { await update; }
+            catch (Exception ex) { LogToFile("state_trace.txt", $"Marker refresh skipped: {ex.GetType().Name}"); }
         }
-        var hadKeyboard = _markerPanel?.IsForeground == true;
-        _markerEditor.CompleteSave(save);
-        // The skip pills and the seek bar follow at once; the server's own update brings what it recorded beside the ranges.
-        if (MarkerVersions().FirstOrDefault(version => version.FileId == save.FileId) is { } version)
-            ApplyRealtimeMarkersUpdated(PlaybackMarkerUpdate.Saved(version, save.Ranges));
-        ShowMarkerEditor();
-        if (hadKeyboard && !_markerEditor.Editing) _markerPanel?.ReturnToVideo();
+        finally
+        {
+            lock (_markerDetailsGate) if (ReferenceEquals(_markerReceipt, receipt)) _markerReceipt = null;
+        }
+    }
+
+    private async Task ApplySavedMarkersAsync(MarkerEditOwner owner, MarkerSave save, MarkerReceipt receipt, MediaMarkerApi api, ApiRequestContext context)
+    {
+        bool notify, refresh;
+        int revision;
+        lock (_markerDetailsGate)
+        {
+            // A switch to another version does not retire the saved file from this content's inventory.
+            if (!ReferenceEquals(receipt, _markerReceipt) || !MarkerContentCurrent(owner) ||
+                MarkerVersions().FirstOrDefault(v => v.FileId == owner.FileId) is not { } version) return;
+            revision = receipt.Revision;
+            refresh = save.Ranges.Any(pair => receipt.Announced.Contains(pair.Key) && MarkerSpanFor(version, pair.Key) != pair.Value);
+            var local = save.Ranges.Where(pair => !receipt.Announced.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
+            notify = local.Count > 0 && ApplyMarkerUpdateLocked(owner.FileId, PlaybackMarkerUpdate.Saved(version, local));
+        }
+        if (notify) InvokeSubscribersSafely(MarkersChanged, nameof(MarkersChanged));
+        if (!refresh) return;
+
+        // A different announcement could precede or follow our write. Never replay the PUT over it.
+        var current = await api.GetFileMarkersAsync(context, owner.FileId);
+        lock (_markerDetailsGate)
+        {
+            if (!ReferenceEquals(receipt, _markerReceipt) || receipt.Revision != revision || !MarkerContentCurrent(owner) ||
+                MarkerEditPlan.DisplayedFileId(current, owner.FileId) == null || !ApplyMarkerUpdateLocked(owner.FileId, current)) return;
+        }
+        InvokeSubscribersSafely(MarkersChanged, nameof(MarkersChanged));
     }
 
     // -- The panel's window: it follows the video and leaves before the video's own window is destroyed --

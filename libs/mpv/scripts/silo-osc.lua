@@ -1386,7 +1386,9 @@ end
 function state.drag_marker_edge(mx)
     local edge, edit, sb = state.marker_edge_drag, state.marker_edit, state.layout.seek_bar
     local range = edge and edit and edit.ranges[edit.kind]
-    if not range or not sb or state.duration <= 0 then return end
+    if not range or not sb or state.duration <= 0 or mx == state.marker_press_x then return end
+    -- A press within the handle's hit area is not a drag until the pointer moves horizontally.
+    state.marker_press_x = nil
     local seconds = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1) * state.duration
     -- The host's own rule: the ends stay half a second apart.
     if edge == "start" then seconds = math.max(0, math.min(seconds, range.finish - 0.5))
@@ -6812,7 +6814,7 @@ function state.press_slider(mx, my, expected)
     local edge = state.marker_handle_at(mx, my)
     if edge then
         if expected and expected ~= "marker" then return true end
-        state.marker_edge_drag = edge
+        state.marker_edge_drag, state.marker_press_x = edge, mx
         consume_video_click()
         show_osc()
         return true, "marker"
@@ -6921,7 +6923,7 @@ local function handle_mouse_down()
             if sb and point_in_rect(mx, my, sb) and not (pill and point_in_rect(mx, my, pill))
                 and not (slider and point_in_rect(mx, my, slider)) then
                 state.marker_edge_drag = state.marker_handle_at(mx, my)
-                if state.marker_edge_drag then return "marker" end
+                if state.marker_edge_drag then state.marker_press_x = mx; return "marker" end
                 state.dragging_seek = true
                 state.seek_drag_pos = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1)
                 return "seek"
@@ -7280,6 +7282,7 @@ local function handle_mouse_down_right()
 end
 
 local function handle_mouse_up()
+    state.drag_marker_edge(state.mouse_x)
     state.finish_marker_edge()
     local held = state.pressed_control
     state.pressed_control = nil

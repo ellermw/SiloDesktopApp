@@ -85,6 +85,19 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Fact]
+    public void MarkerReleaseUsesTheLastPointerPositionButAClickDoesNotMoveTheHandle()
+    {
+        Assert.Equal("silo-marker-edge|3|intro|start|150.000|2;silo-marker-edge|3|intro|start|160.000|3", RunMarkerEdit("""
+            local s = osc_test_state
+            marker_start(s)
+            press(s, 102); release(s, 102)
+            press(s, 100); move(s, 120); release(s, 150)
+            press(s, 150); release(s, 160)
+            mp.set_property('user-data/marker-edit', edges())
+            """));
+    }
+
+    [Fact]
     public void ALateAnswerNeverPullsADraggedHandleBack()
     {
         Assert.Equal("160:120:100:300", RunMarkerEdit("""
