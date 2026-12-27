@@ -461,8 +461,9 @@ internal static class PlayerMarkerEditorNativeFixture
 
         internal async Task SeekAsync(double seconds)
         {
-            Service.RequestUserSeek(seconds);
-            await Until(() => Math.Abs(Mpv.Position - seconds) < .01 && Math.Abs(Service.Position - seconds) < .01, $"The clip did not reach {seconds}: {Service.Position}.");
+            // Exact: a seek to the nearest key frame ends a second early in this clip.
+            Call(Service, "SeekCore", seconds, false, false);
+            await Until(() => Math.Abs(Mpv.Position - seconds) < .01 && Math.Abs(Service.Position - seconds) < .01, $"The clip did not reach {seconds}.");
         }
 
         internal async Task OpenAsync()
