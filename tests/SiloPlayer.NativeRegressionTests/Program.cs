@@ -1610,6 +1610,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-insights-downloads")
+            {
+                Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "insights-downloads");
+                await AdminMonitorShellNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-subtitle-jobs")
             {
                 Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "subtitle-jobs");

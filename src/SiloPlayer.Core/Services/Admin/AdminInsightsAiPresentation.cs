@@ -78,6 +78,8 @@ public static class AdminInsightsAiPresentation
         "metadata_translation" => "web.admin.insights.ai.feature.metadataTranslation",
         "transcription" => "web.admin.insights.ai.feature.transcription",
         "embeddings" => "web.admin.insights.ai.feature.embeddings",
+        "dialogue_recap" => "web.admin.insights.ai.feature.dialogueRecap",
+        "dialogue_ask" => "web.admin.insights.ai.feature.dialogueAsk",
         _ => "web.admin.insights.ai.feature.unattributed",
     };
 
