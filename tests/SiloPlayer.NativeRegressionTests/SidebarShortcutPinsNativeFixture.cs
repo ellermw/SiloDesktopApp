@@ -11,6 +11,8 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer;
 using SiloPlayer.Controls;
+using SiloPlayer.Services;
+using SiloPlayer.Views;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
@@ -26,6 +28,10 @@ internal static class SidebarShortcutPinsNativeFixture
     private const string LegacyPins =
         """{"1":[{"type":"section","id":"recent","label":"Recently added"},{"type":"collection","id":"films","label":"Criterion films"}]}""";
     private static readonly object Gate = new();
+    private static readonly Dictionary<string, JsonElement> LegacyMaps = [];
+    private static bool FailValues;
+    private static TaskCompletionSource? HeldCollection;
+    private static int CollectionReads;
     private static readonly List<string> Failures = [], Writes = [];
     private static readonly Dictionary<string, List<PrimaryMenuItem>> Shortcuts = new()
     {
@@ -51,7 +57,8 @@ internal static class SidebarShortcutPinsNativeFixture
         await Until(() => local.Load().SidebarPinImports.Values.SingleOrDefault(), "finished import mark");
         Check(Labels(movies).SequenceEqual(["Recently added", "Criterion films"]) && series.MenuItems.Count == 0,
             "desktop-only pins are imported once into the shared list and listed under their library in order");
-        Check(WriteCount() == 2 && Writes.All(body => body.Contains("\"present\":true")) && LegacyReads == 1 &&
+        Check(WriteCount() == 2 && Writes.All(body => body.Contains("\"present\":true")) && LegacyReads == 3 &&
+            LegacyMaps.ContainsKey("first") &&
             local.Load().SidebarPinImports.Keys.Single() == "https://profile-menu.fixture.invalid|first",
             "each imported pin is one item write, and the profile is marked so it is not imported again");
 
@@ -104,6 +111,7 @@ internal static class SidebarShortcutPinsNativeFixture
         Check(Math.Abs(Top(movies, root) - top) < .5, "the library rows above the new pins do not move");
 
         await CheckSectionRowAsync(window, movies, recent);
+        await CheckCollectionsAsync(window, movies, (Frame)root.FindName("ContentFrame"));
 
         // Desktop-only pins are not brought back after the web removed every pin.
         Change("first", items => items.RemoveAll(item => item.Type != "library"));
@@ -112,7 +120,7 @@ internal static class SidebarShortcutPinsNativeFixture
         var writes = WriteCount();
         await window.RefreshSidebarPinsAsync();
         await Settle();
-        Check(LegacyReads == 1 && WriteCount() == writes && movies.MenuItems.Count == 0,
+        Check(LegacyReads == 3 && WriteCount() == writes && movies.MenuItems.Count == 0,
             "removed pins are not imported again");
 
         // Narrow window: the same rows in the open pane.
@@ -133,15 +141,83 @@ internal static class SidebarShortcutPinsNativeFixture
         await Settle();
         await CaptureAsync(Pane(nav), "sidebar-pins-narrow.png");
 
+        var customization = provider.GetRequiredService<UICustomizationService>();
+        customization.Invalidate();
+        FailValues = true;
+        var refused = false;
+        try { await window.ToggleSidebarPinAsync(1, "section", "recent", "Recently added"); }
+        catch (InvalidOperationException) { refused = true; }
+        finally { FailValues = false; }
+        Check(refused && WriteCount() == writes, "a failed settings load does not let a toggle guess which action to send");
+        await customization.EnsureLoadedAsync();
+
         // Another profile has its own pins.
         auth.SelectProfile("second", profile: new() { Id = "second", Name = "Second" });
         window.ShowMainNavigation();
         await Until(() => Libraries(nav).Length == 2 && Libraries(nav)[1].MenuItems.Count == 1, "second profile's pins");
         await Settle();
-        Check(Libraries(nav)[0].MenuItems.Count == 0 && Labels(Libraries(nav)[1]).SequenceEqual(["Next up"]) && LegacyReads == 1,
+        await Until(() => local.Load().SidebarPinImports.GetValueOrDefault("https://profile-menu.fixture.invalid|second"), "second profile marked");
+        Check(Libraries(nav)[0].MenuItems.Count == 0 && Labels(Libraries(nav)[1]).SequenceEqual(["Next up"]) &&
+            LegacyReads == 6 && LegacyMaps.ContainsKey("second") && WriteCount() == writes,
             "a second profile shows only its own shared pins and imports nothing over them");
 
         if (Failures.Count > 0) throw new InvalidOperationException("Sidebar shortcut pin failures: " + string.Join("; ", Failures));
+    }
+
+    private static async Task CheckCollectionsAsync(MainWindow window, NavigationViewItem movies, Frame frame)
+    {
+        frame.Navigate(typeof(LibraryPage), new Library { Id = 1, Name = "Movies", Type = "movies" });
+        var page = (LibraryPage)frame.Content;
+        var recommended = (Panel)page.FindName("RecommendedSectionsPanel");
+        bool HasWebRow() => recommended.Children.OfType<SectionRow>().Any(row => row.Section?.Id == "pinned-collection-web");
+        await Until(HasWebRow, "pinned collection on Recommended");
+        var collections = (Button)page.FindName("CollectionsTab");
+        var cards = (Panel)page.FindName("CollectionSectionsHost");
+        Button? Pin() => Descendants(cards).OfType<Button>().FirstOrDefault(b => b.Content is FontIcon { Glyph: "\uE840" or "\uE841" });
+        Invoke(collections);
+        await Until(() => Pin()?.Content is FontIcon { Glyph: "\uE841" }, "collection card shows the shared pin");
+        Invoke((Button)page.FindName("RecommendedTab"));
+        await Settle();
+        frame.Navigate(typeof(Page));
+        Change("first", items => items.RemoveAll(item => item.CollectionId == "web"));
+        Announce(window, "first");
+        await Until(() => !window.IsSidebarPin(1, "collection", "web"), "unpin while library is cached");
+        frame.GoBack();
+        await Until(() => ReferenceEquals(frame.Content, page) && page.IsEnabled && !HasWebRow(), "retained Recommended row removed");
+        Invoke(collections);
+        await Until(() => Pin()?.Content is FontIcon { Glyph: "\uE840" }, "retained card follows off-page unpin");
+
+        var writes = WriteCount();
+        HeldWrite = NewHeld();
+        Invoke(Pin()!);
+        await Until(() => WriteCount() == writes + 1 && Labels(movies).Contains("From the web"), "card pin pending");
+        Invoke(Unpin(Row(movies, "From the web")));
+        await Until(() => !Labels(movies).Contains("From the web"), "sidebar unpin queued");
+        Release(HttpStatusCode.OK);
+        await Until(() => WriteCount() == writes + 2 && Pin()?.IsEnabled == true, "both collection writes answered");
+        Check(Pin()?.Content is FontIcon { Glyph: "\uE840" } && LastWrite().Contains("\"present\":false"),
+            "the earlier card completion cannot restore the queued unpin");
+        Invoke((Button)page.FindName("RecommendedTab"));
+        await Settle();
+        Change("first", items => items.Add(SidebarShortcutPins.Shortcut(1, "collection", "web", "From the web")));
+        Announce(window, "first");
+        await Until(HasWebRow, "live Recommended collection added");
+        Change("first", items => items.RemoveAll(item => item.CollectionId == "web"));
+        Announce(window, "first");
+        await Until(() => !HasWebRow(), "live Recommended collection removed");
+        var reads = CollectionReads;
+        HeldCollection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Change("first", items => items.Add(SidebarShortcutPins.Shortcut(1, "collection", "web", "From the web")));
+        Announce(window, "first");
+        await Until(() => CollectionReads > reads, "held collection items read");
+        Change("first", items => items.RemoveAll(item => item.CollectionId == "web"));
+        Announce(window, "first");
+        await Until(() => !window.IsSidebarPin(1, "collection", "web"), "web unpin before collection items arrive");
+        HeldCollection.SetResult();
+        HeldCollection = null;
+        await Settle();
+        Check(!HasWebRow(), "late collection items cannot restore a removed Recommended row");
+        frame.GoBack();
     }
 
     private static async Task CheckSectionRowAsync(MainWindow window, NavigationViewItem movies, NavigationViewItem recent)
@@ -273,20 +349,38 @@ internal static class SidebarShortcutPinsNativeFixture
         var profile = request.Headers.TryGetValues("X-Profile-Id", out var values) ? values.First() : "first";
         if (path == "/api/v2/auth/me") return Json(new { id = "fixture", username = "Fixture", role = "user" });
         if (path == "/api/v2/user/libraries")
-            return Json(new { items = new[] { new { id = "1", name = "Movies", type = "movies" }, new { id = "2", name = "Series", type = "series" } } });
+            return Json(new { items = new[] { new { id = "1", name = "Movies", type = "movies", enabled = true }, new { id = "2", name = "Series", type = "series", enabled = true } } });
+        if (path == "/api/v2/library/1/collections")
+            return Json(new { collections = new[] { new { id = "web", title = "From the web", item_count = 1 } } });
+        if (path == "/api/v2/library/1/collections/web/items")
+        {
+            var held = HeldCollection;
+            Interlocked.Increment(ref CollectionReads);
+            if (held != null) await held.Task.WaitAsync(ct);
+            return Json(new { items = new[] { new { content_id = "film", title = "Film", type = "movie" } }, page = new { has_more = false } });
+        }
+        if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
+            return Json(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
         if (path == "/api/v2/settings/contract/capabilities")
             return Json(new { api_version = 1, manifest_revision = 22, client_families = new[] { "desktop", "web" },
                 supports_batched_effective = true, supports_idempotent_writes = true, supports_atomic_shortcuts = true });
         if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("nav.shortcuts"))
         {
+            if (FailValues) return new(HttpStatusCode.InternalServerError);
             // The pin read after a change asks for this key alone.
             if (!request.RequestUri.Query.Contains("nav.primary_menu")) Interlocked.Increment(ref ShortcutReads);
             return Json(new { items = new[] { new { key = "nav.shortcuts", value = Document(profile), source = "profile" } } });
         }
         if (path == "/api/v2/settings/values/ui.sidebar_pins")
         {
-            Interlocked.Increment(ref LegacyReads);
-            return Json(new { key = "ui.sidebar_pins", value = JsonSerializer.Deserialize<JsonElement>(LegacyPins) });
+            if (request.Method == HttpMethod.Put)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                lock (Gate) LegacyMaps[profile] = body.RootElement.GetProperty("value").Clone();
+            }
+            else Interlocked.Increment(ref LegacyReads);
+            lock (Gate) return Json(new { key = "ui.sidebar_pins", value = LegacyMaps.TryGetValue(profile, out var map)
+                ? map : JsonSerializer.Deserialize<JsonElement>(LegacyPins) });
         }
         if (path == "/api/v2/settings/values/nav.shortcuts/item")
         {

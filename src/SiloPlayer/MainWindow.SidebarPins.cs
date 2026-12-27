@@ -49,19 +49,19 @@ public sealed partial class MainWindow
         await ImportSidebarPinsAsync(cancellationToken);
     }
 
-    private async Task ImportSidebarPinsAsync(CancellationToken cancellationToken)
+    private async Task CatchUpShortcutPinsAsync(string shellKey, CancellationToken token)
     {
-        var identity = _apiClient.CaptureIdentityContext();
-        var profile = identity.BaseUrl.TrimEnd('/') + "|" + identity.ProfileId;
-        await _uiCustomizationService.ImportLegacySidebarPinsAsync(
-            _settingsService.Load().SidebarPinImports.TryGetValue(profile, out var done) ? done : null,
-            value =>
-            {
-                var settings = _settingsService.Load();
-                settings.SidebarPinImports[profile] = value;
-                _ = _settingsService.SaveInBackground(settings);
-            },
-            cancellationToken);
+        var context = _apiClient.CaptureContext();
+        await _uiCustomizationService.RefreshShortcutsAsync(token);
+        if (_apiClient.IsCurrentContext(context) && IsCurrentShellHydration(shellKey, token))
+            await ImportSidebarPinsAsync(token);
+    }
+
+    private Task ImportSidebarPinsAsync(CancellationToken cancellationToken)
+    {
+        var settings = _settingsService.Load();
+        return _uiCustomizationService.ImportLegacySidebarPinsAsync(settings,
+            () => _settingsService.SaveInBackground(settings), cancellationToken);
     }
 
     /// <summary>True for nav.shortcuts, false for ui.sidebar_pins. A write needs to know which.</summary>

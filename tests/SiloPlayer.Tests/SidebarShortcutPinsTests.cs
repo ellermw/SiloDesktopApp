@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
@@ -173,6 +174,204 @@ public sealed class SidebarShortcutPinsTests
         Assert.Equal(["A", "From the web"], service.PinShortcuts.Select(item => item.Label));
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task FirstValuesReadCannotHideAWrittenPinOrMissAWebNotification(bool write, bool notify)
+    {
+        using var server = new Server();
+        var service = server.Service(out _);
+        var held = server.NextRead = new Pause();
+        var first = service.EnsureLoadedAsync();
+        await held.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (write) await service.SetShortcutPresenceAsync(Section(1, "a"), true);
+        if (notify)
+        {
+            server.Items.Add(Collection(1, "web"));
+            await service.RefreshShortcutsAsync();
+        }
+        held.Release.SetResult();
+        await first;
+        Assert.True(service.UsesShortcutPins);
+        Assert.Equal(server.Items.Select(item => item.SemanticKey), service.PinShortcuts.Select(item => item.SemanticKey));
+    }
+
+    [Fact]
+    public async Task DelayedFullRefreshKeepsNewerRealtimeList()
+    {
+        using var server = new Server();
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        var held = server.NextRead = new Pause();
+        var full = service.RefreshAsync();
+        await held.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        server.Items.Add(Collection(1, "web"));
+        await service.RefreshShortcutsAsync();
+        Assert.Equal("web", Assert.Single(service.PinShortcuts).CollectionId);
+        held.Release.SetResult();
+        await full;
+        Assert.Equal("web", Assert.Single(service.PinShortcuts).CollectionId);
+    }
+
+    [Fact]
+    public async Task CardSaveDoesNotRetirePinNotification()
+    {
+        using var server = new Server();
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        server.Items.Add(Section(1, "web"));
+        var held = server.NextRead = new Pause();
+        var refresh = service.RefreshShortcutsAsync();
+        await held.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await service.SaveCardPresentationAsync(new() { PosterSize = "large" }));
+        held.Release.SetResult();
+        await refresh;
+        Assert.Equal("web", Assert.Single(service.PinShortcuts).SectionId);
+    }
+
+    [Fact]
+    public async Task DelayedReceiptDoesNotReplaceWebChanges()
+    {
+        using var server = new Server();
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        var held = server.NextReceipt = new Pause();
+        var write = service.SetShortcutPresenceAsync(Section(1, "a"), true);
+        await held.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        server.Items.Add(Section(1, "web"));
+        await service.RefreshShortcutsAsync();
+        Assert.Equal(["a", "web"], service.PinShortcuts.Select(item => item.SectionId));
+        held.Release.SetResult();
+        await write;
+        Assert.Equal(["a", "web"], service.PinShortcuts.Select(item => item.SectionId));
+    }
+
+    private sealed class Desktop
+    {
+        public AppSettings Settings = new();
+        public readonly List<bool> States = [];
+        public Task Import(UICustomizationService service) => service.ImportLegacySidebarPinsAsync(Settings, () =>
+        {
+            var done = Settings.SidebarPinImports["https://shortcut-pins.invalid|first"];
+            if (States.Count == 0 || States[^1] != done) States.Add(done);
+            return Task.CompletedTask;
+        });
+    }
+
+    private const string OnePin = """{"1":[{"type":"section","id":"old","label":"Old"}]}""";
+
+    [Fact]
+    public async Task FailedLegacyReadRemainsEligibleAfterAddingANewPin()
+    {
+        using var server = new Server { Legacy = OnePin, FailLegacyRead = true };
+        var local = new Desktop();
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        await Assert.ThrowsAsync<ApiException>(() => local.Import(service));
+        Assert.Equal([false], local.States);
+        await service.SetShortcutPresenceAsync(Section(1, "new"), true);
+        server.FailLegacyRead = false;
+        await local.Import(service);
+        Assert.Equal([false, true], local.States);
+        Assert.Equal(["new", "old"], server.Items.Select(item => item.SectionId));
+    }
+
+    [Fact]
+    public async Task FailedMarkerWriteDoesNotLeaveUnprotectedImportedPins()
+    {
+        using var server = new Server { Legacy = OnePin, FailMarker = true };
+        var local = new Desktop();
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        await Assert.ThrowsAsync<ApiException>(() => local.Import(service));
+        Assert.Empty(server.Writes);
+        Assert.Equal([false], local.States);
+        server.FailMarker = false;
+        await local.Import(service);
+        Assert.Single(server.Writes);
+        server.Items.Clear();
+        var fresh = server.Service(out _);
+        await fresh.EnsureLoadedAsync();
+        var other = new Desktop();
+        await other.Import(fresh);
+        Assert.Equal([false, true], other.States);
+        Assert.Empty(server.Items);
+        Assert.Single(server.Writes);
+        Assert.Equal("old", Assert.Single(SidebarShortcutPins.FromLegacy(server.Legacy)).SectionId);
+    }
+
+    [Fact]
+    public async Task ChangedLegacySnapshotIsNotOverwrittenByTheClaim()
+    {
+        using var server = new Server { Legacy = OnePin };
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        var held = server.NextLegacyRead = new Pause();
+        var local = new Desktop();
+        var import = local.Import(service);
+        await held.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        server.Legacy = """{"1":[{"type":"section","id":"edited","label":"Edited"}]}""";
+        held.Release.SetResult();
+        await import;
+        Assert.Equal([false], local.States);
+        Assert.Equal(0, server.LegacyWrites);
+        Assert.Empty(server.Writes);
+        await local.Import(service);
+        Assert.Equal("edited", Assert.Single(server.Items).SectionId);
+    }
+
+    [Fact]
+    public async Task ExplicitChangesCancelAnOutstandingRetry()
+    {
+        using var server = new Server { Legacy = OnePin };
+        server.Refuse["old"] = HttpStatusCode.Conflict;
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        var local = new Desktop();
+        await local.Import(service);
+        server.Refuse.Clear();
+        await service.SetShortcutPresenceAsync(Section(1, "old"), true);
+        await service.SetShortcutPresenceAsync(Section(1, "old"), false);
+        await local.Import(service);
+        Assert.Equal([false, true], local.States);
+        Assert.Equal(3, server.Writes.Count);
+        Assert.Empty(server.Items);
+    }
+
+    [Fact]
+    public async Task ARepeatedConflictDoesNotKeepTheImportOpen()
+    {
+        using var server = new Server { Legacy = OnePin };
+        server.Refuse["old"] = HttpStatusCode.Conflict;
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        var local = new Desktop();
+        for (var attempt = 0; attempt < 5; attempt++) await local.Import(service);
+        Assert.Equal([false, true], local.States);
+        Assert.Equal(3, server.Writes.Count);
+        Assert.Empty(server.Items);
+    }
+
+    [Fact]
+    public async Task ARefusedOptimisticPinCannotSuppressMigration()
+    {
+        using var server = new Server { Legacy = OnePin, HoldWrites = true };
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        var optimistic = service.SetShortcutPresenceAsync(Section(1, "old"), true);
+        await server.WaitForWrite(1);
+        var local = new Desktop();
+        var import = local.Import(service);
+        Assert.False(import.IsCompleted);
+        server.HoldWrites = false;
+        await server.Release(HttpStatusCode.Conflict);
+        await Assert.ThrowsAsync<ApiException>(() => optimistic);
+        await import;
+        Assert.Equal([false, true], local.States);
+        Assert.Equal("old", Assert.Single(server.Items).SectionId);
+    }
+
     [Fact]
     public async Task DesktopOnlyPinsAreImportedOnceWhenTheSharedListHasNone()
     {
@@ -183,15 +382,17 @@ public sealed class SidebarShortcutPinsTests
         };
         var service = server.Service(out _);
         await service.EnsureLoadedAsync();
-        var states = new List<bool>();
-        await service.ImportLegacySidebarPinsAsync(null, states.Add);
-        Assert.Equal([false, true], states);
+        var local = new Desktop();
+        await local.Import(service);
+        Assert.Equal([false, true], local.States);
         Assert.Equal(["Recent", "Set"], SidebarShortcutPins.Rows(service.PinShortcuts).Select(item => item.Label));
         Assert.Equal(2, server.Writes.Count);
-        Assert.Equal(1, server.LegacyReads);
+        Assert.Equal(3, server.LegacyReads); // snapshot, pre-write comparison, claim verification
+        Assert.Equal(1, server.LegacyWrites);
 
-        await service.ImportLegacySidebarPinsAsync(true, states.Add);
-        Assert.Equal(1, server.LegacyReads);
+        await local.Import(service);
+        Assert.Equal(3, server.LegacyReads);
+        Assert.Equal(1, server.LegacyWrites);
         Assert.Equal(2, server.Writes.Count);
     }
 
@@ -205,15 +406,24 @@ public sealed class SidebarShortcutPinsTests
         };
         var service = server.Service(out _);
         await service.EnsureLoadedAsync();
-        var states = new List<bool>();
-        await service.ImportLegacySidebarPinsAsync(null, states.Add);
-        Assert.Equal([true], states);
-        Assert.Equal(0, server.LegacyReads);
+        var local = new Desktop();
+        await local.Import(service);
+        Assert.Equal([false, true], local.States);
+        Assert.Equal(3, server.LegacyReads);
+        Assert.Equal(1, server.LegacyWrites);
+        Assert.Empty(server.Writes);
+        server.Items.Clear(); // the last shared entry is removed before a fresh install
+        var fresh = server.Service(out _);
+        await fresh.EnsureLoadedAsync();
+        await new Desktop().Import(fresh);
+        Assert.Equal(1, server.LegacyWrites);
         Assert.Empty(server.Writes);
     }
 
-    [Fact]
-    public async Task AnUnfinishedImportSendsOnlyWhatIsStillMissing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnfinishedImportSendsOnlyWhatIsStillMissing(bool removeAccepted)
     {
         using var server = new Server
         {
@@ -223,18 +433,22 @@ public sealed class SidebarShortcutPinsTests
         server.Refuse["c"] = HttpStatusCode.Conflict;
         var service = server.Service(out _);
         await service.EnsureLoadedAsync();
-        var states = new List<bool>();
-        await service.ImportLegacySidebarPinsAsync(null, states.Add);
-        Assert.Equal([false], states);
+        var local = new Desktop();
+        await local.Import(service);
+        Assert.Equal([false], local.States);
         Assert.Equal(["A"], service.PinShortcuts.Select(item => item.Label));
-
+        Assert.Equal(3, server.Writes.Count);
+        if (removeAccepted) server.Items.Clear();
         server.Refuse.Remove("c");
         server.Writes.Clear();
-        states.Clear();
-        await service.ImportLegacySidebarPinsAsync(false, states.Add);
-        Assert.Equal([false, true], states);
-        Assert.Equal(2, server.Writes.Count); // the refused row again, and the one that had not arrived
-        Assert.Equal(["A", "C"], service.PinShortcuts.Select(item => item.Label));
+        var resumed = new Desktop { Settings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(local.Settings))! };
+        service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        await resumed.Import(service);
+        Assert.Equal([false, true], resumed.States);
+        Assert.Contains("\"section_id\":\"c\"", Assert.Single(server.Writes).Body);
+        if (removeAccepted) Assert.Equal("C", Assert.Single(service.PinShortcuts).Label);
+        else Assert.Equal(["A", "C"], service.PinShortcuts.Select(item => item.Label));
     }
 
     [Theory]
@@ -245,16 +459,25 @@ public sealed class SidebarShortcutPinsTests
         using var server = new Server { Legacy = legacy };
         var service = server.Service(out _);
         await service.EnsureLoadedAsync();
-        var states = new List<bool>();
-        await service.ImportLegacySidebarPinsAsync(null, states.Add);
-        Assert.Equal([true], states);
+        var local = new Desktop();
+        await local.Import(service);
+        Assert.Equal([false, true], local.States);
+        Assert.Equal(0, server.LegacyWrites);
         Assert.Empty(server.Writes);
+    }
+
+    private sealed class Pause
+    {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task WaitAsync() { Started.SetResult(); return Release.Task; }
     }
 
     private sealed class Server : HttpMessageHandler
     {
-        public bool Atomic = true, HoldWrites;
-        public int Revision = 22, CapabilityStatus = 200, CapabilityReads, LegacyReads;
+        public bool Atomic = true, HoldWrites, FailLegacyRead, FailMarker;
+        public Pause? NextRead, NextReceipt, NextLegacyRead;
+        public int Revision = 22, CapabilityStatus = 200, CapabilityReads, LegacyReads, LegacyWrites;
         /// <summary>The stored ui.sidebar_pins map; null answers 404, as a profile that never saved one.</summary>
         public string? Legacy = "";
         public List<PrimaryMenuItem> Items = [];
@@ -265,7 +488,7 @@ public sealed class SidebarShortcutPinsTests
 
         public UICustomizationService Service(out SiloApiClient client)
         {
-            _http = new HttpClient(this);
+            _http ??= new HttpClient(this);
             client = new SiloApiClient(_http);
             client.SetBaseUrl("https://shortcut-pins.invalid");
             client.SetProfile("first");
@@ -301,12 +524,30 @@ public sealed class SidebarShortcutPinsTests
                 });
             }
             if (path == "/api/v2/settings/values/effective")
-                return Json(new { items = new[] { new { key = "nav.shortcuts", value = Document(), source = "profile" } } });
+            {
+                var snapshot = Json(new { items = new[] { new { key = "nav.shortcuts", value = Document(), source = "profile" } } });
+                if (Interlocked.Exchange(ref NextRead, null) is { } pause) await pause.WaitAsync();
+                return snapshot;
+            }
+            if (path == "/api/v2/settings/values/ui.card_presentation") return Json(new { key = "ui.card_presentation" });
             if (path == "/api/v2/settings/values/ui.sidebar_pins")
             {
+                if (request.Method == HttpMethod.Put)
+                {
+                    Assert.Equal("first", request.Headers.GetValues("X-Profile-Id").Single());
+                    Assert.Contains("scope=profile", request.RequestUri.Query);
+                    if (FailMarker) return new(HttpStatusCode.InternalServerError);
+                    using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                    Legacy = body.RootElement.GetProperty("value").GetRawText();
+                    LegacyWrites++;
+                    return Json(new { key = "ui.sidebar_pins", value = body.RootElement.GetProperty("value") });
+                }
                 LegacyReads++;
+                if (FailLegacyRead) return new(HttpStatusCode.InternalServerError);
                 if (Legacy == null) return new(HttpStatusCode.NotFound);
-                return Json(new { key = "ui.sidebar_pins", value = Legacy.Length == 0 ? null : (object)JsonSerializer.Deserialize<JsonElement>(Legacy) });
+                var snapshot = Json(new { key = "ui.sidebar_pins", value = Legacy.Length == 0 ? null : (object)JsonSerializer.Deserialize<JsonElement>(Legacy) });
+                if (Interlocked.Exchange(ref NextLegacyRead, null) is { } pause) await pause.WaitAsync();
+                return snapshot;
             }
             if (path == "/api/v2/settings/values/nav.shortcuts/item")
             {
@@ -324,7 +565,9 @@ public sealed class SidebarShortcutPinsTests
                 if (status != HttpStatusCode.OK) return new(status);
                 Items = SidebarShortcutPins.With(Items, JsonSerializer.Deserialize<PrimaryMenuItem>(item.GetRawText())!,
                     JsonDocument.Parse(body).RootElement.GetProperty("present").GetBoolean());
-                return Json(new { key = "nav.shortcuts", value = Document(), scope = "profile", revision = Writes.Count });
+                var receipt = Json(new { key = "nav.shortcuts", value = Document(), scope = "profile", revision = Writes.Count });
+                if (Interlocked.Exchange(ref NextReceipt, null) is { } pause) await pause.WaitAsync();
+                return receipt;
             }
             return new(HttpStatusCode.NotFound);
         }

@@ -93,6 +93,9 @@ public class SettingsService
         settings.TasteSeedBannerDismissedProfileIds.RemoveAll(id => id is null);
         settings.AdminNavOpenTopics ??= [];
         settings.SidebarPinImports ??= [];
+        settings.SidebarPinImportProgress ??= [];
+        foreach (var progress in settings.SidebarPinImportProgress.Values)
+            if (progress != null) progress.Excluded ??= [];
     }
 
     public void Save(AppSettings settings)

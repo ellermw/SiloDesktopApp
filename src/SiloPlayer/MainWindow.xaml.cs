@@ -2103,7 +2103,7 @@ public sealed partial class MainWindow : Window
                     () => RefreshSidebarPinsAsync(shellKey, owner.Token));
             // Changes made elsewhere while the event channel was away.
             else if (_uiCustomizationService.UsesShortcutPins)
-                RefreshShortcutPins();
+                _ = RunShellWorkAsync("home_catchup_sidebar_shortcuts", () => CatchUpShortcutPinsAsync(shellKey, owner.Token));
         }
     }
 
@@ -4172,11 +4172,15 @@ public sealed partial class MainWindow : Window
         if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
         if (shortcuts)
         {
+            await _uiCustomizationService.EnsureLoadedAsync();
+            if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+            if (!_uiCustomizationService.UsesShortcutPins || _uiCustomizationService.IsUnavailable)
+                throw new InvalidOperationException("Silo could not load the shared sidebar pins.");
             ApplyShortcutPins();
             var present = !IsSidebarPin(libraryId, pinType, pinId);
             await SetShortcutPinAsync(libraryId, pinType, pinId, label, present);
             if (!IsCurrentSidebarMutationOwner(shellKey)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
-            return present;
+            return IsSidebarPin(libraryId, pinType, pinId);
         }
         await _sidebarPinsMutationGate.WaitAsync();
         try

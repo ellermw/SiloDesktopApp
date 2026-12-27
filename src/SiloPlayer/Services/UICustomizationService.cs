@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 
@@ -95,42 +97,50 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
                 return;
             }
 
-            var response = await settingsApi.GetContractEffectiveSettingsAsync(
+            while (true)
+            {
+                var sequence = Interlocked.Increment(ref _shortcutReadSequence);
+                var response = await settingsApi.GetContractEffectiveSettingsAsync(
                     context,
                     [
                         UICustomizationSettingKeys.PrimaryMenu,
                         UICustomizationSettingKeys.Shortcuts,
                         UICustomizationSettingKeys.CardPresentation,
-                    ],
-                    ct: cancellationToken)
-                .ConfigureAwait(false);
-            if (!IsCurrent(context, generation, writeEpoch)) return;
-            var values = response.Settings.ToDictionary(entry => entry.Key, StringComparer.Ordinal);
+                    ], ct: cancellationToken).ConfigureAwait(false);
+                var values = response.Settings.ToDictionary(entry => entry.Key, StringComparer.Ordinal);
 
-            lock (_stateGate)
-            {
-                if (!IsCurrent(context, generation, writeEpoch)) return;
-                CardPresentation = values.TryGetValue(UICustomizationSettingKeys.CardPresentation, out var cards)
-                    ? ParseCardPresentation(cards.Value)
-                    : CardPresentation.Default;
-                CardPresentationSource = cards?.Source ?? "default";
+                lock (_stateGate)
+                {
+                    if (!IsCurrent(context, generation, writeEpoch)) return;
+                    // A write or a notification during initial loading needs a post-change snapshot.
+                    // A newer shortcut-only read, however, already supplied one: keep its list.
+                    if (sequence < _shortcutReadFloor) continue;
+                    if (sequence > _publishedShortcutRead)
+                    {
+                        if (!values.TryGetValue(UICustomizationSettingKeys.Shortcuts, out var shortcuts) && capability.SupportsAtomicShortcuts)
+                            throw new InvalidDataException("Silo did not return the shared shortcuts.");
+                        Shortcuts = shortcuts == null ? new NavigationShortcutDocument() : ParseShortcuts(shortcuts.Value);
+                        _publishedShortcutRead = sequence;
+                    }
+                    CardPresentation = values.TryGetValue(UICustomizationSettingKeys.CardPresentation, out var cards)
+                        ? ParseCardPresentation(cards.Value)
+                        : CardPresentation.Default;
+                    CardPresentationSource = cards?.Source ?? "default";
 
-                PrimaryMenu = values.TryGetValue(UICustomizationSettingKeys.PrimaryMenu, out var menu)
-                    ? ParsePrimaryMenu(menu.Value)
-                    : null;
-                PrimaryMenuSource = menu?.Source ?? "default";
+                    PrimaryMenu = values.TryGetValue(UICustomizationSettingKeys.PrimaryMenu, out var menu)
+                        ? ParsePrimaryMenu(menu.Value)
+                        : null;
+                    PrimaryMenuSource = menu?.Source ?? "default";
 
-                Shortcuts = values.TryGetValue(UICustomizationSettingKeys.Shortcuts, out var shortcuts)
-                    ? ParseShortcuts(shortcuts.Value)
-                    : new NavigationShortcutDocument();
-
-                IsSupported = true;
-                IsUnavailable = false;
-                _atomicShortcuts = capability.SupportsAtomicShortcuts;
-                _acceptedIdentity = identity;
-                _loaded = true;
-                _loadedContext = context;
-                _loadedGeneration = generation;
+                    IsSupported = true;
+                    IsUnavailable = false;
+                    _atomicShortcuts = capability.SupportsAtomicShortcuts;
+                    _acceptedIdentity = identity;
+                    _loaded = true;
+                    _loadedContext = context;
+                    _loadedGeneration = generation;
+                    break;
+                }
             }
             Changed?.Invoke(this, EventArgs.Empty);
         }
@@ -304,7 +314,11 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
     private (ApiIdentityContext Owner, Task Done)? _shortcutWriteTail;
     private readonly SemaphoreSlim _shortcutReadGate = new(1, 1);
     private long _shortcutReadRequests;
+    // Full and pin-only reads share an ordering independent of card/menu saves.
+    private long _shortcutReadSequence, _publishedShortcutRead, _shortcutReadFloor;
+    private ApiIdentityContext? _reconcileAfterWrites;
     private int _importingPins;
+    private (ApiIdentityContext Owner, SidebarPinImport Progress, Func<Task> Save)? _pinImport;
 
     private sealed class ShortcutWrite(ApiIdentityContext owner, PrimaryMenuItem item, bool present)
     {
@@ -406,92 +420,205 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
             await previous;
             if (!settingsApi.CaptureIdentityContext().Equals(write.Owner))
                 throw new OperationCanceledException("The sidebar pin action owner was retired.");
+            long before;
+            lock (_stateGate) before = _publishedShortcutRead;
             var stored = await settingsApi.SetNavigationShortcutAsync(write.Owner, write.Item, write.Present, cancellationToken);
             lock (_stateGate)
             {
-                if (_acceptedIdentity == write.Owner && stored.Value.ValueKind == JsonValueKind.Object)
+                if (settingsApi.CaptureIdentityContext() == write.Owner)
                 {
-                    Shortcuts = ParseShortcuts(stored.Value);
-                    // A read that started before this answer must not put the old list back.
-                    Interlocked.Increment(ref _writeEpoch);
+                    _shortcutReadFloor = Interlocked.Increment(ref _shortcutReadSequence);
+                    if (_acceptedIdentity == write.Owner && _atomicShortcuts)
+                    {
+                        if (before == _publishedShortcutRead && stored.Value.ValueKind == JsonValueKind.Object)
+                            Shortcuts = ParseShortcuts(stored.Value);
+                        else
+                        {
+                            // The read may be newer than the PUT receipt. Preserve unrelated web edits
+                            // and resolve the ordering with a fresh read once the queue drains.
+                            Shortcuts = new() { Items = SidebarShortcutPins.With(Shortcuts.Items, write.Item, write.Present) };
+                            _reconcileAfterWrites = write.Owner;
+                        }
+                    }
                 }
             }
+            await RetireImportKeysAsync(write.Owner, [write.Item]);
         }
         finally
         {
-            lock (_stateGate) _shortcutWrites.Remove(write);
+            bool reconcile;
+            lock (_stateGate)
+            {
+                _shortcutWrites.Remove(write);
+                reconcile = _reconcileAfterWrites == write.Owner && !_shortcutWrites.Any(w => w.Owner == write.Owner);
+                if (reconcile) _reconcileAfterWrites = null;
+            }
             done.SetResult();
             ShortcutsChanged?.Invoke(this, EventArgs.Empty);
+            if (reconcile && settingsApi.CaptureIdentityContext() == write.Owner)
+            {
+                try { await RefreshShortcutsAsync(); }
+                catch (Exception) { /* A failed catch-up does not undo an accepted write. */ }
+            }
         }
     }
 
     /// <summary>Reads nav.shortcuts again after it changed elsewhere. A burst of requests is answered by one later read.</summary>
     public async Task RefreshShortcutsAsync(CancellationToken cancellationToken = default)
     {
+        var context = settingsApi.CaptureContext();
+        var identity = settingsApi.CaptureIdentityContext();
+        lock (_stateGate)
+        {
+            if (!UsesShortcutPins)
+            {
+                _shortcutReadFloor = Interlocked.Increment(ref _shortcutReadSequence);
+                return;
+            }
+        }
         var request = Interlocked.Increment(ref _shortcutReadRequests);
         await _shortcutReadGate.WaitAsync(cancellationToken);
         try
         {
-            if (request != Volatile.Read(ref _shortcutReadRequests) || !UsesShortcutPins) return;
-            var context = settingsApi.CaptureContext();
-            var identity = settingsApi.CaptureIdentityContext();
-            var writeEpoch = Volatile.Read(ref _writeEpoch);
-            var response = await settingsApi.GetContractEffectiveSettingsAsync(
-                context, [UICustomizationSettingKeys.Shortcuts], ct: cancellationToken);
-            var entry = response.Settings.FirstOrDefault(value => value.Key == UICustomizationSettingKeys.Shortcuts);
-            lock (_stateGate)
+            while (request == Volatile.Read(ref _shortcutReadRequests) && settingsApi.IsCurrentContext(context))
             {
-                if (entry == null || writeEpoch != Volatile.Read(ref _writeEpoch) || _acceptedIdentity != identity ||
-                    !settingsApi.IsCurrentContext(context)) return;
-                var shortcuts = ParseShortcuts(entry.Value);
-                if (shortcuts.Items.Select(item => (item.SemanticKey, item.Label))
-                    .SequenceEqual(Shortcuts.Items.Select(item => (item.SemanticKey, item.Label)))) return;
-                Shortcuts = shortcuts;
+                var sequence = Interlocked.Increment(ref _shortcutReadSequence);
+                var response = await settingsApi.GetContractEffectiveSettingsAsync(
+                    context, [UICustomizationSettingKeys.Shortcuts], ct: cancellationToken);
+                var entry = response.Settings.FirstOrDefault(value => value.Key == UICustomizationSettingKeys.Shortcuts);
+                lock (_stateGate)
+                {
+                    if (entry == null || _acceptedIdentity != identity || !UsesShortcutPins ||
+                        !settingsApi.IsCurrentContext(context) || sequence < _publishedShortcutRead) return;
+                    if (sequence < _shortcutReadFloor) continue;
+                    _publishedShortcutRead = sequence;
+                    var shortcuts = ParseShortcuts(entry.Value);
+                    if (shortcuts.Items.Select(item => (item.SemanticKey, item.Label))
+                        .SequenceEqual(Shortcuts.Items.Select(item => (item.SemanticKey, item.Label)))) return;
+                    Shortcuts = shortcuts;
+                }
+                ShortcutsChanged?.Invoke(this, EventArgs.Empty);
+                await RetireImportKeysAsync(identity, Shortcuts.Items);
+                return;
             }
-            ShortcutsChanged?.Invoke(this, EventArgs.Empty);
         }
         finally { _shortcutReadGate.Release(); }
     }
 
-    /// <summary>
-    /// Moves the pins this app saved to the retired ui.sidebar_pins into nav.shortcuts, once for a profile and only
-    /// while nav.shortcuts holds no section or collection, so pins removed on the web do not come back.
-    /// <paramref name="state"/> is null before the first look, false while an import is unfinished and true when done;
-    /// <paramref name="record"/> keeps the new state. The old value is left as it is.
-    /// </summary>
-    public async Task ImportLegacySidebarPinsAsync(bool? state, Action<bool> record, CancellationToken cancellationToken = default)
+    // A confirmed destination (or an explicit unpin) is no longer eligible, even during the first legacy GET.
+    private async Task RetireImportKeysAsync(ApiIdentityContext owner, IEnumerable<PrimaryMenuItem> items)
     {
-        if (state == true || IsUnavailable || !UsesShortcutPins) return;
+        if (_pinImport is not { } import || import.Owner != owner) return;
+        var changed = false;
+        foreach (var item in items)
+            changed |= import.Progress.Pending?.Remove(item.SemanticKey) ?? import.Progress.Excluded.Add(item.SemanticKey);
+        if (!changed) return;
+        try { await import.Save(); }
+        catch (IOException) { /* Keep the acknowledged state in memory for the next checkpoint. */ }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // Claim the legacy map BEFORE sending any item. A fresh desktop must not start again after the last
+    // shared pin is removed. Only the claimant has the local journal needed to resume an interrupted move.
+    private const string ImportBucket = "_desktop_imported_to_nav_shortcuts";
+
+    public async Task ImportLegacySidebarPinsAsync(AppSettings local, Func<Task> save, CancellationToken cancellationToken = default)
+    {
+        var context = settingsApi.CaptureContext();
+        var owner = settingsApi.CaptureIdentityContext();
+        var profile = owner.BaseUrl.TrimEnd('/') + "|" + owner.ProfileId;
+        bool Current() => !cancellationToken.IsCancellationRequested && settingsApi.IsCurrentContext(context) &&
+            !IsUnavailable && UsesShortcutPins;
+        if (!Current() || local.SidebarPinImports.GetValueOrDefault(profile)) return;
         if (Interlocked.Exchange(ref _importingPins, 1) != 0) return;
         try
         {
-            var context = settingsApi.CaptureContext();
-            if (state == null && SidebarShortcutPins.HasPinEntry(PinShortcuts))
+            if (!local.SidebarPinImportProgress.TryGetValue(profile, out var progress) || progress == null)
             {
-                record(true);
-                return;
+                progress = new SidebarPinImport();
+                // Snapshot eligibility before any I/O. Never use the optimistic overlay for a durable decision.
+                if (!local.SidebarPinImports.ContainsKey(profile) && SidebarShortcutPins.HasPinEntry(Shortcuts.Items))
+                    progress.Pending = [];
+                local.SidebarPinImportProgress[profile] = progress;
             }
+            _pinImport = (owner, progress, save);
+            local.SidebarPinImports[profile] = false;
+            await save();
+            if (!Current()) return;
+
+            async Task CompleteAsync()
+            {
+                _pinImport = null;
+                local.SidebarPinImportProgress.Remove(profile);
+                local.SidebarPinImports[profile] = true;
+                await save();
+            }
+
+            async Task<string> ReadLegacyAsync() => (await settingsApi.GetSettingAsync(context, "sidebar_pins", cancellationToken)).Value;
             string value;
-            try { value = (await settingsApi.GetSettingAsync(context, "sidebar_pins", cancellationToken)).Value; }
+            try { value = await ReadLegacyAsync(); }
             catch (ApiException ex) when (ex.StatusCode == 404) { value = ""; }
-            if (!settingsApi.IsCurrentContext(context) || !UsesShortcutPins) return;
-            var present = PinShortcuts.Select(item => item.SemanticKey).ToHashSet(StringComparer.Ordinal);
-            var pins = SidebarShortcutPins.FromLegacy(value).Where(pin => !present.Contains(pin.SemanticKey)).ToList();
+            if (!Current()) return;
+            var pins = SidebarShortcutPins.FromLegacy(value);
             if (pins.Count == 0)
             {
-                record(true);
+                await CompleteAsync();
                 return;
             }
-            record(false);
-            var complete = true;
-            foreach (var write in pins.Select(pin => SetShortcutPresenceAsync(pin, true, cancellationToken)).ToList())
+
+            // Older desktops round-trip empty buckets and display only numeric library keys. Preserve all
+            // original members, including ones this version cannot parse. Recheck immediately before PUT;
+            // the settings client exposes no atomic compare-and-set for this legacy document.
+            var map = JsonNode.Parse(value)!.AsObject();
+            var claim = ImportBucket + ":" + progress.Claim;
+            if (!map.ContainsKey(claim))
             {
-                try { await write; }
-                // A row the server refuses is refused again next time.
-                catch (ApiException ex) when (ex.StatusCode is 400 or 422) { }
-                catch (Exception) { complete = false; }
+                if (map.Any(pair => pair.Key == ImportBucket || pair.Key.StartsWith(ImportBucket + ":", StringComparison.Ordinal)))
+                {
+                    await CompleteAsync();
+                    return;
+                }
+                if (await ReadLegacyAsync() != value || !Current()) return;
+                map[claim] = new JsonArray();
+                await settingsApi.SetContractSettingValueAsync(context, "ui.sidebar_pins", "profile", map, ct: cancellationToken);
+                if (!Current() || JsonNode.Parse(await ReadLegacyAsync()) is not JsonObject stored || !stored.ContainsKey(claim)) return;
+                if (!Current()) return;
             }
-            if (complete) record(true);
+
+            var pending = progress.Pending ??= pins.Where(pin => !progress.Excluded.Contains(pin.SemanticKey))
+                .ToDictionary(pin => pin.SemanticKey, _ => 0, StringComparer.Ordinal);
+            var available = pins.Select(pin => pin.SemanticKey).ToHashSet(StringComparer.Ordinal);
+            foreach (var removed in pending.Keys.Where(key => !available.Contains(key)).ToList()) pending.Remove(removed);
+            await save();
+            foreach (var pin in pins)
+            {
+                var key = pin.SemanticKey;
+                if (!pending.ContainsKey(key)) continue;
+                Task previous;
+                lock (_stateGate) previous = _shortcutWriteTail is { } tail && tail.Owner == owner ? tail.Done : Task.CompletedTask;
+                await previous.WaitAsync(cancellationToken);
+                if (!Current()) return;
+                if (!pending.TryGetValue(key, out var failures)) continue;
+                if (Shortcuts.Items.Any(item => item.SemanticKey == key)) pending.Remove(key);
+                else
+                {
+                    try
+                    {
+                        await SetShortcutPresenceAsync(pin, true, cancellationToken);
+                        // The write checkpoints successes, including explicit changes made outside this loop.
+                        if (!pending.Remove(key)) continue;
+                    }
+                    catch (ApiException ex) when (ex.StatusCode is 400 or 422) { pending.Remove(key); }
+                    catch (Exception) when (Current())
+                    {
+                        // One attempt per catch-up; a repeated conflict must not keep the migration alive forever.
+                        if (pending.ContainsKey(key) && ++failures < 3) pending[key] = failures;
+                        else pending.Remove(key);
+                    }
+                }
+                await save();
+            }
+            if (pending.Count == 0 && Current()) await CompleteAsync();
         }
         finally { Volatile.Write(ref _importingPins, 0); }
     }
