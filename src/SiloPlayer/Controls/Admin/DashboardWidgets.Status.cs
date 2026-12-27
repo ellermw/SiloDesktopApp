@@ -512,7 +512,7 @@ internal sealed class WatchProvidersWidget(DashboardWidgetContext c) : Dashboard
         var mark = new Border
         {
             Width = 28, Height = 28, CornerRadius = new CornerRadius(12), Background = B(Primary, 0.1), VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { Text = source.Length >= 2 ? source[..2].ToUpperInvariant() : source.ToUpperInvariant(), FontSize = 10, FontWeight = ExtraBold, Foreground = B(Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            Child = new TextBlock { Text = source.Length >= 2 ? source[..2].ToUpperInvariant() : source.ToUpperInvariant(), FontSize = 10, FontWeight = ExtraBold, Foreground = B(PrimaryText), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         grid.Children.Add(mark);
         var line = new TextBlock { FontSize = 14, Foreground = B(MutedForeground), TextWrapping = TextWrapping.WrapWholeWords, VerticalAlignment = VerticalAlignment.Center };

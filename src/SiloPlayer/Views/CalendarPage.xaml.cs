@@ -351,7 +351,7 @@ public sealed partial class CalendarPage : Page
                 FontWeight = Microsoft.UI.Text.FontWeights.Medium,
                 Foreground = selected
                     ? (Brush)Application.Current.Resources["AccentForegroundBrush"]
-                    : today ? (Brush)Application.Current.Resources["AccentBrush"]
+                    : today ? (Brush)Application.Current.Resources["AccentTextBrush"]
                     : (Brush)Application.Current.Resources["SecondaryTextBrush"],
                 HorizontalAlignment = HorizontalAlignment.Center,
             });
@@ -366,7 +366,7 @@ public sealed partial class CalendarPage : Page
                 FontWeight = Microsoft.UI.Text.FontWeights.Bold,
                 Foreground = selected
                     ? (Brush)Application.Current.Resources["AccentForegroundBrush"]
-                    : today ? (Brush)Application.Current.Resources["AccentBrush"]
+                    : today ? (Brush)Application.Current.Resources["AccentTextBrush"]
                     : (Brush)Application.Current.Resources["PrimaryTextBrush"],
                 HorizontalAlignment = HorizontalAlignment.Center,
             });
@@ -517,7 +517,7 @@ public sealed partial class CalendarPage : Page
 
         var pills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         foreach (var existing in headingGrid.Children.OfType<Border>().ToArray()) { headingGrid.Children.Remove(existing); pills.Children.Add(existing); }
-        var focused = new Border { Height = 21, Padding = new Thickness(8, 2, 8, 2), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(((SolidColorBrush)Application.Current.Resources["AccentMarkBrush"]).Color) { Opacity = .4 }, Visibility = day.Date == _selectedDay ? Visibility.Visible : Visibility.Collapsed, Child = SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "FOCUSED", FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = (Brush)Application.Current.Resources["AccentBrush"], VerticalAlignment = VerticalAlignment.Center }, text: "web.calendar.focused", uppercase: true) };
+        var focused = new Border { Height = 21, Padding = new Thickness(8, 2, 8, 2), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(((SolidColorBrush)Application.Current.Resources["AccentMarkBrush"]).Color) { Opacity = .4 }, Visibility = day.Date == _selectedDay ? Visibility.Visible : Visibility.Collapsed, Child = SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "FOCUSED", FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = (Brush)Application.Current.Resources["AccentTextBrush"], VerticalAlignment = VerticalAlignment.Center }, text: "web.calendar.focused", uppercase: true) };
         pills.Children.Add(focused); _focusedPills[day.Date] = focused; Grid.SetColumn(pills, 1); headingGrid.Children.Add(pills);
         Grid.SetRow(headingGrid, 0);
         container.Children.Add(headingGrid);
@@ -742,9 +742,9 @@ public sealed partial class CalendarPage : Page
 
         if (isPremiere)
         {
-            foreground = (Brush)Application.Current.Resources["AccentBrush"];
-            background = new SolidColorBrush(((SolidColorBrush)foreground).Color) { Opacity = .2 };
-            outline = new SolidColorBrush(((SolidColorBrush)foreground).Color) { Opacity = .4 };
+            foreground = (Brush)Application.Current.Resources["AccentTextBrush"];
+            background = (Brush)Application.Current.Resources["PosterPremiereBrush"];
+            outline = (Brush)Application.Current.Resources["AccentTint40Brush"];
         }
         else if (UpcomingBadgePresentation.FixedPalette(badge) is { } palette)
         {

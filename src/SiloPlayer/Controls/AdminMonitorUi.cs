@@ -62,6 +62,8 @@ internal static class AdminMonitorUi
     };
 
     public static Color Primary => ColorOf("AccentColor", Color.FromArgb(255, 0x78, 0xAE, 0xFC));
+    /// <summary>The accent as text and icons draw it (official <c>text-primary</c>); <see cref="Primary"/> stays the fill colour.</summary>
+    public static Color PrimaryText => ColorOf("AccentTextColor", Primary);
     public static Color Muted => ColorOf("SecondaryTextColor", Color.FromArgb(255, 0x90, 0xA0, 0xB5));
     public static Color Foreground => ColorOf("PrimaryTextColor", Colors.White);
     public static Color Border => ColorOf("BorderColor", Color.FromArgb(255, 0x28, 0x38, 0x4D));
@@ -342,7 +344,7 @@ internal static class AdminMonitorUi
         void Apply(bool hot)
         {
             text.TextDecorations = hot && underlineOnHover ? Windows.UI.Text.TextDecorations.Underline : Windows.UI.Text.TextDecorations.None;
-            text.Foreground = Solid(hot ? Primary : rest);
+            text.Foreground = Solid(hot ? PrimaryText : rest);
         }
         button.PointerEntered += (_, _) => Apply(true);
         button.PointerExited += (_, _) => Apply(button.FocusState == FocusState.Keyboard);

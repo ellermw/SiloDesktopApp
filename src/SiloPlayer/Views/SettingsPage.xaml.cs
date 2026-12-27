@@ -169,8 +169,8 @@ public sealed partial class SettingsPage : Page
         Loaded += (_, _) => InitializeAppUpdateSettings();
         Unloaded += (_, _) => ReleaseAppUpdateSettings();
         InitializeAppUpdateSettings();
-        PersonalizeTasteIcon.Child = WebUiIcon.Create("sparkles", 24, (Brush)Application.Current.Resources["AccentBrush"]);
-        PersonalizeTourIcon.Child = WebUiIcon.Create("map", 24, (Brush)Application.Current.Resources["AccentBrush"]);
+        PersonalizeTasteIcon.Child = WebUiIcon.Create("sparkles", 24, (Brush)Application.Current.Resources["AccentTextBrush"]);
+        PersonalizeTourIcon.Child = WebUiIcon.Create("map", 24, (Brush)Application.Current.Resources["AccentTextBrush"]);
         PersonalizeFavoritesRow.Children.RemoveAt(0);
         PersonalizeFavoritesRow.Children.Insert(0, WebUiIcon.Create("heart", 16, (Brush)Application.Current.Resources["SecondaryTextBrush"]));
         PersonalizePickerButton.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4,
@@ -3591,7 +3591,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             Text = text,
             FontSize = 10,
-            Foreground = (Brush)Application.Current.Resources[accent ? "AccentBrush" : "SecondaryTextBrush"],
+            Foreground = (Brush)Application.Current.Resources[accent ? "AccentTextBrush" : "SecondaryTextBrush"],
         },
     };
 
@@ -6457,7 +6457,7 @@ _webhookPlexAuthCts?.Cancel();
                         Child = new TextBlock
                         {
                             Text = L("web.settings.profiles.badge.current", "Current"), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                            Foreground = (Microsoft.UI.Xaml.Media.SolidColorBrush)Application.Current.Resources["AccentBrush"],
+                            Foreground = (Microsoft.UI.Xaml.Media.SolidColorBrush)Application.Current.Resources["AccentTextBrush"],
                         }
                     });
                 }

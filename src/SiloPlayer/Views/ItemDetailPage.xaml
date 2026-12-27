@@ -740,8 +740,8 @@
                             <TextBlock Text=" · " Foreground="{StaticResource TertiaryTextBrush}" FontSize="15" VerticalAlignment="Center" />
                             <!-- IMDb score -->
                             <StackPanel x:Name="ImdbScorePanel" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
-                                <FontIcon Glyph="&#xE735;" FontSize="16" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="ImdbScoreText" FontSize="15" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                <FontIcon Glyph="&#xE735;" FontSize="16" Foreground="{StaticResource AccentTextBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ImdbScoreText" FontSize="15" FontWeight="Bold" Foreground="{StaticResource AccentTextBrush}" VerticalAlignment="Center" />
                                 <TextBlock Text="/10" FontSize="12" Foreground="{StaticResource TertiaryTextBrush}" VerticalAlignment="Center" />
                             </StackPanel>
 

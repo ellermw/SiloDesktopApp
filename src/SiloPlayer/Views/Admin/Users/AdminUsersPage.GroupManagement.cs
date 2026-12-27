@@ -65,7 +65,7 @@ public sealed partial class AdminUsersPage
         Button Link(string text, Func<Task> run, bool enabled = true)
         {
             var label = Text(text, 12); label.TextWrapping = TextWrapping.Wrap; label.TextAlignment = TextAlignment.Right;
-            var button = AdminMonitorUi.LinkButton(label, text, AdminMonitorUi.Primary);
+            var button = AdminMonitorUi.LinkButton(label, text, AdminMonitorUi.PrimaryText);
             button.HorizontalAlignment = HorizontalAlignment.Right; button.MinHeight = 0; button.MaxWidth = _phone ? 240 : 420;
             return Wire(button, run, enabled);
         }

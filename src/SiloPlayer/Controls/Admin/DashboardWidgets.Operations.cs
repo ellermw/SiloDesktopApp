@@ -52,7 +52,7 @@ internal static class DashboardSessionBadges
         var direct = AdminActivityPresentation.IsSiloDirect(session.MediaTransport);
         if (direct)
         {
-            var silo = Tag(Pill(DashboardText.T("web.player.routeBadge.siloDirect"), Alpha(Primary, 0.1), Primary, Alpha(Primary, 0.2)));
+            var silo = Tag(Pill(DashboardText.T("web.player.routeBadge.siloDirect"), Alpha(Primary, 0.1), PrimaryText, Alpha(Primary, 0.2)));
             ToolTipService.SetToolTip(silo, DashboardText.T("web.player.routeBadge.siloDirectTitle"));
             AutomationProperties.SetAutomationId(silo, "SiloDirectBadge");
             yield return silo;
@@ -62,14 +62,14 @@ internal static class DashboardSessionBadges
         if (!string.IsNullOrEmpty(session.StreamLocation))
         {
             var location = Tag(Pill(session.StreamLocation == "local" ? DashboardText.T("web.player.routeBadge.local") : DashboardText.T("web.player.routeBadge.remote"),
-                Alpha(Primary, 0.1), Primary, Alpha(Primary, 0.2)));
+                Alpha(Primary, 0.1), PrimaryText, Alpha(Primary, 0.2)));
             ToolTipService.SetToolTip(location, DashboardText.T("web.player.routeBadge.locationTitle", ("location", session.StreamLocation)));
             yield return location;
         }
         var provider = session.RoutingNetworkProvider;
         var networkName = !string.IsNullOrEmpty(provider) ? provider
             : provider == "" ? DashboardText.T("web.player.routeBadge.defaultNetwork") : DashboardText.T("web.player.routeBadge.unknownNetwork");
-        var network = RoutePill(DashboardText.T("web.player.routeBadge.network"), networkName, Alpha(Primary, 0.1), Primary, Alpha(Primary, 0.2));
+        var network = RoutePill(DashboardText.T("web.player.routeBadge.network"), networkName, Alpha(Primary, 0.1), PrimaryText, Alpha(Primary, 0.2));
         ToolTipService.SetToolTip(network, !string.IsNullOrEmpty(provider) ? DashboardText.T("web.player.routeBadge.networkTitle", ("name", provider))
             : provider == "" ? DashboardText.T("web.player.routeBadge.defaultNetworkTitle") : DashboardText.T("web.player.routeBadge.unknownNetworkTitle"));
         AutomationProperties.SetName(network, DashboardText.T("web.player.routeBadge.networkAria", ("name", networkName)));
@@ -80,7 +80,7 @@ internal static class DashboardSessionBadges
             {
                 "transcode" => (Alpha(DashboardUi.Warning, 0.1), DashboardUi.Warning, Alpha(DashboardUi.Warning, 0.25)),
                 "proxy" => (Alpha(Info, 0.1), Info, Alpha(Info, 0.25)),
-                _ => (Alpha(Primary, 0.05), Primary, Alpha(Primary, 0.1)),
+                _ => (Alpha(Primary, 0.05), PrimaryText, Alpha(Primary, 0.1)),
             };
             var text = node.Kind is "transcode" or "proxy" ? $"{node.Label} · {node.Name}" : node.Kind == "server" ? DashboardText.T("web.player.routeBadge.apiServer") : node.Name;
             var badge = node.Kind is "transcode" or "proxy" ? RoutePill(node.Label, node.Name, nbg, nfg, nborder) : Tag(Pill(text, nbg, nfg, nborder));
@@ -137,7 +137,6 @@ internal static class DashboardSessionBadges
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         var prefix = Text(label, 9, Semibold, foreground, lineHeight: TagLineHeight);
         prefix.MaxLines = 1;
-        prefix.Opacity = 0.7;
         row.Children.Add(prefix);
         var separator = Text("·", 9, Semibold, foreground, lineHeight: TagLineHeight);
         separator.MaxLines = 1;
@@ -151,7 +150,7 @@ internal static class DashboardSessionBadges
 
     public static Border ProfilePill(string label)
     {
-        var pill = Tag(Pill(label, Alpha(Primary, 0.15), Primary, Alpha(Primary, 0.3)));
+        var pill = Tag(Pill(label, Alpha(Primary, 0.15), PrimaryText, Alpha(Primary, 0.3)));
         ((TextBlock)pill.Child).LineHeight = 9.9;
         return pill;
     }
@@ -550,7 +549,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         var poster = new Grid { Width = 60, Height = 90, VerticalAlignment = VerticalAlignment.Top };
         var frame = new Border { Background = B(Surface), BorderBrush = B(BorderColor), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12) };
         var (image, artwork) = CreatePoster(60, 90);
-        var play = Icon("play", 20, Alpha(Primary, 0.4));
+        var play = Icon("play", 20, Alpha(PrimaryText, 0.4));
         play.HorizontalAlignment = HorizontalAlignment.Center;
         play.VerticalAlignment = VerticalAlignment.Center;
         frame.Child = new Grid { Children = { image, play } };
@@ -1216,7 +1215,7 @@ internal sealed class LibrariesWidget(DashboardWidgetContext c) : DashboardWidge
             : new Border
             {
                 Width = 40, Height = 40, CornerRadius = new CornerRadius(12), Background = B(Primary, 0.05), BorderBrush = B(Primary, 0.1), BorderThickness = new Thickness(1),
-                Child = new Grid { Children = { Center(Icon("library", 16, Primary)) } },
+                Child = new Grid { Children = { Center(Icon("library", 16, PrimaryText)) } },
             };
         art.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(art);
@@ -1648,7 +1647,7 @@ internal sealed class RecentActivityWidget(DashboardWidgetContext c) : Dashboard
         {
             Width = 30, Height = 30, CornerRadius = new CornerRadius(12), Background = B(Primary, 0.05), BorderBrush = B(Primary, 0.1), BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Top,
-            Child = new Grid { Children = { Center(Icon("play", 14, Primary)) } },
+            Child = new Grid { Children = { Center(Icon("play", 14, PrimaryText)) } },
         };
         grid.Children.Add(icon);
         var sentence = new Border { Child = ActivitySentence(session) };

@@ -51,6 +51,8 @@ internal static class DashboardUi
     public static Color Surface => Res("SurfaceColor", "#1C1C20");
     public static Color SurfaceHover => Res("SurfaceHoverColor", "#232328");
     public static Color Primary => Res("AccentColor", "#E8E8EC");
+    /// <summary>The accent as text and icons draw it (official <c>text-primary</c>); <see cref="Primary"/> stays the fill colour.</summary>
+    public static Color PrimaryText => Res("AccentTextColor", "#E8E8EC");
     public static Color PrimaryForeground => Res("AccentForegroundColor", "#141417");
     public static Color Accent => Res("AccentBackgroundColor", "#232328");
     public static Color Muted => Res("MutedColor", "#1C1C20");
@@ -362,7 +364,7 @@ internal static class DashboardUi
             Content = new TextBlock { Text = text, FontSize = size },
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Paint(button, Colors.Transparent, Colors.Transparent, Colors.Transparent, color ?? MutedForeground, Primary, Colors.Transparent, Colors.Transparent);
+        Paint(button, Colors.Transparent, Colors.Transparent, Colors.Transparent, color ?? MutedForeground, PrimaryText, Colors.Transparent, Colors.Transparent);
         button.Click += onClick;
         AutomationProperties.SetName(button, text);
         if (underlineOnHover && button.Content is TextBlock label)

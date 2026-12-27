@@ -521,11 +521,11 @@ public sealed partial class AdminActivityPage : UserControl
             table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             // e130f262d: the account is a primary, medium-weight link to /admin/users/{id} that underlines on hover; a link whenever the Users page is registered here.
             var userName = string.IsNullOrEmpty(entry.Username) ? AdminText.T("web.admin.activity.userFallback", new { id = entry.UserId }) : entry.Username;
-            FrameworkElement user = A.Text(userName, 14, A.Primary, FontWeights.Medium);
+            FrameworkElement user = A.Text(userName, 14, A.PrimaryText, FontWeights.Medium);
             var userHref = "/admin/users/" + Uri.EscapeDataString(entry.UserId);
             if (AdminShellPage.CanOpenHref(userHref))
             {
-                var link = A.LinkButton((TextBlock)user, userName, A.Primary);
+                var link = A.LinkButton((TextBlock)user, userName, A.PrimaryText);
                 link.Click += (_, _) => { _ipDialog?.Hide(); AdminShellPage.TryOpenHref(userHref); };
                 user = link;
             }

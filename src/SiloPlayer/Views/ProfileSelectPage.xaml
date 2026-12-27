@@ -51,7 +51,7 @@
                                 <StackPanel Spacing="12" HorizontalAlignment="Center">
                                     <Grid Width="80" Height="80">
                                         <Border CornerRadius="40" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2" Background="{StaticResource CardBackgroundBrush}">
-                                            <TextBlock Text="{Binding Profile.Name, Converter={StaticResource StringToInitial}}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Profile.Name, Converter={StaticResource StringToInitial}}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource AccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
                                         <Border CornerRadius="40" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2" Visibility="{Binding Profile.AvatarUrl, Converter={StaticResource NullToVis}}">
                                             <Image FlowDirection="LeftToRight" Source="{Binding Profile.AvatarUrl, Converter={StaticResource UrlToImage}}" Stretch="UniformToFill" />

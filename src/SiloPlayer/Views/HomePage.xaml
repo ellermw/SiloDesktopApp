@@ -173,7 +173,7 @@
                         <Button
                             Content="Customize Home Screen"
                             Style="{StaticResource GhostButtonStyle}"
-                            Foreground="{StaticResource AccentBrush}"
+                            Foreground="{StaticResource AccentTextBrush}"
                             Click="CustomizeHome_Click"  loc:Localized.Content="web.home.page.customize"/>
                     </StackPanel>
                 </Border>

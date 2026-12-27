@@ -419,7 +419,7 @@ public sealed class ReportIssueDialog : ContentDialog
     private void ShowSent()
     {
         // The form gives way to the thanks: a check before "Issue reported", then the description.
-        _titleIcon.Content = WebUiIcon.Create("circle-check", 20, IssueUi.Resource("AccentBrush"));
+        _titleIcon.Content = WebUiIcon.Create("circle-check", 20, IssueUi.Resource("AccentTextBrush"));
         _titleIcon.Visibility = Visibility.Visible;
         _scroll.Content = _sent;
         Render();

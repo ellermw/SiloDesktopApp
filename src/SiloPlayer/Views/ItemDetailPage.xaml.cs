@@ -2569,7 +2569,7 @@ public sealed partial class ItemDetailPage : Page
                 {
                     Glyph = "\uE73E",
                     FontSize = 13,
-                    Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+                    Foreground = (Brush)Application.Current.Resources["AccentTextBrush"],
                 });
             summary.Children.Add(MediaItemCardActions.BindText(new TextBlock
             {
@@ -2719,7 +2719,7 @@ public sealed partial class ItemDetailPage : Page
             Glyph = chapter.Read == true ? "\uE73E" : "",
             FontSize = 15,
             VerticalAlignment = VerticalAlignment.Center,
-            Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+            Foreground = (Brush)Application.Current.Resources["AccentTextBrush"],
         };
         Grid.SetColumn(state, 2);
         row.Children.Add(state);
@@ -3046,7 +3046,7 @@ public sealed partial class ItemDetailPage : Page
                 FontSize = 11,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 CharacterSpacing = 40,
-                Foreground = accent
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"]
             }
         };
     }
@@ -3067,7 +3067,7 @@ public sealed partial class ItemDetailPage : Page
                 "ebook" => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.markUnread", fallback: "Mark Unread"),
                 _ => SiloPlayer.Core.Localization.AppStrings.Get("web.item.menu.markUnwatched", fallback: "Mark Unwatched"),
             });
-            WatchedIcon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"];
+            WatchedIcon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"];
         }
         else
         {
@@ -6442,7 +6442,7 @@ public sealed partial class ItemDetailPage : Page
             {
                 Glyph = "\uE73E",
                 FontSize = 14,
-                Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+                Foreground = (Brush)Application.Current.Resources["AccentTextBrush"],
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 2, 0, 0),

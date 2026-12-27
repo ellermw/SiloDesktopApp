@@ -8,15 +8,20 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
+using SiloPlayer.Core.Models.Downloads;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
+using SiloPlayer.Views.Admin;
+using Colors = Microsoft.UI.Colors;
 
 /// <summary>
-/// Official #5729: a dark server accent keeps its borders, rings and selected-state outlines visible on Cinema Dark. The accent is
-/// applied through the real ThemeService; the subtitle colour swatches of Settings and the current episode of an episode carousel are
-/// captured with it, and the focus ring and mark brushes are measured. Selector: accent-marks.
+/// Official #5729: a dark server accent keeps its borders, rings and selected-state outlines visible, and its text readable, on Cinema
+/// Dark. The accent is applied through the real ThemeService; the subtitle colour swatches of Settings and the current episode of an
+/// episode carousel (its title and a link beside it) are captured with it, and the focus ring, mark and text brushes are measured.
+/// Selector: accent-marks.
 /// </summary>
 internal static class AccentMarksNativeFixture
 {
@@ -43,6 +48,7 @@ internal static class AccentMarksNativeFixture
         using var services = new ServiceCollection()
             .AddSingleton(images).AddSingleton(http).AddSingleton(client).AddSingleton(api).AddSingleton(settings).AddSingleton(theme).AddSingleton(accessibility).AddSingleton(vm)
             .AddSingleton(new CatalogApi(client)).AddSingleton(new AuthApi(client)).AddSingleton(new RequestsApi(client))
+            .AddTransient<CalendarViewModel>()
             .AddSingleton(new AuthService(client, new AuthApi(client))).AddSingleton(new CardOverlayService(api))
             .AddSingleton(new UICustomizationService(api)).AddSingleton(new ToastService())
             .BuildServiceProvider();
@@ -59,6 +65,7 @@ internal static class AccentMarksNativeFixture
                 catch (Exception ex) { failures.Add($"{accent}: {ex.Message}"); Program.Log($"FAIL: {accent}: {ex}"); }
             }
             if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
+            await BadgePaletteAsync(parent, handler, theme, vm);
             Program.Log("PASS: ACCENT_MARKS a dark accent keeps focus rings, selected swatches and the current episode visible on Cinema Dark.");
         }
         finally
@@ -86,6 +93,12 @@ internal static class AccentMarksNativeFixture
         Program.Log($"MEASURE {accent}: raw accent {AccentMarks.ContrastRatio(raw, Page):F2}:1 on the page and {AccentMarks.ContrastRatio(raw, Surface):F2}:1 on the lightest surface; " +
             $"mark {marks.Mark} {AccentMarks.ContrastRatio(marks.Mark, Page):F2}:1 and {AccentMarks.ContrastRatio(marks.Mark, Surface):F2}:1");
 
+        // Text and icons in the accent use the 4.5:1 reading; links are text.
+        Same("AccentTextBrush", marks.Text); Same("HyperlinkButtonForeground", marks.Text);
+        Require(AccentMarks.ContrastRatio(marks.Text, Surface) >= 4.5 && AccentMarks.ContrastRatio(marks.Text, Page) >= 4.5,
+            $"{accent}: the text colour {marks.Text} must reach 4.5:1 on the page and on the lightest surface.");
+        Program.Log($"MEASURE {accent}: text {marks.Text} {AccentMarks.ContrastRatio(marks.Text, Page):F2}:1 and {AccentMarks.ContrastRatio(marks.Text, Surface):F2}:1");
+
         // A real keyboard-focused control whose style names the ring draws its focus visual with the ring brush (the mark colour).
         var focus = new Button { Content = "Focus sample", Style = (Style)Application.Current.Resources["PosterHitTargetButtonStyle"] };
         parent.Children.Add(focus);
@@ -103,10 +116,12 @@ internal static class AccentMarksNativeFixture
         await vm.SetAccessibilityAsync(textScale: "default", textWeight: "default", highContrast: true);
         await theme.SyncFromServerAsync();
         Same("AccentMarkBrush", marks.MarkHighContrast);
+        Same("AccentTextBrush", marks.TextHighContrast);
         Same("AccentBrush", raw);
         await vm.SetAccessibilityAsync(textScale: "default", textWeight: "default", highContrast: false);
         await theme.SyncFromServerAsync();
         Same("AccentMarkBrush", marks.Mark);
+        Same("AccentTextBrush", marks.Text);
 
         foreach (var width in new[] { 900, 460 })
         {
@@ -166,6 +181,7 @@ internal static class AccentMarksNativeFixture
         };
         var current = Card(true);
         strip.Children.Add(current); strip.Children.Add(Card(false));
+        strip.Children.Add(new HyperlinkButton { Content = "A link in the accent", VerticalAlignment = VerticalAlignment.Center });
         parent.Children.Add(strip);
         try
         {
@@ -173,13 +189,115 @@ internal static class AccentMarksNativeFixture
             var border = (Border)current.FindName("CurrentItemBorder");
             Require(border.Visibility == Visibility.Visible && border.BorderThickness.Left == 2, "The current episode must carry its 2px ring.");
             Require(ReferenceEquals(border.BorderBrush, Application.Current.Resources["AccentMarkBrush"]), "The current episode's ring must be the mark brush.");
+            Require(ReferenceEquals(((TextBlock)current.FindName("SubtitleText")).Foreground, Application.Current.Resources["AccentTextBrush"]),
+                "The current episode's title must be drawn in the accent text brush.");
             await MediaParityNativeFixture.CaptureAsync(strip, $"accent-marks-current-episode-{label}-{width}.png");
         }
         finally { parent.Children.Remove(strip); await Task.Delay(100); }
     }
 
-    private static void Invoke(object target, string method, params object[] arguments)
-        => target.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!.Invoke(target, arguments);
+    private static async Task BadgePaletteAsync(StackPanel parent, BrandingHandler handler, ThemeService theme, SettingsViewModel vm)
+    {
+        handler.Accent = "#ffffff";
+        await theme.SyncFromServerAsync();
+        var card = new LandscapeCard { Width = 315, MediaItem = new() { ContentId = "premiere", Type = "episode", Title = "Pilot",
+            SeasonNumber = 1, EpisodeNumber = 1, ItemSource = "next_up", Badges = ["season_premiere"] } };
+        var activity = new ServerActivityButton();
+        var download = new DownloadRow();
+        void ShowDownload(string status, bool saving) => download.Show("sample", status, saving,
+            DownloadPresentation.Row(new Download { Status = status }, null, null, false, saving, date => date));
+        ShowDownload("ready", saving: false);
+        var samples = new StackPanel { Children = { card, activity, download } };
+        parent.Children.Add(samples);
+        try
+        {
+            samples.UpdateLayout(); await Task.Delay(80);
+            var premiere = (Border)card.FindName("BadgePill");
+            var trigger = ((Grid)activity.Content).Children.OfType<Button>().Single();
+            var icons = ((Grid)trigger.Content).Children.OfType<Viewbox>().ToArray();
+            var active = Stroke(icons[1]);
+            Require(ColorOf(premiere.Background) == "#ffffff" && ColorOf(active) == "#ffffff", "Expected a bright starting palette.");
+            var downloadCard = (Border)download.Content;
+            var info = ((Grid)downloadCard.Child).Children.OfType<Grid>().Single(grid => Grid.GetColumn(grid) == 1);
+            var meta = info.Children.OfType<Grid>().Single(grid => Grid.GetRow(grid) == 2);
+            var badge = meta.Children.OfType<Border>().Single();
+            void CheckDownload() => CheckBadge(badge, (TextBlock)badge.Child, ColorOf(downloadCard.Background), .15);
+            CheckDownload();
+            handler.Accent = "#242424";
+            await theme.SyncFromServerAsync();
+            Require(ColorOf(premiere.BorderBrush) == handler.Accent && ColorOf(active) == Resource("AccentTextBrush"), "Mounted controls retained the old accent.");
+            CheckBadge(premiere, (TextBlock)premiere.Child, Page, .2);
+
+            CheckDownload();
+            ShowDownload("completed", saving: true);
+            CheckDownload();
+
+            var assembly = typeof(ThemeService).Assembly;
+            var autoscan = assembly.GetType("SiloPlayer.Views.Admin.AutoscanUi", true)!;
+            foreach (var highContrast in new[] { true, false })
+            {
+                await vm.SetAccessibilityAsync(textScale: "default", textWeight: "default", highContrast: highContrast);
+                await theme.SyncFromServerAsync();
+                var poll = (Border)Invoke(autoscan, "PollStatusBadge", "running");
+                var row = (Panel)poll.Child;
+                Require(ColorOf(poll.BorderBrush) == handler.Accent && ColorOf(Stroke((Viewbox)row.Children[0])) == Resource("AccentTextBrush"), "Running poll stroke roles changed.");
+                foreach (var surface in new[] { "SurfaceBrush", "SurfaceHoverBrush" })
+                    CheckBadge(poll, row.Children.OfType<TextBlock>().Single(), Resource(surface), .1);
+            }
+
+            handler.Accent = "#000000";
+            await theme.SyncFromServerAsync();
+            CheckDownload();
+            var calendar = new CalendarPage();
+            foreach (var kind in new[] { "series_premiere", "season_premiere" })
+            {
+                var pill = (Border)Invoke(calendar, "BuildBadgePill", kind);
+                foreach (var poster in new[] { "#ffffff", "#bfbfbf", "#808080" })
+                    CheckBadge(pill, (TextBlock)pill.Child, poster, 1);
+            }
+            foreach (var session in new[] { new AdminActivitySession { RoutingEgress = "api", RoutingNetworkProvider = "LAN" }, new AdminActivitySession { ReportingNode = "legacy" } })
+            {
+                var routes = (Panel)Invoke(typeof(AdminActivityPage), "RouteBadges", session, false);
+                var node = (Border)routes.Children[1]; // network, then Server or Legacy
+                CheckBadge(node, (TextBlock)node.Child, Resource("SurfaceBrush"), .05);
+            }
+            var dashboard = assembly.GetType("SiloPlayer.Controls.Admin.DashboardSessionBadges", true)!;
+            var badges = (IEnumerable<FrameworkElement>)Invoke(dashboard, "For", new DashboardSession { RoutingNetworkProvider = "LAN" });
+            var network = badges.OfType<Border>().Single(b => b.Child is Grid);
+            samples.Children.Add(network);
+            samples.UpdateLayout();
+            var parts = ((Grid)network.Child).Children.OfType<TextBlock>().ToArray();
+            Require(parts.Length == 3 && parts[0].Text.Length > 0 && parts[2].Text == "LAN", "Expected a network prefix, separator and value.");
+            foreach (var part in parts) CheckBadge(network, part, Resource("SurfaceBrush"), .1);
+
+            theme.ApplySystemPalette(Application.Current.Resources, new(Colors.Black, Colors.White, Colors.Cyan, Colors.Black, Colors.Gray));
+            Require(ColorOf(active) == "#ffffff" && ColorOf(Stroke(icons[0])) == "#ffffff", "Activity icons must follow light WindowText.");
+            theme.ApplySystemPalette(Application.Current.Resources, new(Colors.White, Colors.Black, Colors.Blue, Colors.White, Colors.Gray));
+            Require(ColorOf(active) == "#000000" && ColorOf(Stroke(icons[0])) == "#000000", "Activity icons must follow dark WindowText.");
+            theme.ApplyTheme(theme.CurrentTheme);
+            Require(ColorOf(active) == Resource("AccentTextBrush") && ColorOf(Stroke(icons[0])) == Resource("SecondaryTextBrush"), "Activity icons must return to Cinema Dark.");
+        }
+        finally { parent.Children.Remove(samples); await Task.Delay(100); }
+    }
+
+    private static Brush Stroke(Viewbox icon) => ((Canvas)icon.Child).Children.OfType<Microsoft.UI.Xaml.Shapes.Path>().Single().Stroke;
+    private static string ColorOf(Brush brush) => Hex(((SolidColorBrush)brush).Color);
+    private static string Resource(string key) => ColorOf((Brush)Application.Current.Resources[key]);
+
+    private static void CheckBadge(Border badge, TextBlock label, string surface, double opacity)
+    {
+        var fill = (SolidColorBrush)badge.Background;
+        var alpha = fill.Opacity * fill.Color.A / 255;
+        Require(Math.Abs(alpha - opacity) < .003 && (opacity == 1 || Hex(fill.Color) == Resource("AccentBrush")), $"Wrong tint for {label.Text}.");
+        var background = AccentMarks.MixToward(surface, Hex(fill.Color), alpha);
+        var ink = (SolidColorBrush)label.Foreground;
+        var text = AccentMarks.MixToward(background, Hex(ink.Color), label.Opacity * ink.Opacity * ink.Color.A / 255);
+        Require(text == Resource("AccentTextBrush") && AccentMarks.ContrastRatio(text, background) >= 4.5, $"{label.Text}: {text} on {background} must reach 4.5:1.");
+    }
+
+    private static object Invoke(object target, string method, params object[] arguments)
+        => (target as Type ?? target.GetType()).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Public | (target is Type ? BindingFlags.Static : BindingFlags.Instance))!
+            .Invoke(target is Type ? null : target, arguments)!;
 
     private static string Hex(Windows.UI.Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
 

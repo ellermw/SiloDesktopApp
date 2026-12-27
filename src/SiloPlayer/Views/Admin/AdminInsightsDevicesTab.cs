@@ -80,7 +80,7 @@ internal sealed class AdminInsightsDevicesTab(AdminInsightsPage page) : AdminIns
 
     private FrameworkElement HistoryLink(AdminRouteRequest history)
     {
-        var link = DashboardUi.TextLink(I("web.admin.insights.openHistory"), 12, (_, _) => Guarded(() => AdminShellPage.Open(history))?.Invoke(), A.Primary, underlineOnHover: true);
+        var link = DashboardUi.TextLink(I("web.admin.insights.openHistory"), 12, (_, _) => Guarded(() => AdminShellPage.Open(history))?.Invoke(), A.PrimaryText, underlineOnHover: true);
         link.Tag = DashboardBarList.LinkTag;
         if (link.Content is TextBlock text) text.FontWeight = FontWeights.Medium;
         AutomationProperties.SetAutomationId(link, "AdminInsightsDevicesHistory");

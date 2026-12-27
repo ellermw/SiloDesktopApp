@@ -218,7 +218,7 @@ public static class ExternalTitleCard
             void UpdateBookmark() { var wide = width >= 96 && (card.XamlRoot == null || card.XamlRoot.Size.Width >= 640);
                 button.Width = button.Height = wide ? 32 : 24; button.Margin = new Thickness(wide ? 10 : width < 72 ? 2 : 6);
                 button.Content = WebUiIcon.Create(item.InWatchlist == true || removeOnly ? "bookmark-check" : "bookmark", wide ? 16 : 12,
-                item.InWatchlist == true || removeOnly ? Brush("AccentBrush") : Brush("PrimaryTextBrush"));
+                item.InWatchlist == true || removeOnly ? Brush("AccentTextBrush") : Brush("PrimaryTextBrush"));
                 ToolTipService.SetToolTip(button, SiloPlayer.Core.Localization.AppStrings.Get(item.InWatchlist == true || removeOnly ? "web.requests.card.onWatchlist" : "web.requests.card.addToWatchlist"));
                 MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get(item.InWatchlist == true || removeOnly ? "web.requests.card.removeFromWatchlist" : "web.requests.card.addToWatchlistFor", new Dictionary<string, object?> { ["title"] = item.Title }))); }
             UpdateBookmark();

@@ -390,7 +390,7 @@ internal sealed class AdminLibraryEditorView : Grid
         _title.Text = T(state.IsEditing ? "web.admin.common.libraryEditor.dialog.editTitle" : "web.admin.common.libraryEditor.dialog.addTitle");
         _description.Text = state.IsEditing ? T("web.admin.common.libraryEditor.dialog.editDescription", ("name", state.Library!.Name)) : T("web.admin.common.libraryEditor.dialog.addDescription");
         ToolTipService.SetToolTip(_description, _description.Text);
-        _typeTile.Child = new Border { Child = Icon(P.TypeMeta(state.Type).Icon, 20, Solid(Primary)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        _typeTile.Child = new Border { Child = Icon(P.TypeMeta(state.Type).Icon, 20, Solid(PrimaryText)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
 
         var visible = Sections.Where(entry => entry.Section != AdminLibraryEditorSection.Advanced || state.ShowAdvanced).ToArray();
         if (visible.All(entry => entry.Section != _section)) _section = AdminLibraryEditorSection.General;
@@ -561,7 +561,7 @@ internal sealed class AdminLibraryEditorView : Grid
             var entry = P.Types[index];
             var selected = state.Type == entry.Value;
             var content = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
-            var icon = Icon(entry.Icon, 20, selected ? Solid(Primary) : Brush("SecondaryTextBrush")); icon.HorizontalAlignment = HorizontalAlignment.Center;
+            var icon = Icon(entry.Icon, 20, selected ? Solid(PrimaryText) : Brush("SecondaryTextBrush")); icon.HorizontalAlignment = HorizontalAlignment.Center;
             content.Children.Add(icon);
             var label = Text(entry.Label, _phone ? 12 : 11); label.FontWeight = FontWeights.Medium; label.TextAlignment = TextAlignment.Center; label.HorizontalAlignment = HorizontalAlignment.Center;
             label.Foreground = selected ? Brush("PrimaryTextBrush") : Brush("SecondaryTextBrush");
@@ -1204,8 +1204,8 @@ internal sealed class AdminLibraryEditorView : Grid
             var collapsed = _collapsedLevels.Contains(level);
             var section = new StackPanel { Spacing = 4, Margin = new(0, 0, 0, 12) };
             var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            head.Children.Add(Icon(collapsed ? "chevron-right" : "chevron-down", 12, Solid(Primary)));
-            var title = Text(Core.Localization.AppStrings.Uppercase(P.ContentLevelLabel(level)), 12); title.FontWeight = FontWeights.SemiBold; title.Foreground = Solid(Primary); title.CharacterSpacing = 50; // tracking-wider
+            head.Children.Add(Icon(collapsed ? "chevron-right" : "chevron-down", 12, Solid(PrimaryText)));
+            var title = Text(Core.Localization.AppStrings.Uppercase(P.ContentLevelLabel(level)), 12); title.FontWeight = FontWeights.SemiBold; title.Foreground = Solid(PrimaryText); title.CharacterSpacing = 50; // tracking-wider
             head.Children.Add(title);
             // The ghost style's rounded corners clip the chevron: side padding with the equal negative margin keeps the heading where it was.
             var toggle = new Button { Content = head, Padding = new(6, 4, 6, 4), Margin = new(-6, 0, -6, 0), CornerRadius = new(4), MinHeight = _phone ? 44 : 0, Style = (Style)Application.Current.Resources["GhostButtonStyle"] };

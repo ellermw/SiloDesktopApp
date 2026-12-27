@@ -102,7 +102,7 @@ internal sealed partial class EpisodeOrderDialog
         var change = T("change");
         compact.Inlines.Clear();
         compact.Inlines.Add(new Run { Text = fileNaming + "  ", Foreground = Brush("SecondaryTextBrush") });
-        compact.Inlines.Add(new Run { Text = change + " ›", Foreground = Brush("AccentBrush") });
+        compact.Inlines.Add(new Run { Text = change + " ›", Foreground = Brush("AccentTextBrush") });
         AutomationProperties.SetName(_compact, fileNaming + " " + change);
         AutomationProperties.SetName(_orderTrigger, T("title") + " · " + state.OrderLabel);
         AutomationProperties.SetName(_fileTrigger, T("files.label") + " · " + state.FileLabel);

@@ -303,7 +303,7 @@
                 Style="{StaticResource GhostButtonStyle}"
                 Content="Clear All"
                 FontSize="12"
-                Foreground="{StaticResource AccentBrush}"
+                Foreground="{StaticResource AccentTextBrush}"
                 Padding="8,4"
                 Click="ClearAllFilters_Click"
                 Visibility="Collapsed"  loc:Localized.Content="web.catalog.filters.clearAll"/>

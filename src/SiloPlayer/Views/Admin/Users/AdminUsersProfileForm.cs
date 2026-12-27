@@ -97,7 +97,7 @@ internal sealed class AdminUsersProfileForm : IDisposable
         // Preview card: avatar, name and where the avatar comes from.
         var disc = new Border { Width = 96, Height = 96, CornerRadius = new(48), Background = Brush("SurfaceBrush"), BorderThickness = new(2), BorderBrush = Tint("BorderBrush", 1), HorizontalAlignment = HorizontalAlignment.Center };
         var inner = new Grid { Width = 92, Height = 92 };
-        _initial.HorizontalAlignment = HorizontalAlignment.Center; _initial.VerticalAlignment = VerticalAlignment.Center; _initial.FontWeight = Microsoft.UI.Text.FontWeights.Bold; _initial.Foreground = Brush("AccentBrush");
+        _initial.HorizontalAlignment = HorizontalAlignment.Center; _initial.VerticalAlignment = VerticalAlignment.Center; _initial.FontWeight = Microsoft.UI.Text.FontWeights.Bold; _initial.Foreground = Brush("AccentTextBrush");
         inner.Children.Add(_initial); inner.Children.Add(_previewImage);
         inner.Clip = new RectangleGeometry { Rect = new(0, 0, 92, 92) };
         disc.Child = inner;

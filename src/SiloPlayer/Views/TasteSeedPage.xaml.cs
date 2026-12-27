@@ -49,7 +49,7 @@ public sealed partial class TasteSeedPage : Page
         });
         TasteItemsGrid.ItemsSource = ViewModel.Items;
         TasteRoundGrid.ItemsSource = ViewModel.RoundItems;
-        TasteTitleRow.Children.Insert(0, WebUiIcon.Create("sparkles", 20, Res("AccentBrush")));
+        TasteTitleRow.Children.Insert(0, WebUiIcon.Create("sparkles", 20, Res("AccentTextBrush")));
         SizeChanged += (_, _) => { UpdateHeights(); RenderPicks(); };
         TasteHeaderBorder.SizeChanged += (_, _) => UpdateHeights();
         TasteSavePanel.SizeChanged += (_, _) => UpdateHeights();

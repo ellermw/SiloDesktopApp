@@ -918,7 +918,7 @@ public sealed partial class AdminShellPage : Page
             BorderBrush = A.Solid(A.Border, 0.7), Background = A.Brush("SurfaceBrush"),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0),
-            Child = new TextBlock { Text = "▶", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = A.Solid(A.Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            Child = new TextBlock { Text = "▶", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = A.Brush("AccentTextBrush"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         _narrowTitle.FontSize = 15;
         _narrowTitle.FontWeight = FontWeights.ExtraBold;

@@ -622,7 +622,7 @@ public sealed partial class AdminPreparedFilesPage
             {
                 case "running-wait":
                 {
-                    var head = Text(model.Head, 11); head.FontWeight = FontWeights.SemiBold; head.Foreground = Brush("AccentBrush");
+                    var head = Text(model.Head, 11); head.FontWeight = FontWeights.SemiBold; head.Foreground = Brush("AccentTextBrush");
                     stack.Children.Add(head);
                     stack.Children.Add(Text(model.Sub, 10, true));
                     break;

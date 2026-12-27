@@ -131,18 +131,22 @@ public sealed partial class DownloadRow : UserControl
         _progress.Visibility = text.Progress is null ? Visibility.Collapsed : Visibility.Visible;
 
         _statusText.Text = text.Status;
-        var tone = (saving ? "ready" : status) switch
+        var badgeStatus = saving ? "ready" : status;
+        var tone = badgeStatus switch
         {
-            "ready" => Theme("AccentBrush"),
+            "ready" => Theme("AccentTextBrush"),
             "completed" => Theme("SuccessLabelBrush"),
             "revoked" => Theme("WarningLabelBrush"),
             "failed" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorLabelBrush"],
             _ => Theme("SecondaryTextBrush")
         };
         _statusText.Foreground = tone;
-        _status.Background = !saving && status == "failed"
-            ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorTintBrush"]
-            : tone is SolidColorBrush solid ? new SolidColorBrush(solid.Color) { Opacity = 0.14 } : null;
+        _status.Background = badgeStatus switch
+        {
+            "ready" => Theme("AccentTint15Brush"),
+            "failed" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorTintBrush"],
+            _ => tone is SolidColorBrush solid ? new SolidColorBrush(solid.Color) { Opacity = 0.14 } : null
+        };
 
         _save.Visibility = text.CanSave || saving ? Visibility.Visible : Visibility.Collapsed;
         _saveText.Text = saving ? "Cancel save" : "Save to Disk";

@@ -23,6 +23,10 @@ public sealed class SharedAppearanceTests
         Assert.Equal(marks.Mark, f.State.Colors["primary-mark"]);
         Assert.Equal(marks.MarkHighContrast, f.State.Colors["primary-mark-high-contrast"]);
         Assert.True(AccentMarks.ContrastRatio(f.State.Colors["ring"], AccentMarks.LightestSurface) >= 3);
+        // Text and icons in the accent take the 4.5:1 reading (official --primary-text).
+        Assert.Equal(marks.Text, f.State.Colors["primary-text"]);
+        Assert.Equal(marks.TextHighContrast, f.State.Colors["primary-text-high-contrast"]);
+        Assert.True(AccentMarks.ContrastRatio(f.State.Colors["primary-text"], AccentMarks.LightestSurface) >= 4.5);
         Assert.Equal(expected, f.State.Colors["sidebar-primary"]);
         Assert.Equal(white, f.State.Colors.ContainsKey("primary-foreground"));
         if (white) Assert.Equal("#FFFFFF", f.State.Colors["primary-foreground"]);

@@ -80,6 +80,9 @@ public sealed class SharedAppearanceState(SettingsApi api)
         {
             colors["ring"] = colors["primary-mark"] = marks.Mark;
             colors["primary-mark-high-contrast"] = marks.MarkHighContrast;
+            // Text and icons in the accent use the 4.5:1 reading (official --primary-text).
+            colors["primary-text"] = marks.Text;
+            colors["primary-text-high-contrast"] = marks.TextHighContrast;
         }
         static double Luminance(int rgb)
         {

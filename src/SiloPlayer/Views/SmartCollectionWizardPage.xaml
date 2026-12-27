@@ -38,7 +38,7 @@
                         <TextBlock x:Name="WizardSubtitle" Text="Tune the filters until the cards below show the collection you want." FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="10">
-                        <Border x:Name="FiltersStepBadge" CornerRadius="14" Padding="10,4" Background="{StaticResource AccentBackgroundBrush}"><TextBlock x:Name="FiltersStepText" Text="1  Filters" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" /></Border>
+                        <Border x:Name="FiltersStepBadge" CornerRadius="14" Padding="10,4" Background="{StaticResource AccentBackgroundBrush}"><TextBlock x:Name="FiltersStepText" Text="1  Filters" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentTextBrush}" /></Border>
                         <Border Width="24" Height="1" Background="{StaticResource BorderBrush}" VerticalAlignment="Center" />
                         <Border x:Name="DetailsStepBadge" CornerRadius="14" Padding="10,4" Background="{StaticResource SurfaceBrush}"><TextBlock x:Name="DetailsStepText" Text="2  Details" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource SecondaryTextBrush}" /></Border>
                     </StackPanel>

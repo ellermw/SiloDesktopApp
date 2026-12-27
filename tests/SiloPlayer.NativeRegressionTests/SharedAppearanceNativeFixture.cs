@@ -39,7 +39,9 @@ internal static class SharedAppearanceNativeFixture
         handler.Vars = new() { ["primary"] = "#4f46e5", ["ring"] = "#123", ["sidebar-primary"] = "#abcdef", ["foreground"] = "var(--primary)", ["background"] = "#182030" };
         await theme.SyncFromServerAsync();
         ColorIs("AccentBrush", "#FF4F46E5");
-        ColorIs("HyperlinkButtonForeground", "#FF4F46E5");
+        // Links are text: the accent lightened to 4.5:1 (official --primary-text).
+        ColorIs("HyperlinkButtonForeground", TextArgb("#4F46E5", highContrast: false));
+        ColorIs("AccentTextBrush", TextArgb("#4F46E5", highContrast: false));
         // The focus ring and borders are marks: the accent lightened to 3:1 on Cinema Dark (official #5729); fills keep the stored accent.
         ColorIs("RingBrush", MarkArgb("#4F46E5", highContrast: false));
         ColorIs("FocusVisualPrimaryBrush", MarkArgb("#4F46E5", highContrast: false));
@@ -67,6 +69,7 @@ internal static class SharedAppearanceNativeFixture
         ColorIs("AccentBrush", "#FF4F46E5");
         ColorIs("FocusVisualPrimaryBrush", "#FFFFFFFF");
         ColorIs("AccentMarkBrush", MarkArgb("#4F46E5", highContrast: true));
+        ColorIs("AccentTextBrush", TextArgb("#4F46E5", highContrast: true));
         ColorIs("AccentForegroundBrush", "#FFFFFFFF");
         if (settings.Load().UiDateFormat != "YYYY-MM-DD" || settings.Load().UiTimeFormat != "24h")
             throw new InvalidOperationException("Shared theme refresh changed the date/time preferences.");
@@ -240,6 +243,9 @@ internal static class SharedAppearanceNativeFixture
 
     private static string MarkArgb(string accent, bool highContrast)
         => "#FF" + (highContrast ? AccentMarks.Derive(accent)!.MarkHighContrast : AccentMarks.Derive(accent)!.Mark)[1..].ToUpperInvariant();
+
+    private static string TextArgb(string accent, bool highContrast)
+        => "#FF" + (highContrast ? AccentMarks.Derive(accent)!.TextHighContrast : AccentMarks.Derive(accent)!.Text)[1..].ToUpperInvariant();
 
     private static void ColorIs(string name, string expected)
     {
