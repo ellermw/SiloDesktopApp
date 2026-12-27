@@ -6,6 +6,8 @@ using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 
+namespace SiloPlayer.Tests;
+
 public sealed class SidebarShortcutPinsTests
 {
     private static PrimaryMenuItem Section(int library, string id, string label = "Row") => SidebarShortcutPins.Shortcut(library, "section", id, label);
