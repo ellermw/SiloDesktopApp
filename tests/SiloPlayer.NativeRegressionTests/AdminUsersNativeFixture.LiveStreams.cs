@@ -105,6 +105,15 @@ internal static partial class AdminUsersNativeFixture
         await SettledAsync(() => note.Visibility == Visibility.Visible);
         Check(note.Text == "Total streams is 3, so no more than that can play." && ((TextBlock)Control<Button>(dialog, "AccessVideoDefault").Content).Text.EndsWith("Up to 3 at a time", StringComparison.Ordinal),
             "a video limit above the total says so, and Default says what it comes to");
+        // Picking Custom has to bring its controls on screen: a visibility flag alone does not show that the row made room for them.
+        await InvokeAsync(FindDialogButton(dialog, "AccessAudioCustom"));
+        await Task.Delay(400);
+        var picker = Control<ComboBox>(dialog, "AccessVideoValue");
+        var maximum = Control<TextBox>(dialog, "AccessVideoMax");
+        var audio = Control<ComboBox>(dialog, "AccessAudioValue");
+        Check(picker.ActualWidth > 0 && picker.ActualHeight > 0 && maximum.ActualWidth > 0 && note.ActualHeight > 0 && audio.ActualWidth > 0 && audio.ActualHeight > 0,
+            $"a row picked Custom shows its controls (video {picker.ActualWidth:0}x{picker.ActualHeight:0}, number {maximum.ActualWidth:0}, note {note.ActualHeight:0}, audio {audio.ActualWidth:0}x{audio.ActualHeight:0})");
+        await InvokeAsync(FindDialogButton(dialog, "AccessAudioDefault"));
         mode.SelectedIndex = 2;
         await SettledAsync(() => count.Visibility == Visibility.Visible);
         count.Text = "2";
