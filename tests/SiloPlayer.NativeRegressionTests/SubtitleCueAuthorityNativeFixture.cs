@@ -15,7 +15,8 @@ internal static class SubtitleCueAuthorityNativeFixture
     {
         var mode = Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE") ?? "";
         var modes = new[] { "integrated", "worker", "redirect", "declared", "stream", "worker-redirect", "worker-redirect-declared", "worker-redirect-stream", "switch-during-reload", "failed-reload-reselect",
-            "sync-progress-late-success", "sync-progress-late-failure", "sync-progress-restart", "sync-progress-budget", "sync-progress-startup" };
+            "sync-progress-late-success", "sync-progress-late-failure", "sync-progress-restart", "sync-progress-budget", "sync-progress-startup",
+            "sync-progress-inventory-order", "sync-progress-notices" };
         if (mode.Length > 0 && !modes.Contains(mode)) throw new InvalidOperationException("Unknown cue authority scope.");
         foreach (var scenario in mode.Length == 0 ? modes : [mode]) await CheckAsync(scenario);
     }
@@ -87,6 +88,8 @@ internal static class SubtitleCueAuthorityNativeFixture
             {
                 if (scenario is "sync-progress-late-success" or "sync-progress-late-failure")
                     await CheckSyncProgressAsync(service, wire, integrated, entry, lifetime.Token, scenario == "sync-progress-late-failure");
+                else if (scenario == "sync-progress-notices")
+                    await CheckSyncNoticesAsync(service, manager, wire, integrated, worker, entry, lifetime.Token);
                 else await CheckPollingAsync(service, wire, entry, lifetime.Token, scenario);
                 return;
             }
@@ -281,6 +284,87 @@ internal static class SubtitleCueAuthorityNativeFixture
         Program.Log($"PASS: queued progress retires on terminal push (late failure={fail}) while other watched keys poll independently.");
     }
 
+    private static async Task CheckSyncNoticesAsync(PlayerService service, PlaybackManager manager, Wire wire,
+        CueServer first, CueServer second, object entry, CancellationToken ct)
+    {
+        var gate = Get(service, "_subtitleSyncGate")!;
+        var entries = (System.Collections.IDictionary)Get(service, "_subtitleSyncEntries")!;
+        object? Field(object row, string name) => entry.GetType().GetField(name)!.GetValue(row);
+        var key = ((SubtitleSyncState)Field(entry, "State")!).Key;
+        var timing = new SubtitleTiming { OffsetMs = 75 };
+        object Update(string id, string status, bool reset = false)
+        {
+            var track = id == "5" ? key : "stored-" + id;
+            lock (gate)
+            {
+                Call(service, "ApplySubtitleSyncState", new SubtitleSyncState { Key = track, MediaFileId = 42,
+                    Timing = status == "synced" && !reset ? timing : new(),
+                    Sync = new() { Id = id, Status = status, Result = status == "synced" ? timing : null } }, ct, false);
+                var row = entries[track]!;
+                entry.GetType().GetField("WatchedJobId")!.SetValue(row, id);
+                return row;
+            }
+        }
+        async Task WaitForAsync(object row, string name)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (true)
+            {
+                lock (gate) if (Field(row, name) != null) return;
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+        void Dismiss(object row) => Call(service, "ClearSubtitleSyncNotice", Field(row, "State"));
+        bool Owns(string track, string id) => Equals(Get(service, "_subtitleSyncNoticeOwner"), (track, id));
+
+        manager.CurrentSession!.SubtitleUrls.Add(new SubtitleTrackInfo { Index = 1, Source = "downloaded", Codec = "srt",
+            SyncKey = "stored-6", Url = second.Origin + "/captions.srt" });
+        first.Mode = second.Mode = "held";
+        Update("5", "running");
+        var next = Update("6", "running");
+        var failed = Update("8", "running");
+        Update("8", "failed");
+        Require(Owns("stored-8", "8"), "The watched failure did not arrive first.");
+        Update("5", "synced");
+        await first.GateReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Require(Owns(key, "5") && Equals(Field(failed, "PendingOutcomeJobId"), "8"), "Applying consumed an interrupted result.");
+        Set(service, "_activeSubtitleServerIndex", 1);
+        Update("6", "synced");
+        await second.GateReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        first.Mode = "reject";
+        first.Release.TrySetResult();
+        await WaitForAsync(entry, "Error");
+        Require(Owns("stored-6", "6") && Field(entry, "AnnouncedJobId") == null, "A late cue failure displaced the active application.");
+        second.Release.TrySetResult();
+        await WaitForAsync(next, "LastAppliedTiming");
+
+        var reset = Update("9", "running");
+        Update("9", "synced");
+        Require(Equals(Field(reset, "PendingOutcomeJobId"), "9"), "The inactive correction was not deferred.");
+        Update("9", "synced", reset: true);
+        var recovered = Update("10", "running");
+        var suspended = Update("11", "running");
+        wire.Reply = _ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+        Call(service, "PollSubtitleSync", DateTimeOffset.UtcNow, ct);
+        await WaitForReadAsync(gate, recovered);
+        await WaitForReadAsync(gate, suspended);
+        Update("10", "running");
+        lock (gate)
+        {
+            Require(Owns("stored-6", "6") && Field(suspended, "Error") != null, "A read warning displaced the protected success.");
+            Dismiss(next);
+            Require(Owns(key, "5") && Field(entry, "CueLoad")?.ToString() == "Failed", "Deferred cue failure became a sync success.");
+            Dismiss(entry);
+            Require(Owns("stored-8", "8"), "The interrupted terminal failure was not replayed.");
+            Dismiss(failed);
+            Require(Owns("stored-11", "11") && Field(reset, "AnnouncedJobId") == null,
+                "A reset success or recovered read hid the outstanding read failure.");
+            Dismiss(suspended);
+            Require(Equals(Get(service, "_subtitleSyncNoticeOwner"), (default(string), default(string))), "An obsolete notice survived the queue.");
+        }
+        Program.Log("PASS: interrupted results and cue/read failures survive overlay changes; resets and recovery cancel stale feedback.");
+    }
+
     private static async Task CheckPollingAsync(PlayerService service, Wire wire, object entry, CancellationToken ct, string scenario)
     {
         var gate = Get(service, "_subtitleSyncGate")!;
@@ -342,12 +426,28 @@ internal static class SubtitleCueAuthorityNativeFixture
             await (Task)Call(service, "ReloadSubtitleSyncInventoryAsync", ct)!;
             Require(State(entries[key]!).Sync?.Progress == .1, "A newer inventory could not rediscover the removed key.");
         }
+        else if (scenario == "sync-progress-inventory-order")
+        {
+            entries.Clear();
+            var capability = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.Reply = request => request.RequestUri!.Segments.Last() == "status" ? capability.Task :
+                Task.FromResult(JsonResponse(new { subtitles = new[] { Row(key) } }));
+            var older = (Task)Call(service, "ReloadSubtitleSyncInventoryAsync", ct)!;
+            wire.Reply = request => Task.FromResult(request.RequestUri!.Segments.Last() == "status"
+                ? JsonResponse(new { state = "available" }) : JsonResponse(new { subtitles = new[] { Row("stored-99") } }));
+            await (Task)Call(service, "ReloadSubtitleSyncInventoryAsync", ct)!;
+            Require(entries.Contains("stored-99") && !entries.Contains(key), "Newer inventory did not finish first.");
+            capability.SetResult(JsonResponse(new { state = "available" }));
+            await older;
+            Require(entries.Contains("stored-99") && !entries.Contains(key), "Older inventory restored a previously unknown, omitted key.");
+        }
         else if (scenario == "sync-progress-budget")
         {
             entries.Clear();
             var keys = Enumerable.Range(1, 40).Select(i => $"stored-{i}").Append(key).ToArray();
             inventory.SetResult(JsonResponse(new { subtitles = keys.Select(k => Row(k)) }));
             await (Task)Call(service, "ReloadSubtitleSyncInventoryAsync", ct)!;
+            var nearExpiry = ((DateTimeOffset)type.GetField("Started")!.GetValue(entries[keys[0]])!).AddSeconds(297);
             type.GetField("WatchedJobId")!.SetValue(entries["stored-40"], jobId);
             var held = new Dictionary<string, TaskCompletionSource<HttpResponseMessage>>();
             read = track =>
@@ -368,6 +468,19 @@ internal static class SubtitleCueAuthorityNativeFixture
             foreach (var (track, response) in held) response.SetResult(Snapshot(Row(track)));
             foreach (var track in held.Keys) await WaitForReadAsync(gate, entries[track]!);
             held.Clear();
+            var fresh = entries["stored-39"]!;
+            type.GetField("WatchedJobId")!.SetValue(fresh, jobId);
+            type.GetField("LastPush")!.SetValue(fresh, DateTimeOffset.UtcNow);
+            Tick(0);
+            Require(held.Count == 3 && held.ContainsKey("stored-40") && !held.ContainsKey("stored-39"),
+                "An eligible watched read consumed the other watched job's reservation.");
+            lock (gate) Call(service, "ApplySubtitleSyncState", State(fresh), ct, true);
+            Call(service, "PollSubtitleSync", nearExpiry, ct);
+            Require(held.Count == 4 && held.ContainsKey("stored-39"), "A late watched confirmation was blocked by held reads.");
+            foreach (var (track, response) in held) response.SetResult(Snapshot(Row(track)));
+            foreach (var track in held.Keys) await WaitForReadAsync(gate, entries[track]!);
+            held.Clear();
+            type.GetField("WatchedJobId")!.SetValue(fresh, null);
             type.GetField("LastPush")!.SetValue(entries[key], DateTimeOffset.UtcNow);
             Tick(0);
             Require(held.Count == 3 && !held.ContainsKey(key), "Background reads filled the active confirmation slot.");
@@ -375,6 +488,15 @@ internal static class SubtitleCueAuthorityNativeFixture
                 Sync = new() { Id = jobId, Status = "running" } }, ct, true);
             Tick(1);
             Require(held.Count == 4 && held.ContainsKey(key), "Held background reads blocked the newly eligible confirmation.");
+            held[key].SetResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            await WaitForReadAsync(gate, entries[key]!);
+            held.Remove(key);
+            var waiting = keys.First(k => k != key && !held.ContainsKey(k));
+            type.GetField("WatchedJobId")!.SetValue(entries[waiting], jobId);
+            lock (gate) Call(service, "ApplySubtitleSyncState", State(entries[waiting]!), ct, true);
+            Call(service, "PollSubtitleSync", nearExpiry, ct);
+            Require(type.GetField("Error")!.GetValue(entries[key]) != null && held.Count == 4 && held.ContainsKey(waiting),
+                "A suspended active job reserved the last slot ahead of a watched confirmation near expiry.");
             Tick(310);
             Require(keys.All(k => (bool)type.GetProperty("TimedOut")!.GetValue(entries[k])!),
                 "Full polling slots prevented deadline checks.");

@@ -113,10 +113,13 @@ internal class SubtitleSyncObservation
         return true;
     }
 
+    // A fresh push only delays fallback. A failed read needs a new confirmation first.
+    public bool AwaitingPoll => !TimedOut && (!_readFailed || _confirmationPending) && SubtitleSyncPolicy.InProgress(State.Sync);
+
     // Checking eligibility must not consume a confirmation while all slots are busy.
-    public bool CanPoll(DateTimeOffset now) => !TimedOut && SubtitleSyncPolicy.InProgress(State.Sync) &&
+    public bool CanPoll(DateTimeOffset now) => AwaitingPoll &&
         now - Started < SubtitleSyncPolicy.PollLifetime &&
-        (_confirmationPending || (!_readFailed && SubtitleSyncPolicy.ShouldPoll(State.Sync, Started, LastPush, now)));
+        (_confirmationPending || SubtitleSyncPolicy.ShouldPoll(State.Sync, Started, LastPush, now));
 
     public bool TryBeginPoll(DateTimeOffset now)
     {
