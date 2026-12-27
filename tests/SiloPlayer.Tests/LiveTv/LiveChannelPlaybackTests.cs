@@ -76,6 +76,15 @@ internal sealed class ChannelKit
         public Task<LivePlayerReading>? PendingReading { get; set; }
         public Task<LivePlayerReading> ReadPlayerAsync() { Measured++; return PendingReading ?? Task.FromResult(Reading); }
         public void Close() => Closed = true;
+        /// <summary>The on-screen logos asked for, and whether each could be had.</summary>
+        public List<ScreenLogoImage> Logos { get; } = [];
+        public Func<ScreenLogoImage, bool> HasLogo { get; set; } = _ => true;
+        public Func<ScreenLogoImage, Task<bool>>? PublishLogo { get; set; }
+        public Task<bool> PrepareScreenLogoAsync(ScreenLogoImage image)
+        {
+            Logos.Add(image);
+            return PublishLogo?.Invoke(image) ?? Task.FromResult(HasLogo(image));
+        }
     }
 
     public FakeLiveClock Clock { get; } = new();
@@ -107,6 +116,7 @@ internal sealed class ChannelKit
     public Action? Guide { get; init; }
     /// <summary>What plays scheduled channels; none unless the test has some.</summary>
     public IScheduledChannelPlayer? Scheduled { get; init; }
+    public Func<Task<bool>>? ScreenLogos { get; init; }
     public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
     public ILiveCapabilityProvider Capabilities { get; init; } = H264LiveCapabilities.Instance;
@@ -173,6 +183,7 @@ internal sealed class ChannelKit
         ZoneLabel = _ => "UTC",
         OpenGuide = Guide,
         Scheduled = Scheduled,
+        ScreenLogos = ScreenLogos,
         ShowInGuide = ShowInGuide,
         Tray = Tray,
     });

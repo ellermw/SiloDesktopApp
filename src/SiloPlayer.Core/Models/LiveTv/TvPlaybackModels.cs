@@ -45,6 +45,30 @@ public sealed record TvPlayChannel
     public string? Unplayable { get; init; }
     public bool Favorite { get; init; }
     public bool Listed { get; init; } = true;
+    /// <summary>How the logo at <see cref="OnScreenLogoUrl"/> is drawn over a scheduled channel's picture; absent when none is.</summary>
+    public TvPlayOnScreenLogo? OnScreenLogo { get; init; }
+    public string? OnScreenLogoUrl { get; init; }
+}
+
+/// <summary>How the administrator has a channel's logo stand over its picture. The player draws it; it is never in a stream.</summary>
+public sealed record TvPlayOnScreenLogo
+{
+    public bool Enabled { get; init; }
+    /// <summary><c>top_left</c>, <c>top_right</c>, <c>bottom_left</c> or <c>bottom_right</c>.</summary>
+    public string? Corner { get; init; }
+    /// <summary><c>picture</c>: the corners of the fitted video. <c>screen</c>: of the whole player.</summary>
+    public string? Anchor { get; init; }
+    /// <summary><c>color</c>: as it is. <c>white</c>: every pixel white.</summary>
+    public string? Style { get; init; }
+    public double WidthPercent { get; init; }
+    public double MarginXPercent { get; init; }
+    public double MarginYPercent { get; init; }
+    public double OpacityPercent { get; init; }
+    /// <summary>How often it comes up, in seconds of the program's file; 0 keeps it up.</summary>
+    public double EverySeconds { get; init; }
+    public double ShowSeconds { get; init; }
+    public bool AvoidCredits { get; init; }
+    public bool ShowOnTune { get; init; }
 }
 
 public sealed record TvPlayPosition

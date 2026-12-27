@@ -53,7 +53,7 @@ public partial class PlayerService
         // Files are written under this one: the UI thread never waits for it.
         private readonly object _fileGate = new();
         private readonly CancellationTokenSource _over = new();
-        private readonly Dictionary<string, (string[] Files, int Next)> _files = [];
+        private readonly Dictionary<string, LiveBitmapFiles> _files = [];
         private Task _line = Task.CompletedTask;
         private Layout? _layout;
         private MpvVideoFrame? _picture;
@@ -254,24 +254,22 @@ public partial class PlayerService
         /// Writes a bitmap in its strengths and tells the controls. Two files take turns, so the one the
         /// controls may be fading through is left alone.
         /// </summary>
-        private void Publish(string kind, byte[] bitmap, int width, int height, Func<bool> current, Func<string, string, string[]> message)
+        private bool Publish(string kind, byte[] bitmap, int width, int height, Func<bool> current, Func<string, string, string[]> message,
+            int strengths = Steps)
         {
-            var steps = ChannelTileBitmap.InSteps(bitmap, Steps);
+            if (!current()) return false;
+            var steps = ChannelTileBitmap.InSteps(bitmap, strengths);
             lock (_fileGate)
             {
-                if (!current()) return;
+                if (!current()) return false;
                 var directory = PlaybackArtworkDirectory("LiveTv");
                 Directory.CreateDirectory(directory);
-                if (!_files.TryGetValue(kind, out var files))
+                if (!_files.TryGetValue(kind, out var files)) _files[kind] = files = new(directory);
+                return files.TryPublish(steps, (path, serial) =>
                 {
-                    var name = Guid.NewGuid().ToString("N");
-                    files = ([Path.Combine(directory, name + "-0.bgra"), Path.Combine(directory, name + "-1.bgra")], 0);
-                }
-                var serial = files.Next;
-                var path = files.Files[serial % 2];
-                _files[kind] = (files.Files, serial + 1);
-                File.WriteAllBytes(path, steps);
-                if (current()) player._mpv?.SendScriptMessage(message(path, Text(serial)));
+                    lock (_gate)
+                        return current() && player._mpv is { } mpv && mpv.TrySendScriptMessage(message(path, Text(serial)));
+                });
             }
         }
 
@@ -334,6 +332,11 @@ public partial class PlayerService
         {
             using var stream = await StreamOfAsync(encoded).ConfigureAwait(false);
             var decoder = await BitmapDecoder.CreateAsync(stream);
+            return await ScaledAsync(decoder, width, height).ConfigureAwait(false);
+        }
+
+        private static async Task<byte[]> ScaledAsync(BitmapDecoder decoder, int width, int height)
+        {
             var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
                 new() { ScaledWidth = (uint)width, ScaledHeight = (uint)height, InterpolationMode = BitmapInterpolationMode.Fant },
                 ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
@@ -343,6 +346,7 @@ public partial class PlayerService
         /// <summary>The viewer left. The controls may still map a file for a moment.</summary>
         public void Retire()
         {
+            ClearScreenLogo();
             _over.Cancel();
             _ = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ =>
             {
