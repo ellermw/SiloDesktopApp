@@ -57,6 +57,7 @@ public sealed partial class CatalogPage : Page,
     private long _loadGeneration;
     private bool _selectionMode;
     private double _catalogCardWidth = 154;
+    private string? _cardSort;
     private string _source = "library";
     private string? _scope;
     private string? _sectionId;
@@ -936,6 +937,7 @@ public sealed partial class CatalogPage : Page,
             }
             using var stall = _source == "favorites"
                 ? UiStallLog.Shared.Measure("page-load-apply", new(nameof(CatalogPage) + "/Favorites")) : default;
+            _cardSort = isSection ? null : requestSort;
             foreach (var item in response.Items)
             {
                 // A Continue Watching / Next Up row's cards keep the server's item_source in
@@ -1125,7 +1127,9 @@ public sealed partial class CatalogPage : Page,
 
     private void ItemsRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
     {
-        if (args.Element is not PosterCard card || card.MediaItem is not { } item) return;
+        if (args.Element is not PosterCard card) return;
+        card.CurrentSortKey = _cardSort;
+        if (card.MediaItem is not { } item) return;
         card.SelectionToggled -= PosterCard_SelectionToggled;
         card.SelectionMode = _selectionMode;
         card.IsSelected = _selectedIds.Contains(item.ContentId);

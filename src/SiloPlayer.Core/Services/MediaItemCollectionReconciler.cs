@@ -117,7 +117,9 @@ public static class MediaItemCollectionReconciler
         for (var index = 0; index < fetched.Count; index++)
         {
             var next = fetched[index];
-            if (held.TryGetValue(next.ContentId, out var card) && !ReferenceEquals(card, next) && RenderEquivalent(card, next))
+            if (string.IsNullOrWhiteSpace(next?.ContentId)) continue;
+            if (held.TryGetValue(next.ContentId, out var card) && card != null && !ReferenceEquals(card, next)
+                && RenderEquivalent(card, next, library: true))
             {
                 RefreshVolatileArtwork(card, next);
                 fetched[index] = card;
@@ -141,8 +143,13 @@ public static class MediaItemCollectionReconciler
         return changed;
     }
 
-    private static bool RenderEquivalent(MediaItem left, MediaItem right)
+    private static bool RenderEquivalent(MediaItem left, MediaItem right, bool library = false)
     {
+        // Retaining a virtual-grid row bypasses the poster bind entirely.
+        bool SameArtwork(string? a, string? b) => a == b || (library
+            ? LibraryPosterBinding.HasSameArtworkUrl(a, b)
+            : StripQueryAndFragment(a ?? "") == StripQueryAndFragment(b ?? ""));
+
         return left.ContentId == right.ContentId
             && left.Type == right.Type
             && left.Title == right.Title
@@ -150,9 +157,9 @@ public static class MediaItemCollectionReconciler
             && left.Runtime == right.Runtime
             && (left.Authors ?? []).SequenceEqual(right.Authors ?? [])
             && left.AdvisoryAge == right.AdvisoryAge
-            && left.Genres.SequenceEqual(right.Genres)
-            && left.Studios.SequenceEqual(right.Studios)
-            && left.Networks.SequenceEqual(right.Networks)
+            && (left.Genres ?? []).SequenceEqual(right.Genres ?? [])
+            && (left.Studios ?? []).SequenceEqual(right.Studios ?? [])
+            && (left.Networks ?? []).SequenceEqual(right.Networks ?? [])
             && left.ContentRating == right.ContentRating
             && left.Status == right.Status
             && left.ShowStatus == right.ShowStatus
@@ -214,9 +221,6 @@ public static class MediaItemCollectionReconciler
             && left.BackdropUrl == right.BackdropUrl
             && left.BackdropThumbhash == right.BackdropThumbhash);
 
-    private static bool SameArtwork(string? left, string? right) =>
-        left == right || StripQueryAndFragment(left ?? "") == StripQueryAndFragment(right ?? "");
-
     private static bool SameUserState(UserState? left, UserState? right) =>
         ReferenceEquals(left, right)
         || (left is not null && right is not null
@@ -271,7 +275,7 @@ public static class MediaItemCollectionReconciler
             && left.EpisodeTitle == right.EpisodeTitle
             && left.SeasonNumber == right.SeasonNumber
             && left.EpisodeNumber == right.EpisodeNumber
-            && left.Badges.SequenceEqual(right.Badges));
+            && (left.Badges ?? []).SequenceEqual(right.Badges ?? []));
 
     private static string StripQueryAndFragment(string url)
     {

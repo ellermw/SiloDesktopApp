@@ -68,6 +68,30 @@ public sealed class LibraryBackgroundRefreshTests
         }
     }
 
+    [Fact]
+    public async Task MalformedRowsDoNotAbortTheRefreshOrShiftNeighboringTitles()
+    {
+        var (wire, model, _) = Scrolled();
+        using (wire)
+        {
+            await wire.Idle();
+            var unchanged = model.GetWindowItem(510)!;
+            model.GetWindowItem(511)!.ContentId = null!;
+            wire.Titles[511] = (null!, "Missing ID");
+            wire.Titles[512] = ("item-512", "Changed");
+            wire.NullCollections = true;
+            Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed,
+                await model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged));
+            Assert.Same(unchanged, model.GetRenderableWindowItem(510));
+            Assert.Null(model.GetRenderableWindowItem(511));
+            var changed = model.GetRenderableWindowItem(512)!;
+            Assert.Equal("Changed", changed.Title);
+            Assert.Empty(changed.Genres);
+            Assert.Empty(changed.Networks);
+            Assert.Empty(changed.Studios);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1752,7 +1776,7 @@ public sealed class LibraryBackgroundRefreshTests
         {
             get { lock (_snapshots) return _requests.ToArray(); }
         }
-        internal bool Played, Favorite;
+        internal bool Played, Favorite, NullCollections;
         internal double PositionSeconds;
         private int _inFlight;
         internal int LetterReads, CountReads, FilterReads, LetterPosition = 500;
@@ -1885,6 +1909,8 @@ public sealed class LibraryBackgroundRefreshTests
                     ["items"] = page.Select(title => new
                     {
                         content_id = title.Id, title = title.Title, type = "movie", position_seconds = state.Position,
+                        genres = NullCollections ? null : Array.Empty<string>(), studios = NullCollections ? null : Array.Empty<string>(),
+                        networks = NullCollections ? null : Array.Empty<string>(),
                         user_state = new { played = state.Played, is_favorite = state.Favorite }
                     }),
                     ["window_cursor"] = snapshot,

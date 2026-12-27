@@ -701,7 +701,10 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private void PosterRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
     {
         if (args.Element is SiloPlayer.Controls.PosterCard card)
+        {
+            card.CurrentSortKey = _sort;
             card.SetCatalogGridLayout(_catalogCardWidth);
+        }
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)

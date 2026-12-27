@@ -76,6 +76,22 @@ public sealed class MediaItemCollectionReconcilerTests
     }
 
     [Theory]
+    [InlineData("https://cdn.example.test/movie.jpg?v=1", "https://cdn.example.test/movie.jpg?v=2", false)]
+    [InlineData("https://cdn.example.test/movie.jpg?sig=a&width=300", "https://cdn.example.test/movie.jpg?width=600&sig=b", false)]
+    [InlineData("https://cdn.example.test/movie.jpg?v=1&X-Amz-Signature=a", "https://cdn.example.test/movie.jpg?X-Amz-Signature=b&v=1", true)]
+    [InlineData("/api/v2/artwork/movie.jpg?exp=1&sig=a", "/api/v2/artwork/movie.jpg?exp=2&sig=b", true)]
+    public void LibraryArtworkUsesTheSameIdentityAsTheBitmap(string previous, string next, bool retained)
+    {
+        var mounted = Item("movie", "Movie"); mounted.PosterUrl = previous;
+        var incoming = Item("movie", "Movie"); incoming.PosterUrl = next;
+        List<MediaItem> fetched = [incoming];
+        MediaItemCollectionReconciler.KeepUnchanged(new Dictionary<string, MediaItem> { ["movie"] = mounted }, fetched);
+        Assert.Same(retained ? mounted : incoming, fetched[0]);
+        Assert.Equal(next, fetched[0].PosterUrl);
+        Assert.Equal(!retained, LibraryPosterBinding.RequiresReload(mounted, fetched[0]));
+    }
+
+    [Theory]
     [InlineData("authors")]
     [InlineData("episode-labels")]
     [InlineData("air-date")]

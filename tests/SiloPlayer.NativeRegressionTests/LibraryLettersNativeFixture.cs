@@ -589,8 +589,28 @@ internal static class LibraryLettersNativeFixture
             Check(shownCards.Keys.All(card => ReferenceEquals(card, renamed) || Text(card, "_titleText") == "unbound"), "the clock bound cards");
             foreach (var (card, value) in shownCards) if (!ReferenceEquals(card, renamed)) SetTitle(card, value.Title);
             await MediaParityNativeFixture.CaptureAsync(page, page.ActualWidth < 1000 ? narrow : wide);
+
+            // A removal before the viewport moves each survivor one slot toward the start.
+            var survivors = Cards().OrderBy(card => (int)card.Tag).Skip(1)
+                .Select(card => (Card: card, Item: card.MediaItem!, Index: (int)card.Tag)).ToArray();
+            foreach (var entry in survivors) SetTitle(entry.Card, "unbound");
+            var beforeShift = ScanEpoch();
+            wire.CatalogIndexShift++;
+            try
+            {
+                Storm();
+                await Until(() => ScanEpoch() == beforeShift + 1 && ScanOwner() == 0 && Settled()
+                    && survivors.All(entry => entry.Card.Tag is int index && index == entry.Index - 1));
+                Check(survivors.All(entry => ReferenceEquals(entry.Card.MediaItem, entry.Item) && Text(entry.Card, "_titleText") == "unbound"),
+                    "a shifted survivor was rebound");
+                Check(renamed.MediaItem?.ContentId == wire.RenamedItem && ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
+                    "a removal retargeted the focused action");
+                await VerifyPosterRenewalAsync(page, renamed, wire);
+            }
+            finally { wire.CatalogIndexShift--; }
             frame.Navigate(typeof(Page));
             await Until(() => !page.IsLoaded && !Counting());
+            await VerifyCardSubtitlesAsync((Page)frame.Content, Counting);
             wire.AddedAt = null; wire.RenamedItem = null;
             Program.Log($"PASS: at {(int)page.ActualWidth} px a live refresh binds the one changed card of {shownCards.Count}, keeps scroll and focus, and Added lines count on while the page is shown.");
             return;
@@ -1488,6 +1508,86 @@ internal static class LibraryLettersNativeFixture
     { for (var i = 0; i < attempts; i++) { if (ready()) return; await Task.Delay(20); } throw new TimeoutException("Library letter native state did not settle."); }
     private sealed class Services(IServiceProvider fallback, Dictionary<Type, object> values, Func<LibraryViewModel> model) : IServiceProvider
     { public object? GetService(Type type) => type == typeof(LibraryViewModel) ? model() : values.TryGetValue(type, out var value) ? value : fallback.GetService(type); }
+    private static async Task VerifyPosterRenewalAsync(LibraryPage page, LibraryGridCard card, Wire wire)
+    {
+        const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
+        var poster = (Image)typeof(LibraryGridCard).GetField("_posterImage", fields)!.GetValue(card)!;
+        var title = (TextBlock)typeof(LibraryGridCard).GetField("_titleText", fields)!.GetValue(card)!;
+        var url = $"https://library-letters.invalid/scan-poster/{Guid.NewGuid():N}.png";
+        var old = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        wire.PosterRead = query =>
+        {
+            requests.Enqueue(query);
+            if (query == "?v=1&sig=old") return old.Task;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            });
+        };
+        async Task Refresh(string query)
+        {
+            wire.PosterUrl = url + query;
+            if (await page.ViewModel.RefreshInPlaceAsync((int)card.Tag, 1, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged)
+                != LibraryViewModel.CatalogRefreshResult.Completed) throw new InvalidOperationException("Poster refresh failed");
+            await Until(() => card.MediaItem?.PosterUrl == wire.PosterUrl);
+        }
+        try
+        {
+            await Refresh("?v=1&sig=old");
+            await Until(() => requests.Contains("?v=1&sig=old") && typeof(LibraryGridCard).GetField("_posterLoadCts", fields)!.GetValue(card) != null);
+            title.Text = "unbound";
+            await Refresh("?v=1&sig=new");
+            old.TrySetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            await Until(() => requests.Contains("?v=1&sig=new") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+            var decoded = poster.Source;
+            await Refresh("?v=1&sig=latest");
+            if (title.Text != "unbound" || !ReferenceEquals(decoded, poster.Source)) throw new InvalidOperationException("Signature renewal rebound the card");
+            await Refresh("?v=2&sig=latest");
+            await Until(() => requests.Contains("?v=2&sig=latest") && poster.Source != null && !ReferenceEquals(decoded, poster.Source));
+        }
+        finally
+        {
+            if (!old.Task.IsCompleted) old.TrySetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            wire.PosterUrl = null;
+            wire.PosterRead = null;
+        }
+    }
+
+    private static async Task VerifyCardSubtitlesAsync(Page host, Func<bool> counting)
+    {
+        var episode = new SiloPlayer.Core.Models.Home.MediaItem
+        {
+            Type = "episode", ContentId = "episode", Title = "Episode", Year = 2026, SeasonNumber = 1, EpisodeNumber = 2,
+            AirDate = "2026-01-02", AddedAt = DateTimeOffset.UtcNow.AddDays(-32).ToString("O")
+        };
+        var grid = new LibraryGridCard();
+        var line = (TextBlock)typeof(LibraryGridCard).GetField("_subtitleText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(grid)!;
+        grid.Bind(episode, "added_at");
+        if (line.Text != "2026") throw new InvalidOperationException("Expired Added showed the episode number");
+        episode.EpisodeLabels = "air_date";
+        grid.Bind(episode, "recently_added");
+        if (line.Text != "2026") throw new InvalidOperationException("Expired Added showed the episode air date");
+        grid.Reset();
+
+        var movie = new SiloPlayer.Core.Models.Home.MediaItem { ContentId = "movie", Type = "movie", Title = "Movie", Year = 2026, AddedAt = DateTimeOffset.UtcNow.ToString("O") };
+        var home = new PosterCard { MediaItem = movie };
+        var sorted = new PosterCard { MediaItem = movie, CurrentSortKey = "added_at" };
+        host.Content = sorted;
+        await Until(() => sorted.IsLoaded && counting() && ((TextBlock)sorted.FindName("SubtitleText")).Text == "Added just now");
+        var book = new SiloPlayer.Core.Models.Home.MediaItem { ContentId = "book", Type = "audiobook", Title = "Book", Year = 2026,
+            AddedAt = episode.AddedAt, PositionSeconds = 600, DurationSeconds = 3600 };
+        grid.Bind(book, "title");
+        sorted.MediaItem = book;
+        if (line.Text == "2026" || ((TextBlock)sorted.FindName("SubtitleText")).Text != line.Text)
+            throw new InvalidOperationException("Expired Added lost the audiobook listening time");
+        grid.Reset();
+        host.Content = home;
+        await Until(() => home.IsLoaded && !counting());
+        if (((TextBlock)home.FindName("SubtitleText")).Text != "2026") throw new InvalidOperationException("Home inherited a different card's sort");
+        host.Content = null;
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         internal int InvalidCursors, ExpectedRetiredCursors, LibraryId = 11;
@@ -1502,6 +1602,8 @@ internal static class LibraryLettersNativeFixture
         internal bool RejectFresh;
         internal DateTimeOffset? AddedAt;
         internal string? RenamedItem;
+        internal string? PosterUrl;
+        internal Func<string, Task<HttpResponseMessage>>? PosterRead;
         internal string ItemType = "movie";
         internal TaskCompletionSource? LetterIndexGate, CatalogWindowGate, CountGate, CatalogWindowStarted, RecommendedLayoutGate;
         private readonly System.Collections.Concurrent.ConcurrentQueue<WindowReadGate> heldReads = new();
@@ -1545,6 +1647,7 @@ internal static class LibraryLettersNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path.StartsWith("/scan-poster/", StringComparison.Ordinal) && PosterRead is { } read) return read(request.RequestUri.Query);
             if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (SavedSearch != null && path == "/api/v2/settings/values/effective")
@@ -1613,7 +1716,7 @@ internal static class LibraryLettersNativeFixture
                     if (held is not null) { held.Offset = offset; held.Fresh = fresh; held.ScanOwner = scanOwner; }
                 }
                 var cursorScope = query.GetValueOrDefault("group", "") + ":" + ScopeVersion;
-                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O") }),
+                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O"), poster_url = "item-" + index == RenamedItem ? PosterUrl : null }),
                     total = OmitWindowTotals && skipTotal ? 0 : total, total_exact = !skipTotal || EmptyCatalog, window_cursor = query["library_id"] + ":" + limit + ":0:" + cursorScope,
                     page = new { has_more = offset + count < total, next_cursor = query["library_id"] + ":" + limit + ":" + (offset + count) + ":" + cursorScope } });
                 return CompleteCatalogAsync(held is null ? reply : CompleteCatalogWindowAsync(reply, ct, held), skipTotal, ct);

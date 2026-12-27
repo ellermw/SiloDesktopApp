@@ -1173,6 +1173,22 @@ public partial class LibraryViewModel : ObservableObject
         try
         {
             response = await query.Read(startIndex, includeTotal, snapshot, nextCursor, ct);
+            // Keep server positions and cursor boundaries intact. An unidentified row occupies
+            // its slot but cannot be rendered or used as a target for card actions.
+            response.Items ??= [];
+            for (var i = 0; i < response.Items.Count; i++)
+            {
+                var item = response.Items[i];
+                if (string.IsNullOrWhiteSpace(item?.ContentId))
+                {
+                    response.Items[i] = new MediaItem();
+                    continue;
+                }
+                item.Genres ??= [];
+                item.Studios ??= [];
+                item.Networks ??= [];
+                if (item.UpcomingEvent is { } upcoming) upcoming.Badges ??= [];
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) { throw; }
         catch (Exception ex)

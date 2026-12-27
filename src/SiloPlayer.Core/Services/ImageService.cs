@@ -619,6 +619,13 @@ public class ImageService : IDisposable
 
     internal static string NormalizeImageUrlForCache(string url, string? serverBaseUrl = null)
     {
+        // Catalog artwork is a URI reference. Its key names the image; exp and sig authorize the read.
+        if (url.StartsWith("/api/v2/artwork/", StringComparison.Ordinal))
+        {
+            var path = url.Split('#', 2)[0].Split('?', 2);
+            var query = path.Length == 2 ? BuildStableQuery(path[1], "exp") : "";
+            return query.Length == 0 ? path[0] : path[0] + "?" + query;
+        }
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return url.Trim();
 
@@ -629,7 +636,7 @@ public class ImageService : IDisposable
             // content, so its expiry (and signature) are only the permission to read it: a renewed link is the same
             // picture. TV links are signed again with every read of the channels.
             Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri, serverBaseUrl) is null
-                && !Tv.TvImages.IsServed(uri.AbsolutePath) ? null : "exp")
+                && !Tv.TvImages.IsServed(uri.AbsolutePath) && !uri.AbsolutePath.StartsWith("/api/v2/artwork/", StringComparison.Ordinal) ? null : "exp")
         };
 
         return builder.Uri.GetComponents(
@@ -682,6 +689,7 @@ public class ImageService : IDisposable
             name.Equals("authorization", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("jwt", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("sig", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("st", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("se", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("sp", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("spr", StringComparison.OrdinalIgnoreCase) ||

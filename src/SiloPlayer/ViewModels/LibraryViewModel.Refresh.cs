@@ -67,14 +67,15 @@ public partial class LibraryViewModel
     /// <summary>Content rereads retain authorized rows; transport recovery paints only confirmed rows.</summary>
     public MediaItem? GetRenderableWindowItem(int index)
     {
+        static MediaItem? Renderable(MediaItem? item) => string.IsNullOrWhiteSpace(item?.ContentId) ? null : item;
         if (_catalogContext != _catalogApi.CaptureContext()) return null;
         if (RenderableViewport is { } viewport)
         {
             var relative = index - viewport.Start;
             if (relative >= 0 && relative < viewport.Response.Items.Count && index < TotalCount)
-                return viewport.Response.Items[relative];
+                return Renderable(viewport.Response.Items[relative]);
         }
-        return RequiresCatalogConfirmation ? null : GetWindowItem(index);
+        return RequiresCatalogConfirmation ? null : Renderable(GetWindowItem(index));
     }
 
     // Content dirtiness and lost transport authority share a bounded reread, but
@@ -507,7 +508,11 @@ public partial class LibraryViewModel
     private Dictionary<string, MediaItem> HeldItems()
     {
         var held = new Dictionary<string, MediaItem>(StringComparer.Ordinal);
-        void Hold(IEnumerable<MediaItem> items) { foreach (var item in items) held.TryAdd(item.ContentId, item); }
+        void Hold(IEnumerable<MediaItem> items)
+        {
+            foreach (var item in items)
+                if (!string.IsNullOrWhiteSpace(item?.ContentId)) held.TryAdd(item.ContentId, item);
+        }
         if (_confirmedRefreshViewport is { } confirmed) Hold(confirmed.Response.Items);
         Hold(_windowItems);
         foreach (var window in _recentWindows) Hold(window.Response.Items);
@@ -557,8 +562,8 @@ public partial class LibraryViewModel
 
     /// <summary>
     /// Replaces every held copy of an index range with fresh rows (an insertion or
-    /// removal shifts titles into their new positions). Cards keep their slots; the
-    /// page rebinds them and keeps artwork that did not change.
+    /// removal shifts titles into their new positions). The grid moves surviving
+    /// cards with their titles and rebinds only changed items.
     /// </summary>
     private void MergeHeldRange(int start, IReadOnlyList<MediaItem> replacement)
     {

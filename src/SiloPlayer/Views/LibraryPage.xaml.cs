@@ -680,7 +680,6 @@ public sealed partial class LibraryPage : Page,
             UpdateOrderButton();
             var restoredSort = SortComboBox.SelectedItem is SortOption restoredOption ? restoredOption.Value : "title";
             ViewModel.SelectedSort = restoredSort;
-            Controls.PosterCard.CurrentSortKey = restoredSort;
             ViewModel.SelectedOrder = state.Order;
             ViewModel.SelectedType = state.MediaType;
             ViewModel.SelectedGenre = state.Genre;
@@ -1643,9 +1642,6 @@ public sealed partial class LibraryPage : Page,
             UpdateOrderButton();
             _suppressFilterEvents = false;
             ViewModel.SelectedOrder = option.DefaultOrder;
-            // Keep non-library PosterCards in sync with the current sort meta.
-            // The virtualized Library tab passes ViewModel.SelectedSort directly.
-            Controls.PosterCard.CurrentSortKey = option.Value;
             await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
             await FillViewportAsync();
             SaveViewState(_currentTab); // B42
@@ -2299,8 +2295,20 @@ public sealed partial class LibraryPage : Page,
         var assignStartIndex = _libraryCardSlots.Count < range.EndIndex - range.StartIndex + 1
             ? visibleStartIndex
             : range.StartIndex;
+        // A scan can shift every index. Reserve each surviving title's control (and keyboard
+        // focus) before the allocator gives any free control to a newly realized row.
+        var mounted = new Dictionary<string, LibraryGridCard>(StringComparer.Ordinal);
+        foreach (var card in _visibleLibraryCards.Values)
+            if (card.MediaItem is { } bound && !string.IsNullOrWhiteSpace(bound.ContentId)) mounted.TryAdd(bound.ContentId, card);
+        var retained = new Dictionary<int, LibraryGridCard>();
+        var items = new MediaItem?[range.EndIndex - assignStartIndex + 1];
+        for (var index = assignStartIndex; index <= range.EndIndex; index++)
+        {
+            var item = items[index - assignStartIndex] = ViewModel.GetRenderableWindowItem(index);
+            if (item != null && mounted.Remove(item.ContentId, out var card)) retained[index] = card;
+        }
         var assignments = VirtualGridSlotAllocator.Assign(
-            _libraryCardSlots, _visibleLibraryCards, assignStartIndex, range.EndIndex);
+            _libraryCardSlots, retained, assignStartIndex, range.EndIndex);
         _visibleLibraryCards.Clear();
 
         foreach (var (index, card) in assignments
@@ -2311,7 +2319,7 @@ public sealed partial class LibraryPage : Page,
             var sameIndex = card.Tag is int previousIndex && previousIndex == index;
             if (!sameIndex) card.Tag = index;
             PositionVirtualCardSlot(card, index, layout);
-            var item = ViewModel.GetRenderableWindowItem(index);
+            var item = items[index - assignStartIndex];
             if (item == null)
                 card.BindPlaceholder();
             else if (_catalogCardsAwaitingConfirmation)
@@ -2319,7 +2327,7 @@ public sealed partial class LibraryPage : Page,
                 card.Bind(item, ViewModel.SelectedSort);
             else
             {
-                if (!sameIndex) card.BindPlaceholder();
+                if (card.MediaItem?.ContentId != item.ContentId) card.BindPlaceholder();
                 if (!ReferenceEquals(card.MediaItem, item) || card.SortKey != ViewModel.SelectedSort)
                     _pendingCardBinds.Enqueue(index);
             }
@@ -3142,6 +3150,8 @@ public sealed partial class LibraryPage : Page,
 
             var item = ViewModel.GetRenderableWindowItem(index);
             App.SetPerfBreadcrumb($"Library bind item index={index} hasItem={item != null} attempt={attempts} processed={processed}");
+            // A newer window can publish before its queued render. Only the allocator may recycle a bound title.
+            if (card.MediaItem is { } bound && bound.ContentId != item?.ContentId) continue;
             if (item != null && (!ReferenceEquals(card.MediaItem, item) || card.SortKey != ViewModel.SelectedSort))
                 card.Bind(item, ViewModel.SelectedSort);
 

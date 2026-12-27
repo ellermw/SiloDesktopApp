@@ -15,6 +15,10 @@ public static partial class MediaItemCardActions
 
     internal static string CardSubtitle(MediaItem item, string? sort, string? restingSubtitle = null)
     {
+        string RestingLabel() => restingSubtitle ?? string.Join("  ·  ", new[] {
+            item.Year > 0 ? item.Year.ToString(AppStrings.FormatCulture) : "",
+            item.Type == "series" ? AppStrings.Get("web.item.card.series") : "" }.Where(value => value.Length > 0));
+
         string Fallback()
         {
             if (restingSubtitle is not null) return restingSubtitle;
@@ -23,14 +27,14 @@ public static partial class MediaItemCardActions
                 return DateTimeDisplay.EpisodeLabel(item.EpisodeLabels, item.AirDate, season, episode);
             if (item.ItemSource == "next_in_series" || item.Type == "episode")
                 return MediaItemDisplayText.BuildSubtitle(item, "title");
-            return string.Join("  ·  ", new[] { item.Year > 0 ? item.Year.ToString(AppStrings.FormatCulture) : "",
-                item.Type == "series" ? AppStrings.Get("web.item.card.series") : "" }.Where(value => value.Length > 0));
+            return RestingLabel();
         }
         string? Date(string? value) => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             ? DateTimeDisplay.FormatDate(date, medium: true) : null;
         return sort switch
         {
-            "added_at" or "recently_added" => AddedAgoText.Format(item.AddedAt, DateTimeOffset.UtcNow) ?? Fallback(),
+            "added_at" or "recently_added" => AddedAgoText.Format(item.AddedAt, DateTimeOffset.UtcNow)
+                ?? restingSubtitle ?? LibraryGridCard.ListeningSubtitle(item) ?? RestingLabel(),
             "title" or "sort_title" => Fallback(),
             "year" => item.Year > 0 ? item.Year.ToString(AppStrings.FormatCulture) : Fallback(),
             "runtime" => (item.SortMetrics?.RuntimeMinutes ?? item.Runtime) is int runtime && runtime > 0 ? Runtime(runtime) : Fallback(),
