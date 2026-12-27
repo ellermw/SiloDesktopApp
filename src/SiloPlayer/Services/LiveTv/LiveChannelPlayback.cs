@@ -1418,7 +1418,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["live"] = AppStrings.Get("web.tv.player.live", null, "Live"),
             ["live_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.live", null, "Live")),
             ["golive_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.goLive", null, "Go to live")),
-            ["guide_text"] = AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
+            ["guide_text"] = _deps.ShowInGuide == null ? AppStrings.Get("web.tv.view.onNow", null, "On Now")
+                : AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
             ["channels_text"] = AppStrings.Get("web.tv.player.channels", null, "Channels"),
             ["buttons"] = ExtraButtons.Select(button => new Dictionary<string, object?>
             {

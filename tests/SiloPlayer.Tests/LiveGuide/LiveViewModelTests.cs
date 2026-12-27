@@ -160,6 +160,27 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public async Task ReconnectBeforeDockLoadRetriesFailedGroupsEvenWithAFreshCachedAnswer()
+    {
+        using var p = new Page();
+        using var retained = p.Open();
+        retained.Deactivate();
+        var groups = p.H.Reads.Groups();
+        var online = p.H.Respond;
+        p.H.Respond = _ => Task.FromResult(TvHarness.Problem(403, "forbidden"));
+        await groups.RefreshAsync();
+        Assert.NotNull(groups.State.Data);
+        Assert.NotNull(groups.State.Error);
+        p.H.Respond = online;
+        using var dock = new LiveViewModel(p.H.Reads, new LivePageSettings(new SettingsApi(p.H.Client), p.H.Client),
+            p.Local, p.H.Post, Server, "profile-1", dockedChannelId: "ch-7");
+        await dock.CatchUpAfterReconnectAsync();
+        dock.Activate();
+        await p.H.Until(() => groups.State.Error == null && !groups.State.IsFetching);
+        Assert.Equal(3, p.H.Count("groups"));
+    }
+
+    [Fact]
     public async Task ReconnectRetriesAnErrorWithDataButLeavesFreshListsAloneUntilStale()
     {
         using var p = new Page();

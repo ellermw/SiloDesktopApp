@@ -27,6 +27,7 @@ public sealed partial class MainWindow
 
     private void ReleaseLive()
     {
+        CloseLiveDock();
         if (_liveTv != null) _liveTv.Changed -= OnLiveTvChanged;
         ReleaseLiveSubscription();
     }
@@ -67,11 +68,17 @@ public sealed partial class MainWindow
 
     private void MobileLive_Click(object sender, RoutedEventArgs e) => OpenLive();
 
+    private void CatchUpLiveDock()
+    {
+        if (_liveDockGuide is { } guide && _apiClient.IsCurrentIdentityContext(_liveDockOwner))
+            _ = RunShellWorkAsync("live_dock_catch_up", guide.CatchUpAfterReconnectAsync);
+    }
+
     /// <summary>Nothing is read for a window nobody sees, nor for the page while a picture covers it.</summary>
     private void SyncLiveActivity()
     {
         if (_liveReads != null) _liveReads.WindowShown = IsShellWindowVisible;
         // Nor while the guide beside a docked channel stands in its place.
-        if (ContentFrame.Content is LivePage live) live.SetShown(IsHomeVisible && _liveDockGuide == null || !IsShellWindowVisible);
+        if (ContentFrame.Content is LivePage live) live.SetShown(_liveDockGuide == null && (IsHomeVisible || !IsShellWindowVisible));
     }
 }

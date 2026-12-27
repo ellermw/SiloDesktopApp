@@ -195,8 +195,8 @@ public partial class PlayerService
             SkipSeconds = () => (SeekIntervals.VideoBack, SeekIntervals.VideoForward),
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
-            // The picture stays beside the guide, which opens fresh on its Full Guide, or at the program asked for.
-            OpenGuide = page == null ? null : () => DockLiveChannel(new LiveBrowse { View = LiveView.Guide }.ToString()),
+            // Only offer the grid when the registered browser can actually show it.
+            OpenGuide = page == null ? null : () => DockLiveChannel(new LiveBrowse { View = page.CanShowInGuide ? LiveView.Guide : LiveView.OnNow }.ToString()),
             ShowInGuide = page?.CanShowInGuide != true ? null
                 : (id, at) => DockLiveChannel(LiveBrowse.Parse(_liveBrowse).ShowInGuide(id, at).ToString()),
             Tray = App.Services.GetService<ITvChannelTray>(),

@@ -175,6 +175,7 @@ public sealed partial class MainWindow : Window
         _navigationService.Navigated += OnNavigated_ConsumePendingActivation;
         _navigationService.Navigated += OnNavigated_ApplyAccessibility;
         _navigationService.Navigated += OnNavigated_SynchronizeShellChrome;
+        _navigationService.CurrentRouteRequested += LeaveLiveDockGuide;
         _navigationService.Navigated += OnNavigated_AnimatePageEntrance;
         if (AppWindow != null) AppWindow.Title = DocumentTitle.AppName;
 
@@ -711,6 +712,7 @@ public sealed partial class MainWindow : Window
         _navigationService.Navigated -= OnNavigated_ConsumePendingActivation;
         _navigationService.Navigated -= OnNavigated_ApplyAccessibility;
         _navigationService.Navigated -= OnNavigated_SynchronizeShellChrome;
+        _navigationService.CurrentRouteRequested -= LeaveLiveDockGuide;
         _navigationService.Navigated -= OnNavigated_AnimatePageEntrance;
         if (_paneOpenPropertyCallbackToken != 0)
         {
@@ -2086,6 +2088,7 @@ public sealed partial class MainWindow : Window
 
     private void CatchUpHome(HomePage home, ApiRequestContext context)
     {
+        CatchUpLiveDock();
         _ = home.CatchUpAfterReconnectAsync(context);
         if (_hydratedShellKey is { } shellKey &&
             _shellHydrationCts is { IsCancellationRequested: false } owner)
@@ -2180,7 +2183,8 @@ public sealed partial class MainWindow : Window
         _pendingDetailCatchUpRequiresRemount = false;
         if (catchUpIssue != null)
             _ = RunShellWorkAsync("issue_detail_catch_up", catchUpIssue.CatchUpAfterReconnectAsync);
-        if (catchUpLive != null)
+        if (_liveDockGuide != null) CatchUpLiveDock();
+        else if (catchUpLive != null)
             _ = RunShellWorkAsync("live_catch_up", catchUpLive.CatchUpAfterReconnectAsync);
         if (shellHydrationStarted || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal))
         {
@@ -2896,6 +2900,7 @@ public sealed partial class MainWindow : Window
 
     private void OnNavigated_SynchronizeShellChrome(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
+        if (!_navigationService.IsRefreshingCurrentEntry) LeaveLiveDockGuide();
         _sidebarPresentation.Navigate(e.SourcePageType == typeof(ItemDetailPage)
             || e.SourcePageType == typeof(BoxSetPage)
             || e.SourcePageType == typeof(PersonDetailPage)
@@ -3238,6 +3243,7 @@ public sealed partial class MainWindow : Window
 
     public void HideMainNavigation()
     {
+        LeaveLiveDockGuide();
         ResetShellProfile(null);
         RestoreAppSidebar();
         ApplyMainNavigationHidden();
@@ -4488,6 +4494,7 @@ public sealed partial class MainWindow : Window
             if (args.InvokedItemContainer is NavigationViewItem { Tag: SettingsSidebarTag settingsTag }
                 && ContentFrame.Content is SettingsPage settings)
             {
+                LeaveLiveDockGuide();
                 settings.SelectSettingsSection(settingsTag.Section);
                 SynchronizeSettingsSidebarSelection();
                 return;
@@ -4649,6 +4656,7 @@ public sealed partial class MainWindow : Window
 
     private async void Logout_Click(object sender, RoutedEventArgs e)
     {
+        LeaveLiveDockGuide();
         DismissProfileFlyout();
         try
         {

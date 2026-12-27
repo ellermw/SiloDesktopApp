@@ -26,6 +26,7 @@ public sealed class LiveViewModel : IDisposable
     private TvRead<TvGroupList>.TvWatch? _groups;
     private CancellationTokenSource? _settingsRead;
     private int _posted;
+    private bool _catchUpOnActivate;
     private bool _disposed;
 
     public LiveViewModel(TvReadCoordinator reads, LivePageSettings settings, SettingsService local, Action<Action> post,
@@ -105,14 +106,21 @@ public sealed class LiveViewModel : IDisposable
         _favorites = _reads.Count(new() { FavoritesOnly = true }).Watch(Post);
         _collections = _reads.Collections().Watch(Post);
         _groups = _reads.Groups().Watch(Post);
-        _ = LoadSettingsAsync();
+        _ = _catchUpOnActivate ? CatchUpAfterReconnectAsync() : LoadSettingsAsync();
+        _catchUpOnActivate = false;
         Update();
     }
 
     /// <summary>An unchanged lineup snapshot does not retry lists that failed while offline, or read the profile's settings.</summary>
     public Task CatchUpAfterReconnectAsync()
     {
-        if (_channels == null || !IsCurrent()) return Task.CompletedTask;
+        if (_disposed || !IsCurrent()) return Task.CompletedTask;
+        if (_channels == null)
+        {
+            // A refresh deferred by expanded playback can arrive before the new dock's Loaded event.
+            _catchUpOnActivate = _dockedChannelId != null;
+            return Task.CompletedTask;
+        }
         return Task.WhenAll(_channels.Read.RefreshIfNeededAsync(), _favorites!.Read.RefreshIfNeededAsync(),
             _collections!.Read.RefreshIfNeededAsync(), _groups!.Read.RefreshIfNeededAsync(), LoadSettingsAsync());
     }
@@ -144,9 +152,11 @@ public sealed class LiveViewModel : IDisposable
     /// Goes to an address. One that names a filter is taken whole and is not remembered: a link is not a choice. A plain one
     /// opens on what the profile left the page on.
     /// </summary>
-    public void Open(LiveBrowse address)
+    public void Open(LiveBrowse address, LiveGuideChoices? dockChoices = null)
     {
-        Browse = address.Restore(Choices);
+        // A dock return is an explicit selection (including All), not a plain visit to a cached page.
+        if (dockChoices != null) Choices = dockChoices;
+        Browse = dockChoices != null ? address : address.Restore(Choices);
         DropGoneCollection();
         Changed?.Invoke();
     }
@@ -295,7 +305,7 @@ public sealed class LiveViewModel : IDisposable
 
     private void Update()
     {
-        if (_channels == null) return;
+        if (_channels == null || !IsCurrent()) return;
         ChannelCount = _channels.Read.State.Data?.Total ?? ChannelCount;
         FavoriteCount = _favorites!.Read.State.Data?.Total ?? FavoriteCount;
         Collections = _collections!.Read.State.Data ?? Collections;

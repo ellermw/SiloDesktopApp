@@ -121,7 +121,8 @@ public sealed class LiveDockTests
     public void TheGuideIsStoodBesideThePictureNotOpenedOverIt()
     {
         var live = Read("Services", "PlayerService.LiveTv.cs");
-        Assert.Contains("OpenGuide = page == null ? null : () => DockLiveChannel(new LiveBrowse { View = LiveView.Guide }.ToString()),", live);
+        Assert.Contains("OpenGuide = page == null ? null : () => DockLiveChannel(new LiveBrowse { View = page.CanShowInGuide ? LiveView.Guide : LiveView.OnNow }.ToString()),", live);
+        Assert.Equal("view=on-now", new SiloPlayer.Core.Services.Tv.LiveBrowse { View = SiloPlayer.Core.Services.Tv.LiveView.OnNow }.ToString());
         Assert.DoesNotContain("page.Open(", live);
         Assert.Equal("view=grid", new SiloPlayer.Core.Services.Tv.LiveBrowse { View = SiloPlayer.Core.Services.Tv.LiveView.Guide }.ToString());
     }

@@ -39,7 +39,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     private string _shownFilter = "";
     private bool _active, _disposed;
 
-    internal LiveBrowserView(LiveBrowse browse, string? dockedChannelId = null)
+    internal LiveBrowserView(LiveBrowse browse, string? dockedChannelId = null, LiveGuideChoices? choices = null)
     {
         _reads = App.Services.GetRequiredService<TvReadCoordinator>();
         _pageSettings = App.Services.GetRequiredService<LivePageSettings>();
@@ -61,7 +61,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         SmoothWheelScrolling.Attach(_page);
         ArtworkViewport.For(_page, ArtworkMotionPolicy.GridDeferSpeed);
         Content = new Grid { Children = { _page, _noticeHost } };
-        (_model, _view) = Make(browse);
+        (_model, _view) = Make(browse, choices);
 
         _clock.Tick += (_, _) => Tick();
         SizeChanged += (_, args) => Fit(args.NewSize.Width);
@@ -77,19 +77,19 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
 
     /// <summary>Where the page is, as an address the way back carries.</summary>
     internal string Browse => _model.Browse.ToString();
+    internal LiveDockVisit CaptureVisit() => new(Browse, _model.Choices);
     internal string? ProfileId => _model.ProfileId;
     internal ScrollViewer PageScroller => _page;
 
     private void Post(Action action) => DispatcherQueue.TryEnqueue(() => action());
 
-    private (LiveViewModel, ILiveView) Make(LiveBrowse browse)
+    private (LiveViewModel, ILiveView) Make(LiveBrowse browse, LiveGuideChoices? choices = null)
     {
         var profile = _client.CaptureIdentityContext().ProfileId;
         _context.ProfileId = profile;
         _context.TextScale = App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
         var model = new LiveViewModel(_reads, _pageSettings, _settings, Post, _client.BaseUrl, profile, _host.KnownSettings, _dockedChannelId);
-        model.Open(browse);
-        // The one view there is. The Full Guide is made here for LiveView.Guide.
+        model.Open(browse, choices);
         ILiveView view = new OnNowView(_context, model, _reads, Post, OpenTitle);
         model.Changed += Draw;
         _viewHost.Child = view.Element;
@@ -118,7 +118,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>Goes to an address on this page.</summary>
-    internal void Open(LiveBrowse browse) => _model.Open(browse);
+    internal void Open(LiveBrowse browse, LiveGuideChoices? choices = null) => _model.Open(browse, choices);
 
     internal Task CatchUpAfterReconnectAsync() => _model.CatchUpAfterReconnectAsync();
 

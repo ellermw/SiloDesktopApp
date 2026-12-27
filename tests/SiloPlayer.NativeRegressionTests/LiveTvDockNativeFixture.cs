@@ -2,12 +2,16 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Core.Services.Tv;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
+using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
 using Windows.Foundation;
 using Windows.System;
@@ -23,7 +27,7 @@ internal static partial class LiveTvPlaybackNativeFixture
     {
         using var server = new LiveTvPlaybackServer(
         [
-            new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse" },
+            new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse", Group = "Coast" },
             new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden" },
             new("c", "News Now", "7", "red", 0) { Program = "Evening Report" },
         ], await LogoAsync())
@@ -38,8 +42,9 @@ internal static partial class LiveTvPlaybackNativeFixture
         private const int NKey = 0x4E, EscapeKey = 0x1B;
 
         internal Task RunDockAsync() => StepsAsync(TheNKeyDocksThePlayingChannel, TheBarPausesAndTheAppIsBrowsed, TheBarFollowsTheWindow,
-            EscapeAndAPressGoBackToThePlayer, TheBarSaysWhyThereIsNoPicture, FullGuideStandsBesideThePicture, GoingElsewhereLeavesTheBar,
-            StopLeavesForWhereTheGuideWas, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+            EscapeAndAPressGoBackToThePlayer, TheBarSaysWhyThereIsNoPicture, OnNowStandsBesideThePicture, GoingElsewhereLeavesTheBar,
+            MobileDestinationsRevealTheCurrentRoute, StopLeavesForWhereTheGuideWas, ReconnectAndStopOverRetainedLive,
+            StopRespectsNewerNavigation, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         // ---- the bar ---------------------------------------------------------------------------------------------------
 
@@ -215,24 +220,38 @@ internal static partial class LiveTvPlaybackNativeFixture
 
         // ---- the guide beside the picture ------------------------------------------------------------------------------
 
-        private async Task FullGuideBesideAsync()
+        private async Task OnNowBesideAsync()
         {
             await screen.ShowControls();
+            using var hud = System.Text.Json.JsonDocument.Parse((string)Get(service.LiveChannelForTests()!, "_saidHud")!);
+            Require(hud.RootElement.GetProperty("guide_text").GetString() == "On Now", "The player offered a grid this browser cannot render.");
             await ClickAsync("btn_live_guide");
-            await Until(() => service.IsLiveDocked && GuideHost.Visibility == Visibility.Visible && GuideHost.Child != null, "Full Guide did not dock the channel.");
+            await Until(() => service.IsLiveDocked && GuideHost.Visibility == Visibility.Visible && GuideHost.Child != null, "On Now did not dock the channel.");
             await DockedAsync();
         }
 
         private bool GuideHas(string text) => Descendants(GuideHost).OfType<TextBlock>().Any(block => block.Text.Contains(text, StringComparison.Ordinal));
 
-        private async Task FullGuideStandsBesideThePicture()
+        private void Reconnect()
+        {
+            var client = provider.GetRequiredService<SiloApiClient>();
+            Require(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "Could not simulate catch-up.");
+            Call(window, "OnReadCatchUpRequested", client.CaptureContext());
+        }
+
+        private async Task OnNowStandsBesideThePicture()
         {
             var session = server.Latest;
-            await FullGuideBesideAsync();
-            Require(Pages.Visibility == Visibility.Collapsed && LiveBrowse.Parse(service.GetType().GetProperty("LiveDockGuide", Private)!.GetValue(service) as string).View == LiveView.Guide,
-                "The guide is not asked for its Full Guide, over the pages.");
+            var covered = Pages.Content;
+            Reconnect();
+            await Until(() => (bool)Get(window, "_pendingAccessRefresh")!, "The covered route did not defer its refresh.");
+            await OnNowBesideAsync();
+            Require(!ReferenceEquals(covered, Pages.Content) && Pages.Visibility == Visibility.Collapsed
+                && LiveBrowse.Parse(service.GetType().GetProperty("LiveDockGuide", Private)!.GetValue(service) as string).View == LiveView.OnNow,
+                "The deferred refresh displaced On Now.");
             var (bar, host) = (Bounds(Bar!), Bounds(GuideHost));
             await Until(() => GuideHas("The Kitchen Garden"), "The page beside the picture never had its channels.");
+            Require(Descendants(GuideHost).OfType<FrameworkElement>().Any(view => view.GetType().Name == "OnNowView" && Shown(view)), "On Now was not rendered.");
             Require(Bounds(Bar!) == bar && Bounds(GuideHost) == host && Math.Abs(host.Y - (bar.Y + bar.Height)) < 1, $"The bar or the page moved as the page loaded: {bar} {host}.");
             await PictureRuns();
             await CaptureShellAsync("live-dock-guide.png");
@@ -243,6 +262,8 @@ internal static partial class LiveTvPlaybackNativeFixture
             // Page Down pressed outside the page scrolls it.
             var scroller = Descendants(GuideHost).OfType<ScrollViewer>().First(viewer => viewer.ScrollableHeight > 0);
             await ShellKeyAsync(VirtualKey.PageDown, () => scroller.VerticalOffset > 0, "Page Down did not scroll the page beside the picture.");
+            scroller.ChangeView(null, 0, null, true);
+            await PickerAndPaneCoverThePicture();
             window.AppWindow.ResizeClient(new(1440, 900));
             await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale > 1400 && BarFits() && PictureInSlot(), "The bar did not follow the window back.");
 
@@ -257,13 +278,54 @@ internal static partial class LiveTvPlaybackNativeFixture
             await ExpandedAsync("A pick in the guide did not play full size.");
             await Watching("b");
             Require(server.Latest != session && server.Latest.ChannelId == "b", "The picked channel is not the one playing.");
-            Program.Log("PASS: Full Guide keeps the picture beside the Live page, under a bar that does not move; its search takes a digit; a pick plays full size.");
+            Program.Log("PASS: On Now keeps the picture beside the Live page, under a bar that does not move; its search takes a digit; a pick plays full size.");
+        }
+
+        private async Task PickerAndPaneCoverThePicture()
+        {
+            window.AppWindow.ResizeClient(new((int)Math.Round(460 * Scale), (int)Math.Round(640 * Scale)));
+            await Until(() => Math.Abs(Root.ActualWidth - 460) < 2 && PictureInSlot(), "The tight dock did not settle.");
+            FrameworkElement? Scrim() => VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).Select(popup => popup.Child)
+                .OfType<FrameworkElement>().FirstOrDefault(element => element.GetType().Name == "DialogRoot");
+            Button Named(FrameworkElement root, string name) => Descendants(root).OfType<Button>().First(button => Shown(button) && AutomationProperties.GetName(button) == name);
+            Invoke(Named(GuideHost, "Collections and groups"));
+            await Until(() => Scrim() is { ActualWidth: > 0 } && !IsWindowVisible(screen.Video.Hwnd), "The picture covered the picker.");
+            var scrim = Scrim()!;
+            var slot = Bounds(Slot);
+            var point = new Windows.Foundation.Point(slot.X + 4, slot.Y + slot.Height / 2);
+            Require(VisualTreeHelper.FindElementsInHostCoordinates(point, scrim).FirstOrDefault() == scrim, "The scrim did not take the edge of the picture slot.");
+            Invoke(Named(scrim, "Close"));
+            await Until(() => Scrim() == null && PictureInSlot(), "Closing the picker did not restore the docked picture.");
+
+            Call(window, "RememberDesktopSidebarState", true);
+            nav.IsPaneOpen = true;
+            await Until(() => !IsWindowVisible(screen.Video.Hwnd), "The picture covered the mobile pane.");
+            window.AppWindow.ResizeClient(new((int)Math.Round(1200 * Scale), (int)Math.Round(800 * Scale)));
+            bool Inline() => nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left && nav.IsPaneOpen && PictureInSlot();
+            await Until(Inline, "The open pane went inline without restoring the picture.");
+            Call(window, "RememberDesktopSidebarState", false);
+            Call(window, "SynchronizeDesktopPaneState");
+            await Until(() => nav.PaneDisplayMode == NavigationViewPaneDisplayMode.LeftCompact && !nav.IsPaneOpen && PictureInSlot(), "The rail did not settle.");
+            Call(window, "RememberDesktopSidebarState", true);
+            nav.IsPaneOpen = true;
+            await Until(Inline, "Expanding the icon rail left the picture hidden.");
         }
 
         private async Task GoingElsewhereLeavesTheBar()
         {
-            await FullGuideBesideAsync();
+            await OnNowBesideAsync();
             var bar = Bar;
+            var guide = GuideHost.Child;
+            var covered = Pages.Content;
+            Reconnect();
+            await Until(() => !ReferenceEquals(covered, Pages.Content), "The covered route did not refresh.");
+            Require(ReferenceEquals(GuideHost.Child, guide) && Pages.Visibility == Visibility.Collapsed, "Reconnect dismissed the guide.");
+            covered = Pages.Content;
+            static void Cancel(object sender, Microsoft.UI.Xaml.Navigation.NavigatingCancelEventArgs e) => e.Cancel = true;
+            Pages.Navigating += Cancel;
+            try { provider.GetRequiredService<NavigationService>().Navigate(typeof(Page), "canceled"); }
+            finally { Pages.Navigating -= Cancel; }
+            Require(ReferenceEquals(Pages.Content, covered) && ReferenceEquals(GuideHost.Child, guide), "A canceled navigation dismissed the guide.");
             await OpenAnotherPageAsync("past the guide");
             await Until(() => GuideHost.Child == null && GuideHost.Visibility == Visibility.Collapsed && Pages.Visibility == Visibility.Visible, "The guide stayed over another page.");
             Require(service.IsLiveDocked && ReferenceEquals(Bar, bar), "Going elsewhere took the bar.");
@@ -274,9 +336,42 @@ internal static partial class LiveTvPlaybackNativeFixture
             Program.Log("PASS: going to another page puts the guide away and keeps the bar.");
         }
 
+        private async Task MobileDestinationsRevealTheCurrentRoute()
+        {
+            var navigation = provider.GetRequiredService<NavigationService>();
+            var header = (FrameworkElement)Root.FindName("MobileShellHeader");
+            var page = Pages.Content;
+            var parameter = Get(navigation, "_currentParameter");
+            foreach (var (target, buttonName) in new[] { (typeof(HomePage), "Home"), (typeof(SearchPage), "Search"), (typeof(SettingsPage), "Playback settings") })
+            {
+                await OnNowBesideAsync();
+                window.AppWindow.ResizeClient(new(620, 700));
+                await Until(() => Shown(header) && PictureInSlot(), "The mobile header did not appear.");
+                // The playback fixture hosts a blank Page instead of loading the library. Give it the exact
+                // route key the header will request, so the real NavigationService takes its no-op path.
+                Set(navigation, "_currentPageType", target);
+                Set(navigation, "_currentParameter", null);
+                try
+                {
+                    Invoke(Descendants(header).OfType<Button>().Single(button => AutomationProperties.GetName(button) == buttonName));
+                    await Until(() => GuideHost.Child == null && Pages.Visibility == Visibility.Visible, buttonName + " did not reveal the current page.");
+                    Require(ReferenceEquals(page, Pages.Content) && service.IsLiveDocked, buttonName + " remounted the page or closed the player.");
+                }
+                finally
+                {
+                    Set(navigation, "_currentPageType", typeof(Page));
+                    Set(navigation, "_currentParameter", parameter);
+                }
+                window.AppWindow.ResizeClient(new(1440, 900));
+                await Until(() => Root.ActualWidth * Scale > 1400 && PictureInSlot(), "The wide dock did not settle.");
+                Invoke(Back);
+                await ExpandedAsync("The dock did not return after selecting " + buttonName);
+            }
+        }
+
         private async Task StopLeavesForWhereTheGuideWas()
         {
-            await FullGuideBesideAsync();
+            await OnNowBesideAsync();
             var session = server.Latest;
             Invoke(StopIt);
             await Until(() => service.State == PlayerState.Idle && !service.IsLiveTv && Pages.Content is LivePage, "Stop did not leave for the Live page.");
@@ -294,6 +389,63 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Until(() => service.State == PlayerState.Idle && !service.IsLiveTv && Bar == null, "Stop did not close the docked channel.");
             Require(ReferenceEquals(Pages.Content, page) && !IsWindowVisible(screen.Video.Hwnd), "Stop without the guide went somewhere.");
             Program.Log("PASS: Stop closes the channel and its session, for the Live page where the guide stood beside it, and in place otherwise.");
+        }
+
+        private async Task ReconnectAndStopOverRetainedLive()
+        {
+            var page = (LivePage)Pages.Content;
+            var cached = (LiveViewModel)Get(Get(page, "_browser")!, "_model")!;
+            cached.PickFavorites();
+            cached.PickLayout(OnNowLayout.Cards);
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("a", auth.SelectedProfileId));
+            await Watching("a");
+            await OnNowBesideAsync();
+            var browser = Descendants(GuideHost).Single(view => view.GetType().Name == "LiveBrowserView");
+            var dock = (LiveViewModel)Get(browser, "_model")!;
+            Require(dock.Browse.Favorites && Get(cached, "_channels") == null, "The dock did not take over Live.");
+            dock.ShowAll();
+            dock.PickLayout(OnNowLayout.List);
+            var groups = provider.GetRequiredService<TvReadCoordinator>().Groups();
+            Lists.GroupsOffline = true;
+            try { await groups.RefreshAsync(); }
+            finally { Lists.GroupsOffline = false; }
+            Require(groups.State.Error != null, "The group read did not fail.");
+            Reconnect();
+            await Until(() => groups.State.Error == null && !groups.State.IsFetching, "The dock did not retry the failed groups with an unchanged lineup.");
+            Require(ReferenceEquals(Pages.Content, page) && Get(cached, "_channels") == null && ReferenceEquals(Get(browser, "_model"), dock), "Reconnect replaced a Live browser.");
+            Invoke(StopIt);
+            await Until(() => service.State == PlayerState.Idle && cached.Browse.ShowsAll && cached.Layout == OnNowLayout.List, "Stop restored stale filters or layout.");
+            Require(ReferenceEquals(page, Pages.Content) && Pages.Visibility == Visibility.Visible, "Stop did not return to the retained Live page.");
+        }
+
+        private async Task StopRespectsNewerNavigation()
+        {
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("b", auth.SelectedProfileId));
+            await Watching("b");
+            await OnNowBesideAsync();
+            var navigation = provider.GetRequiredService<NavigationService>();
+            object? destination = null;
+            // The shell subscribed first. Select another page after its Idle teardown, before CloseAsync returns.
+            void DuringClose(PlayerState state)
+            {
+                if (state != PlayerState.Idle) return;
+                void Select()
+                {
+                    navigation.Navigate(typeof(Page), "during stop");
+                    destination = Pages.Content;
+                }
+                if (window.DispatcherQueue.HasThreadAccess) Select();
+                else window.DispatcherQueue.TryEnqueue(Select);
+            }
+            service.StateChanged += DuringClose;
+            try
+            {
+                Invoke(StopIt);
+                await Until(() => destination != null && Bar == null, "Stop did not reach the intervening navigation.");
+                await Task.Yield();
+                Require(destination is Page and not LivePage && ReferenceEquals(destination, Pages.Content), "Stop replaced the newer destination with Live.");
+            }
+            finally { service.StateChanged -= DuringClose; }
         }
 
         // ---- the windows -----------------------------------------------------------------------------------------------
