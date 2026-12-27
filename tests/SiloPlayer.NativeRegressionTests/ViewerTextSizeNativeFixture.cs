@@ -70,7 +70,7 @@ internal static class ViewerTextSizeNativeFixture
         var heading = new TextBlock { Text = "Drawn before the walk", FontSize = 20 };
         column.Children.Add(heading);
         parent.Children.Add(page);
-        var watch = new TextSizeWatch(page.DispatcherQueue);
+        var watch = new PageWatch(page.DispatcherQueue);
         try
         {
             page.UpdateLayout(); await Task.Delay(80);
@@ -162,7 +162,7 @@ internal static class ViewerTextSizeNativeFixture
         var column = new StackPanel { Width = 600 };
         var page = new Page { Content = column };
         parent.Children.Add(page);
-        var watch = new TextSizeWatch(page.DispatcherQueue);
+        var watch = new PageWatch(page.DispatcherQueue);
         try
         {
             page.UpdateLayout(); await Task.Delay(80);
@@ -175,6 +175,21 @@ internal static class ViewerTextSizeNativeFixture
             Program.Log("PASS: at the default text size nothing is walked or watched.");
         }
         finally { watch.Stop(); parent.Children.Remove(page); await Task.Delay(100); }
+    }
+
+    /// <summary>The app's own watch, which the fixture project cannot name: it is made and called as the shell does.</summary>
+    private sealed class PageWatch
+    {
+        private const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        private static readonly Type Watch = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Services.TextSizeWatch", throwOnError: true)!;
+        private readonly object _watch;
+
+        internal PageWatch(Microsoft.UI.Dispatching.DispatcherQueue queue) => _watch = Activator.CreateInstance(Watch, Members, null, [queue], null)!;
+        internal bool Watching => (bool)Watch.GetProperty("Watching", Members)!.GetValue(_watch)!;
+        internal int Walks => (int)Watch.GetProperty("Walks", Members)!.GetValue(_watch)!;
+        internal void WatchViewerPage(AccessibilityService accessibility, object page)
+            => Watch.GetMethod("WatchViewerPage", Members)!.Invoke(_watch, [accessibility, page]);
+        internal void Stop() => Watch.GetMethod("Stop", Members)!.Invoke(_watch, null);
     }
 
     private static MediaItem Episode(string id, string title, bool current) => new()
