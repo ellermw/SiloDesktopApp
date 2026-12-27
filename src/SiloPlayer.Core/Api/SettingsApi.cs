@@ -247,6 +247,24 @@ public partial class SettingsApi(SiloApiClient client)
             BuildContractSettingPath(SettingsV2Values.CanonicalKey(key), "profile", null, null),
             new Dictionary<string, object?> { ["value"] = SettingsV2Values.Parse(key, value) }, ct), SettingsV2Values.CanonicalKey(key));
 
+    /// <summary>
+    /// updateNavigationShortcut: adds or removes one entry of the profile's nav.shortcuts and answers the stored
+    /// document. Every device shares that list, so it is never written whole.
+    /// </summary>
+    public Task<ContractEffectiveSettingEntry> SetNavigationShortcutAsync(ApiIdentityContext owner, PrimaryMenuItem item,
+        bool present, CancellationToken ct = default)
+    {
+        // The item schema refuses members its type does not have.
+        var target = new Dictionary<string, object?> { ["type"] = item.Type };
+        if (item.LibraryId != null) target["library_id"] = item.LibraryId;
+        if (item.SectionId != null) target["section_id"] = item.SectionId;
+        if (item.CollectionId != null) target["collection_id"] = item.CollectionId;
+        target["label"] = item.Label;
+        return client.SendIdentityBoundRequestAsync<ContractEffectiveSettingEntry>(owner, HttpMethod.Put,
+            "/api/v2/settings/values/nav.shortcuts/item",
+            new Dictionary<string, object?> { ["item"] = target, ["present"] = present }, ct);
+    }
+
     public Task DeleteSettingAsync(string key, CancellationToken ct = default)
         => DeleteContractSettingValueAsync(SettingsV2Values.CanonicalKey(key), "profile", ct: ct);
 

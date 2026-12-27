@@ -92,6 +92,7 @@ public class SettingsService
         settings.TasteSeedBannerDismissedProfileIds ??= [];
         settings.TasteSeedBannerDismissedProfileIds.RemoveAll(id => id is null);
         settings.AdminNavOpenTopics ??= [];
+        settings.SidebarPinImports ??= [];
     }
 
     public void Save(AppSettings settings)

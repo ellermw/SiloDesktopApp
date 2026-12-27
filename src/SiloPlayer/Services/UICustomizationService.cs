@@ -1,6 +1,7 @@
 using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Settings;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Services;
 
@@ -53,9 +54,15 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
 
     public async Task EnsureLoadedAsync(CancellationToken cancellationToken = default)
     {
+        if (IsLoadedForCurrentContext()) return;
+        await RefreshAsync(settingsApi.CaptureContext(), Volatile.Read(ref _generation), cancellationToken,
+            onlyIfNeeded: true).ConfigureAwait(false);
+    }
+
+    private bool IsLoadedForCurrentContext()
+    {
         lock (_stateGate)
-            if (_loaded && _loadedGeneration == _generation && settingsApi.IsCurrentContext(_loadedContext)) return;
-        await RefreshAsync(cancellationToken).ConfigureAwait(false);
+            return _loaded && _loadedGeneration == _generation && settingsApi.IsCurrentContext(_loadedContext);
     }
 
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
@@ -65,7 +72,8 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
     public Task RefreshAsync(ApiRequestContext owner, CancellationToken cancellationToken = default)
         => RefreshAsync(owner, Volatile.Read(ref _generation), cancellationToken);
 
-    private async Task RefreshAsync(ApiRequestContext context, long generation, CancellationToken cancellationToken)
+    private async Task RefreshAsync(ApiRequestContext context, long generation, CancellationToken cancellationToken,
+        bool onlyIfNeeded = false)
     {
         var identity = settingsApi.CaptureIdentityContext();
         await _loadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -75,8 +83,9 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
         try
         {
             if (!IsCurrent(context, generation, writeEpoch)) return;
-            var capability = await settingsApi.GetContractCapabilitiesAsync(context, cancellationToken)
-                .ConfigureAwait(false);
+            // Another caller may have completed the same load while this one waited.
+            if (onlyIfNeeded && IsLoadedForCurrentContext()) return;
+            var capability = await ReadCapabilities(identity, context, cancellationToken).ConfigureAwait(false);
             capabilityReadSucceeded = true;
 
             if (!IsCurrent(context, generation, writeEpoch)) return;
@@ -117,6 +126,7 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
 
                 IsSupported = true;
                 IsUnavailable = false;
+                _atomicShortcuts = capability.SupportsAtomicShortcuts;
                 _acceptedIdentity = identity;
                 _loaded = true;
                 _loadedContext = context;
@@ -286,6 +296,206 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
                 _loadedContext == context && _loadedGeneration == generation && IsSupported && !IsUnavailable;
     }
 
+    // ===== Sidebar pins (official sidebarPins.ts): the section and collection entries of nav.shortcuts =====
+
+    private bool _atomicShortcuts;
+    private (ApiIdentityContext Owner, Task<SettingsContractCapabilities> Read)? _capabilities;
+    private readonly List<ShortcutWrite> _shortcutWrites = [];
+    private (ApiIdentityContext Owner, Task Done)? _shortcutWriteTail;
+    private readonly SemaphoreSlim _shortcutReadGate = new(1, 1);
+    private long _shortcutReadRequests;
+    private int _importingPins;
+
+    private sealed class ShortcutWrite(ApiIdentityContext owner, PrimaryMenuItem item, bool present)
+    {
+        public ApiIdentityContext Owner { get; } = owner;
+        public PrimaryMenuItem Item { get; } = item;
+        public bool Present { get; } = present;
+    }
+
+    /// <summary>The pin list changed by itself: a write shown at once, its answer or rollback, or a change made elsewhere.</summary>
+    public event EventHandler? ShortcutsChanged;
+
+    /// <summary>
+    /// Whether the loaded profile's pins are nav.shortcuts entries, changed one at a time (settings revision 5 and
+    /// supports_atomic_shortcuts). Otherwise they stay in ui.sidebar_pins.
+    /// </summary>
+    public bool UsesShortcutPins
+    {
+        get
+        {
+            var identity = settingsApi.CaptureIdentityContext();
+            lock (_stateGate) return IsSupported && _atomicShortcuts && _acceptedIdentity == identity;
+        }
+    }
+
+    /// <summary>The shortcuts as the pins show them: the server's list with this app's unanswered writes applied.</summary>
+    public IReadOnlyList<PrimaryMenuItem> PinShortcuts
+    {
+        get
+        {
+            var identity = settingsApi.CaptureIdentityContext();
+            lock (_stateGate)
+            {
+                if (!IsSupported || !_atomicShortcuts || _acceptedIdentity != identity) return [];
+                var items = Shortcuts.Items.ToList();
+                foreach (var write in _shortcutWrites)
+                    if (write.Owner == identity) items = SidebarShortcutPins.With(items, write.Item, write.Present);
+                return items;
+            }
+        }
+    }
+
+    // A full load and the pin mode question share one capabilities read.
+    private Task<SettingsContractCapabilities> ReadCapabilities(ApiIdentityContext identity, ApiRequestContext context,
+        CancellationToken cancellationToken)
+    {
+        var read = settingsApi.GetContractCapabilitiesAsync(context, cancellationToken);
+        lock (_stateGate) _capabilities = (identity, read);
+        return read;
+    }
+
+    /// <summary>
+    /// <see cref="UsesShortcutPins"/> as soon as the server's capabilities answer, without waiting for the settings
+    /// values: false for an older server, null when it could not be asked.
+    /// </summary>
+    public async Task<bool?> ReadShortcutPinModeAsync(CancellationToken cancellationToken = default)
+    {
+        var identity = settingsApi.CaptureIdentityContext();
+        var context = settingsApi.CaptureContext();
+        Task<SettingsContractCapabilities>? read;
+        lock (_stateGate)
+            read = _capabilities is { } known && known.Owner == identity && !known.Read.IsFaulted && !known.Read.IsCanceled
+                ? known.Read : null;
+        try
+        {
+            var capability = await (read ?? ReadCapabilities(identity, context, cancellationToken))
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            return capability.SupportsRevision5Customization && capability.SupportsAtomicShortcuts;
+        }
+        catch (ApiException ex) when (ex.StatusCode is 404 or 405) { return false; }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested) { return null; }
+    }
+
+    /// <summary>
+    /// Adds or removes one shortcut. The list shows it at once, writes are sent in the order they were asked for, and
+    /// a refused write is taken back out and thrown to its caller.
+    /// </summary>
+    public Task SetShortcutPresenceAsync(PrimaryMenuItem item, bool present, CancellationToken cancellationToken = default)
+    {
+        var owner = settingsApi.CaptureIdentityContext();
+        var write = new ShortcutWrite(owner, item.Clone(), present);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task previous;
+        lock (_stateGate)
+        {
+            previous = _shortcutWriteTail is { } tail && tail.Owner == owner ? tail.Done : Task.CompletedTask;
+            _shortcutWriteTail = (owner, done.Task);
+            _shortcutWrites.Add(write);
+        }
+        ShortcutsChanged?.Invoke(this, EventArgs.Empty);
+        return SendShortcutWriteAsync(previous, write, done, cancellationToken);
+    }
+
+    // No ConfigureAwait(false): the change is announced on the caller's thread.
+    private async Task SendShortcutWriteAsync(Task previous, ShortcutWrite write, TaskCompletionSource done,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await previous;
+            if (!settingsApi.CaptureIdentityContext().Equals(write.Owner))
+                throw new OperationCanceledException("The sidebar pin action owner was retired.");
+            var stored = await settingsApi.SetNavigationShortcutAsync(write.Owner, write.Item, write.Present, cancellationToken);
+            lock (_stateGate)
+            {
+                if (_acceptedIdentity == write.Owner && stored.Value.ValueKind == JsonValueKind.Object)
+                {
+                    Shortcuts = ParseShortcuts(stored.Value);
+                    // A read that started before this answer must not put the old list back.
+                    Interlocked.Increment(ref _writeEpoch);
+                }
+            }
+        }
+        finally
+        {
+            lock (_stateGate) _shortcutWrites.Remove(write);
+            done.SetResult();
+            ShortcutsChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>Reads nav.shortcuts again after it changed elsewhere. A burst of requests is answered by one later read.</summary>
+    public async Task RefreshShortcutsAsync(CancellationToken cancellationToken = default)
+    {
+        var request = Interlocked.Increment(ref _shortcutReadRequests);
+        await _shortcutReadGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (request != Volatile.Read(ref _shortcutReadRequests) || !UsesShortcutPins) return;
+            var context = settingsApi.CaptureContext();
+            var identity = settingsApi.CaptureIdentityContext();
+            var writeEpoch = Volatile.Read(ref _writeEpoch);
+            var response = await settingsApi.GetContractEffectiveSettingsAsync(
+                context, [UICustomizationSettingKeys.Shortcuts], ct: cancellationToken);
+            var entry = response.Settings.FirstOrDefault(value => value.Key == UICustomizationSettingKeys.Shortcuts);
+            lock (_stateGate)
+            {
+                if (entry == null || writeEpoch != Volatile.Read(ref _writeEpoch) || _acceptedIdentity != identity ||
+                    !settingsApi.IsCurrentContext(context)) return;
+                var shortcuts = ParseShortcuts(entry.Value);
+                if (shortcuts.Items.Select(item => (item.SemanticKey, item.Label))
+                    .SequenceEqual(Shortcuts.Items.Select(item => (item.SemanticKey, item.Label)))) return;
+                Shortcuts = shortcuts;
+            }
+            ShortcutsChanged?.Invoke(this, EventArgs.Empty);
+        }
+        finally { _shortcutReadGate.Release(); }
+    }
+
+    /// <summary>
+    /// Moves the pins this app saved to the retired ui.sidebar_pins into nav.shortcuts, once for a profile and only
+    /// while nav.shortcuts holds no section or collection, so pins removed on the web do not come back.
+    /// <paramref name="state"/> is null before the first look, false while an import is unfinished and true when done;
+    /// <paramref name="record"/> keeps the new state. The old value is left as it is.
+    /// </summary>
+    public async Task ImportLegacySidebarPinsAsync(bool? state, Action<bool> record, CancellationToken cancellationToken = default)
+    {
+        if (state == true || IsUnavailable || !UsesShortcutPins) return;
+        if (Interlocked.Exchange(ref _importingPins, 1) != 0) return;
+        try
+        {
+            var context = settingsApi.CaptureContext();
+            if (state == null && SidebarShortcutPins.HasPinEntry(PinShortcuts))
+            {
+                record(true);
+                return;
+            }
+            string value;
+            try { value = (await settingsApi.GetSettingAsync(context, "sidebar_pins", cancellationToken)).Value; }
+            catch (ApiException ex) when (ex.StatusCode == 404) { value = ""; }
+            if (!settingsApi.IsCurrentContext(context) || !UsesShortcutPins) return;
+            var present = PinShortcuts.Select(item => item.SemanticKey).ToHashSet(StringComparer.Ordinal);
+            var pins = SidebarShortcutPins.FromLegacy(value).Where(pin => !present.Contains(pin.SemanticKey)).ToList();
+            if (pins.Count == 0)
+            {
+                record(true);
+                return;
+            }
+            record(false);
+            var complete = true;
+            foreach (var write in pins.Select(pin => SetShortcutPresenceAsync(pin, true, cancellationToken)).ToList())
+            {
+                try { await write; }
+                // A row the server refuses is refused again next time.
+                catch (ApiException ex) when (ex.StatusCode is 400 or 422) { }
+                catch (Exception) { complete = false; }
+            }
+            if (complete) record(true);
+        }
+        finally { Volatile.Write(ref _importingPins, 0); }
+    }
+
     public static List<PrimaryMenuItem> DefaultDesktopMenu() =>
     [
         PrimaryMenuItem.Builtin("home"),
@@ -323,6 +533,7 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
             PrimaryMenu = null;
             PrimaryMenuSource = "default";
             Shortcuts = new NavigationShortcutDocument();
+            _atomicShortcuts = false;
             _loaded = !unavailable;
             _loadedContext = context;
             _loadedGeneration = generation;

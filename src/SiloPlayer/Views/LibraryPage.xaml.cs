@@ -4583,6 +4583,22 @@ public sealed partial class LibraryPage : Page,
     private static string CollectionPinTip(bool pinned) => AppStrings.Get(pinned
         ? "web.collections.posterCard.unpinFromSidebar" : "web.collections.posterCard.pinToSidebar");
 
+    /// <summary>The pin list changed, here or on the web: built collection cards follow in place.</summary>
+    internal void SyncCollectionPinStates()
+    {
+        if (App.MainWindowInstance is not { } window) return;
+        foreach (var card in _collectionCardGrids.SelectMany(grid => grid.Built.Values))
+        {
+            if (card.PinKey is not { } key || card.PinButton is not { Content: FontIcon icon } button) continue;
+            var pinned = window.IsSidebarPin(key.LibraryId, "collection", key.Id);
+            var glyph = pinned ? "\uE841" : "\uE840";
+            if (icon.Glyph == glyph) continue;
+            icon.Glyph = glyph;
+            button.Opacity = pinned ? 1 : 0;
+            ToolTipService.SetToolTip(button, CollectionPinTip(pinned));
+        }
+    }
+
     private async Task ToggleCollectionPinAsync(int libraryId, string id, Func<Task<bool>> write)
     {
         var key = (libraryId, id);

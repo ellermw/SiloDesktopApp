@@ -146,6 +146,11 @@ internal static class ProfileMenuNavigationNativeFixture
                 await SidebarRemovedRowsNativeFixture.RunAsync(window, provider);
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-shortcut-pins")
+            {
+                await SidebarShortcutPinsNativeFixture.RunAsync(window, provider);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             {
                 await AppUpdateNativeFixture.CheckAsync(window, provider);
@@ -676,6 +681,8 @@ internal static class ProfileMenuNavigationNativeFixture
                 return SidebarPublicationNativeFixture.RespondAsync(request, ct);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-removed-rows")
                 return SidebarRemovedRowsNativeFixture.RespondAsync(request, ct);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-shortcut-pins")
+                return SidebarShortcutPinsNativeFixture.RespondAsync(request, ct);
             if (path == "/api/v2/auth/logout") Logouts++;
             var partyProbe = Environment.GetEnvironmentVariable("SILO_NATIVE_WATCH_PARTY_FREEZE") == "1";
             var itemCount = partyProbe ? 100 : 1;

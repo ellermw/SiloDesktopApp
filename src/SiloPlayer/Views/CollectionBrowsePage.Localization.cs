@@ -73,7 +73,6 @@ public sealed partial class CollectionBrowsePage
         var language = CultureInfo.GetCultureInfo(AppStrings.Language);
         CollectionEyebrow.Text = CollectionText.Get("collections.collection", "Collection").ToUpper(language);
         FiltersSheet.Title = CollectionText.Get("web.catalog.filters.heading", "Filters");
-        UpdatePinButtonVisual();
     }
 
     private void LocalizeSortChoices()

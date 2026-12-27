@@ -138,6 +138,7 @@ public sealed partial class MainWindow : Window
         _themeService = App.Services.GetRequiredService<ThemeService>();
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         _uiCustomizationService.Changed += OnUICustomizationChanged;
+        _uiCustomizationService.ShortcutsChanged += OnShortcutPinsChanged;
 
         NavView.PaneOpening += NavView_PaneOpening;
         NavView.PaneOpened += NavView_PaneOpened;
@@ -687,6 +688,7 @@ public sealed partial class MainWindow : Window
         _playerService.StateChanged -= OnPlayerStateChanged;
         _playerService.AudiobookPresentationChanged -= OnMiniPlayerAudiobookPresentationChanged;
         _uiCustomizationService.Changed -= OnUICustomizationChanged;
+        _uiCustomizationService.ShortcutsChanged -= OnShortcutPinsChanged;
         _authService.LoggedOut -= OnAuthLoggedOut;
         _authService.UserChanged -= OnAccountAuthorityChanged;
         _authService.ProfileChanged -= OnAccountAuthorityChanged;
@@ -2099,6 +2101,9 @@ public sealed partial class MainWindow : Window
             if (!_sidebarPinsReady)
                 _ = RunShellWorkAsync("home_catchup_sidebar_pins",
                     () => RefreshSidebarPinsAsync(shellKey, owner.Token));
+            // Changes made elsewhere while the event channel was away.
+            else if (_uiCustomizationService.UsesShortcutPins)
+                RefreshShortcutPins();
         }
     }
 
@@ -2420,6 +2425,7 @@ public sealed partial class MainWindow : Window
                 _catalogApi.InvalidateLibraryCache();
             App.Services.GetService<NotInterestedService>()?.ReceiveRealtime(channel, eventName, data);
             NotifyEpisodeSpoilerSettingFromRealtime(channel, eventName, data);
+            NotifyShortcutPinsFromRealtime(channel, eventName, data);
             NotifyInheritedPreferenceFromRealtime(channel, eventName, data);
             NotifyAppLanguageFromRealtime(channel, eventName, data);
             _playerService.ReceivePlaybackSettingChange(channel, eventName, data);
@@ -3899,7 +3905,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ===== Sidebar pins (webui parity: sidebar_pins user setting) =====
+    // ===== Sidebar pins (nav.shortcuts, see MainWindow.SidebarPins.cs; ui.sidebar_pins on older servers) =====
 
     private sealed class SidebarPinRow
     {
@@ -4162,6 +4168,16 @@ public sealed partial class MainWindow : Window
         var shellKey = _hydratedShellKey;
         var context = _apiClient.CaptureContext();
         if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+        var shortcuts = await RequireShortcutPinModeAsync();
+        if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+        if (shortcuts)
+        {
+            ApplyShortcutPins();
+            var present = !IsSidebarPin(libraryId, pinType, pinId);
+            await SetShortcutPinAsync(libraryId, pinType, pinId, label, present);
+            if (!IsCurrentSidebarMutationOwner(shellKey)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+            return present;
+        }
         await _sidebarPinsMutationGate.WaitAsync();
         try
         {
@@ -4219,6 +4235,15 @@ public sealed partial class MainWindow : Window
         var shellKey = _hydratedShellKey;
         var context = _apiClient.CaptureContext();
         if (!IsCurrentSidebarMutation(shellKey, context)) return;
+        var shortcuts = await RequireShortcutPinModeAsync();
+        if (!IsCurrentSidebarMutation(shellKey, context)) return;
+        if (shortcuts)
+        {
+            // The destination names the entry; the label travels with it because the item schema asks for one.
+            var label = GetSidebarPins(libraryId, pinType).FirstOrDefault(pin => pin.Id == pinId).Label ?? "";
+            await SetShortcutPinAsync(libraryId, pinType, pinId, label, present: false);
+            return;
+        }
         await _sidebarPinsMutationGate.WaitAsync();
         try
         {
@@ -4281,6 +4306,17 @@ public sealed partial class MainWindow : Window
 
         // A successful pin mutation supersedes snapshots already in flight.
         var writeEpoch = Volatile.Read(ref _sidebarPinsWriteEpoch);
+        bool? shortcuts;
+        try { shortcuts = await _uiCustomizationService.ReadShortcutPinModeAsync(cancellationToken); }
+        catch (OperationCanceledException) { return; }
+        if (shellKey == null || !_apiClient.IsCurrentContext(context) || !IsCurrentShellHydration(shellKey, cancellationToken))
+            return;
+        if (shortcuts != false)
+        {
+            if (shortcuts == true) await LoadShortcutPinsAsync(shellKey, cancellationToken);
+            else _sidebarPinsReady = false;
+            return;
+        }
         try
         {
             var settingsApi = App.Services.GetRequiredService<SiloPlayer.Core.Api.SettingsApi>();
