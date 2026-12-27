@@ -111,6 +111,107 @@ public class DownloadsApi(SiloApiClient client)
     public Task<DownloadCapability> GetCapabilityAsync(CancellationToken ct = default)
         => client.GetAsync<DownloadCapability>("/api/v2/capabilities/downloads", ct);
 
+    public SettingsIdentityContext CaptureOwner() => client.CaptureSettingsIdentityContext();
+    public bool IsCurrentOwner(SettingsIdentityContext owner) => CaptureOwner() == owner;
+    public ApiRequestContext RequestFor(SettingsIdentityContext owner) => client.CaptureSettingsContext(owner)?.Request
+        ?? throw new OperationCanceledException("Download owner changed.");
+
+    // Comparison only: an events reconnect retires reads, not an authorized file transfer.
+    public ApiRequestContext CaptureSaveAuthority() => client.CaptureTransportStableContext().Authority;
+
+    /// <summary>True when the server fetches up to 100 catalog cards in one request (catalog items_batch).</summary>
+    public async Task<bool> SupportsItemsBatchAsync(CancellationToken ct = default)
+        => (await client.GetAsync<SearchCapability>("/api/v2/catalog/search/capabilities", ct)).ItemsBatch;
+
+    /// <summary>At most 100 unique ids. Send it only when <see cref="SupportsItemsBatchAsync"/> says so.</summary>
+    public Task<DownloadCards> GetCardsAsync(SettingsIdentityContext owner, IReadOnlyList<string> ids, CancellationToken ct = default)
+        => client.SendRequestAsync<DownloadCards>(RequestFor(owner), HttpMethod.Post, "/api/v2/catalog/items/batch",
+            new Dictionary<string, object?> { ["ids"] = ids }, ct);
+
+    /// <summary>The title of one item on a server without the batch read.</summary>
+    public Task<DownloadCard> GetCardAsync(SettingsIdentityContext owner, string id, CancellationToken ct = default)
+        => client.SendRequestAsync<DownloadCard>(RequestFor(owner), HttpMethod.Get, $"/api/v2/catalog/items/{Uri.EscapeDataString(id)}", null, ct);
+
+    public sealed record StatusReport(string Id, string Status, DateTimeOffset At, int Revision);
+
+    // This API outlives the page. Keep the original ordered event, including during its first send.
+    private readonly Dictionary<string, StatusReport> _pending = new(StringComparer.Ordinal);
+    private SettingsIdentityContext? _pendingOwner;
+
+    private bool CheckOwner(SettingsIdentityContext owner)
+    {
+        var current = CaptureOwner();
+        if (_pendingOwner != current)
+        {
+            _pending.Clear();
+            _pendingOwner = current;
+        }
+        return current == owner;
+    }
+
+    public bool QueueCompletion(SettingsIdentityContext owner, StatusReport report)
+    {
+        lock (_pending)
+        {
+            if (!CheckOwner(owner)) return false;
+            if (_pending.TryGetValue(report.Id, out var previous) && (previous.Revision > report.Revision
+                || previous.Revision == report.Revision && previous.At > report.At)) return false;
+            _pending[report.Id] = report;
+            return true;
+        }
+    }
+
+    public StatusReport[] PendingCompletions(SettingsIdentityContext owner)
+    {
+        lock (_pending) return CheckOwner(owner) ? _pending.Values.ToArray() : [];
+    }
+
+    public void ForgetCompletion(SettingsIdentityContext owner, string id, StatusReport? expected = null)
+    {
+        lock (_pending)
+            if (CheckOwner(owner) && (expected == null || ReferenceEquals(_pending.GetValueOrDefault(id), expected)))
+                _pending.Remove(id);
+    }
+
+    public async Task<Download> ReportStatusAsync(SettingsIdentityContext owner, StatusReport report, CancellationToken ct)
+    {
+        var context = RequestFor(owner);
+        if (report.Status == "completed")
+        {
+            lock (_pending)
+                if (!CheckOwner(owner) || !ReferenceEquals(_pending.GetValueOrDefault(report.Id), report))
+                    throw new OperationCanceledException("Download report superseded.");
+        }
+        try
+        {
+            var updated = await client.SendRequestAsync<Download>(context, HttpMethod.Patch, $"/api/v2/downloads/{Uri.EscapeDataString(report.Id)}",
+                new Dictionary<string, object?>
+                {
+                    ["status"] = report.Status,
+                    ["updated_at"] = report.At.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture),
+                    ["revision"] = report.Revision,
+                }, ct);
+            if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Download context changed.");
+            ForgetCompletion(owner, report.Id, report);
+            return updated;
+        }
+        catch (ApiException ex) when (ex.StatusCode is >= 400 and < 500 and not (401 or 408 or 429) && client.IsCurrentContext(context))
+        {
+            ForgetCompletion(owner, report.Id, report);
+            throw;
+        }
+    }
+
+    /// <summary>Prepares a cleaned-up file again. Call it only when the capability reports prepare_again.</summary>
+    public Task<Download> PrepareAgainAsync(ApiRequestContext context, string id, CancellationToken ct = default)
+        => client.SendRequestAsync<Download>(context, HttpMethod.Post,
+            $"/api/v2/downloads/{Uri.EscapeDataString(id)}/prepare", null, ct);
+
+    private sealed class SearchCapability
+    {
+        public bool ItemsBatch { get; set; }
+    }
+
     public Task DeleteDownloadAsync(string id, CancellationToken ct = default)
         => client.DeleteAsync($"/api/v2/downloads/{Uri.EscapeDataString(id)}", ct);
 

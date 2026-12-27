@@ -289,7 +289,7 @@ public sealed class DestructiveThemeTests
         Assert.Equal(5.24, DestructiveTheme.Contrast(DestructiveTheme.Resolve(null, null, null, false).Label, "#28282E"), 2);
         Assert.Equal(3.89, DestructiveTheme.Contrast(DestructiveTheme.DefaultText, "#28282E"), 2);
         // The Downloads failed badge: label on the tint, both live brushes (was the plain red on a 15% copy, 4.21/3.85/3.55).
-        var downloads = Src("Views", "DownloadsPage.xaml.cs");
+        var downloads = Src("Controls", "DownloadRow.cs");
         Assert.Contains("\"failed\" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[\"ErrorLabelBrush\"]", downloads);
         Assert.Contains("Application.Current.Resources[\"ErrorTintBrush\"]", downloads);
         Assert.DoesNotContain("\"failed\" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[\"ErrorBrush\"]", downloads);

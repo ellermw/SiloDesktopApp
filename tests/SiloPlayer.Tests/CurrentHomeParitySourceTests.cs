@@ -170,7 +170,13 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("isSameVisibleSlide", hero);
         Assert.Contains("if (!isSameVisibleSlide)", hero);
         Assert.Contains("AnimateProgressRail();", hero);
-        Assert.Contains("MarkBackdropDisplayed(item)", hero);
+        Assert.Contains("ShowBackdrop(item);", hero);
+        Assert.Contains("_shownBackdrop = new(item, incoming, picture, hidden,", hero);
+
+        var backdrop = ReadRepoFile("src", "SiloPlayer", "Controls", "HeroCarousel.BackdropDecode.cs");
+        Assert.Contains("shown.Item.ContentId == item.ContentId && shown.Hidden == hidden", backdrop);
+        Assert.Contains("shown.Artwork == ArtworkKey(item)", backdrop);
+        Assert.Matches(@"_shownBackdrop = shown with \{ Item = item \};\s*GrowBackdrop\(\);\s*return;", backdrop);
     }
 
     [Fact]

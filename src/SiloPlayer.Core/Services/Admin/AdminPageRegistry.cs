@@ -9,7 +9,11 @@ namespace SiloPlayer.Core.Services.Admin;
 /// activatable WinUI <c>Page</c> that accepts an <see cref="AdminRouteRequest"/>
 /// parameter; the shell verifies the base type.
 /// </summary>
-public sealed record AdminPageRegistration(AdminRoute Route, Type PageType, Func<bool?>? Availability = null);
+public sealed record AdminPageRegistration(AdminRoute Route, Type PageType, Func<bool?>? Availability = null)
+{
+    /// <summary>Optional restriction for pages that implement only some locations of a route.</summary>
+    public Func<AdminRouteRequest, bool>? SupportsRequest { get; init; }
+}
 
 /// <summary>
 /// The admin pages that exist: the shell's built-in Monitor pages plus every
@@ -47,7 +51,8 @@ public sealed class AdminPageRegistry
     {
         if (request == null) return false;
         request = AdminRouteCatalog.RedirectLegacyActivity(request);
-        return _pages.TryGetValue(request.Route, out var page) && page.Availability?.Invoke() != false && AdminRouteCatalog.IsValid(request);
+        return _pages.TryGetValue(request.Route, out var page) && page.Availability?.Invoke() != false && AdminRouteCatalog.IsValid(request)
+            && page.SupportsRequest?.Invoke(request) != false;
     }
 
     /// <summary>Whether a sidebar topic has at least one page to show.</summary>

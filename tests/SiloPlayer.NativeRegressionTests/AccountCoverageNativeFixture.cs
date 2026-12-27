@@ -107,6 +107,13 @@ internal static class AccountCoverageNativeFixture
                 await AccountAdvancedNativeFixture.RunAsync(frame, page, vm, wire.Advanced);
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE") == "taste")
+            {
+                await TasteAsync(frame, services, wire, visualFailures);
+                if (visualFailures.Count > 0) throw new InvalidOperationException(string.Join("; ", visualFailures));
+                Program.Log("PASS: the picker from Settings keeps its breakpoints, holds a rejected save and returns to Personalize.");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE") == "connect-address")
             {
                 await ConnectAddressAsync(frame, page, wire);
@@ -170,47 +177,7 @@ internal static class AccountCoverageNativeFixture
                 Program.Log($"TRACE actual profiles{width}: titleFont={title.FontSize}, expected={expected}");
                 if (Math.Abs(title.FontSize - expected) > .1) visualFailures.Add($"profiles@{width}: title{title.FontSize} versus source{expected}");
             }
-            frame.Navigate(typeof(TasteSeedPage), true);
-            var taste = services.GetRequiredService<TasteSeedViewModel>();
-            await UntilAsync(() => !taste.IsLoading && taste.Items.Count == 15);
-            var tastePage = (TasteSeedPage)frame.Content;
-            foreach (var (width, columns) in new[] { (1400, 7), (1100, 6), (900, 5), (700, 4), (460, 3) })
-            {
-                frame.Width = width; await LayoutAsync(frame);
-                var repeater = (ItemsRepeater)tastePage.FindName("TasteItemsGrid");
-                if (((UniformGridLayout)repeater.Layout).MaximumRowsOrColumns != columns)
-                    throw new InvalidOperationException("Actual taste column breakpoint mismatch at " + width);
-                if (width is 900 or 460)
-                {
-                    await CaptureAsync(frame, $"account-taste-{width}x740.png");
-                    var title = Descendants<TextBlock>(tastePage).Single(text => text.Text == "Pick what you love");
-                    var actions = (StackPanel)tastePage.FindName("TasteHeaderActions");
-                    var expectedFont = width < 640 ? 20 : 24;
-                    var header = ((Grid)tastePage.Content).Children.OfType<Border>().First();
-                    Program.Log($"TRACE taste header{width}: title={title.FontSize}, actionsRow={Grid.GetRow(actions)}, padding={header.Padding}, titleHeight={title.ActualHeight}");
-                    if (title.FontSize != expectedFont || Grid.GetRow(actions) != 0 || header.Padding.Left != (width < 640 ? 16 : 24) || header.Padding.Top != 16)
-                        visualFailures.Add($"taste@{width}: title/header/actions geometry differs from current source");
-                }
-            }
-            foreach (var item in taste.Items.Take(3)) taste.Toggle(item);
-            if (!taste.CanSubmit) throw new InvalidOperationException("Taste requires more than the source three selections.");
-            wire.TasteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            InvokeButton((Button)tastePage.FindName("DoneButton"));
-            await UntilAsync(() => wire.TasteWrites == 1 && taste.IsSaving);
-            if (taste.CanSubmit) throw new InvalidOperationException("Taste allows duplicate submissions while pending.");
-            wire.TasteGate.SetResult(Reply(new { title = "Fixture taste rejection", detail = "Fixture taste rejection" }, HttpStatusCode.UnprocessableEntity));
-            await UntilAsync(() => !taste.IsSaving && taste.ErrorMessage is not null);
-            if (!ReferenceEquals(frame.Content, tastePage) || taste.SelectedCount != 3 || !taste.CanSubmit) throw new InvalidOperationException("Taste rejection lost its selection or dismissed the page.");
-            await CaptureAsync(frame, "account-taste-rejected-460x740.png");
-            wire.TasteGate = null;
-            InvokeButton((Button)tastePage.FindName("DoneButton"));
-            await UntilAsync(() => frame.Content is SettingsPage && wire.TasteWrites == 2);
-            if (((FrameworkElement)((SettingsPage)frame.Content).FindName("PlaybackPanel")).Visibility != Visibility.Visible)
-                throw new InvalidOperationException("Settings taste success does not return to Playback.");
-            frame.Navigate(typeof(TasteSeedPage), true); await UntilAsync(() => !taste.IsLoading && frame.Content is TasteSeedPage);
-            InvokeButton((Button)((TasteSeedPage)frame.Content).FindName("SkipButton"));
-            await UntilAsync(() => frame.Content is SettingsPage);
-            if (wire.TasteWrites != 2) throw new InvalidOperationException("Taste Cancel performed a submit.");
+            await TasteAsync(frame, services, wire, visualFailures);
             await RecoveryAsync(frame, wire, visualFailures);
             if (visualFailures.Count > 0) throw new InvalidOperationException("Actual settings presentation mismatches: " + string.Join("; ", visualFailures));
             Program.Log("PASS actual navigated settings load/seek/search/restricted guards, static wide/narrow captures, profile picker, taste breakpoints/pending/rejection/retry/settings return/Cancel no-write.");
@@ -224,6 +191,52 @@ internal static class AccountCoverageNativeFixture
             foreach (var (brush, color) in resourceColors) brush.Color = color;
             SiloPlayer.Helpers.PageBackdrop.RefreshAll(); SiloPlayer.Helpers.AuthBackdrop.RefreshAll();
         }
+    }
+    // The picker opened from Settings: its breakpoints, a pending and a rejected save, and the way back.
+    private static async Task TasteAsync(Frame frame, IServiceProvider services, Wire wire, List<string> visualFailures)
+    {
+        frame.Navigate(typeof(TasteSeedPage), true);
+        var taste = services.GetRequiredService<TasteSeedViewModel>();
+        await UntilAsync(() => !taste.IsLoading && taste.Items.Count == 15);
+        var tastePage = (TasteSeedPage)frame.Content;
+        foreach (var (width, columns) in new[] { (1400, 7), (1100, 6), (900, 5), (700, 4), (460, 3) })
+        {
+            frame.Width = width; await LayoutAsync(frame);
+            var repeater = (ItemsRepeater)tastePage.FindName("TasteItemsGrid");
+            if (((UniformGridLayout)repeater.Layout).MaximumRowsOrColumns != columns)
+                throw new InvalidOperationException("Actual taste column breakpoint mismatch at " + width);
+            if (width is 900 or 460)
+            {
+                await CaptureAsync(frame, $"account-taste-{width}x740.png");
+                var title = Descendants<TextBlock>(tastePage).Single(text => text.Text == "Pick what you love");
+                var actions = (StackPanel)tastePage.FindName("TasteHeaderActions");
+                var expectedFont = width < 640 ? 20 : 24;
+                var header = ((Grid)tastePage.Content).Children.OfType<Border>().First();
+                Program.Log($"TRACE taste header{width}: title={title.FontSize}, actionsRow={Grid.GetRow(actions)}, padding={header.Padding}, titleHeight={title.ActualHeight}");
+                // Below 768px the picks and buttons take their own row under the title (official #6451).
+                if (title.FontSize != expectedFont || Grid.GetRow(actions) != (width < 768 ? 1 : 0) || header.Padding.Left != (width < 640 ? 16 : 24) || header.Padding.Top != (width < 768 ? 16 : 20))
+                    visualFailures.Add($"taste@{width}: title/header/actions geometry differs from current source");
+            }
+        }
+        foreach (var item in taste.Items.Take(3)) taste.Toggle(item);
+        if (!taste.CanSubmit) throw new InvalidOperationException("Taste requires more than the source three selections.");
+        wire.TasteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        InvokeButton((Button)tastePage.FindName("DoneButton"));
+        await UntilAsync(() => wire.TasteWrites == 1 && taste.IsSaving);
+        if (taste.CanSubmit) throw new InvalidOperationException("Taste allows duplicate submissions while pending.");
+        wire.TasteGate.SetResult(Reply(new { title = "Fixture taste rejection", detail = "Fixture taste rejection" }, HttpStatusCode.UnprocessableEntity));
+        await UntilAsync(() => !taste.IsSaving && taste.ErrorMessage is not null);
+        if (!ReferenceEquals(frame.Content, tastePage) || taste.SelectedCount != 3 || !taste.CanSubmit) throw new InvalidOperationException("Taste rejection lost its selection or dismissed the page.");
+        await CaptureAsync(frame, "account-taste-rejected-460x740.png");
+        wire.TasteGate = null;
+        InvokeButton((Button)tastePage.FindName("DoneButton"));
+        await UntilAsync(() => frame.Content is SettingsPage && wire.TasteWrites == 2);
+        if (((FrameworkElement)((SettingsPage)frame.Content).FindName("PersonalizePanel")).Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Settings taste success does not return to Personalize.");
+        frame.Navigate(typeof(TasteSeedPage), true); await UntilAsync(() => !taste.IsLoading && frame.Content is TasteSeedPage);
+        InvokeButton((Button)((TasteSeedPage)frame.Content).FindName("SkipButton"));
+        await UntilAsync(() => frame.Content is SettingsPage);
+        if (wire.TasteWrites != 2) throw new InvalidOperationException("Taste Cancel performed a submit.");
     }
     private static async Task RecoveryAsync(Frame frame, Wire wire, List<string> failures, bool policyOnly = false)
     {

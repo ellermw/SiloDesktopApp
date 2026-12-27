@@ -44,12 +44,26 @@ internal sealed class AdminAppearanceFixtureServer : HttpMessageHandler
     internal string? LastUploadType;
     internal string? LastImageName;
 
+    // Custom overlays (the Custom overlays fixture turns them on; every other case leaves them off).
+    internal bool OffersCustomOverlays;
+    internal readonly List<SyntheticCustomOverlay> CustomOverlays = [];
+    internal readonly List<string> CustomOverlayWrites = [];
+    internal TaskCompletionSource? CustomOverlayReadGate;
+    internal TaskCompletionSource? CustomOverlayWriteGate;
+    internal bool FailCustomOverlayRead;
+    internal bool RefuseCustomOverlayWrite;
+    internal int CustomOverlayReads;
+    internal int OverlayConfigReads;
+
     internal static string ImageRef(int index) => index.ToString("x2").PadLeft(64, 'c') + ".webp";
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
         var path = request.RequestUri!.AbsolutePath;
         if (request.Method != HttpMethod.Get) Writes.Add(request.Method.Method + " " + path);
+        if (path == "/api/v2/admin/overlays" || path.StartsWith("/api/v2/admin/overlays/", StringComparison.Ordinal))
+            return await CustomOverlayAsync(request, path, cancellation);
+        if (path == "/api/v2/settings/overlay-config") OverlayConfigReads++;
         if (request.Method == HttpMethod.Put && path == "/api/v2/admin/settings")
         {
             Saves++;
@@ -122,7 +136,7 @@ internal sealed class AdminAppearanceFixtureServer : HttpMessageHandler
                 server_name = "Synthetic", login_subtitle = "", storage_available = StorageAvailable,
                 wordmark_url = Url("wordmark"), mark_url = Url("mark"), favicon_url = Url("favicon"), login_bg_url = Url("login_bg"),
             },
-            "/api/v2/settings/contract/capabilities" => new { api_version = 1, manifest_revision = ManifestRevision, supports_overlay_images = true, supports_batched_effective = true, supports_idempotent_writes = true, client_families = new[] { "desktop" } },
+            "/api/v2/settings/contract/capabilities" => new { api_version = 1, manifest_revision = ManifestRevision, supports_overlay_images = true, supports_batched_effective = true, supports_idempotent_writes = true, supports_custom_overlays = OffersCustomOverlays, client_families = new[] { "desktop" } },
             "/api/v2/capabilities/ratings" => new { state = "available", sources = new[] { new { source = "imdb", name = "IMDb" }, new { source = "tmdb", name = "TMDB" }, new { source = "rt_critic", name = "RT" } } },
             "/api/v2/settings/overlay-config" => new
             {
@@ -133,6 +147,31 @@ internal sealed class AdminAppearanceFixtureServer : HttpMessageHandler
             _ => new { items = Array.Empty<object>(), revision = 1 },
         };
         return body == null ? new(HttpStatusCode.NotFound) : Json(body);
+    }
+
+    private async Task<HttpResponseMessage> CustomOverlayAsync(HttpRequestMessage request, string path, CancellationToken cancellation)
+    {
+        if (request.Method == HttpMethod.Get)
+        {
+            CustomOverlayReads++;
+            if (CustomOverlayReadGate is { } read) await read.Task.WaitAsync(cancellation);
+            if (FailCustomOverlayRead) return Problem("internal_error", "An unexpected error occurred.", HttpStatusCode.InternalServerError);
+            return Json(new { items = CustomOverlays.Select(row => row.Wire()).ToArray() });
+        }
+        var slug = path[(path.LastIndexOf('/') + 1)..];
+        var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(cancellation);
+        CustomOverlayWrites.Add($"{request.Method.Method} {slug} {request.Headers.IfMatch} {body}");
+        if (CustomOverlayWriteGate is { } write) await write.Task.WaitAsync(cancellation);
+        if (RefuseCustomOverlayWrite) return Problem("precondition_failed", "The resource changed.", HttpStatusCode.PreconditionFailed);
+        var found = CustomOverlays.Single(row => row.Slug == slug);
+        if (request.Method == HttpMethod.Delete) { CustomOverlays.Remove(found); return new(HttpStatusCode.NoContent); }
+        using (var patch = JsonDocument.Parse(body))
+        {
+            if (patch.RootElement.TryGetProperty("default_position", out var position)) found.Position = position.GetString()!;
+            if (patch.RootElement.TryGetProperty("default_enabled", out var enabled)) found.Enabled = enabled.GetBoolean();
+        }
+        found.Version++;
+        return Json(found.Wire());
     }
 
     private string? Url(string kind) => Refs.TryGetValue(kind, out var reference) ? "/api/v2/branding/assets/" + kind + "?v=" + Uri.EscapeDataString(reference) : null;
@@ -146,6 +185,27 @@ internal sealed class AdminAppearanceFixtureServer : HttpMessageHandler
         response.Headers.ETag = new($"\"appearance-{Version}\"");
         return response;
     }
+}
+
+/// <summary>One synthetic custom overlay row (official AdminCustomOverlay).</summary>
+internal sealed class SyntheticCustomOverlay
+{
+    internal required string Slug;
+    internal required string Name;
+    internal string Source = "items";
+    internal string? ManagedBy;
+    internal string? Description;
+    internal string? LastErrorCode;
+    internal long Count;
+    internal string Position = "top-left";
+    internal bool Enabled = true;
+    internal int Version = 1;
+    internal string ETag => $"\"{Slug}-{Version}\"";
+    internal object Wire() => new
+    {
+        id = "custom:" + Slug, slug = Slug, name = Name, description = Description, source = Source, managed_by = ManagedBy,
+        item_count = Count, default_enabled = Enabled, default_position = Position, etag = ETag, last_error_code = LastErrorCode,
+    };
 }
 
 /// <summary>Hosts the production Appearance page in the real Admin shell and Frame.</summary>

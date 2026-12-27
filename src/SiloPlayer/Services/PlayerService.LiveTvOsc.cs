@@ -35,7 +35,7 @@ public partial class PlayerService
     /// UI thread, so a pause, a copy of the picture and the next file keep their order and nobody waits
     /// for mpv. Bitmaps go to the controls as files, as the library's loading cover does.
     /// </summary>
-    private sealed class LiveSurface(PlayerService player) : ILivePlayerSurface
+    private sealed partial class LiveSurface(PlayerService player) : ILivePlayerSurface
     {
         // Wide enough for a picture that is blurred.
         private const int PictureWidth = 480;
@@ -53,7 +53,7 @@ public partial class PlayerService
         // Files are written under this one: the UI thread never waits for it.
         private readonly object _fileGate = new();
         private readonly CancellationTokenSource _over = new();
-        private readonly Dictionary<string, (string[] Files, int Next)> _files = [];
+        private readonly Dictionary<string, LiveBitmapFiles> _files = [];
         private Task _line = Task.CompletedTask;
         private Layout? _layout;
         private MpvVideoFrame? _picture;
@@ -106,6 +106,21 @@ public partial class PlayerService
         public double? RestartPosition => player._mpv is { } mpv && mpv.TryGetPropertyFlag("seeking", out var seeking) && !seeking
             ? mpv.GetPropertyDouble("time-pos") : null;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
+        public bool HasVideo => player._mpv?.GetPropertyText("vid") != "no";
+
+        public Task<LivePlayerReading> ReadPlayerAsync()
+        {
+            var read = new TaskCompletionSource<LivePlayerReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+            InLine(mpv =>
+            {
+                int? Size(string name) => mpv.GetPropertyDouble(name) is var value and > 0 ? (int)value : null;
+                read.TrySetResult(new(Size("osd-width"), Size("osd-height"), Size("video-params/w"), Size("video-params/h"),
+                    (long)(mpv.GetPropertyDouble("frame-drop-count") + mpv.GetPropertyDouble("decoder-frame-drop-count")),
+                    mpv.GetPropertyDouble("demuxer-cache-duration")));
+            }).ContinueWith(_ => read.TrySetResult(new()), TaskScheduler.Default);
+            return read.Task;
+        }
+
         public bool IsCurrentInput(string url) => player._mpv?.IsCurrentInput(url) == true;
 
         public Task HoldPictureAsync()
@@ -155,7 +170,12 @@ public partial class PlayerService
             if (key != null) _ = LoadLogoAsync(url!, key, channel!);
         }
 
-        public void Send(string message, params string[] arguments) => player._mpv?.SendScriptMessage([message, .. arguments]);
+        public void Send(string message, params string[] arguments)
+        {
+            // The HUD establishes which surface may enable captions, even across a rapid close and reopen.
+            if (message == "osc-live-set") arguments = [.. arguments, _captionOwner];
+            player._mpv?.SendScriptMessage([message, .. arguments]);
+        }
 
         public void Toast(string message, bool isError, int milliseconds)
             => App.Services.GetRequiredService<ToastService>().Timed(message, isError, milliseconds);
@@ -234,24 +254,22 @@ public partial class PlayerService
         /// Writes a bitmap in its strengths and tells the controls. Two files take turns, so the one the
         /// controls may be fading through is left alone.
         /// </summary>
-        private void Publish(string kind, byte[] bitmap, int width, int height, Func<bool> current, Func<string, string, string[]> message)
+        private bool Publish(string kind, byte[] bitmap, int width, int height, Func<bool> current, Func<string, string, string[]> message,
+            int strengths = Steps)
         {
-            var steps = ChannelTileBitmap.InSteps(bitmap, Steps);
+            if (!current()) return false;
+            var steps = ChannelTileBitmap.InSteps(bitmap, strengths);
             lock (_fileGate)
             {
-                if (!current()) return;
+                if (!current()) return false;
                 var directory = PlaybackArtworkDirectory("LiveTv");
                 Directory.CreateDirectory(directory);
-                if (!_files.TryGetValue(kind, out var files))
+                if (!_files.TryGetValue(kind, out var files)) _files[kind] = files = new(directory);
+                return files.TryPublish(steps, (path, serial) =>
                 {
-                    var name = Guid.NewGuid().ToString("N");
-                    files = ([Path.Combine(directory, name + "-0.bgra"), Path.Combine(directory, name + "-1.bgra")], 0);
-                }
-                var serial = files.Next;
-                var path = files.Files[serial % 2];
-                _files[kind] = (files.Files, serial + 1);
-                File.WriteAllBytes(path, steps);
-                if (current()) player._mpv?.SendScriptMessage(message(path, Text(serial)));
+                    lock (_gate)
+                        return current() && player._mpv is { } mpv && mpv.TrySendScriptMessage(message(path, Text(serial)));
+                });
             }
         }
 
@@ -314,6 +332,11 @@ public partial class PlayerService
         {
             using var stream = await StreamOfAsync(encoded).ConfigureAwait(false);
             var decoder = await BitmapDecoder.CreateAsync(stream);
+            return await ScaledAsync(decoder, width, height).ConfigureAwait(false);
+        }
+
+        private static async Task<byte[]> ScaledAsync(BitmapDecoder decoder, int width, int height)
+        {
             var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
                 new() { ScaledWidth = (uint)width, ScaledHeight = (uint)height, InterpolationMode = BitmapInterpolationMode.Fant },
                 ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
@@ -323,6 +346,7 @@ public partial class PlayerService
         /// <summary>The viewer left. The controls may still map a file for a moment.</summary>
         public void Retire()
         {
+            ClearScreenLogo();
             _over.Cancel();
             _ = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ =>
             {

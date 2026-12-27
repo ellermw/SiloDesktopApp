@@ -87,9 +87,16 @@ public sealed class SettingsContractCapabilities
     [JsonPropertyName("supports_device_rename")] public bool SupportsDeviceRename { get; set; }
     [JsonPropertyName("supports_overlay_images")] public bool SupportsOverlayImages { get; set; }
     [JsonPropertyName("supports_batched_writes")] public bool SupportsBatchedWrites { get; set; }
+    [JsonPropertyName("supports_custom_overlays")] public bool SupportsCustomOverlays { get; set; }
+
+    [JsonIgnore] public bool OffersCustomCardOverlays => SupportsCustomCardOverlays;
 
     [JsonIgnore] public bool SupportsUnstartedEpisodeCounts =>
         ApiVersion == 1 && Revision >= 34 && SupportsBatchedEffective;
+
+    /// <summary>The server defines poster badges and stores a profile's changes to them (ui.custom_card_overlays, manifest 38).</summary>
+    [JsonIgnore] public bool SupportsCustomCardOverlays =>
+        ApiVersion == 1 && Revision >= 38 && SupportsBatchedEffective && SupportsCustomOverlays;
 
     public bool SupportsRevision5Customization =>
         ApiVersion == 1 && Revision >= 5 &&
@@ -155,6 +162,8 @@ public class OverlayConfigResponse
     /// to the built-in defaults if the admin hasn't customized.
     /// </summary>
     public string? Defaults { get; set; }
+    /// <summary>Server-defined poster badges in display order; null from a server that predates them.</summary>
+    [JsonPropertyName("custom_overlays")] public List<CustomOverlayDefinition>? CustomOverlays { get; set; }
 }
 
 public partial class SettingsApi(SiloApiClient client)
@@ -373,6 +382,10 @@ public partial class SettingsApi(SiloApiClient client)
         => NotifyLibrarySettingWriteAsync(() => client.SendRequestAsync<ContractEffectiveSettingEntry>(context, HttpMethod.Put,
             BuildContractSettingPath(key, scope, deviceId, profileId ?? context.ProfileId),
             new Dictionary<string, object?> { ["value"] = value }, ct), key);
+
+    public Task DeleteContractSettingValueAsync(ApiIdentityContext owner, string key, string scope, CancellationToken ct = default)
+        => NotifyLibrarySettingWriteAsync(() => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete,
+            BuildContractSettingPath(key, scope, null, owner.ProfileId), null, ct), key);
 
     public Task DeleteContractSettingValueAsync(ApiRequestContext context, string key, string scope,
         string? deviceId = null, string? profileId = null, CancellationToken ct = default)

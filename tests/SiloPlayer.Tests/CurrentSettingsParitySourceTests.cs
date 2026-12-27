@@ -217,11 +217,16 @@ public sealed class CurrentSettingsParitySourceTests
 
         Assert.Contains("/api/v2/recommendations/taste-seed/items", api);
         Assert.Contains("/api/v2/recommendations/taste-seed", api);
-        Assert.Contains("MinimumPicks = 3", viewModel);
-        Assert.Contains("!item.WasFavorite", viewModel);
+        var session = ReadRepoFile("src", "SiloPlayer.Core", "Services", "TasteSeedSession.cs");
+        var card = ReadRepoFile("src", "SiloPlayer", "Controls", "TasteSeedCard.cs");
+        Assert.Contains("MinimumPicks = 3", session);
+        // Explicit changes only: new picks are added and unpicked favorites are removed (official #6451).
+        Assert.Contains("Picked: true, Saved: false", session);
+        Assert.Contains("Picked: false, Saved: true", session);
+        Assert.Contains("TasteSeedSession.MinimumPicks", viewModel);
         Assert.Contains("ItemsScrollViewer_ViewChanged", page);
         Assert.Contains("LoadMoreAsync", code);
-        Assert.Contains("Item.PosterUrl", page);
+        Assert.Contains("Item.PosterUrl", card);
         Assert.Contains("MaximumRowsOrColumns=\"7\"", page);
         Assert.DoesNotContain("<controls:PosterCard", page);
     }

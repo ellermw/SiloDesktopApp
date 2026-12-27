@@ -31,6 +31,8 @@ internal sealed class LiveContext
     internal required Action<TvChannel> Watch { get; init; }
     internal required Action<TvOnNowItem> Details { get; init; }
     internal required Action<TvChannel> ToggleFavorite { get; init; }
+    /// <summary>Opens the Full Guide at a program of a channel.</summary>
+    internal required Action<TvChannel, DateTimeOffset> ShowInGuide { get; init; }
 
     internal bool IsUnplayable(TvChannel channel) => LiveChannelFindings.IsUnplayable(ProfileId, channel.Id, !string.IsNullOrEmpty(channel.Unplayable));
 }
@@ -155,7 +157,8 @@ internal abstract class LiveChannelCell : UserControl
     protected (string Title, DateTimeOffset Start)? UpcomingMatch
         => Item?.Channel.Matched is { By: "upcoming", ProgramTitle: { Length: > 0 } title, ProgramStartAt: { } start } && start > Context.Now ? (title, start) : null;
 
-    protected static (Border Chip, TextBlock Label) MatchChip()
+    /// <summary>The program a search found further on, as the way to it in the Full Guide.</summary>
+    protected (Button Chip, TextBlock Label) MatchChip()
     {
         var label = LiveUi.Text(13, FontWeights.SemiBold, "SecondaryForegroundBrush", 18, 2).Foreign();
         var icon = LiveIcon.Create("calendar-clock", 16, LiveUi.Resource("SecondaryForegroundBrush"));
@@ -164,7 +167,20 @@ internal abstract class LiveChannelCell : UserControl
         var content = LiveUi.Columns(8, LiveUi.Auto, LiveUi.Star);
         content.Children.Add(icon);
         content.Children.Add(label.At(column: 1));
-        return (new Border { Background = LiveUi.Resource("SecondaryBackgroundBrush"), CornerRadius = new(12), Padding = new(10, 8, 10, 8), Child = content, HorizontalAlignment = HorizontalAlignment.Left }, label);
+        var chip = new Button
+        {
+            Style = LiveUi.StyleOf("SecondaryButtonStyle"), MinWidth = 0, MinHeight = 0, CornerRadius = new(12), Padding = new(10, 8, 10, 8), Content = content,
+            HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Left,
+        };
+        chip.Click += (_, _) => { if (UpcomingMatch is { } match && Item is { } item) Context.ShowInGuide(item.Channel, match.Start); };
+        return (chip, label);
+    }
+
+    protected void ShowMatch(Button chip, TextBlock label, (string Title, DateTimeOffset Start) match)
+    {
+        label.Set(MatchText(match));
+        var time = Context.Time.Upcoming(match.Start, Context.Now);
+        chip.Named(LiveStrings.Get("web.tv.search.showInGuide", $"Show {match.Title} in the guide, {time}", ("title", match.Title), ("time", time)));
     }
 
     protected string MatchText((string Title, DateTimeOffset Start) match)

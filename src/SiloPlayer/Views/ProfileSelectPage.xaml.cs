@@ -18,6 +18,7 @@ public sealed partial class ProfileSelectPage : Page
     public ProfileSelectPage()
     {
         ViewModel = App.Services.GetRequiredService<ProfileSelectViewModel>();
+        ViewModel.BeforeProfileSwitch = id => App.Services.GetService<PlayerService>()?.CloseBeforeProfileSwitchAsync(id) ?? Task.FromResult(true);
         this.InitializeComponent();
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); ViewModel.RefreshLocalizedText(); });
         SizeChanged += (_, args) =>
@@ -273,6 +274,7 @@ public sealed partial class ProfileSelectPage : Page
 
     private async void SignOutButton_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel.IsEndingPlayback) return;
         ViewModel.CancelProfileLoad(); _activePinDialog?.Hide();
         var authService = App.Services.GetRequiredService<AuthService>();
         await authService.LogoutAsync();

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
@@ -74,6 +75,29 @@ public sealed partial class AdminInsightsPage
         if (UrlTab is AdminInsightsTab.Problems or AdminInsightsTab.Downloads) RenderLocation();
         else RenderTabStrip(Filters.Tab);
     }
+
+    // Live: whether the server has TV administration. The admin shell and the Live pages ask the same question and share the answer,
+    // which is read once per account and server, so a visit usually has it already.
+    private readonly AdminTvAvailability? _tvAvailability = App.Services.GetService<AdminTvAvailability>();
+
+    internal bool HasLiveTv => _tvAvailability?.Current == true;
+
+    /// <summary>The location names Live and the server has not yet said whether it has it.</summary>
+    private bool ChecksLiveTv => _tvAvailability is { Current: null } && _insights != null && _authority != null && UrlTab == AdminInsightsTab.LiveTv;
+
+    private async Task ProbeLiveTvAsync()
+    {
+        if (!_active || _tvAvailability is not { Current: null } availability || CaptureLease() is not { } lease) return;
+        using (lease) await availability.ProbeAsync(lease);
+    }
+
+    private void OnLiveTvAnswered() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_active) return;
+        // A location waiting on the answer is drawn now; on any other tab only the strip can change.
+        if (UrlTab == AdminInsightsTab.LiveTv) RenderLocation();
+        else RenderTabStrip(Filters.Tab);
+    });
 
     private void ClearCapabilities()
     {
