@@ -85,6 +85,61 @@ public sealed class AdminTvLiveOverrideTests
     }
 
     [Fact]
+    public void EqualTextResetsSurviveCompetingOverridesAndReportBothConflicts()
+    {
+        var server = Live("""{"name":"News","number":"7"}""");
+        server.Refuse(Server.Patch, 412, "precondition_failed", "Changed.");
+        AdminTvChannelBench.Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.UseSourceName();
+            page.UseSourceNumber();
+            server.Channel = Server.Live("""{"name":"Local News","number":"9","etag":"\"latest\""}""");
+            await page.SaveAsync();
+            Assert.True(page.HasConflict);
+            server.Answers.Clear();
+            await page.ReloadAsync();
+            Assert.Equal(("News", "7", true), (page.Details.Name, page.Details.Number, page.IsDirty));
+            Assert.Contains("Name, Channel number", page.Reloaded!.Kept);
+            Assert.Contains("Name, Channel number", page.Reloaded.Overwrites);
+            await page.SaveAsync();
+            Assert.Equal("""{"name":"News","number":"7"}""", Patches(bench).Last());
+            Assert.Equal("\"latest\"", server.Of(Server.Patch).Last().IfMatch);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ResetsFollowRefreshedSourceValuesUnlessAlreadySatisfied(bool initiallyEqual)
+    {
+        var server = Live(initiallyEqual ? """{"name":"News","number":"7"}""" : "{}");
+        server.Refuse(Server.Patch, 412, "precondition_failed", "Changed.");
+        AdminTvChannelBench.Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.UseSourceName();
+            page.UseSourceNumber();
+            await page.SaveAsync();
+            server.Channel!["live"]!["source_name"] = "News Plus";
+            server.Channel["live"]!["source_number"] = "8";
+            await page.ReloadAsync();
+            Assert.Equal(("News Plus", "8"), (page.Details.Name, page.Details.Number));
+            Assert.Contains("Name, Channel number", page.Reloaded!.Kept);
+            Assert.Null(page.Reloaded.Overwrites);
+            await page.SaveAsync();
+            Assert.Equal("""{"name":"News Plus","number":"8"}""", Patches(bench).Last());
+            server.Channel = Server.Live("""{"name":"News Plus","number":"8"}""",
+                """{"source_name":"News Plus","source_number":"8","name_overridden":false,"number_overridden":false}""");
+            await page.ReloadAsync();
+            Assert.False(page.IsDirty);
+            Assert.Null(page.Reloaded!.Kept);
+        });
+    }
+
+    [Fact]
     public void ANumberIsGivenBackToListOrderByClearingIt()
     {
         AdminTvChannelBench.Run(Live(live: """{"source":{"id":"src-1","name":"Made-up list","enabled":true,"number_mode":"list_order"}}"""), async bench =>
@@ -180,6 +235,36 @@ public sealed class AdminTvLiveOverrideTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASourceRefreshCanMakeARemovalSyncedEvenOnRetry(bool onRetry)
+    {
+        var server = Live("""{"collection_ids":["3"]}""", """{"source_group":"News"}""");
+        server.Collections.Add(Server.Collection(json: """{"channel_ids":["live-1"],"groups":[{"source_id":"src-1","group":"Sports","state":"following"}]}"""));
+        const string put = "PUT collections/3/channels";
+        AdminTvChannelBench.Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            bench.Page.SetMembership("3", false);
+            void Refresh() => server.Channel!["live"]!["source_group"] = "Sports";
+            if (onRetry)
+                server.Answers[put] = () =>
+                {
+                    Refresh();
+                    return AdminTvServer.Problem(412, "precondition_failed", "Changed.");
+                };
+            else Refresh();
+            await bench.Page.SaveAsync();
+            Assert.True(bench.Page.HasConflict);
+            Assert.Equal(onRetry ? 1 : 0, server.Of(put).Count());
+            Assert.Equal("News", bench.Page.Channel!.Live!.SourceGroup);
+            await bench.Page.ReloadAsync();
+            Assert.Equal("Synced from Sports", Assert.Single(bench.Page.Memberships).Synced);
+            Assert.False(bench.Page.IsDirty);
+        });
+    }
+
     // --- Turning it off -----------------------------------------------------------------
 
     [Fact]
@@ -258,6 +343,28 @@ public sealed class AdminTvLiveOverrideTests
             bench.Page.SetEnabled(false);
             await bench.Page.SaveAsync();
             Assert.Equal(2, server.Of(Server.Settings).Count());
+            Assert.Single(server.Of(Server.Streams));
+            Assert.Equal((true, 1), (bench.Page.AskingOff, bench.Page.Watching));
+            Assert.Empty(server.Writes);
+        });
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"enabled":true}""")]
+    [InlineData("""{"live_enabled":false}""")]
+    public void AnIncompleteSettingsRefreshCannotBypassTheViewerCheck(string answer)
+    {
+        var server = Live();
+        server.LiveEnabled = false;
+        AdminTvChannelBench.Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            await AdminTvChannelBench.UntilAsync(() => bench.Page.LiveOn == false, "the old off setting");
+            server.Viewers = 1;
+            server.Answers[Server.Settings] = () => AdminMonitorKit.Json(answer);
+            bench.Page.SetEnabled(false);
+            await bench.Page.SaveAsync();
             Assert.Single(server.Of(Server.Streams));
             Assert.Equal((true, 1), (bench.Page.AskingOff, bench.Page.Watching));
             Assert.Empty(server.Writes);

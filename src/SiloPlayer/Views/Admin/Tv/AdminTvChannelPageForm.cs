@@ -166,7 +166,7 @@ internal sealed class AdminTvChannelPageNotices
     private readonly Button _reload;
     private readonly StackPanel _uncertain = new() { Spacing = 8 };
     private readonly TextBlock _matches = Kit.Polite(Kit.Text(""));
-    private readonly Button _checkList, _checkedList;
+    private readonly Button _checkList;
     private string _othersKey = "", _warningsKey = "";
 
     internal IReadOnlyList<FrameworkElement> Views => [_conflict, _reloaded, _error, _uncertain, _warnings];
@@ -186,13 +186,10 @@ internal sealed class AdminTvChannelPageNotices
         _error.Children.Add(_others);
         _checkList = touch.Add(Kit.Action(Text.T("builder.save.check"), "TvChannelPageCheckList"));
         _checkList.Click += (_, _) => _ = controller.CheckCreationAsync();
-        _checkedList = touch.Add(Kit.Action(Text.T("builder.save.checked"), "TvChannelPageCheckedList"));
-        _checkList.HorizontalAlignment = _checkedList.HorizontalAlignment = HorizontalAlignment.Left;
-        _checkedList.Click += (_, _) => controller.ConfirmChannelNotCreated();
+        _checkList.HorizontalAlignment = HorizontalAlignment.Left;
         _uncertain.Children.Add(Assertive(Kit.Text(Text.T("builder.save.uncertain"))));
         _uncertain.Children.Add(_checkList);
         _uncertain.Children.Add(_matches);
-        _uncertain.Children.Add(_checkedList);
         _warnings = Kit.Named(Kit.Warning("triangle-alert", _warningLines), "TvChannelPageWarnings");
         foreach (var view in Views) view.Visibility = Visibility.Collapsed;
     }
@@ -212,7 +209,6 @@ internal sealed class AdminTvChannelPageNotices
         Kit.Show(_uncertain, _controller.CreationUncertain);
         _checkList.IsEnabled = _controller.CreationCheck != "";
         PageUi.Say(_matches, _controller.CreationCheck == "" ? Text.T("common.loading") : _controller.CreationCheck);
-        Kit.Show(_checkedList, _controller.CreationChecked);
 
         var reloaded = conflict ? null : _controller.Reloaded;
         Kit.Show(_reloaded, reloaded != null);

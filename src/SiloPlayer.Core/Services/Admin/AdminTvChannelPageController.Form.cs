@@ -50,8 +50,8 @@ public sealed partial class AdminTvChannelPageController
     /// </summary>
     public int GuideMinShown { get; private set; }
 
-    public void SetName(string name) { _nameError = ""; if (CanEdit && name != Details.Name) _resetName = false; Edit(Details with { Name = name }, "name"); }
-    public void SetNumber(string number) { _numberTouched |= number != Details.Number; if (CanEdit && number != Details.Number) _resetNumber = false; Edit(Details with { Number = number }, "number"); }
+    public void SetName(string name) { _nameError = ""; if (name != Details.Name) Edit(Details with { Name = name, ResetName = false }, "name"); }
+    public void SetNumber(string number) { _numberTouched |= number != Details.Number; if (number != Details.Number) Edit(Details with { Number = number, ResetNumber = false }, "number"); }
     public void SetCallsign(string callsign) => Edit(Details with { Callsign = callsign }, "callsign");
     public void SetRating(string rating) => Edit(Details with { Rating = rating }, "content_rating");
     public void SetColor(string color) => Edit(Details with { Color = color }, "color");
@@ -150,8 +150,6 @@ public sealed partial class AdminTvChannelPageController
     private void ClearForm()
     {
         _uncertainName = CreationCheck = null;
-        CreationChecked = false;
-        _resetName = _resetNumber = false;
         Cancel(ref _picking);
         Details = new();
         Logo = ScreenImage = AdminTvLogoDraft.Keep;
@@ -292,9 +290,9 @@ public sealed partial class AdminTvChannelPageController
         }
     }
 
-    public string? NameError => _nameError.Length > 0 ? _nameError : RefusalOf("name");
+    public string? NameError => MissingSourceName ? Text.T("channels.live.resetUnavailable") : _nameError.Length > 0 ? _nameError : RefusalOf("name");
     public bool IsBadNumber => AdminTvChannelDraft.IsBadNumber(Details.Number, Channel?.Number, Channel?.Live?.SourceNumber);
-    public string? NumberError => IsBadNumber ? Text.T("channels.field.numberInvalid") : RefusalOf("number");
+    public string? NumberError => MissingSourceNumber ? Text.T("channels.live.resetUnavailable") : IsBadNumber ? Text.T("channels.field.numberInvalid") : RefusalOf("number");
     public string? GuideMinError => _guideMinError.Length > 0 ? _guideMinError : RefusalOf("guide_min_duration_seconds");
     public string? CallsignError => RefusalOf("callsign");
     public string? RatingError => RefusalOf("content_rating");
@@ -311,18 +309,7 @@ public sealed partial class AdminTvChannelPageController
 
     // --- What is unsaved -----------------------------------------------------------------------
 
-    private JsonObject Patch
-    {
-        get
-        {
-            if (Channel is not { } channel) return [];
-            var patch = AdminTvChannelDraft.Patch(Details, channel);
-            // A source that caught up with an override still needs the field sent explicitly.
-            if (_resetName) patch["name"] = Details.Name.Trim();
-            if (_resetNumber) patch["number"] = Details.Number.Trim();
-            return patch;
-        }
-    }
+    private JsonObject Patch => Channel is { } channel ? AdminTvChannelDraft.Patch(Details, channel) : [];
     // A duration the server would refuse is in no patch, and is still an edit.
     private bool DetailsDirty(JsonObject patch) => patch.Any(member => member.Key != "on_screen_logo")
         || (!IsLive && AdminTvChannelDraft.ParseGuideMin(Details.GuideMin) == null);
@@ -358,6 +345,8 @@ public sealed partial class AdminTvChannelPageController
     {
         get
         {
+            if (MissingSourceName) return new(NameError!, AdminTvChannelFocus.Name);
+            if (MissingSourceNumber) return new(NumberError!, AdminTvChannelFocus.Number);
             if (Details.Name.Trim().Length == 0) return new(Text.T(IsLive ? "channels.nameRequired" : "builder.save.needsName"), AdminTvChannelFocus.Name);
             if (IsBadNumber) return new(Text.T("channels.field.numberInvalid"), AdminTvChannelFocus.Number);
             if (!IsLive && AdminTvChannelDraft.ParseGuideMin(Details.GuideMin) == null) return new(Text.T("builder.save.needsGuideMin"), AdminTvChannelFocus.GuideMin);
@@ -379,13 +368,12 @@ public sealed partial class AdminTvChannelPageController
     private string? _uncertainName;
     public bool CreationUncertain => _uncertainName != null;
     public string? CreationCheck { get; private set; }
-    public bool CreationChecked { get; private set; }
     public bool CanSave => !IsBusy && !HasConflict && !IsDeleted && !CreationUncertain && !PickingImage;
 
+    // Even a complete search can precede the original POST's commit. Never unlock another POST from this draft.
     public async Task CheckCreationAsync()
     {
         if (!CanEdit || _uncertainName is not { } name || CreationCheck == "" || Owner is not { IsCurrent: true } owner) return;
-        CreationChecked = false;
         CreationCheck = "";
         Raise();
         try
@@ -395,22 +383,12 @@ public sealed partial class AdminTvChannelPageController
             var matches = page.Items.Select(item => $"{item.Name} ({item.Number ?? item.Id})");
             CreationCheck = page.Items.Count == 0 ? Text.T("builder.save.noMatches")
                 : Text.T("builder.save.matches", ("channels", string.Join(", ", matches)));
-            CreationChecked = true;
         }
         catch (Exception error)
         {
             if (!owner.IsCurrent || !ReferenceEquals(Owner, owner)) return;
-            CreationCheck = Presentation.ErrorText(error);
+            CreationCheck = error is InvalidDataException ? Text.T("builder.save.incompleteSearch") : Presentation.ErrorText(error);
         }
-        Raise();
-    }
-
-    public void ConfirmChannelNotCreated()
-    {
-        if (!CanEdit || !IsNew || !CreationUncertain || !CreationChecked) return;
-        CreationChecked = false;
-        _uncertainName = CreationCheck = null;
-        _record!.ClearError();
         Raise();
     }
 
@@ -451,7 +429,7 @@ public sealed partial class AdminTvChannelPageController
         if (State != AdminTvChannelPageState.Ready || !CanSave || Owner is not { IsCurrent: true }) return;
         if (Blocked is { } blocked)
         {
-            if (blocked.Focus == AdminTvChannelFocus.Name) _nameError = blocked.Text;
+            if (blocked.Focus == AdminTvChannelFocus.Name && !MissingSourceName) _nameError = blocked.Text;
             if (blocked.Focus == AdminTvChannelFocus.GuideMin)
                 _guideMinError = Text.T("channels.guideMin.range", ("max", AdminText.FormatNumber(AdminTvChannelDraft.GuideMinMax)));
             Raise();
@@ -531,7 +509,6 @@ public sealed partial class AdminTvChannelPageController
             || step == AdminTvSaveStep.ScreenLogo && ScreenImage.Change == AdminTvLogoChange.Remove;
         if (removed || step is AdminTvSaveStep.Create or AdminTvSaveStep.Details)
         {
-            _resetName = _resetNumber = false;
             Details = AdminTvChannelDraft.Of(channel);
             GuideMinShown++;
         }
@@ -579,8 +556,8 @@ public sealed partial class AdminTvChannelPageController
 
     private static readonly AdminTvFormField<AdminTvChannelDetails>[] FormFields =
     [
-        new("name", form => form.Name, (form, from) => form with { Name = from.Name }),
-        new("number", form => form.Number, (form, from) => form with { Number = from.Number }),
+        new("name", form => (form.Name, form.ResetName), (form, from) => form with { Name = from.Name }),
+        new("number", form => (form.Number, form.ResetNumber), (form, from) => form with { Number = from.Number }),
         new("callsign", form => form.Callsign, (form, from) => form with { Callsign = from.Callsign }),
         new("rating", form => form.Rating, (form, from) => form with { Rating = from.Rating }),
         new("color", form => form.Color, (form, from) => form with { Color = from.Color }),
@@ -593,10 +570,19 @@ public sealed partial class AdminTvChannelPageController
     /// <summary>Carries the form over to a newer record, field by field, and says what that did.</summary>
     private void CarryOver(AdminTvChannelRecord previous, AdminTvChannelRecord latest)
     {
-        var details = AdminTvRebase.Of(Details, AdminTvChannelDraft.Of(previous), AdminTvChannelDraft.Of(latest), FormFields);
+        var before = AdminTvChannelDraft.Of(previous);
+        var draft = Details;
+        // A reset follows the latest source, not the old text. If already satisfied, let the field follow the server.
+        if (draft.ResetName)
+            draft = latest.Live is { NameOverridden: true } named
+                ? draft with { Name = named.SourceName ?? draft.Name }
+                : draft with { Name = before.Name, ResetName = false };
+        if (draft.ResetNumber)
+            draft = latest.Live is { NumberOverridden: true } numbered
+                ? draft with { Number = SourceNumberForReset(numbered) ?? draft.Number }
+                : draft with { Number = before.Number, ResetNumber = false };
+        var details = AdminTvRebase.Of(draft, before, AdminTvChannelDraft.Of(latest), FormFields);
         Details = details.Next;
-        if (_resetName) _resetName = latest.Live is { NameOverridden: true } && latest.Live.SourceName == Details.Name;
-        if (_resetNumber) _resetNumber = latest.Live is { NumberOverridden: true } && latest.Live.SourceNumber == Details.Number;
         var rule = Schedule?.Rebase(latest.ScheduleRule, IsAiring);
         var logo = Logo.Rebase(previous.LogoUrl, latest.LogoUrl);
         Logo = logo.Next;
@@ -625,7 +611,6 @@ public sealed partial class AdminTvChannelPageController
 
     private void ResetTo(AdminTvChannelRecord channel)
     {
-        _resetName = _resetNumber = false;
         Details = AdminTvChannelDraft.Of(channel);
         Logo = ScreenImage = AdminTvLogoDraft.Keep;
         Follow(channel.CollectionIds, saved: true);

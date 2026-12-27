@@ -170,7 +170,9 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
             if (opens && _matchPlace.Children[0] is Border chip)
             {
                 _matchPlace.Children.Clear();
-                _matchPlace.Children.Add(Kit.Bare(chip, "TvChannelPageGuideMatchOpen", _match.Text, () => Host.Open(href)));
+                var open = Kit.Bare(chip, "TvChannelPageGuideMatchOpen", _match.Text, () => Host.Open(href));
+                open.IsEnabled = false;
+                _matchPlace.Children.Add(open);
             }
         }
         var states = string.Join('\n', badges);
@@ -188,13 +190,15 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
 
     private void DrawMatch()
     {
-        if (Controller.GuideMatch is { } match)
+        var match = IsDrawn ? Controller.GuideMatch : null;
+        if (match != null) AdminSettingsUi.UpdateLiveText(_match, match);
+        if (_matchPlace.Children[0] is Button open)
         {
-            AdminSettingsUi.UpdateLiveText(_match, match);
-            if (_matchPlace.Children[0] is Button open) AutomationProperties.SetName(open, match);
+            open.IsEnabled = match != null;
+            if (match != null) AutomationProperties.SetName(open, match);
         }
-        _matchPlace.Opacity = Controller.GuideMatch == null ? 0 : 1;
-        _matchPlace.IsHitTestVisible = Controller.GuideMatch != null;
+        _matchPlace.Opacity = match == null ? 0 : 1;
+        _matchPlace.IsHitTestVisible = match != null;
     }
 
     internal override void Fit(double window)

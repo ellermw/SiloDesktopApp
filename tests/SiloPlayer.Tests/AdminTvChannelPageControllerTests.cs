@@ -206,11 +206,11 @@ public sealed class AdminTvChannelPageControllerTests
             await page.SaveAsync();
             Assert.Equal((true, false, true, "New channel"), (page.CreationUncertain, page.CanSave, page.IsDirty, page.Details.Name));
             Assert.Contains("Check All channels", page.SaveHint);
-            page.ConfirmChannelNotCreated();
             await page.SaveAsync();
             await page.CheckCreationAsync();
             Assert.Contains("New channel (9)", page.CreationCheck);
             Assert.False(page.CanSave);
+            await page.SaveAsync();
             Assert.Equal("New channel", page.Details.Name);
             Assert.Equal([Server.Create], server.Writes);
             Assert.NotNull(server.Channel);
@@ -221,7 +221,7 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Fact]
-    public void AFailedListCheckDoesNotClearCreationUncertainty()
+    public void NeitherAFailedNorAnEmptySearchAllowsAnotherPostWhileTheOriginalCanStillCommit()
     {
         var server = new Server();
         server.Refuse(Server.Create, 504, "timeout", "Timed out.");
@@ -233,19 +233,94 @@ public sealed class AdminTvChannelPageControllerTests
             page.SetName("New station");
             await page.SaveAsync();
             await page.CheckCreationAsync();
-            page.ConfirmChannelNotCreated();
+            Assert.NotEmpty(page.CreationCheck!);
             Assert.False(page.CanSave);
             server.Answers.Clear();
             server.Answers["GET channels"] = () => AdminMonitorKit.Json("""{"items":[],"counts":{"matching":0}}""");
             await page.CheckCreationAsync();
+            Assert.Contains("may still finish", page.CreationCheck);
             Assert.False(page.CanSave);
-            page.ConfirmChannelNotCreated();
-            Assert.True(page.CanSave);
+            await page.SaveAsync();
             Assert.Equal([Server.Create], server.Writes);
+            server.Channel = Server.Record("""{"id":"9","name":"New station"}""");
+            server.Answers["GET channels"] = () => AdminMonitorKit.Json("""{"items":[{"id":"9","name":"New station"}],"counts":{"matching":1}}""");
+            await page.CheckCreationAsync();
+            Assert.Contains("New station (9)", page.CreationCheck);
+            Assert.True(page.CreationUncertain);
+            await page.SaveAsync();
+            Assert.Equal([Server.Create], server.Writes);
+            page.Open("9");
+            await AdminTvChannelBench.UntilAsync(() => page.IsSettled, "the delayed creation");
+            Assert.Equal("New station", page.Channel!.Name);
+        });
+    }
+
+    [Fact]
+    public void ADefinitiveCreationRefusalCanStillBeCorrectedAndRetried()
+    {
+        var server = new Server();
+        server.Refuse(Server.Create, 422, "validation_failed", "Invalid name.", "body.name");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetName("Old station");
+            await page.SaveAsync();
+            server.Answers.Clear();
+            page.SetName("New station");
+            Assert.True(page.CanSave);
             await page.SaveAsync();
             Assert.Equal([Server.Create, Server.Create], server.Writes);
             Assert.Equal("New station", page.Channel!.Name);
         });
+    }
+
+    [Theory]
+    [InlineData("""{"counts":{"matching":1}}""")]
+    [InlineData("""{"counts":{"matching":0}}""")]
+    [InlineData("""{"items":[],"counts":{"matching":1}}""")]
+    [InlineData("""{"items":[{"id":"9","name":"New"}],"counts":{"matching":0}}""")]
+    public void AnIncompleteCreationSearchIsNotReportedAsEvidence(string answer)
+    {
+        var server = new Server();
+        server.Refuse(Server.Create, 504, "timeout", "Timed out.");
+        server.Answers["GET channels"] = () => AdminMonitorKit.Json(answer);
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            bench.Page.SetName("New");
+            await bench.Page.SaveAsync();
+            await bench.Page.CheckCreationAsync();
+            Assert.Contains("incomplete results", bench.Page.CreationCheck);
+            Assert.True(bench.Page.CreationUncertain);
+            Assert.False(bench.Page.CanSave);
+            await bench.Page.SaveAsync();
+            Assert.Equal([Server.Create], server.Writes);
+        });
+    }
+
+    [Fact]
+    public void AnUnroutableCreationNeverMovesThePageOrUploadsAnImage()
+    {
+        foreach (var id in new[] { "new", "a/1", "a\n1", new string('a', AdminRouteCatalog.MaxSegmentLength + 1) })
+        {
+            var server = new Server();
+            var answer = Server.Record();
+            answer["id"] = id;
+            server.Answers[Server.Create] = () => AdminTvServer.Json(answer);
+            Run(server, async bench =>
+            {
+                await bench.OpenAsync();
+                var page = bench.Page;
+                page.SetName("New");
+                page.SetLogo(AdminTvLogoDraft.Upload(AdminTvChannelBench.Image()));
+                await page.SaveAsync();
+                Assert.True(page.IsNew && page.CreationUncertain && page.Logo.IsStaged);
+                Assert.False(page.CanSave);
+                Assert.Empty(bench.Moves);
+                Assert.Equal([Server.Create], server.Writes);
+            });
+        }
     }
 
     [Fact]
@@ -482,6 +557,58 @@ public sealed class AdminTvChannelPageControllerTests
             Assert.Equal(["3", "4", "5"], page.Memberships.Where(row => row.Ticked).Select(row => row.Id));
             page.SetMembership("4", false);
             Assert.Equal((false, "Kids, Channel collection 5"), (page.IsDirty, page.MembershipsSummary));
+        });
+    }
+
+    [Fact]
+    public void ADeletedCollectionDoesNotBlockAnotherMembershipOrTheLogo()
+    {
+        var server = Existing("""{"collection_ids":["3"]}""");
+        server.Collections.AddRange([Server.Collection(), Server.Collection("4", "Late", """{"channel_ids":[]}""")]);
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetMembership("3", false);
+            page.SetMembership("4", true);
+            page.SetLogo(AdminTvLogoDraft.Upload(AdminTvChannelBench.Image()));
+            server.Collections.RemoveAt(0);
+            server.Refuse("GET collections/3", 404, "not_found", "Deleted.");
+            server.Channel!["collection_ids"] = new JsonArray();
+            server.Channel["etag"] = "\"other\"";
+            await page.SaveAsync();
+            Assert.Equal(["PUT collections/4/channels", Server.Logo], server.Writes);
+            Assert.Equal("\"c1\"", server.Of(Server.Logo).Single().IfMatch);
+            Assert.Equal(["4"], page.Channel!.CollectionIds!);
+            Assert.False(page.IsDirty);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MissingCollectionsCannotConfirmAnAdditionOrAStillListedRemoval(bool add)
+    {
+        var server = Existing(add ? "{}" : """{"collection_ids":["3"]}""");
+        server.Collections.Add(Server.Collection());
+        server.Refuse("GET collections/3", 404, "not_found", "Missing.");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            bench.Page.SetMembership("3", add);
+            bench.Page.SetLogo(AdminTvLogoDraft.Upload(AdminTvChannelBench.Image()));
+            server.Collections.Clear();
+            await bench.Page.SaveAsync();
+            Assert.True(bench.Page.Logo.IsStaged);
+            Assert.Equal(!add, bench.Page.HasConflict);
+            if (add) Assert.NotNull(bench.Page.WriteError);
+            Assert.Empty(server.Writes);
+            if (!add) await bench.Page.ReloadAsync();
+            await AdminTvChannelBench.UntilAsync(() => bench.Page.Memberships is [{ Channels: null }], "the unknown collection");
+            Assert.Equal(add, Assert.Single(bench.Page.Memberships).Ticked);
+            bench.Page.SetMembership("3", !add);
+            await bench.Page.SaveAsync();
+            Assert.Equal([Server.Logo], server.Writes);
         });
     }
 

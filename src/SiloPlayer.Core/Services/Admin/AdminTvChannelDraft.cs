@@ -11,6 +11,9 @@ public sealed record AdminTvChannelDetails
 {
     public string Name { get; init; } = "";
     public string Number { get; init; } = "";
+    // Following the source is an edit even when an override already has the same text.
+    internal bool ResetName { get; init; }
+    internal bool ResetNumber { get; init; }
     public string Callsign { get; init; } = "";
     public string Rating { get; init; } = "";
     /// <summary>One of <see cref="AdminTvChannelDraft.Colors"/>, or empty for none.</summary>
@@ -66,12 +69,12 @@ public static partial class AdminTvChannelDraft
     {
         var saved = Of(stored);
         var patch = new JsonObject();
-        void Text(string member, string typed, string before)
+        void Text(string member, string typed, string before, bool reset = false)
         {
-            if (typed != before) patch[member] = typed.Length > 0 ? typed : null;
+            if (reset || typed != before) patch[member] = typed.Length > 0 ? typed : null;
         }
-        if (draft.Name.Trim() is var name && name != saved.Name) patch["name"] = name;
-        Text("number", draft.Number.Trim(), saved.Number);
+        if (draft.Name.Trim() is var name && (draft.ResetName || name != saved.Name)) patch["name"] = name;
+        Text("number", draft.Number.Trim(), saved.Number, draft.ResetNumber);
         Text("callsign", draft.Callsign.Trim(), saved.Callsign);
         Text("content_rating", draft.Rating.Trim(), saved.Rating);
         Text("color", draft.Color, saved.Color);

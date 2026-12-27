@@ -15,7 +15,6 @@ public sealed partial class AdminTvChannelPageController
     private static readonly TimeSpan AskAfter = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WatchingAgain = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan WatchingAfterFailure = TimeSpan.FromSeconds(60);
-    private bool _resetName, _resetNumber;
 
     private object? _deciding;
     private CancellationTokenSource? _watchingLoop;
@@ -40,20 +39,17 @@ public sealed partial class AdminTvChannelPageController
     public void UseSourceName()
     {
         if (!CanEdit || NameNote?.Value is not { } source) return;
-        SetName(source);
-        _resetName = Live!.NameOverridden && source == Channel!.Name;
-        Raise();
+        _nameError = "";
+        Edit(Details with { Name = source, ResetName = Live!.NameOverridden }, "name");
     }
 
     public void UseSourceNumber()
     {
         if (!CanEdit || NumberNote?.Value is not { } source) return;
-        SetNumber(source);
-        _resetNumber = source.Length > 0 && Live!.NumberOverridden && source == Channel!.Number;
-        Raise();
+        Edit(Details with { Number = source, ResetNumber = Live!.NumberOverridden }, "number");
     }
 
-    public AdminTvSourceNote? NameNote => !_resetName && Live is { SourceName: { Length: > 0 } source } live
+    public AdminTvSourceNote? NameNote => !Details.ResetName && Live is { SourceName: { Length: > 0 } source } live
         && Overrides(Details.Name.Trim(), Channel!.Name, source, live.NameOverridden)
             ? new(Text.T("channels.live.sourceName", ("name", source)), Text.T("channels.live.useSourceName"), source) : null;
 
@@ -65,7 +61,7 @@ public sealed partial class AdminTvChannelPageController
     {
         get
         {
-            if (_resetNumber || Live is not { } live) return null;
+            if (Details.ResetNumber || Live is not { } live) return null;
             var (typed, saved) = (Details.Number.Trim(), Channel!.Number ?? "");
             return live.Source.NumberMode switch
             {
@@ -78,6 +74,17 @@ public sealed partial class AdminTvChannelPageController
             };
         }
     }
+
+    private static string? SourceNumberForReset(AdminTvChannelLive live) => live.Source.NumberMode switch
+    {
+        "list_order" => "",
+        "ignore" => null,
+        _ => string.IsNullOrWhiteSpace(live.SourceNumber) ? null : live.SourceNumber,
+    };
+
+    // Never turn an outstanding reset into a manual override when its source value disappears.
+    private bool MissingSourceName => Details.ResetName && string.IsNullOrWhiteSpace(Live?.SourceName);
+    private bool MissingSourceNumber => Details.ResetNumber && (Live == null || SourceNumberForReset(Live) == null);
 
     public AdminTvSourceNote CallsignNote => new(Text.T("channels.live.noCallsign"), Details.Callsign.Trim().Length > 0 ? Text.T("channels.live.clearCallsign") : null, "");
     public AdminTvSourceNote ColorNote => new(Text.T("channels.live.noColor"), Details.Color.Length > 0 ? Text.T("channels.live.clearColor") : null, "");

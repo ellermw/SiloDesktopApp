@@ -245,7 +245,13 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await PageAsync("live-1", drawn: false);
                 await Task.Delay(200);
                 Check(!page.IsDrawn && Find<Button>(page, "TvChannelPageDelete") == null, "the row says that the channel is live");
+                var match = Get<Button>("TvChannelPageGuideMatchOpen");
+                Check(!match.IsEnabled && !match.Focus(FocusState.Keyboard), "the known source's guide action cannot take focus under the cover");
+                server.GuideMatch = null;
                 await LandsAsync(held, "from the row", Places(panels));
+                await Until(() => Controller().IsSettled, "the missing guide response");
+                match = Get<Button>("TvChannelPageGuideMatchOpen");
+                Check(!match.IsEnabled && !match.Focus(FocusState.Keyboard), "the hidden guide action stays out of keyboard navigation without a match");
                 await Click(Get<Button>("TvChannelPageBack"));
                 await ListAsync("the list again");
                 await Click(Find<Button>(Inner(), "TvChannelsAdd"));
@@ -540,6 +546,21 @@ internal static partial class AdminTvChannelPageNativeFixture
                 server.Reset();
             });
 
+            await Step("an unroutable creation acknowledgement stays in recovery", async () =>
+            {
+                await OpenAsync("new");
+                await TypeAsync("TvChannelPageNameInput", "New station");
+                var bytes = server.Pictures["light"];
+                Controller().SetLogo(AdminTvLogoDraft.Upload(new("station.png", "image/png", bytes.Length, bytes)));
+                server.CreationReplyId = "a/1";
+                var before = server.Writes.Count;
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => Controller().CreationUncertain && !Controller().IsBusy, "creation recovery");
+                Check(shell.CurrentRequest.Segment(0) == "new" && Controller().IsNew && Controller().Logo.IsStaged, "no invalid address or channel is adopted");
+                Check(!Controller().CanSave && server.Writes.Skip(before).Select(write => write.Op).SequenceEqual(["POST channels"]), "no follow-on upload or duplicate creation");
+                server.Reset();
+            });
+
             await Step("Back after a partial creation returns to the saved channel", async () =>
             {
                 await OpenAsync("new");
@@ -586,6 +607,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await LandsAsync(held, "live", before);
                 await OpenSectionsAsync();
                 await Until(() => IsShown(Find<TextBlock>(page, "TvChannelPageGuideMatch")), "the guide match");
+                Check(Get<Button>("TvChannelPageGuideMatchOpen").IsEnabled, "a visible guide match opens the source");
                 await Task.Delay(400);
                 await CaptureAsync(Body(), "channel-page-live-open-1440.png");
                 Check(Get<CheckBox>("TvChannelPageCollection_c2") is { IsEnabled: false, IsChecked: true }, "a collection that keeps the source's group in sync cannot be left here");

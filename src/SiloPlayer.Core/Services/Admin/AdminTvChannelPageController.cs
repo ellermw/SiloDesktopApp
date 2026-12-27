@@ -362,8 +362,7 @@ public sealed partial class AdminTvChannelPageController : IDisposable
     public bool CollectionsLoading => !_collections.Answered;
 
     /// <summary>
-    /// The collections to tick, by the server's order, and after them every chosen one the list does not know: made or deleted elsewhere since it was
-    /// read, it stays ticked, so that saving never drops it unseen.
+    /// The collections to tick, by the server's order, then unknown memberships. Keep an unconfirmed removal visible too, so it can be undone.
     /// </summary>
     public IReadOnlyList<AdminTvMembershipRow> Memberships
     {
@@ -377,8 +376,8 @@ public sealed partial class AdminTvChannelPageController : IDisposable
                 Visibility = Text.T(collection.DefaultVisible ? "collections.card.visible" : "collections.card.grantedOnly"),
                 Synced = SyncedGroup(collection),
             }).ToList();
-            rows.AddRange(_chosen.Where(id => offered.All(collection => collection.Id != id))
-                .Select(id => new AdminTvMembershipRow(id, Text.T("builder.memberships.unknown", ("id", id)), true)));
+            rows.AddRange(_chosen.Union(_chosenFrom).Where(id => offered.All(collection => collection.Id != id))
+                .Select(id => new AdminTvMembershipRow(id, Text.T("builder.memberships.unknown", ("id", id)), _chosen.Contains(id))));
             return rows;
         }
     }

@@ -28,15 +28,21 @@ public sealed class AdminTvChannelPageApi(SiloApiClient client)
         Held(id, await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Get, Channel(id), ct: ct).ConfigureAwait(false));
 
     // Include disabled channels. A name is not an identity: show candidates, never adopt one automatically.
-    internal Task<AdminTvListPage> FindCreatedAsync(MonitorAuthorityLease lease, string name) =>
-        new AdminTvChannelsApi(client).ChannelsAsync(lease, new() { Q = name }, AdminTvChannelSort.Newest, 5, ct: lease.Token);
+    internal async Task<AdminTvListPage> FindCreatedAsync(MonitorAuthorityLease lease, string name)
+    {
+        const int limit = 5;
+        var page = await new AdminTvChannelsApi(client).ChannelsAsync(lease, new() { Q = name }, AdminTvChannelSort.Newest, limit, ct: lease.Token).ConfigureAwait(false);
+        if (page.Items.Count != Math.Min(limit, page.Counts.Matching) || (page.NextCursor != null) != (page.Counts.Matching > limit))
+            throw new InvalidDataException("The channel search returned inconsistent results.");
+        return page;
+    }
 
     /// <summary>Creates a channel. Its rule and its collections, when the body has them, are stored with it or not at all.</summary>
     public async Task<AdminTvWrittenChannel> CreateAsync(MonitorAuthorityLease lease, JsonObject body, CancellationToken ct = default)
     {
         // A channel created on with a rule is built before the answer.
         var (channel, _) = await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Post, Root + "/channels", body, seconds: 60, ct: ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(channel.Id) || channel.Id is "." or ".." or "new")
+        if (channel.Id == "new" || !AdminRouteCatalog.IsValid(new AdminRouteRequest(AdminRoute.TvChannelEditor) { Segments = [channel.Id] }))
             throw new InvalidDataException("The created channel came without a usable id.");
         return new(new(channel, Validator(channel.Etag)), channel.Warnings ?? []);
     }
@@ -66,23 +72,37 @@ public sealed class AdminTvChannelPageApi(SiloApiClient client)
         var collections = new AdminTvChannelsApi(client);
         for (var attempt = 0; ; attempt++)
         {
-            var collection = await collections.CollectionAsync(lease, id, ct).ConfigureAwait(false);
-            if (collection.Id != id || collection.ChannelIds is not { } ids)
-                throw new InvalidDataException("The collection came without its full channel list.");
-            if (ids.Contains(channel.Id) == add) return;
-            if (!add && channel.Live is { SourceGroup: { } group } live &&
-                collection.Groups?.Any(item => item.SourceId == live.Source.Id && item.Group == group) == true)
-                throw new ApiException("precondition_failed", "The collection now follows the channel’s source group.", 412);
-            if (!System.Net.Http.Headers.EntityTagHeaderValue.TryParse(collection.Etag, out var tag) || tag.IsWeak || tag.Tag == "*")
-                throw new InvalidDataException("The collection came without a strong validator.");
-            var next = add ? ids.Append(channel.Id) : ids.Where(item => item != channel.Id);
             try
             {
-                var written = await collections.ReplaceCollectionChannelsAsync(lease, collection, next.ToArray(), ct).ConfigureAwait(false);
+                var collection = await collections.CollectionAsync(lease, id, ct).ConfigureAwait(false);
+                if (collection.Id != id || collection.ChannelIds is not { } ids)
+                    throw new InvalidDataException("The collection came without its full channel list.");
+                if (ids.Contains(channel.Id) == add) return;
+                if (!add && channel.Live != null)
+                {
+                    // The collection validator doesn't cover source refreshes. Check again on each attempt,
+                    // without adopting this channel's validator for the rest of the save.
+                    var live = (await ReadAsync(lease, channel.Id, ct).ConfigureAwait(false)).Value.Live;
+                    if (live == null || string.IsNullOrWhiteSpace(live.Source.Id) || live.SourceGroup is { } group &&
+                        collection.Groups?.Any(item => item.SourceId == live.Source.Id && item.Group == group) == true)
+                        throw new ApiException("precondition_failed", "The channel’s source or synced group changed.", 412);
+                }
+                if (!System.Net.Http.Headers.EntityTagHeaderValue.TryParse(collection.Etag, out var tag) || tag.IsWeak || tag.Tag == "*")
+                    throw new InvalidDataException("The collection came without a strong validator.");
+                var next = add ? ids.Append(channel.Id) : ids.Where(item => item != channel.Id);
+                AdminTvListCollection written;
+                try { written = await collections.ReplaceCollectionChannelsAsync(lease, collection, next.ToArray(), ct).ConfigureAwait(false); }
+                catch (ApiException error) when (error.StatusCode == 412 && attempt == 0) { continue; }
                 if (written.Id != id) throw new InvalidDataException("The server answered for a different collection.");
                 return;
             }
-            catch (ApiException error) when (error.StatusCode == 412 && attempt == 0) { }
+            catch (ApiException error) when (!add && error.StatusCode == 404)
+            {
+                // The collection can disappear before either its read or its guarded replacement.
+                var latest = (await ReadAsync(lease, channel.Id, ct).ConfigureAwait(false)).Value;
+                if (latest.CollectionIds is { } memberships && !memberships.Contains(id)) return;
+                throw new ApiException("precondition_failed", "The collection membership could not be confirmed.", 412);
+            }
         }
     }
 
@@ -132,8 +152,18 @@ public sealed class AdminTvChannelPageApi(SiloApiClient client)
         return ratings;
     }
 
-    public async Task<AdminTvListSettings> SettingsAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
-        (await client.AdminTvChannelPageSendAsync<AdminTvListSettings>(lease, HttpMethod.Get, AdminTvAvailability.SettingsPath, ct: ct).ConfigureAwait(false)).Body;
+    // Only a complete answer can establish that Live is off and the viewer check can be skipped.
+    private sealed record ViewerSettings
+    {
+        public required bool Enabled { get; init; }
+        public required bool LiveEnabled { get; init; }
+    }
+
+    public async Task<AdminTvListSettings> SettingsAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    {
+        var (settings, _) = await client.AdminTvChannelPageSendAsync<ViewerSettings>(lease, HttpMethod.Get, AdminTvAvailability.SettingsPath, ct: ct).ConfigureAwait(false);
+        return new() { Enabled = settings.Enabled, LiveEnabled = settings.LiveEnabled };
+    }
 
     /// <summary>Who is watching a live channel now.</summary>
     public async Task<AdminTvListStreams> StreamsAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>

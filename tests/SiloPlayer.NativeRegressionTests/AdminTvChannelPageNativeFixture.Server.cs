@@ -22,6 +22,7 @@ internal static partial class AdminTvChannelPageNativeFixture
         public bool HasTv = true;
         public int Viewers;
         public string? GuideMatch = "name";
+        public string? CreationReplyId;
         /// <summary>What the next writes find about the schedule.</summary>
         public string[] Warnings = [];
 
@@ -32,6 +33,7 @@ internal static partial class AdminTvChannelPageNativeFixture
             Channels.Clear();
             Refused.Clear();
             (Viewers, GuideMatch, Warnings) = (0, "name", []);
+            CreationReplyId = null;
             foreach (var held in Held.Values) held.TrySetResult();
             Held.Clear();
             Put("""
@@ -148,6 +150,7 @@ internal static partial class AdminTvChannelPageNativeFixture
         private HttpResponseMessage Channel(string id, bool header = true, bool found = false)
         {
             var channel = Channels[id].DeepClone().AsObject();
+            if (!header && CreationReplyId != null) channel["id"] = CreationReplyId;
             if (found) channel["warnings"] = Found();
             var answer = Reply(channel);
             if (header) answer.Headers.TryAddWithoutValidation("ETag", Channels[id]["etag"]!.GetValue<string>());

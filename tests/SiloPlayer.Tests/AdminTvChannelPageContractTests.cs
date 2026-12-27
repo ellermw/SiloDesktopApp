@@ -133,9 +133,12 @@ public sealed class AdminTvChannelPageContractTests : IDisposable
 
         // A creation has its validator in the body.
         _status = HttpStatusCode.Created;
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.CreateAsync(_lease, new() { ["name"] = "One" })); // a/1 cannot be routed
+        _answer = Channel.Replace("a/1", "a-1");
         written = await _api.CreateAsync(_lease, new() { ["name"] = "One" });
         Sent("POST /api/v2/admin/tv/channels", null, """{"name":"One"}""");
         Assert.Equal("\"body\"", written.Channel.Etag);
+        Assert.True(AdminRouteCatalog.IsValid(new AdminRouteRequest(AdminRoute.TvChannelEditor) { Segments = [written.Channel.Value.Id] }));
 
         _status = HttpStatusCode.OK;
         _answer = """{"channel":""" + Channel + ""","warnings":["selector_truncated"]}""";
