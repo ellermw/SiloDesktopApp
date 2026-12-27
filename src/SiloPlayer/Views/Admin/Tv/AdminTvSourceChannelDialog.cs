@@ -240,7 +240,7 @@ internal sealed class AdminTvSourceChannelDialog
             _queued = false;
             try { if (!_left) Follow(); }
             // A dispatcher callback must not throw into WinUI's message loop.
-            catch (Exception error) { Core.Services.LocalLog.AppendException("admin_monitor.txt", error, "tv source channel dialog draw"); }
+            catch (Exception error) { Core.Services.LocalLog.AppendException("admin_monitor.txt", error, "tv sources dialog"); }
         });
     }
 
