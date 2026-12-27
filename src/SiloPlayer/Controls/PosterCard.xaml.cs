@@ -238,6 +238,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (_spoilerPreferences != null) { _spoilerPreferences.Changed -= SpoilersChanged; _spoilerPreferences.Changed += SpoilersChanged; }
 
             ObserveArtwork(MediaItem);
+            RefreshAddedAgo();
+            FollowAddedAgo();
             if (MediaItem is { } overlayItem)
                 RefreshOverlayPreferences(overlayItem);
             if (!_observingOverlayPreferences) { _observingOverlayPreferences = true; App.Services.GetRequiredService<CardOverlayService>().Changed += OverlayPreferences_Changed; }
@@ -273,6 +275,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (_spoilerPreferences != null) _spoilerPreferences.Changed -= SpoilersChanged;
             _spoilerArtworkHidden = null;
             ObserveArtwork(null);
+            FollowAddedAgo();
             if (_observingOverlayPreferences) { _observingOverlayPreferences = false; App.Services.GetRequiredService<CardOverlayService>().Changed -= OverlayPreferences_Changed; }
             if (_observingUICustomization)
             {
@@ -351,6 +354,17 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         }
     }
 
+    private bool ShowsAddedAgo => MediaItem is { UpcomingEvent: null } item && MediaItemCardActions.ShowsAddedAgo(item, CurrentSortKey);
+
+    private void FollowAddedAgo() => AddedAgoClock.Follow(this, IsLoaded && ShowsAddedAgo, RefreshAddedAgo);
+
+    private void RefreshAddedAgo()
+    {
+        if (!ShowsAddedAgo) return;
+        var text = MediaItemCardActions.CardSubtitle(MediaItem!, CurrentSortKey);
+        if (SubtitleText.Text != text) SubtitleText.Text = text;
+    }
+
     private MediaItem? _artworkItem;
 
     private void ObserveArtwork(MediaItem? item)
@@ -374,6 +388,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     private void ShowPlaceholder()
     {
         CancelOverlayLoad();
+        FollowAddedAgo();
         if (_aggregateUnavailable) { _aggregateUnavailable = false; Visibility = Visibility.Visible; }
         if (_ordinaryCardContent != null) Content = _ordinaryCardContent;
         IsTabStop = true;
@@ -470,6 +485,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcomingSchedule
             ? MediaItemCardActions.UpcomingSchedule(upcomingSchedule)
             : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);
+        FollowAddedAgo();
         // Retire the old bitmap before ApplyCardPresentation can try to grow it using this bind's token.
         string? imageUrl = !string.IsNullOrEmpty(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
         if (!_preserveArtworkOnUpdate)
@@ -560,6 +576,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcoming
             ? MediaItemCardActions.UpcomingSchedule(upcoming)
             : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);
+        FollowAddedAgo();
         if (!DeferOverlayLoading)
             UpdateBadges(item);
     }
