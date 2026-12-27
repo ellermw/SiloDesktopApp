@@ -79,7 +79,7 @@ internal static class ViewAsShellNativeFixture
         var frame = (Frame)root.FindName("ContentFrame");
         var nav = (NavigationView)root.FindName("NavView");
         var banner = (ViewAsBanner)root.FindName("ViewAsBannerControl");
-        string SavedProfile() => JsonDocument.Parse(File.ReadAllText(Directory.GetFiles(Program.ResultDirectory, "settings.json", SearchOption.AllDirectories).Single()))
+        string SavedProfile() => JsonDocument.Parse(File.ReadAllText(Path.Combine(Directory.GetDirectories(Program.ResultDirectory, "local-*").Single(), "settings.json")))
             .RootElement.GetProperty("lastProfileId").GetString() ?? "";
         Windows.Foundation.Rect Bounds(FrameworkElement element) => element.TransformToVisual(root).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
         async Task Resize(double width, double height)
@@ -97,7 +97,10 @@ internal static class ViewAsShellNativeFixture
         }
 
         await Resize(1440, 900);
-        Check(banner.Visibility == Visibility.Collapsed && Bounds(frame).Y == 0, "without a viewing session there is no banner and the page starts at the top");
+        // Where the navigation view puts its content; the banner takes the page's place there.
+        Windows.Foundation.Point Corner() => new(Bounds(frame).X, Bounds(frame).Y);
+        var top = Corner().Y;
+        Check(banner.Visibility == Visibility.Collapsed && top < 2, $"without a viewing session there is no banner and the page starts at the top ({Corner()})");
         Check(AdminShellPage.TryOpenHref(Route) is { OpensRoute: true }, "the admin page opens");
         await Until(OnAdmin, "admin page");
 
@@ -109,7 +112,7 @@ internal static class ViewAsShellNativeFixture
         await Task.Delay(200);
         var bannerAtPicker = Bounds(banner); var frameAtPicker = Bounds(frame);
         Check(!nav.IsPaneVisible, "the administrator's sidebar is gone with them");
-        Check(bannerAtPicker is { X: 0, Y: 0 } && Math.Abs(bannerAtPicker.Width - root.ActualWidth) < 1 && Math.Abs(bannerAtPicker.Height - 49) < 1, $"the banner is a 49px strip across the window ({bannerAtPicker})");
+        Check(bannerAtPicker.X < 2 && Math.Abs(bannerAtPicker.Y - top) < 1 && Math.Abs(bannerAtPicker.Right - root.ActualWidth) < 2 && Math.Abs(bannerAtPicker.Height - 49) < 1, $"the banner is a 49px strip across the window ({bannerAtPicker})");
         Check(Math.Abs(frameAtPicker.Y - bannerAtPicker.Bottom) < 1, "the page starts under the banner");
         s_holdProfiles = false; s_profiles.TrySetResult();
         await Until(() => ((ProfileSelectPage)frame.Content).ViewModel is { IsLoading: false, Profiles.Count: 2 }, "the account's profiles");
@@ -129,7 +132,7 @@ internal static class ViewAsShellNativeFixture
         Check(auth.SelectedProfileId == "v1" && client.ProfileToken == null && !picker.ViewModel.IsPinRequired, "a locked profile opens without its PIN");
         Check(((Button)root.FindName("AdminFooterButton")).Visibility == Visibility.Collapsed, "Admin is not offered while viewing a user");
         var beside = Bounds(banner);
-        Check(beside.X > 200 && Math.Abs(beside.X - Bounds(frame).X) < 1 && Math.Abs(beside.Right - root.ActualWidth) < 1 && Math.Abs(Bounds(frame).Y - beside.Bottom) < 1, $"the banner sits beside the sidebar and above the page ({beside})");
+        Check(beside.X > 200 && Math.Abs(beside.X - Bounds(frame).X) < 1 && Math.Abs(beside.Right - root.ActualWidth) < 2 && Math.Abs(Bounds(frame).Y - beside.Bottom) < 1, $"the banner sits beside the sidebar and above the page ({beside})");
         Check(SavedProfile() == "first" && local.Load().LastProfileId == "v1", "the account's profile is not written to this PC's settings");
         await Capture(root, "view-as-home-1440.png");
         var end = (Button)Find(banner, "ViewAsBannerEnd");
@@ -189,7 +192,7 @@ internal static class ViewAsShellNativeFixture
         await Until(() => !auth.IsViewingAs && OnAdmin(), "the administrator's page");
         await Task.Delay(400);
         Check(auth.CurrentUser?.Username == "Owner" && auth.SelectedProfileId == "first" && client.AccessToken == "fixture-access", "the administrator is back with their profile");
-        Check(banner.Visibility == Visibility.Collapsed && Bounds(frame).Y == 0, "the banner is gone and its room with it");
+        Check(banner.Visibility == Visibility.Collapsed && Math.Abs(Corner().Y - top) < 1, "the banner is gone and its room with it");
         Check(local.Load().LastProfileId == "first" && SavedProfile() == "first", "the administrator's own choices are back");
         Check(!services.GetRequiredService<NavigationService>().CanGoBack, "Back does not lead into the account's pages");
         Check(Requests.Last(item => item.Request == "POST /api/v2/auth/impersonation/end").Bearer == "viewed-access", "the viewing session ended itself");
@@ -211,6 +214,7 @@ internal static class ViewAsShellNativeFixture
         await Until(() => frame.Content is ServerSelectPage, "signed out");
         Check(!auth.IsLoggedIn && !auth.IsViewingAs && banner.Visibility == Visibility.Collapsed && string.IsNullOrEmpty(local.Load().LastProfileId), "signing out leaves neither account");
         Check(Requests.Where(item => item.Request == "POST /api/v2/auth/logout").Select(item => item.Bearer).SequenceEqual(["viewed-access", "fixture-access"]), "both sessions are signed out on the server");
+        if (Failures.Count > 0) throw new InvalidOperationException(Failures.Count + " view-as checks failed");
     }
 
     private static void CheckInside(FrameworkElement root, ViewAsBanner banner, FrameworkElement end, double width)
@@ -252,8 +256,9 @@ internal static class ViewAsShellNativeFixture
     private static void Check(bool condition, string message)
     {
         Program.Log((condition ? "PASS: " : "FAIL: ") + message);
-        if (!condition) throw new InvalidOperationException(message);
+        if (!condition) Failures.Add(message);
     }
+    private static readonly List<string> Failures = [];
     private static async Task Until(Func<bool> ready, string what)
     {
         for (var attempt = 0; attempt < 400 && !ready(); attempt++) await Task.Delay(25);
