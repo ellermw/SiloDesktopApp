@@ -119,6 +119,9 @@ public static class AdminHomeSectionsText
     {
         ["native.homeSections.adminRequired"] = "Administrator access is required.",
         ["native.homeSections.librariesFailed"] = "Library pages could not be loaded. Home is available; reload to try again.",
+        ["native.homeSections.tvSettingsFailed"] = "Could not load TV settings. Retry to check if you can add On Now rows.",
+        ["native.homeSections.partialMove"] = "On Now placement was saved, but the section order could not be confirmed. Review the rows before moving them again.",
+        ["native.homeSections.channelLimitError"] = "Enter a whole number from 1 to {most}.",
         ["native.homeSections.moveUp"] = "Move up",
         ["native.homeSections.moveDown"] = "Move down",
         ["native.homeSections.preview"] = "Preview",

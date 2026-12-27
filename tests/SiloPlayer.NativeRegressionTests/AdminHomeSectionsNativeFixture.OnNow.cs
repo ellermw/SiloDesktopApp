@@ -23,6 +23,12 @@ internal static partial class AdminHomeSectionsNativeFixture
         /// <summary>404 is a server without the On Now rows, which every other case of this fixture runs on.</summary>
         internal int OnNowStatus = 404;
         internal bool TvEnabled = true;
+        internal bool FailTvSettings, RefuseOrder, RefuseOnNow, LoseOnNow, NewCollection;
+        internal void ChangeOnNow(string id, Action<JsonObject> change)
+        {
+            change(OnNow.First(item => item!["id"]!.ToString() == id)!.AsObject());
+            _onNowVersion++;
+        }
         internal JsonArray OnNow = [];
         internal TaskCompletionSource? GateOnNow;
         private int _onNowVersion = 1, _onNowCreated;
@@ -38,12 +44,15 @@ internal static partial class AdminHomeSectionsNativeFixture
 
         private async Task<HttpResponseMessage?> OnNowAsync(HttpRequestMessage request, string path, string? tag, string body)
         {
+            if (RefuseOrder && path == "/api/v2/admin/sections/order" && request.Method == HttpMethod.Put)
+                return Problem(422, "Section order refused.");
             if (path == "/api/v2/admin/tv/home-rows")
             {
                 if (GateOnNow is { } gate) { GateOnNow = null; await gate.Task; }
                 if (OnNowStatus != 200) return Problem(OnNowStatus, OnNowStatus == 404 ? "Not found." : "Synthetic On Now failure.");
                 if (request.Method == HttpMethod.Put)
                 {
+                    if (RefuseOnNow) return Problem(422, "On Now title refused.");
                     if (tag != OnNowTag) return Problem(412, "The On Now rows changed.");
                     var items = JsonNode.Parse(body)!["items"]!.AsArray();
                     OnNow = [];
@@ -54,10 +63,13 @@ internal static partial class AdminHomeSectionsNativeFixture
                         OnNow.Add((JsonNode)row);
                     }
                     _onNowVersion++;
+                    if (LoseOnNow) throw new HttpRequestException("Lost after commit");
                 }
                 return Json(new JsonObject { ["items"] = OnNow.DeepClone() }.ToJsonString(), OnNowTag);
             }
             if (OnNowStatus == 404) return null;
+            if (FailTvSettings && path == "/api/v2/admin/tv/settings") return Problem(503, "TV settings unavailable.");
+            if (NewCollection && path == "/api/v2/admin/tv/collections") return Json("""{"items":[{"id":"tvc3","name":"New channels","etag":"\"e\""}]}""");
             if (path == "/api/v2/admin/tv/settings") return Json($$"""{"enabled":{{(TvEnabled ? "true" : "false")}},"live_enabled":true}""", "\"tv-settings\"");
             if (path == "/api/v2/tv/capabilities") return Json("""{"state":"available","allowed":true,"home_rows":true}""");
             if (path == "/api/v2/admin/tv/collections") return Json("""{"items":[{"id":"tvc1","name":"News channels","etag":"\"c\""},{"id":"tvc2","name":"Sports channels","etag":"\"d\""}]}""");
@@ -114,6 +126,13 @@ internal static partial class AdminHomeSectionsNativeFixture
                 await Until(() => inner.Content is AdminHomeSectionsPage); page = (AdminHomeSectionsPage)inner.Content;
             }
             List<string> Shown() => Find<ListView>(page!, "HomeSectionsRows")!.Items.OfType<AdminHomeSectionsPage.RowView>().Select(row => row.Title).ToList();
+            SiloPlayer.Controls.ToastContainer ObserveToasts()
+            {
+                var host = new SiloPlayer.Controls.ToastContainer { IsHitTestVisible = false };
+                ((Grid)page!.Content).Children.Add(host);
+                provider.GetRequiredService<ToastService>().Register(host, page.DispatcherQueue);
+                return host;
+            }
             var rowsPath = "/api/v2/admin/tv/home-rows";
             List<(string Method, string Path, string? Tag, string Body)> Writes() => server.Requests.Where(item => item.Method != "GET").ToList();
             JsonArray LastRows() => JsonNode.Parse(server.Requests.Last(item => item.Method == "PUT" && item.Path == rowsPath).Body)!["items"]!.AsArray();
@@ -182,8 +201,20 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Capture(window, "admin-home-on-now-group.png");
             await Resize(window, 560); await Settled(window); await Capture(window, "admin-home-on-now-form-560.png");
             await Resize(window, 1440); await Settled(window);
+            Find<Expander>(page!, "HomeSectionMoreOptions")!.IsExpanded = true;
+            await Until(() => Find<NumberBox>(page!, "HomeSectionItemLimit") is { IsLoaded: true });
+            var limit = Find<NumberBox>(page!, "HomeSectionItemLimit")!;
+            foreach (var value in new[] { 12.5, double.NaN, 1, 50, 20 })
+            {
+                limit.Value = value;
+                await Until(() => Find<Button>(page!, "HomeSectionSave")!.IsEnabled == (value is 1 or 50 or 20), "channel limit " + value);
+            }
             var writes = Writes().Count;
+            gate = server.GateOnNow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             await Click(page!, "HomeSectionSave");
+            await Until(() => server.GateOnNow == null && !Find<Button>(page!, "HomeSectionSave")!.IsEnabled);
+            Check(!Find<TextBox>(page!, "HomeSectionTitle")!.IsEnabled && !Find<RadioButton>(page!, "HomeSectionOnNow_favorites")!.IsEnabled && !limit.IsEnabled, "a pending PUT locks all editable controls");
+            gate.SetResult();
             await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null && Shown().Contains("Live sport") && page!.Controller?.CanWrite == true, "the new row is listed");
             var added = LastRows()[^1]!.AsObject();
             Check(Writes().Count == writes + 1 && !added.ContainsKey("id") && !added.ContainsKey("collection_id") && Field(added, "source") == "group" && Field(added, "group") == "Sport" && Field(added, "after") == "ra" && Field(added, "enabled") == "true" && Field(added, "item_limit") == "20", "a new row is written at the bottom with its group alone: " + added.ToJsonString());
@@ -200,6 +231,8 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Click(page!, "HomeSectionCancel"); await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null);
 
             // ── Select mode and delete ──
+            var notices = ObserveToasts();
+            var deletedTwo = AdminHomeSectionsText.T("web.admin.common.sections.deleted", AdminHomeSectionsText.Count(2));
             await PageMenu(page!, "Select rows"); await Until(() => Find<CheckBox>(page!, "HomeSectionsSelectAll") != null);
             CheckBox RowBox(string title) => Tree(page!).OfType<CheckBox>().First(box => AutomationProperties.GetName(box) == "Select " + title);
             Toggle(RowBox("Live sport")); Toggle(RowBox("Recently added"));
@@ -212,6 +245,8 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Click(page!, "HomeSectionsSelectDelete"); await DialogTexts(window, "Delete 2 rows?"); await Press(window, "Delete 2 rows");
             await Until(() => Writes().Count == writes + 2 && page!.Controller?.CanWrite == true && !Shown().Contains("Live sport") && !Shown().Contains("Recently added"), "both deleted");
             Check(Writes()[writes].Path == rowsPath && Writes()[writes + 1].Method == "DELETE", "a bulk delete deletes the On Now rows first");
+            await Until(() => Texts(notices).Contains(deletedTwo), "both kinds counted in the deletion notice");
+            provider.GetRequiredService<ToastService>().Unregister();
             await Click(page!, "HomeSectionsSelectDone"); await Until(() => Find<CheckBox>(page!, "HomeSectionsSelectAll") == null);
             writes = Writes().Count;
             await Menu(page!, "Sport on now", "Delete row…"); await DialogTexts(window, "Delete Sport on now?"); await Press(window, "Delete row");
@@ -226,6 +261,91 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Settled(window); await Capture(window, "admin-home-on-now-failed.png");
             server.OnNowStatus = 200;
             await Click(page!, "HomeSectionsOnNowRetry"); await Until(() => Find<Button>(page!, "HomeSectionsOnNowRetry") == null && Texts(page!).Contains("News right now"), "Retry reads the rows");
+
+            // The section order can be refused after the placement has already been saved.
+            notices = ObserveToasts();
+            server.RefuseOrder = true;
+            writes = Writes().Count;
+            await Menu(page!, "Hidden gems", "Move to bottom");
+            await Until(() => Texts(notices).Contains(AdminHomeSectionsText.T("native.homeSections.partialMove")) && page!.Controller?.CanWrite == true &&
+                Shown().SequenceEqual(new[] { "Favorite channels now", "News right now", "Hidden gems", "Continue watching" }), "mixed move reports the saved placement and reloads both lists");
+            Check(Writes().Count == writes + 2, "the refused section order was not replayed");
+            server.RefuseOrder = false;
+
+            // An earlier section error must not replace the On Now error during a queued render.
+            server.RefusePatchDetail = "Section switch refused.";
+            await Switch(page!, "Continue watching", server);
+            await Until(() => page!.Controller?.State.Failure == AdminHomeSectionsFailure.Refused);
+            await Menu(page!, "Favorite channels now", "Edit row…");
+            await Until(() => Find<TextBox>(page!, "HomeSectionTitle") is { IsLoaded: true });
+            await SetTitle(page!, "My channels");
+            server.RefuseOnNow = true;
+            await Click(page!, "HomeSectionSave");
+            await Until(() => Texts(Find<Border>(page!, "HomeSectionEditor")!).Any(text => text.Contains("On Now title refused.")));
+            await Settled(window);
+            Check(Texts(Find<Border>(page!, "HomeSectionEditor")!).Any(text => text.Contains("On Now title refused.")), "the On Now refusal survives render");
+            server.RefuseOnNow = false;
+            server.NewCollection = true;
+            server.ChangeOnNow("mine", row => { row["source"] = "collection"; row["collection_id"] = "tvc3"; row["item_limit"] = 17; });
+            await Click(page!, "HomeSectionSave");
+            await Until(() => Find<Button>(page!, "HomeSectionReloadRow") != null, "edit conflict");
+            Check(!Find<Button>(page!, "HomeSectionSave")!.IsEnabled && !Find<Button>(page!, "HomeSectionDelete")!.IsEnabled, "automatic readback does not authorize a stale edit or delete");
+            await Click(page!, "HomeSectionReloadRow");
+            await Until(() => Find<ComboBox>(page!, "HomeSectionOnNowChoice")?.SelectedItem is ComboBoxItem { Content: "New channels" }, "reloaded choices include the new upstream collection");
+            Check(Find<TextBox>(page!, "HomeSectionTitle")!.Text == "My channels", "review preserves the edited title");
+            server.OnNowStatus = 500;
+            await Click(page!, "HomeSectionSave");
+            await Until(() => Find<Button>(page!, "HomeSectionReloadRow") != null, "failed PUT and failed readback offer in-form recovery");
+            Check(!Find<Button>(page!, "HomeSectionSave")!.IsEnabled && !Find<Button>(page!, "HomeSectionDelete")!.IsEnabled, "no save or delete against unread rows");
+            var listRows = Find<ListView>(page!, "HomeSectionsRows")!.Items.OfType<AdminHomeSectionsPage.RowView>().ToArray();
+            Check(!listRows.Single(row => row.Row.Id == "on-now:mine").CanWrite && listRows.Single(row => row.Row.Id == "cw").CanWrite, "only the unread rows are locked");
+            server.OnNowStatus = 200;
+            await Click(page!, "HomeSectionReloadRow");
+            await Until(() => Find<Button>(page!, "HomeSectionSave")!.IsEnabled && Find<TextBox>(page!, "HomeSectionTitle")?.Text == "My channels");
+            await Click(page!, "HomeSectionSave");
+            await Until(() => Shown().Contains("My channels") && Find<Border>(page!, "HomeSectionEditor") == null);
+            var merged = LastRows().Single(row => Field(row, "id") == "mine");
+            Check(Field(merged, "collection_id") == "tvc3" && Field(merged, "item_limit") == "17", "an edited title preserves upstream source and limit");
+
+            await Menu(page!, "My channels", "Delete row…"); await DialogTexts(window, "Delete My channels?");
+            server.ChangeOnNow("mine", row => row["title"] = "Renamed channels");
+            writes = Writes().Count;
+            await Press(window, "Delete row");
+            await Until(() => Find<Button>(page!, "HomeSectionsOnNowRetry") != null);
+            Check(Writes().Count == writes + 1 && Shown().Contains("Renamed channels"), "a conflict retires the stale delete confirmation");
+            await Click(page!, "HomeSectionsOnNowRetry");
+            await Menu(page!, "Renamed channels", "Delete row…"); await DialogTexts(window, "Delete Renamed channels?"); await Press(window, "Cancel");
+
+            await Click(page!, "HomeSectionsAdd"); await Click(page!, "HomeSectionKind_tv_on_now");
+            await Until(() => Find<TextBox>(page!, "HomeSectionTitle") is { IsLoaded: true });
+            await SetTitle(page!, "Unconfirmed");
+            server.LoseOnNow = true; writes = Writes().Count;
+            await Click(page!, "HomeSectionSave");
+            await Until(() => Find<Button>(page!, "HomeSectionReviewUnknown") != null);
+            Check(!Find<Button>(page!, "HomeSectionSave")!.IsEnabled && Texts(Find<Border>(page!, "HomeSectionEditor")!).Contains(new AdminHomeSectionsUnknownException().Message), "a lost create is unknown and cannot be repeated");
+            server.LoseOnNow = false;
+            await Click(page!, "HomeSectionReviewUnknown");
+            await Until(() => Find<Border>(page!, "HomeSectionEditor") == null && Shown().Contains("Unconfirmed"));
+            Check(Writes().Count == writes + 1 && Shown().Count(title => title == "Unconfirmed") == 1, "review shows the single applied row");
+
+            await PageMenu(page!, "Select rows"); await Until(() => Find<CheckBox>(page!, "HomeSectionsSelectAll") != null);
+            Toggle(RowBox("Unconfirmed")); Toggle(RowBox("Continue watching"));
+            server.FailNextDelete412 = true;
+            await Click(page!, "HomeSectionsSelectDelete"); await DialogTexts(window, "Delete 2 rows?"); await Press(window, "Delete 2 rows");
+            var partial = AdminHomeSectionsText.T("web.admin.common.sections.partiallyDeleted", AdminHomeSectionsText.Count(2, ("deleted", 1)));
+            await Until(() => Texts(notices).Any(text => text.StartsWith(partial, StringComparison.Ordinal)) && RowBox("Continue watching").IsChecked == true, "mixed refusal reports one of two and retains the failed selection");
+            Toggle(RowBox("Continue watching")); Toggle(RowBox("News right now")); Toggle(RowBox("Renamed channels"));
+            await Click(page!, "HomeSectionsSelectDelete"); await DialogTexts(window, "Delete 2 rows?"); await Press(window, "Delete 2 rows");
+            await Until(() => Texts(notices).Contains(deletedTwo) && server.OnNow.Count == 0, "On Now-only bulk delete reports both rows");
+            provider.GetRequiredService<ToastService>().Unregister();
+            server.AddOnNow("news", "News right now", "favorites", null);
+            server.FailTvSettings = true;
+            await OpenAsync(); await Until(() => Find<Button>(page!, "HomeSectionsOnNowRetry") != null && Shown().Contains("News right now"));
+            Check(Find<Button>(page!, "HomeSectionsAdd")!.IsEnabled, "TV settings failure leaves ordinary sections available");
+            server.FailTvSettings = false;
+            await Click(page!, "HomeSectionsOnNowRetry"); await Until(() => Find<Button>(page!, "HomeSectionsOnNowRetry") == null);
+            await Click(page!, "HomeSectionsAdd"); await Until(() => Find<Button>(page!, "HomeSectionKind_tv_on_now") != null, "retry restores the On Now card");
+            await Click(page!, "HomeSectionClose"); await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null);
 
             // ── TV turned off, then a server without the rows ──
             server.TvEnabled = false;

@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -21,7 +20,7 @@ public sealed partial class AdminHomeSectionsPage
     private readonly AdminHomeOnNowApi _onNowApi;
     private AdminHomeOnNowRows? _onNow;
     /// <summary>The On Now row the editor is open on; a section being edited has its session instead.</summary>
-    private string? _onNowEdit;
+    private string? _onNowEdit, _onNowEditETag;
     private AdminHomeOnNowLists? _onNowLists;
     private AdminHomeOnNowSourcePicker? _onNowPicker;
     /// <summary>The order a move left on screen, held until both saves of it have answered.</summary>
@@ -34,6 +33,9 @@ public sealed partial class AdminHomeSectionsPage
     private bool OnNowSettled => !OnHome || _onNow?.Settled == true;
     private bool OnNowBusy => _onNow?.Busy == true;
     private bool CanWrite => _controller?.CanWrite == true && OnNowSettled && !OnNowBusy;
+    private bool OnNowWritable => OnHome && _onNow?.Writable == true;
+    private bool OnNowFormWritable => OnNowWritable && (_onNowEdit == null ? _onNow!.Offered : _onNowEditETag == _onNow!.ETag);
+    private bool CanReorder => CanWrite && (!OnHome || _onNow?.Rows.Count == 0 || OnNowWritable);
     private bool EditingRow => _session != null || _onNowEdit != null;
 
     /// <summary>The rows the list draws: the sections, with Home's On Now rows among them.</summary>
@@ -58,17 +60,10 @@ public sealed partial class AdminHomeSectionsPage
         OnHome && _onNow != null && _controller?.State.Owner is { IsCurrent: true } owner ? _onNow.LoadAsync(owner) : Task.CompletedTask;
 
     /// <summary>Reads the On Now rows again, keeping the ones on screen while they are read.</summary>
-    private Task ReloadOnNowAsync()
+    private Task ReloadOnNowAsync(bool review = false)
     {
         if (!OnHome || _onNow == null) return Task.CompletedTask;
-        return _onNow.Settled ? _onNow.ReloadAsync() : LoadOnNowAsync();
-    }
-
-    private void NoteOnNowWritten()
-    {
-        // The viewer's Home reads its On Now rows again when it is next shown.
-        if (_controller?.State.Owner is { IsCurrent: true } owner)
-            App.Services.GetService<HomeOnNowStore>()?.NoteRowsWritten(owner.Context);
+        return _onNow.Settled ? _onNow.ReloadAsync(review) : LoadOnNowAsync();
     }
 
     private void OnNowFailed(Exception error) { if (_active) Toasts?.Error(AdminHomeOnNowRows.FailureText(error)); }
@@ -76,7 +71,7 @@ public sealed partial class AdminHomeSectionsPage
     private async Task SetOnNowShownAsync(string id, bool shown)
     {
         if (_onNow == null) return;
-        try { await _onNow.SetShownAsync(id, shown); NoteOnNowWritten(); }
+        try { await _onNow.SetShownAsync(id, shown); }
         catch (Exception error) { OnNowFailed(error); if (_active) Render(); }
     }
 
@@ -86,7 +81,7 @@ public sealed partial class AdminHomeSectionsPage
     private async Task ReorderRowsAsync(AdminHomeSectionsSnapshot snapshot, IReadOnlyList<string> ids)
     {
         var controller = _controller; var onNow = _onNow;
-        if (controller == null) return;
+        if (controller == null || !CanReorder) return;
         var sections = ids.Where(id => !IsOnNow(id)).ToArray();
         var sectionsMoved = !snapshot.Rows.Select(row => row.Id).SequenceEqual(sections);
         if (onNow == null || sections.Length == ids.Count)
@@ -97,9 +92,17 @@ public sealed partial class AdminHomeSectionsPage
         _moving = ids;
         try
         {
-            try { if (await onNow.PlaceAsync(ids)) NoteOnNowWritten(); }
+            bool placed;
+            try { placed = await onNow.PlaceAsync(ids); }
             catch (Exception error) { OnNowFailed(error); return; }
-            if (sectionsMoved && ReferenceEquals(controller, _controller)) await controller.ReorderAsync(snapshot, sections);
+            if (!sectionsMoved || !ReferenceEquals(controller, _controller)) return;
+            if (!await controller.ReorderAsync(snapshot, sections) && placed && ReferenceEquals(controller, _controller) && controller.State.Owner?.IsCurrent == true)
+            {
+                Toasts?.Warning(T("native.homeSections.partialMove"));
+                // Never roll back an uncertain write or clear its review lock with an automatic reload.
+                if (controller.State.Failure == AdminHomeSectionsFailure.Refused)
+                    await Task.WhenAll(controller.ReloadAsync(), onNow.ReloadAsync(review: false));
+            }
         }
         finally
         {
@@ -109,15 +112,28 @@ public sealed partial class AdminHomeSectionsPage
     }
 
     /// <summary>The rows could not be read: said above the list, which stays usable, with Retry.</summary>
-    private FrameworkElement OnNowWarning()
+    private FrameworkElement OnNowWarning(AdminHomeOnNowRows rows)
     {
         var warning = AdminMonitorUi.Warning;
-        var retry = AdminHomeSectionsUi.IconAction(T("common.retry"), "HomeSectionsOnNowRetry", null, height: 32, fontSize: 14);
-        retry.IsEnabled = !OnNowBusy;
-        retry.Click += async (_, _) => { retry.IsEnabled = false; await ReloadOnNowAsync(); };
+        var review = rows.Review != AdminHomeSectionsFailure.None;
+        var settings = !review && !rows.Failed && rows.SettingsFailed;
+        var retry = AdminHomeSectionsUi.IconAction(T(review ? "web.home.rows.reloadRows" : "common.retry"), "HomeSectionsOnNowRetry", null, height: 32, fontSize: 14);
+        retry.IsEnabled = !OnNowBusy && !rows.ReadingSettings;
+        retry.Click += async (_, _) =>
+        {
+            retry.IsEnabled = false;
+            if (settings) await rows.RetrySettingsAsync();
+            else await rows.ReloadAsync();
+        };
         var row = new Grid { ColumnSpacing = 12 };
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var text = U.Text(T("web.admin.homeRows.page.loadRowsFailed"), 14); text.VerticalAlignment = VerticalAlignment.Center;
+        var message = rows.Review switch
+        {
+            AdminHomeSectionsFailure.Conflict => T("web.home.rows.notes.conflict"),
+            AdminHomeSectionsFailure.Unknown => new AdminHomeSectionsUnknownException().Message,
+            _ => T(settings ? "native.homeSections.tvSettingsFailed" : "web.admin.homeRows.page.loadRowsFailed")
+        };
+        var text = U.Text(message, 14); text.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetLiveSetting(text, AutomationLiveSetting.Assertive);
         Grid.SetColumn(retry, 1); row.Children.Add(text); row.Children.Add(retry);
         var box = new Border
@@ -147,19 +163,24 @@ public sealed partial class AdminHomeSectionsPage
     private void OpenOnNowEdit(string id)
     {
         var row = _onNow?.Rows.FirstOrDefault(entry => entry.EditorId == id);
-        if (row == null || !CanWrite || _editor != null || _dialog != null) return;
+        if (row == null || !CanWrite || !OnNowWritable || _editor != null || _dialog != null) return;
+        _session = null;
+        _draft = OnNowDraft(row);
+        _original = CloneDraft(_draft);
+        BeginEditor(id);
+        RenderForm();
+    }
+
+    private static AdminHomeSectionDraft OnNowDraft(HomeOnNowEditRow row)
+    {
         var config = new JsonObject { ["source"] = row.Source.Kind };
         if (row.Source.CollectionId != null) config["collection_id"] = row.Source.CollectionId;
         if (row.Source.Group != null) config["group"] = row.Source.Group;
-        _session = null;
-        _draft = new AdminHomeSectionDraft
+        return new AdminHomeSectionDraft
         {
             SectionType = HomeOnNowEditRow.Kind, Title = row.Title, Enabled = row.Shown, Config = config,
             ItemLimit = Math.Clamp(row.ItemLimit, 1, HomeOnNowSource.MostShown),
         };
-        _original = CloneDraft(_draft);
-        BeginEditor(id);
-        RenderForm();
     }
 
     private static HomeOnNowSource OnNowSourceOf(AdminHomeSectionDraft draft) =>
@@ -167,6 +188,7 @@ public sealed partial class AdminHomeSectionsPage
 
     private void CloseOnNowForm()
     {
+        _onNowEditETag = null;
         _onNowPicker?.Detach(); _onNowPicker = null;
         _onNowLists?.Dispose(); _onNowLists = null;
     }
@@ -221,13 +243,19 @@ public sealed partial class AdminHomeSectionsPage
         void RefreshHeader() => expander.Header = T("web.home.addRow.more.title") + " — " + AdminHomeSectionsDescription.ChannelCount(draft.ItemLimit);
         var limit = new NumberBox { Minimum = 1, Maximum = HomeOnNowSource.MostShown, SmallChange = 1, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, Value = draft.ItemLimit, MinWidth = 120 };
         AutomationProperties.SetAutomationId(limit, "HomeSectionItemLimit");
+        var error = U.Text(T("native.homeSections.channelLimitError", new { most = AdminText.FormatNumber(HomeOnNowSource.MostShown) }), 13);
+        error.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
         limit.ValueChanged += (_, args) =>
         {
-            if (!double.IsFinite(args.NewValue) || args.NewValue != Math.Truncate(args.NewValue) || args.NewValue is < 1 or > HomeOnNowSource.MostShown) return;
-            draft.ItemLimit = (int)args.NewValue; Dirty(); RefreshHeader();
+            var valid = args.NewValue is >= 1 and <= HomeOnNowSource.MostShown && args.NewValue == Math.Truncate(args.NewValue);
+            error.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
+            if (!valid) _fieldErrors["channelLimit"] = error.Text;
+            else { _fieldErrors.Remove("channelLimit"); draft.ItemLimit = (int)args.NewValue; RefreshHeader(); }
+            Dirty();
         };
         var box = new StackPanel { Spacing = 6 };
-        box.Children.Add(limit);
+        box.Children.Add(limit); box.Children.Add(error);
         box.Children.Add(U.Text(T("web.home.addRow.more.channelLimitHint", new { most = AdminText.FormatNumber(HomeOnNowSource.MostShown) }), 12, true));
         var more = new StackPanel { Spacing = 14 };
         Field(more, T("web.home.addRow.more.channelLimit"), box);
@@ -242,23 +270,47 @@ public sealed partial class AdminHomeSectionsPage
     {
         var onNow = _onNow; var controller = _controller;
         var source = OnNowSourceOf(draft);
-        if (onNow == null || controller == null || !source.Complete) return;
+        if (onNow == null || controller == null || !OnNowFormWritable || !source.Complete) return;
         var revision = _dialogRevision; var editing = _onNowEdit;
         var title = AdminHomeSectionsDraftFactory.SavedTitle(draft, Catalog);
         var last = controller.State.Snapshot?.Rows.LastOrDefault()?.Id;
         try
         {
+            _editorScroll.IsEnabled = _editorBack.IsEnabled = _editorSave.IsEnabled = _editorDelete.IsEnabled = false;
             string? added = null;
             if (editing == null) added = await onNow.CreateAsync(title, source, draft.ItemLimit, last);
-            else await onNow.EditAsync(editing, title, source, draft.ItemLimit);
-            NoteOnNowWritten();
+            else await onNow.EditAsync(editing, title, source, draft.ItemLimit, _onNowEditETag);
             if (!EditorCurrent(revision)) return;
             CloseEditor();
             if (added != null) { Render(); ScrollToRow(added); }
         }
         catch (Exception error)
         {
-            if (EditorCurrent(revision)) { _editorNotice.Text = AdminHomeOnNowRows.FailureText(error); RefreshSave(); }
+            if (EditorCurrent(revision)) ShowOnNowFailure(onNow, error, revision);
         }
+    }
+
+    private void ShowOnNowFailure(AdminHomeOnNowRows rows, Exception error, long revision)
+    {
+        Render();
+        _editorNotice.Text = rows.Review == AdminHomeSectionsFailure.Conflict && _onNowEdit != null
+            ? T("web.home.addRow.conflict") : AdminHomeOnNowRows.FailureText(error);
+        if (OnNowFormWritable) return;
+        var editing = _onNowEdit != null;
+        var reload = Action(T(editing ? "web.home.addRow.reloadRow" : "web.home.rows.reloadRows"), editing ? "HomeSectionReloadRow" : "HomeSectionReviewUnknown");
+        var uncertainCreate = !editing && rows.Review == AdminHomeSectionsFailure.Unknown;
+        reload.Click += async (_, _) =>
+        {
+            if (!EditorCurrent(revision) || rows.Busy) return;
+            if (editing) { await ReloadRowAsync(revision); return; }
+            await rows.ReloadAsync();
+            if (!EditorCurrent(revision)) return;
+            if (rows.Failed) { _editorNotice.Text = T("web.home.addRow.reloadFailed"); return; }
+            // No client id identifies an unconfirmed create. Review the list, never resubmit that form.
+            if (uncertainCreate || !rows.Writable) { CloseEditor(); return; }
+            if (!rows.Offered) { _editorNotice.Text = T(rows.SettingsFailed ? "native.homeSections.tvSettingsFailed" : "web.home.rows.onNow.tvOff"); return; }
+            CloseOnNowForm(); RenderForm();
+        };
+        ShowRecovery(reload);
     }
 }

@@ -20,6 +20,7 @@ internal sealed class AdminHomeOnNowFake
     /// <summary>A response to answer one request with instead, or null.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
     public TaskCompletionSource? HoldWrites;
+    public Func<JsonArray, HttpResponseMessage>? AfterCommit;
     private int _created;
 
     public string Tag => "\"rows-" + Version + "\"";
@@ -74,7 +75,7 @@ internal sealed class AdminHomeOnNowFake
             Items.Add((JsonNode)row);
         }
         Version++;
-        return List();
+        return AfterCommit?.Invoke(Items.DeepClone().AsArray()) ?? List();
     }
 }
 
@@ -199,6 +200,110 @@ public sealed class AdminHomeOnNowRowsTests
     }
 
     [Fact]
+    public async Task SettingsFailureCanBeRetriedWithoutBlockingOrReplacingTheRows()
+    {
+        var (kit, authority, lease, rows, server) = await Open(server => server.Intercept = request =>
+            request.RequestUri!.AbsolutePath == "/api/v2/admin/tv/settings" ? AdminHomeOnNowFake.Problem(503, "Unavailable") : null);
+        using var _k = kit; using var _a = authority; using var _l = lease;
+        Assert.True(rows.SettingsFailed); Assert.False(rows.Offered); Assert.True(rows.Writable);
+        var saved = rows.Rows;
+        server.Intercept = null;
+        await rows.RetrySettingsAsync();
+        Assert.False(rows.SettingsFailed); Assert.True(rows.Offered); Assert.Same(saved, rows.Rows);
+        Assert.Single(server.Requests, request => request.Path == AdminHomeOnNowFake.Route);
+    }
+
+    [Theory]
+    [InlineData("enabled")]
+    [InlineData("item_limit")]
+    [InlineData("bad_limit")]
+    [InlineData("future")]
+    [InlineData("group")]
+    [InlineData("collection")]
+    [InlineData("extra_group")]
+    public async Task UnrepresentableRowsCannotBeRewrittenByAnUnrelatedSwitch(string problem)
+    {
+        var (kit, authority, lease, rows, server) = await Open(server =>
+        {
+            var row = server.Items[1]!.AsObject();
+            if (problem == "extra_group") row["group"] = "Kids";
+            else if (problem == "bad_limit") row["item_limit"] = 51;
+            else if (!row.Remove(problem)) row["source"] = problem;
+        });
+        using var _k = kit; using var _a = authority; using var _l = lease;
+        Assert.True(rows.Failed); Assert.False(rows.Writable);
+        await Assert.ThrowsAsync<AdminHomeOnNowChangedException>(() => rows.SetShownAsync("on-now:one", false));
+        Assert.Empty(server.Writes);
+    }
+
+    [Theory]
+    [InlineData("lost")]
+    [InlineData("missing_row")]
+    [InlineData("missing_tag")]
+    [InlineData("missing_enabled")]
+    [InlineData("missing_limit")]
+    [InlineData("408")]
+    [InlineData("500")]
+    public async Task AnUnconfirmedCreateCannotBeRepeatedAfterAutomaticReadback(string answer)
+    {
+        var (kit, authority, lease, rows, server) = await Open();
+        using var _k = kit; using var _a = authority; using var _l = lease;
+        server.AfterCommit = items =>
+        {
+            if (answer == "lost") throw new HttpRequestException("Answer lost after commit");
+            if (int.TryParse(answer, out var status)) return AdminHomeOnNowFake.Problem(status, "Lost");
+            if (answer == "missing_tag") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(new JsonObject { ["items"] = items }.ToJsonString(), Encoding.UTF8, "application/json") };
+            if (answer == "missing_row") items.RemoveAt(items.Count - 1);
+            else items[^1]!.AsObject().Remove(answer == "missing_enabled" ? "enabled" : "item_limit");
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(new JsonObject { ["items"] = items }.ToJsonString(), Encoding.UTF8, "application/json") };
+            response.Headers.ETag = EntityTagHeaderValue.Parse(server.Tag);
+            return response;
+        };
+        Task Create() => rows.CreateAsync("First", new("favorites"), 20, "a");
+        var error = await Assert.ThrowsAnyAsync<Exception>(Create);
+        Assert.Equal(new AdminHomeSectionsUnknownException().Message, AdminHomeOnNowRows.FailureText(error));
+        Assert.Equal(AdminHomeSectionsFailure.Unknown, rows.Review);
+        Assert.False(rows.Writable); Assert.Equal(3, rows.Rows.Count);
+        await rows.ReloadAsync(review: false);
+        await Assert.ThrowsAsync<AdminHomeOnNowChangedException>(Create);
+        Assert.Single(server.Writes); Assert.Equal(3, server.Items.Count);
+        await rows.ReloadAsync();
+        Assert.True(rows.Writable);
+    }
+
+    [Fact]
+    public async Task ACommittedWriteStillInvalidatesHomeWhenThePageRetiresBeforeTheAnswer()
+    {
+        var (kit, authority, lease, _, server) = await Open();
+        using var _k = kit; using var _a = authority; using var _l = lease;
+        using var viewer = new HomeOnNowStore(new HomeOnNowApi(kit.Client));
+        var rows = new AdminHomeOnNowRows(new(kit.Client), viewer);
+        await rows.LoadAsync(lease);
+        var revision = viewer.RowsRevision;
+        server.AfterCommit = _ => { rows.Clear(); throw new HttpRequestException("Answer lost"); };
+        await Assert.ThrowsAnyAsync<Exception>(() => rows.CreateAsync("News", new("favorites"), 12, null));
+        Assert.True(viewer.RowsRevision > revision); Assert.Single(server.Writes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReviewedEditOrDeleteCannotFollowANewerValidator(bool deleting)
+    {
+        var (kit, authority, lease, rows, server) = await Open();
+        using var _k = kit; using var _a = authority; using var _l = lease;
+        var reviewed = rows.ETag;
+        server.Items[0]!["source"] = "group"; server.Items[0]!["group"] = "News"; server.Version++;
+        Task Send() => deleting ? rows.DeleteAsync(["on-now:one"], reviewed) : rows.EditAsync("on-now:one", "Renamed", new("favorites"), 20, reviewed);
+        Assert.Equal(412, (await Assert.ThrowsAsync<ApiException>(Send)).StatusCode);
+        Assert.Equal(AdminHomeSectionsFailure.Conflict, rows.Review);
+        await Assert.ThrowsAsync<AdminHomeOnNowChangedException>(Send);
+        await rows.ReloadAsync();
+        await Assert.ThrowsAsync<AdminHomeOnNowChangedException>(Send);
+        Assert.Single(server.Writes); Assert.Equal("News", rows.Rows[0].Source.Group);
+    }
+
+    [Fact]
     public async Task AMoveSavesWhereTheRowsStandAndAnUnchangedMoveIsNoWrite()
     {
         var (kit, authority, lease, rows, server) = await Open();
@@ -258,6 +363,11 @@ public sealed class AdminHomeOnNowRowsTests
         Assert.Equal(412, (await Assert.ThrowsAsync<ApiException>(() => first)).StatusCode);
         await Assert.ThrowsAsync<ApiException>(() => second);
         Assert.Single(server.Writes);
+        Assert.False(rows.Busy); Assert.False(rows.Writable);
+        Assert.Equal([true, false], rows.Rows.Select(row => row.Shown));
+        await Assert.ThrowsAsync<AdminHomeOnNowChangedException>(() => rows.SetShownAsync("on-now:one", false));
+        Assert.Single(server.Writes);
+        await rows.ReloadAsync();
         Assert.False(rows.Busy); Assert.True(rows.Writable);
         Assert.Equal([true, false], rows.Rows.Select(row => row.Shown));
         await rows.SetShownAsync("on-now:one", false);

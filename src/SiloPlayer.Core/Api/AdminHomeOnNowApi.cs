@@ -30,7 +30,17 @@ public sealed class AdminHomeOnNowApi(SiloApiClient client)
     public async Task<AdminHomeOnNowRead> ReplaceAsync(MonitorAuthorityLease lease, string etag, IReadOnlyList<HomeOnNowEditRow> rows, CancellationToken ct = default)
     {
         var body = new Dictionary<string, object?> { ["items"] = rows.Select(Write).ToArray() };
-        return Read(await client.AdminHomeSectionsSendAsync<RowList>(lease, HttpMethod.Put, Route, body, etag, ct).ConfigureAwait(false));
+        var saved = Read(await client.AdminHomeSectionsSendAsync<RowList>(lease, HttpMethod.Put, Route, body, etag, ct).ConfigureAwait(false));
+        // A valid ETag alone cannot make a partial answer safe for the next whole-list replace.
+        if (saved.Rows.Count != rows.Count) throw new InvalidDataException("Incomplete On Now replace response.");
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var sent = rows[i]; var row = saved.Rows[i];
+            if ((sent.Id != null && row.Id != sent.Id) || row.Title != sent.Title || row.Source != sent.Source ||
+                row.ItemLimit != Math.Clamp(sent.ItemLimit, 1, HomeOnNowSource.MostShown) || row.After != sent.After || row.Shown != sent.Shown)
+                throw new InvalidDataException("The On Now replace was not confirmed.");
+        }
+        return saved;
     }
 
     /// <summary>Whether TV channels are turned on: only then is a new row an On Now row.</summary>
@@ -59,11 +69,18 @@ public sealed class AdminHomeOnNowApi(SiloApiClient client)
     private static AdminHomeOnNowRead Read(ApiResponse<RowList> response)
     {
         if (!AdminValidators.IsStrong(response.ETag) || response.Body.Items is not { } items ||
-            items.Any(row => row is not { Title: not null, Source: not null } || string.IsNullOrEmpty(row.Id)) ||
+            items.Any(row => row is not { Title: not null, Source: not null, Enabled: not null, ItemLimit: >= 1 and <= HomeOnNowSource.MostShown }
+                || string.IsNullOrWhiteSpace(row.Id) || !ValidSource(row)) ||
             items.Select(row => row.Id).Distinct(StringComparer.Ordinal).Count() != items.Count)
             throw new InvalidDataException("The On Now rows or their version were invalid.");
         return new(items.Select(row => new HomeOnNowEditRow(row.Id, row.Id!, row.Title!, HomeOnNowSource.From(row.Source, row.CollectionId, row.Group),
-            row.ItemLimit, row.After, Own: false, Shown: row.Enabled, Available: true)).ToArray(), response.ETag!);
+            row.ItemLimit!.Value, row.After, Own: false, Shown: row.Enabled!.Value, Available: true)).ToArray(), response.ETag!);
+    }
+
+    private static bool ValidSource(Row row)
+    {
+        var source = HomeOnNowSource.From(row.Source, row.CollectionId, row.Group);
+        return source.Complete && source.Kind == row.Source && source.CollectionId == row.CollectionId && source.Group == row.Group;
     }
 
     private sealed class RowList
@@ -78,8 +95,8 @@ public sealed class AdminHomeOnNowApi(SiloApiClient client)
         public string? Source { get; set; }
         public string? CollectionId { get; set; }
         public string? Group { get; set; }
-        public int ItemLimit { get; set; }
+        public int? ItemLimit { get; set; }
         public string? After { get; set; }
-        public bool Enabled { get; set; }
+        public bool? Enabled { get; set; }
     }
 }

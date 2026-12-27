@@ -48,7 +48,16 @@ public sealed partial class AdminHomeSectionsPage
         var revision = _editor == null ? ++_dialogRevision : _dialogRevision;
         // On Now rows go first, in their own write; the sections are deleted one by one over their versions.
         var onNowIds = ids.Where(IsOnNow).ToArray(); var sectionIds = ids.Where(id => !IsOnNow(id)).ToArray();
-        var onNowTitle = _rows.FirstOrDefault(row => onNowIds.Contains(row.Row.Id))?.Title ?? "";
+        var onNow = _onNow;
+        var reviewedETag = _onNowEditETag ?? onNow?.ETag;
+        var onNowTitle = "";
+        if (onNowIds.Length > 0)
+        {
+            if (onNow?.Writable != true || reviewedETag == null || reviewedETag != onNow.ETag) return;
+            var targets = onNow.Rows.Where(row => onNowIds.Contains(row.EditorId)).ToArray();
+            if (targets.Length != onNowIds.Length) return;
+            onNowTitle = RowTitle(AdminHomeOnNowRows.AsSection(targets[0]));
+        }
         AdminHomeSectionsDeletePlan plan;
         // Each row's version is read before the confirmation, so a row that changes meanwhile fails instead of going.
         try { plan = sectionIds.Length > 0 ? await controller.PrepareDeletesAsync(sectionIds) : new([], []); }
@@ -81,18 +90,32 @@ public sealed partial class AdminHomeSectionsPage
             if (onNowIds.Length > 0)
             {
                 // Sections are not deleted without the rest: a failure here is said and nothing else is sent.
-                try { await _onNow!.DeleteAsync(onNowIds); NoteOnNowWritten(); }
-                catch (Exception failure) { error.Text = AdminHomeOnNowRows.FailureText(failure); error.Visibility = Visibility.Visible; return false; }
+                if (many) sender.PrimaryButtonText = T("web.admin.homeRows.delete.progress", new { done = 0L, total = (long)count });
+                try { await onNow!.DeleteAsync(onNowIds, reviewedETag); }
+                catch (Exception failure)
+                {
+                    if (!_active || !owner.IsCurrent) return true;
+                    if (!onNow!.Writable || reviewedETag != onNow.ETag)
+                    {
+                        // Retire the confirmation and section plan. A new delete must name freshly reviewed rows.
+                        _selection.Clear();
+                        if (EditorCurrent(revision)) ShowOnNowFailure(onNow, failure, revision);
+                        else { Toasts?.Error(AdminHomeOnNowRows.FailureText(failure)); Render(); }
+                        return true;
+                    }
+                    sender.PrimaryButtonText = deleteLabel;
+                    error.Text = AdminHomeOnNowRows.FailureText(failure); error.Visibility = Visibility.Visible; return false;
+                }
                 if (!_active || !owner.IsCurrent) return true;
                 foreach (var id in onNowIds) _selection.Remove(id);
-                onNowIds = [];
-                if (sectionIds.Length == 0) { _selection.Clear(); CloseEditor(); return true; }
+                if (sectionIds.Length == 0) { Report(new(onNowIds, [], null, false, false), ids, many); Render(); return true; }
             }
-            var result = await controller.DeleteAsync(plan, (done, total) => DispatcherQueue.TryEnqueue(() => { if (many) sender.PrimaryButtonText = T("web.admin.homeRows.delete.progress", new { done = (long)done, total = (long)total }); }));
+            var result = await controller.DeleteAsync(plan, (done, total) => DispatcherQueue.TryEnqueue(() => { if (many) sender.PrimaryButtonText = T("web.admin.homeRows.delete.progress", new { done = (long)done + onNowIds.Length, total = (long)total + onNowIds.Length }); }));
             if (!_active || !owner.IsCurrent) return true;
             // On Now rows stand after sections: where they stand is read again once one has gone.
             if (result.Deleted > 0) _ = ReloadOnNowAsync();
-            if (many || result.FailedIds.Count == 0 || result.Unknown) { Report(result, sectionIds, many); return true; }
+            if (onNowIds.Length > 0) result = result with { DeletedIds = [.. onNowIds, .. result.DeletedIds] };
+            if (many || result.FailedIds.Count == 0 || result.Unknown) { Report(result, ids, many); Render(); return true; }
             if (result.Conflict) { reloading = true; conflict.Visibility = Visibility.Visible; sender.PrimaryButtonText = T("web.home.rows.delete.reloadRow"); }
             else { error.Text = result.FirstError ?? T("web.admin.homeRows.delete.failed"); error.Visibility = Visibility.Visible; }
             return false;
@@ -108,7 +131,7 @@ public sealed partial class AdminHomeSectionsPage
     {
         _selection.Clear(); foreach (var id in result.FailedIds) _selection.Add(id);
         if (result.FailedIds.Count == 0) { CloseEditor(); }
-        if (!many) { if (result.FailedIds.Count == 0) CloseEditor(); return; }
+        if (!many) return;
         var requested = ids.Count; var deleted = result.Deleted; var failed = result.FailedIds.Count;
         if (failed == 0) Toasts?.Success(AdminHomeSectionsText.T("web.admin.common.sections.deleted", AdminHomeSectionsText.Count(deleted)));
         else if (deleted > 0) Toasts?.Warning(AdminHomeSectionsText.T("web.admin.common.sections.partiallyDeleted", AdminHomeSectionsText.Count(requested, ("deleted", deleted))) + " " + result.FirstError);

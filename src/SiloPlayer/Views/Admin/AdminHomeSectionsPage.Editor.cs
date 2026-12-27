@@ -74,6 +74,7 @@ public sealed partial class AdminHomeSectionsPage
     private void BeginEditor(string? onNowRow = null)
     {
         CloseOnNowForm(); _onNowEdit = onNowRow;
+        if (onNowRow != null) _onNowEditETag = _onNow?.ETag;
         // One overlay at a time: an editor still open is taken off the page, so none is left covering it.
         if (_editorOverlay != null) { _root.Children.Remove(_editorOverlay); _editorReads?.Cancel(); _editorReads?.Dispose(); _editorReads = null; }
         _dialogRevision++; _editorOwner = _controller!.State.Owner;
@@ -224,17 +225,41 @@ public sealed partial class AdminHomeSectionsPage
     private async Task ReloadRowAsync(long revision)
     {
         var controller = _controller; var session = _session; var draft = _draft; var original = _original;
-        if (controller == null || session == null || draft == null || original == null || !EditorCurrent(revision)) return;
+        if (controller == null || draft == null || original == null || !EditorCurrent(revision)) return;
         try
         {
-            await controller.ReloadAsync();
-            if (!EditorCurrent(revision) || !controller.CanWrite) return;
-            var fresh = await controller.OpenEditAsync(session.Row.Id);
-            if (!EditorCurrent(revision) || fresh == null) return;
-            var upstream = AdminHomeSectionsDraftFactory.FromRow(fresh.Row, Catalog);
+            AdminHomeSectionDraft upstream;
+            if (_onNowEdit is { } id && _onNow is { } rows)
+            {
+                await rows.ReloadAsync();
+                if (!EditorCurrent(revision)) return;
+                if (rows.Failed) { _editorNotice.Text = T("web.home.addRow.reloadFailed"); return; }
+                var row = rows.Rows.FirstOrDefault(entry => entry.EditorId == id);
+                if (row == null) { CloseEditor(); Toasts?.Error(T("web.home.rows.links.rowGone")); return; }
+                upstream = OnNowDraft(row);
+                // The upstream source may have been created since the editor opened. Rebuild both choice lists.
+                CloseOnNowForm();
+                _onNowEditETag = rows.ETag;
+            }
+            else
+            {
+                if (session == null) return;
+                await controller.ReloadAsync();
+                if (!EditorCurrent(revision) || !controller.CanWrite) return;
+                var fresh = await controller.OpenEditAsync(session.Row.Id);
+                if (!EditorCurrent(revision) || fresh == null) return;
+                upstream = AdminHomeSectionsDraftFactory.FromRow(fresh.Row, Catalog);
+                _session = fresh;
+            }
             var changed = AdminHomeSectionsDraftFactory.MergeReloaded(original, draft, upstream);
-            _session = fresh; _original = CloneDraft(upstream); _draft = draft; _editorDirty = true; RenderForm();
-            var labels = changed.Select(field => T(field switch { "title" => "web.home.addRow.form.rowName", "shows" => "web.home.rows.draft.whatItShows", "itemLimit" => "web.home.addRow.more.itemLimit", _ => "web.home.addRow.more.heroBanner" }));
+            _original = CloneDraft(upstream); _draft = draft; _editorDirty = true; RenderForm();
+            var labels = changed.Select(field => T(field switch
+            {
+                "title" => "web.home.addRow.form.rowName",
+                "shows" => IsOnNow(draft) ? "web.home.rows.onNow.source" : "web.home.rows.draft.whatItShows",
+                "itemLimit" => IsOnNow(draft) ? "web.home.addRow.more.channelLimit" : "web.home.addRow.more.itemLimit",
+                _ => "web.home.addRow.more.heroBanner"
+            }));
             if (changed.Count > 0) _editorNotice.Text = T("web.home.addRow.changedElsewhere", new { fields = string.Join(", ", labels) });
         }
         catch (Exception) { if (EditorCurrent(revision)) _editorNotice.Text = T("web.home.addRow.reloadFailed"); }
@@ -642,7 +667,7 @@ public sealed partial class AdminHomeSectionsPage
     private bool DraftCanSave()
     {
         if (_draft == null) return false;
-        if (IsOnNow(_draft)) return OnNowSourceOf(_draft).Complete && _draft.Title.Length <= 200;
+        if (IsOnNow(_draft)) return OnNowFormWritable && OnNowSourceOf(_draft).Complete && _draft.Title.Length <= 200;
         try
         {
             new AdminHomeSectionDraft { SectionType = _draft.SectionType, Title = string.IsNullOrWhiteSpace(_draft.Title) ? "Row" : _draft.Title,

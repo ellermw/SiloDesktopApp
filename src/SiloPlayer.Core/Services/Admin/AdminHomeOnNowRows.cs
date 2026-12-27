@@ -13,7 +13,7 @@ public sealed class AdminHomeOnNowChangedException : Exception;
 /// saved as one whole list through their own route: each change builds on the one before it and is sent over the validator that one
 /// answered, and a write that fails takes the changes built on it with it. Used from the page's thread.
 /// </summary>
-public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
+public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api, HomeOnNowStore? viewer = null)
 {
     private sealed class Session(MonitorAuthorityLease owner)
     {
@@ -21,15 +21,20 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
         public IReadOnlyList<HomeOnNowEditRow> Saved = [];
         public IReadOnlyList<HomeOnNowEditRow>? Draft;
         public string? ETag;
+        public AdminHomeSectionsFailure Review;
         public Task<string>? Tail;
         public int Writing;
-        public bool Stale, Loading = true, Retrying, Failed, Supported, Enabled;
-        public bool? Live;
+        public bool Stale, Loading = true, Retrying, Failed, Supported, ReadingSettings;
+        public bool? Live, Enabled;
     }
 
     private Session? _session;
 
     public AdminHomeOnNowApi Api => api;
+    public string? ETag => _session?.ETag;
+    public AdminHomeSectionsFailure Review => _session?.Review ?? AdminHomeSectionsFailure.None;
+    public bool SettingsFailed => _session is { Loading: false, Supported: true, Enabled: null };
+    public bool ReadingSettings => _session?.ReadingSettings == true;
     public event Action? Changed;
 
     /// <summary>The rows as the page shows them: those on their way while a write is, else those last read or saved.</summary>
@@ -40,9 +45,9 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
     public bool Failed => _session is { Loading: false, Failed: true };
     public bool Busy => _session is { Writing: > 0 } or { Retrying: true };
     /// <summary>The server has the rows and they were read, so a whole list can be written over them.</summary>
-    public bool Writable => _session is { Loading: false, Retrying: false, Failed: false, Supported: true, ETag: not null, Owner.IsCurrent: true };
+    public bool Writable => _session is { Loading: false, Retrying: false, Failed: false, Review: AdminHomeSectionsFailure.None, Supported: true, ETag: not null, Owner.IsCurrent: true };
     /// <summary>A new row may be an On Now row.</summary>
-    public bool Offered => Writable && _session!.Enabled;
+    public bool Offered => Writable && _session!.Enabled == true;
     /// <summary>Whether Live is on for the acting profile; null when that is not known.</summary>
     public bool? LiveAvailable => _session?.Live;
 
@@ -60,12 +65,13 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
     }
 
     /// <summary>Reads again (Retry, Reload rows, after a section goes): the rows last answered stay on screen while they are read.</summary>
-    public async Task ReloadAsync()
+    public async Task ReloadAsync(bool review = true)
     {
-        if (_session is not { Loading: false, Retrying: false } session) return;
+        if (_session is not { Loading: false, Retrying: false, Writing: 0 } session) return;
         session.Retrying = true;
         Changed?.Invoke();
         await ReadAsync(session);
+        if (review && !session.Failed) session.Review = AdminHomeSectionsFailure.None;
         session.Retrying = false;
         if (ReferenceEquals(_session, session)) Changed?.Invoke();
     }
@@ -85,25 +91,42 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
         catch (Exception) when (owner.IsCurrent) { session.Failed = true; return; }
         catch (Exception) { return; }
         // What the form offers and says. Without an answer no new row is an On Now row and nothing is said about Live.
-        var enabled = api.EnabledAsync(owner, owner.Token);
+        var enabled = ReadSettingsAsync(session);
         var live = api.LiveAvailableAsync(owner, owner.Token);
-        try { session.Enabled = await enabled; }
-        catch (Exception) { session.Enabled = false; }
+        await enabled;
         try { session.Live = await live; }
         catch (Exception) { session.Live = null; }
     }
 
+    public async Task RetrySettingsAsync()
+    {
+        if (_session is not { ReadingSettings: false, Owner.IsCurrent: true } session || !SettingsFailed || Busy) return;
+        session.ReadingSettings = true;
+        Changed?.Invoke();
+        await ReadSettingsAsync(session);
+        session.ReadingSettings = false;
+        if (ReferenceEquals(_session, session)) Changed?.Invoke();
+    }
+
+    private async Task ReadSettingsAsync(Session session)
+    {
+        try { session.Enabled = await api.EnabledAsync(session.Owner, session.Owner.Token); }
+        catch (Exception) { session.Enabled = null; }
+    }
+
     /// <summary>Replaces the rows with <paramref name="next"/>. A failure is thrown once the rows have been read again.</summary>
-    public async Task SaveAsync(IReadOnlyList<HomeOnNowEditRow> next)
+    public async Task SaveAsync(IReadOnlyList<HomeOnNowEditRow> next, string? reviewedETag = null)
     {
         if (_session is not { } session || !Writable) throw new AdminHomeOnNowChangedException();
         session.Draft = next;
         session.Writing++;
-        var run = session.Tail = WriteAsync(session, session.Tail ?? Task.FromResult(session.ETag!), next);
+        var run = session.Tail = WriteAsync(session, session.Tail ?? Task.FromResult(session.ETag!), next, reviewedETag);
         Changed?.Invoke();
         try { await run; }
-        catch
+        catch (Exception error)
         {
+            var failure = Classify(error);
+            if (failure != AdminHomeSectionsFailure.Refused) session.Review = failure;
             session.Stale = true;
             throw;
         }
@@ -120,12 +143,23 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
         }
     }
 
-    private async Task<string> WriteAsync(Session session, Task<string> previous, IReadOnlyList<HomeOnNowEditRow> rows)
+    private async Task<string> WriteAsync(Session session, Task<string> previous, IReadOnlyList<HomeOnNowEditRow> rows, string? reviewedETag)
     {
         var etag = await previous;
-        var written = await api.ReplaceAsync(session.Owner, etag, rows, session.Owner.Token);
+        if (reviewedETag != null && reviewedETag != etag) throw new AdminHomeOnNowChangedException();
+        // The store checks this viewer identity even if navigation retires the page during the PUT.
+        var context = session.Owner.Context;
+        AdminHomeOnNowRead written;
+        try { written = await api.ReplaceAsync(session.Owner, etag, rows, session.Owner.Token); }
+        catch (Exception error)
+        {
+            if (Classify(error) == AdminHomeSectionsFailure.Unknown) viewer?.NoteRowsWritten(context);
+            throw;
+        }
         session.Saved = written.Rows;
-        return session.ETag = written.ETag;
+        session.ETag = written.ETag;
+        viewer?.NoteRowsWritten(context);
+        return written.ETag;
     }
 
     public Task SetShownAsync(string id, bool shown) => SaveAsync(Rows.Select(row => row.EditorId == id ? row with { Shown = shown } : row).ToArray());
@@ -145,13 +179,20 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
         }
         catch (Exception error)
         {
-            results.AddRange(changed.Select(row => Result(row, AdminHomeSectionsRowOutcome.Failed, FailureText(error))));
+            var outcome = Classify(error) switch
+            {
+                AdminHomeSectionsFailure.Unknown => AdminHomeSectionsRowOutcome.Unknown,
+                AdminHomeSectionsFailure.Conflict => AdminHomeSectionsRowOutcome.Changed,
+                _ => AdminHomeSectionsRowOutcome.Failed
+            };
+            results.AddRange(changed.Select(row => Result(row, outcome, FailureText(error))));
         }
         return results;
     }
 
     /// <summary>Deletes the rows, with every profile's choice about them.</summary>
-    public Task DeleteAsync(IReadOnlyList<string> ids) => SaveAsync(Rows.Where(row => !ids.Contains(row.EditorId, StringComparer.Ordinal)).ToArray());
+    public Task DeleteAsync(IReadOnlyList<string> ids, string? reviewedETag = null) =>
+        SaveAsync(Rows.Where(row => !ids.Contains(row.EditorId, StringComparer.Ordinal)).ToArray(), reviewedETag);
 
     /// <summary>Saves where a move left the rows among the sections. False when it moved no On Now row.</summary>
     public async Task<bool> PlaceAsync(IReadOnlyList<string> orderedIds)
@@ -170,18 +211,27 @@ public sealed class AdminHomeOnNowRows(AdminHomeOnNowApi api)
         return Rows.FirstOrDefault(row => row.Id != null && !before.Contains(row.Id))?.EditorId;
     }
 
-    public async Task EditAsync(string id, string title, HomeOnNowSource source, int itemLimit)
+    public async Task EditAsync(string id, string title, HomeOnNowSource source, int itemLimit, string? reviewedETag = null)
     {
         if (Rows.All(row => row.EditorId != id)) throw new AdminHomeOnNowChangedException();
         await SaveAsync(Rows.Select(row => row.EditorId == id
             ? row with { Title = title.Trim(), Source = source, ItemLimit = Math.Clamp(itemLimit, 1, HomeOnNowSource.MostShown) }
-            : row).ToArray());
+            : row).ToArray(), reviewedETag);
     }
 
-    /// <summary>The server's own words for a refused write, else that the row could not be saved.</summary>
-    public static string FailureText(Exception error) => error is ApiException api
-        ? AdminHomeSectionsController.RefusalText(api)
-        : AdminHomeSectionsText.T("web.admin.homeRows.row.saveFailed");
+    private static AdminHomeSectionsFailure Classify(Exception error) => error switch
+    {
+        AdminHomeOnNowChangedException or ApiException { StatusCode: 412 } => AdminHomeSectionsFailure.Conflict,
+        ApiException { StatusCode: >= 400 and < 500 and not 408 } => AdminHomeSectionsFailure.Refused,
+        _ => AdminHomeSectionsFailure.Unknown
+    };
+
+    public static string FailureText(Exception error) => Classify(error) switch
+    {
+        AdminHomeSectionsFailure.Refused => AdminHomeSectionsController.RefusalText((ApiException)error),
+        AdminHomeSectionsFailure.Conflict => new AdminHomeSectionsConflictException().Message,
+        _ => new AdminHomeSectionsUnknownException().Message
+    };
 
     private static AdminHomeSectionsRowResult Result(HomeOnNowEditRow row, AdminHomeSectionsRowOutcome outcome, string? message = null) =>
         new(row.EditorId, Title(row), outcome, message);
