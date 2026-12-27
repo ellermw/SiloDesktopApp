@@ -16,6 +16,12 @@ public partial class PlayerService
 
     private bool IsPlaybackInfoShown => _mpv != null && ReferenceEquals(_playbackInfoShownOn, _mpv);
 
+    private void ResetPlaybackInfoAnnouncements()
+    {
+        _playbackInfoAnnouncements?.Dispose();
+        _playbackInfoAnnouncements = null;
+    }
+
     /// <summary>
     /// Playback Info is drawn by the OSC as an ASS overlay, which has no UI
     /// Automation peers. The OSC hands over its displayed rows when the panel
@@ -29,12 +35,12 @@ public partial class PlayerService
     {
         if (reason is "close" or "open" || !IsPlaybackInfoShown)
         {
-            _playbackInfoAnnouncements?.Dispose();
-            _playbackInfoAnnouncements = null;
+            ResetPlaybackInfoAnnouncements();
             _playbackInfoShownOn = null;
         }
         if (reason is "open" or "update") _playbackInfoShownOn = _mpv;
-        if (_closing || _mpv == null || reason is not ("open" or "update") ||
+        // Rows already in transit when the list took focus are no longer displayed.
+        if (_closing || _mpv == null || _live?.IsBrowsing == true || reason is not ("open" or "update") ||
             App.MainWindowInstance?.Content is not UIElement root) return;
         var rows = PlaybackStatsSnapshot.Parse(json);
         if (rows == null || rows.Count == 0) return;

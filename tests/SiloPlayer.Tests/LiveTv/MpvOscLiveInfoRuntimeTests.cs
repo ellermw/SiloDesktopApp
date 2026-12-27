@@ -197,8 +197,16 @@ public sealed partial class MpvOscRuntimeTests
         sent = {}
         handlers['osc-live-browsing']('true', '0.4', '0') shown()
         assert(drawn() == '' and s.stats_panel_rect == nil and s.layout.btn_live_info == nil, 'the list has the room')
+        assert(not has(all(), 'silo-stats-panel-rows'), 'hidden rows were announced or closed')
         handlers['osc-live-browsing']('false') shown()
         assert(drawn() ~= '' and s.stats_panel_rect and not has(all(), 'silo-live-info'), 'the panel did not come back')
+        assert(has(all(), 'silo-stats-panel-rows update'), 'unchanged rows were not handed back on return')
+        sent = {}
+        handlers['osc-live-browsing']('true', '0.4', '0') shown()
+        rows('1000×700') shown()
+        assert(not has(all(), 'silo-stats-panel-rows'), 'new rows were announced while browsing')
+        handlers['osc-live-browsing']('false') shown()
+        assert(has(all(), 'silo-stats-panel-rows update') and has(all(), '1000×700'), 'the latest rows did not return')
         sent = {}
         handlers['osc-live-clear']()
         assert(has(all(), 'silo-live-info false') and not s.stats_visible and drawn() == '', 'leaving: ' .. all())

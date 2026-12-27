@@ -9706,6 +9706,12 @@ function state.define_live_tv()
         mp.register_script_message("osc-live-browsing", function(value, right, bottom)
             local was_open = live.list_open()
             live.browsing = value == "true"
+            if live.browsing and live.info_told then
+                -- Force an update on return even if the rows haven't changed. An empty string
+                -- keeps the panel open for the host, including if it closes while hidden.
+                if state.stats_rows_sent then state.stats_rows_sent = "" end
+                live.info_placed = nil
+            end
             live.taken = { right = clamp(tonumber(right) or 0, 0, 0.95), bottom = clamp(tonumber(bottom) or 0, 0, 0.95) }
             if live.list_open() then
                 -- A resize repeats the open message while the list owns focus.

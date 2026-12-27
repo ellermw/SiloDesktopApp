@@ -52,6 +52,9 @@ internal sealed class PlaybackStatsAnnouncements(ILiveClock clock, IReadOnlyList
         _pending = null;
     }
 
+    // Keep the last spoken values and throttle until the OSC sends the newly displayed rows.
+    internal void Suspend() => Cancel();
+
     public void Dispose() => Cancel();
 }
 

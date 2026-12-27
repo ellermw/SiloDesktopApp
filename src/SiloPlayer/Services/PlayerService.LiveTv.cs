@@ -200,6 +200,10 @@ public partial class PlayerService
             Online = IsLiveOnline(owner.BaseUrl),
         });
         surface.Channel = live;
+        live.BrowsingStarted += () =>
+        {
+            if (_live == live) _playbackInfoAnnouncements?.Suspend();
+        };
         _channel = _live = live;
         _liveEvents = SubscribeLiveEvents(live, dispatcher);
         SetState(PlayerState.Expanded);

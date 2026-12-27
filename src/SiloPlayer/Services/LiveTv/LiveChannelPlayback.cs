@@ -1215,12 +1215,17 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     /// <summary>The group of the channel on, as its source names it: empty for none, null while the channel is not known.</summary>
     public string? ChannelGroup => (Known ?? _picked) is { } channel ? channel.Group ?? "" : null;
 
+    internal bool IsBrowsing => _browsing;
+    internal event Action? BrowsingStarted;
+
     /// <summary>The channel list is open: the controls go, and the cover keeps to the part of the window the picture has.</summary>
     /// <param name="right">The share of the window's width the list takes at its right.</param>
     /// <param name="bottom">The share of its height a list under the picture takes.</param>
     public void SetBrowsing(bool browsing, double right = 0, double bottom = 0)
     {
+        var entering = browsing && !_browsing;
         _browsing = browsing;
+        if (entering) BrowsingStarted?.Invoke();
         _besideList = browsing ? (right, bottom) : default;
         Publish();
     }

@@ -208,6 +208,33 @@ public sealed class LiveInfoSectionsTests
     }
 
     [Fact]
+    public void BrowsingCancelsTheDeadlineUntilThePanelDisplaysItsCurrentCounters()
+    {
+        var kit = new ChannelKit().On("a");
+        kit.Player.SetInfoShown(true);
+        static PlaybackStatsRow[] Rows(string dropped, string buffer) =>
+        [
+            new("live.player.dropped", "PLAYER", "Dropped frames", dropped),
+            new("live.player.bufferAhead", "PLAYER", "Buffer ahead", buffer),
+        ];
+        var spoken = new List<string>();
+        using var panel = new PlaybackStatsAnnouncements(kit.Clock, Rows("0", "4 s"),
+            changes => spoken.AddRange(changes.Select(row => row.Value)));
+        kit.Player.BrowsingStarted += panel.Suspend;
+        kit.Play(1);
+        panel.Update(Rows("1", "3 s"));
+        kit.Player.SetBrowsing(true);
+        kit.Play(15);
+        Assert.Empty(spoken);
+
+        kit.Player.SetBrowsing(false);
+        Assert.Empty(spoken);
+        // The dropped count is still due, but the buffer returned to its last spoken value.
+        panel.Update(Rows("1", "4 s"));
+        Assert.Equal(["1"], spoken);
+    }
+
+    [Fact]
     public void TheRowsAreSaidInTheFormTheHostReadsThemBack()
     {
         var json = JsonSerializer.Serialize(LiveInfoSections.Build("s", Json(Transcoded), new(), default));
@@ -355,11 +382,19 @@ public sealed class LiveInfoPlaybackTests
         Assert.Equal("", kit.Hud.GetProperty("info").GetString());
         kit.Player.SetInfoShown(true);
         kit.Clock.Advance(10_000);
+        Assert.True(kit.Covered);
+        Assert.Equal("You’re offline. The channel continues when you’re back.", kit.Status);
         Assert.Single(kit.Starts);
         Assert.Equal(1, kit.Screen.Measured);
         Assert.Equal(1, Said(kit));
 
+        var restart = new TaskCompletionSource<TvPlaySession>();
+        kit.OnStart = (_, _) => restart.Task;
         kit.Player.SetOnline(true);
+        kit.Clock.Flush();
+        Assert.Equal(2, kit.Starts.Count);
+        Assert.Equal("Connecting to the channel", kit.Status);
+        restart.SetResult(kit.Session("s2", "a"));
         kit.Show();
         Assert.StartsWith("s2", kit.Hud.GetProperty("info").GetString());
         kit.Player.SetInfoShown(true);

@@ -791,7 +791,7 @@ public sealed class LiveSessionController
         {
             _restarts++;
             // Retire the old load now: the restart may wait indefinitely for the network.
-            Set(new LiveStarting(held.ChannelId, _clock.NowMs));
+            Set(new LiveRecovering(held.ChannelId));
             BeginAfter(0, held.ChannelId);
             return;
         }
