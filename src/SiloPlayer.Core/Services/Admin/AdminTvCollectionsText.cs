@@ -241,6 +241,8 @@ public static class AdminTvCollectionsText
         ["conflict.reloaded.overwrites"] = "Another admin also edited {fields}. Saving will overwrite their changes.",
         ["conflict.reloaded.updated"] = "Reloaded latest values for: {fields}.",
         ["live.channels.group"] = "Source group",
+        ["live.channels.allGroups"] = "All source groups",
+        ["live.field.followedGroupsFind"] = "Search groups",
         ["live.field.followedGroupsNoMatch"] = "No matching groups.",
         ["live.groupCollection.copy"] = "Add once",
         ["live.groupCollection.copyHelp"] = "Starts with the channels that are on now, and nothing after that.",

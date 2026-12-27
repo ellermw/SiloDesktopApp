@@ -433,6 +433,7 @@ public partial class App : Application
         services.AddAdminCollections();
         services.AddAdminTvChannels();
         services.AddAdminHomeSections();
+        services.AddAdminTvCollections();
         services.AddAdminUserResources();
         services.AddAdminRequests();
         services.AddAdminIssues();

@@ -165,6 +165,7 @@ public sealed class AdminTvCollectionsContractTests : IDisposable
             .SelectMany(path => Regex.Matches(File.ReadAllText(path), "\"((?:access|builder|channels|collections|common|conflict|live|nav|setup|web\\.admin|web\\.ui)\\.[A-Za-z.]*[A-Za-z])\"").Select(match => match.Groups[1].Value))
             .Distinct().ToArray();
         Assert.True(keys.Length > 60, $"{keys.Length} keys were found.");
-        Assert.All(keys, key => Assert.NotEqual(key, AdminTvCollectionsText.T(key)));
+        // A message of the shared catalog that is given no page is not written: the pagers give both.
+        Assert.All(keys, key => Assert.NotEqual(key, AdminTvCollectionsText.T(key, ("page", 1), ("pages", 2))));
     }
 }

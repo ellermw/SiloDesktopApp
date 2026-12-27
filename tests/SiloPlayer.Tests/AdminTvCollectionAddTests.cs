@@ -298,6 +298,8 @@ public sealed class AdminTvCollectionAddTests
         bench.List.Open();
         // Without a placeholder, and already with the new name.
         Assert.Equal((false, "Desk"), (bench.List.IsLoading, bench.List.Rows![0].Name));
+        // The page of it has its name before it is read.
+        Assert.Equal(("Desk", null), (bench.Store.Known("3")?.Name, bench.Store.Known("4")));
         var kept = bench.Server.Of("GET /api/v2/admin/tv/collections").Count();
         await Until(() => bench.Server.Of("GET /api/v2/admin/tv/collections").Count() > 1, "the list again");
         Assert.InRange(kept, 1, 2);
@@ -305,6 +307,7 @@ public sealed class AdminTvCollectionAddTests
         bench.List.Suspend();
         bench.Time.Advance(TimeSpan.FromMinutes(6));
         Assert.Null(bench.List.Rows);
+        Assert.Null(bench.Store.Known("3"));
     });
 
     [Fact]

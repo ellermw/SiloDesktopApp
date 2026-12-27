@@ -110,6 +110,9 @@ public sealed class AdminTvCollectionsStore
     internal AdminTvCollectionKept<IReadOnlyList<AdminTvCollectionRecord>> Collections { get; }
     internal AdminTvCollectionKept<IReadOnlyList<AdminTvListSource>> Sources { get; }
 
+    /// <summary>What the list knows of a collection before its page is read: its name, and how much it holds. Null when the list is not there.</summary>
+    public AdminTvCollectionRecord? Known(string id) => Collections.Value?.FirstOrDefault(row => row.Id == id);
+
     /// <summary>Puts a collection that was written in its place in the list, so that the list does not show what it was before.</summary>
     internal void Wrote(AdminTvCollectionRecord record) => Collections.Change(rows =>
     {
