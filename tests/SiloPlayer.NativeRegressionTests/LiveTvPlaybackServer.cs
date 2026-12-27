@@ -399,7 +399,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         timeshift_window_seconds = this[session.ChannelId].Rewind,
         inventory = new { captions = this[session.ChannelId].CaptionServices },
         end_reason = session.EndReason,
-        playback = this[session.ChannelId].Playback ?? new { video = new { codec = session.IsOwn ? "hevc" : "h264" } },
+        playback = this[session.ChannelId].Playback ?? (this[session.ChannelId].Own != null ? new { video = new { codec = session.IsOwn ? "hevc" : "h264" } } : null),
     };
 
     private object Of(Channel channel) => new

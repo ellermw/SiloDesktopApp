@@ -195,10 +195,20 @@ public sealed record TvPlaySession
     public bool HasEnded => State == TvPlaySessionStates.Ended;
 
     /// <summary>The player is given the source's own HEVC.</summary>
-    public bool IsHevc => Playback is { ValueKind: JsonValueKind.Object } playback
-        && playback.TryGetProperty("video", out var video) && video.ValueKind == JsonValueKind.Object
-        && video.TryGetProperty("codec", out var codec) && codec.ValueKind == JsonValueKind.String
-        && codec.GetString() == "hevc";
+    public bool IsHevc
+    {
+        get
+        {
+            try
+            {
+                return Playback is { ValueKind: JsonValueKind.Object } playback
+                    && playback.TryGetProperty("video", out var video) && video.ValueKind == JsonValueKind.Object
+                    && video.TryGetProperty("codec", out var codec) && codec.ValueKind == JsonValueKind.String
+                    && codec.GetString() == "hevc";
+            }
+            catch (InvalidOperationException) { return false; } // Lookup can unescape malformed property names too.
+        }
+    }
 
     public override string ToString() => $"TvPlaySession {{ Id = {Id}, Channel = {ChannelId}, State = {State}, EndReason = {EndReason} }}";
 }
