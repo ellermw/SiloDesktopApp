@@ -213,7 +213,10 @@ public partial class LibraryViewModel
     {
         count = Math.Max(1, count);
         if (_refreshViewportTarget is { } target && start >= target.Start && start + count <= target.Start + target.Count)
+        {
+            _refreshRequestedViewport = null; // The user returned before the queued seek began.
             return;
+        }
         _refreshRequestedViewport = (start, count);
     }
 
@@ -224,6 +227,13 @@ public partial class LibraryViewModel
         _extentBeforeRefreshGrowth = null;
         TotalCount = _estimatedTotalItems = extent;
         Items.SetCount(extent);
+    }
+
+    private void RestoreUnconfirmedGrowth()
+    {
+        if (_extentBeforeRefreshGrowth is int extent && (_confirmedRefreshViewport is not { } kept ||
+            kept.Start > extent || kept.Start + kept.Response.Items.Count < TotalCount || _confirmedRefreshEnd < TotalCount))
+            RestoreHeldExtent();
     }
 
     /// <summary>Publishes fresh viewport rows, joining a confirmed range they touch or replacing one the viewport left.</summary>
@@ -306,7 +316,7 @@ public partial class LibraryViewModel
         var pending = new List<(int Start, int Count, bool Viewport)>();
         var viewportRows = new List<MediaItem>();
         int? viewportEnd = null;
-        void PublishViewportChunk(int start, int count, int readStart, CatalogResponse response)
+        void PublishViewportChunk(int start, int count, int readStart, CatalogResponse response, bool terminalViewport)
         {
             var rows = response.Items.Skip(start - readStart);
             // Transport recovery has no old rows to mix in. A content reread must move
@@ -324,7 +334,7 @@ public partial class LibraryViewModel
             }
             if (!response.HasMore) viewportEnd ??= readStart + response.Items.Count;
             if (start == target.Start + viewportRows.Count)
-                viewportRows.AddRange(start + count == previousExtent ? rows : rows.Take(count));
+                viewportRows.AddRange(terminalViewport ? rows : rows.Take(count));
             if (start + count == target.Start + target.Count)
             {
                 // A retry can replace a previously enlarged viewport with a shorter snapshot.
@@ -386,8 +396,7 @@ public partial class LibraryViewModel
                     _confirmedRefreshViewport = null;
                     _confirmedRefreshViewportVersion = -1;
                 }
-                if (_confirmedRefreshViewport is not { } kept || kept.Start + kept.Response.Items.Count < TotalCount)
-                    RestoreHeldExtent();
+                RestoreUnconfirmedGrowth();
                 ResumeOptionalCatalogReads();
                 WindowLoaded?.Invoke();
             }
@@ -431,7 +440,9 @@ public partial class LibraryViewModel
                         CatalogResponse? replacement = existing;
                         // Even a short old tail can overflow the first wire page. Follow HasMore
                         // for one more page, including when a held read becomes the viewport.
-                        var terminalViewport = viewportChunk && _catalogRefreshRetainsRows && start + count == previousExtent;
+                        // A joined target can include the provisional tail of an earlier snapshot.
+                        var terminalViewport = viewportChunk && _catalogRefreshRetainsRows && _refreshViewportTarget is { } target &&
+                            start + count == target.Start + target.Count && (start + count == previousExtent || start + count == TotalCount);
                         var readCount = terminalViewport ? CatalogWindowPageSize + 1 : start + count - readStart;
                         var consistent = await FetchWindowAsync(readStart, readCount, false, response => replacement = response,
                             snapshot, ct, publishState: false, existing: existing);
@@ -447,13 +458,13 @@ public partial class LibraryViewModel
                         snapshot ??= replacement.Snapshot;
                         MediaItemCollectionReconciler.KeepUnchanged(held, replacement.Items);
                         var mergeCount = covering >= 0 ? replacements[covering].Count : count;
-                        if (_catalogRefreshRetainsRows && start + count == previousExtent)
+                        if (terminalViewport)
                             mergeCount = Math.Max(mergeCount, replacement.Items.Count);
                         if (covering >= 0) replacements[covering] = (readStart, mergeCount, replacement);
                         else { replacements.Add((start, mergeCount, replacement)); refreshed++; }
                         // The viewport need not wait for distant held windows.
                         if (viewportChunk)
-                            PublishViewportChunk(start, count, readStart, replacement);
+                            PublishViewportChunk(start, count, readStart, replacement, terminalViewport);
                     }
                 }
                 catch (ApiException ex) when (ex.StatusCode == 400 && ex.ErrorCode == "invalid_cursor" && Current())
@@ -554,6 +565,7 @@ public partial class LibraryViewModel
     /// </summary>
     private void RetireUnconfirmedHeldRows()
     {
+        RestoreUnconfirmedGrowth();
         _pageResponses.Clear();
         _recentWindows.Clear();
         _completedBoundaries.Clear();

@@ -67,6 +67,7 @@ internal sealed class ChannelTile : Grid
         var url = LiveImages.Resolve(channel.LogoUrl);
         _url = url == null ? null : TvImages.Logo(url);
         var identity = url == null ? "" : TvImages.Identity(url);
+        if (_url != null) LiveLogos.Renew(identity, _url);
         if (identity != _identity)
         {
             _identity = identity;
@@ -108,7 +109,7 @@ internal sealed class ChannelTile : Grid
             if (version != _version) return;
             await ArtworkViewport.WaitAsync(this, default);
             if (version != _version) return;
-            var logo = await LiveLogos.GetAsync(identity, url);
+            var logo = await LiveLogos.GetAsync(identity, _url ?? url);
             if (version != _version) return;
             if (logo == null) { TryLoad(); return; }
             Reveal(logo, fade: SystemMotion.AnimationsEnabled);

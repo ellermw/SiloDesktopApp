@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Helpers;
 
@@ -43,7 +44,9 @@ internal sealed class AdminPosterArtwork
     internal static string? WebUrl(string? url)
         => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri.AbsoluteUri : null;
 
-    internal void SetUrl(string? url)
+    internal void SetUrl(string? url) => SetSessionUrl(url, null);
+
+    internal void SetSessionUrl(string? url, string? source)
     {
         url = WebUrl(url);
         var changed = url != _url;
@@ -51,7 +54,8 @@ internal sealed class AdminPosterArtwork
         var images = App.Services.GetService<ImageService>();
         var client = App.Services.GetService<SiloApiClient>();
         var key = url != null && images != null && _isCurrent()
-            ? DecodedArtworkCache.Capture(images, client, ImageService.NormalizeImageUrlForCache(url), _width, false, _adminEpoch)
+            ? DecodedArtworkCache.Capture(images, client, source?.StartsWith("/api/v2/artwork/", StringComparison.Ordinal) == true
+                ? DashboardDataStore.StablePoster(source)! : ImageService.NormalizeImageUrlForCache(url), _width, false, _adminEpoch)
             : null;
         if (key != _key)
         {

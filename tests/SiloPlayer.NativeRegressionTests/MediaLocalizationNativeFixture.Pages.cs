@@ -25,7 +25,6 @@ internal static partial class MediaLocalizationNativeFixture
         using var scoped = new LocalizedServices(original, recommendationsModel);
         servicesField.SetValue(null, scoped);
         var controls = new List<FrameworkElement>();
-        var previousSort = PosterCard.CurrentSortKey;
         var stage = new Grid { Width = 1100, Height = 760 };
         parent.Children.Add(stage);
         try
@@ -79,7 +78,7 @@ internal static partial class MediaLocalizationNativeFixture
             for (var pass = 0; pass < 3; pass++)
             {
                 var language = new[] { "de", "ar", "ja" }[pass];
-                PosterCard.CurrentSortKey = "content_rating";
+                subtitleCard.CurrentSortKey = "content_rating";
                 Apply(language); await Task.Delay(200);
                 var guide = Get<Grid>(requests, "StatusGuideGrid");
                 Require(guide.RowDefinitions.Count == 8 && guide.RowDefinitions.All(row => row.Height.IsAuto), "Request status guide entries lack separate Auto rows");
@@ -147,7 +146,6 @@ internal static partial class MediaLocalizationNativeFixture
         {
             stage.Children.Clear();
             parent.Children.Remove(stage);
-            PosterCard.CurrentSortKey = previousSort;
             servicesField.SetValue(null, original);
         }
     }

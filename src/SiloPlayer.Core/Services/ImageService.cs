@@ -23,12 +23,36 @@ public class ImageService : IDisposable
     private readonly SemaphoreSlim _downloadLock = new(16);
     private readonly ConcurrentDictionary<string, InflightDownload> _inflightDownloads = new();
     // Different signatures can transfer concurrently. Keep ordering state only while
-    // transfers for the same positive cache key overlap.
+    // lookups or transfers for the same positive cache key overlap.
     private sealed class Publication
     {
-        internal int Active, Started, Published;
+        internal int Active;
+        internal long Started, Published;
+        internal ArtworkSource Winner;
     }
     private readonly Dictionary<string, Publication> _publications = new();
+
+    private sealed record ArtworkRequest(ImageService Owner, string Key, Publication Publication, long Generation) : IDisposable
+    {
+        public void Dispose() => Owner.ReleasePublication(Key, Publication);
+    }
+
+    private ArtworkRequest BeginRequest(string key)
+    {
+        lock (_publications)
+        {
+            if (!_publications.TryGetValue(key, out var publication)) _publications[key] = publication = new();
+            publication.Active++;
+            return new(this, key, publication, ++publication.Started);
+        }
+    }
+
+    private void ReleasePublication(string key, Publication publication)
+    {
+        lock (_publications)
+            if (--publication.Active == 0) _publications.Remove(key);
+    }
+
     private readonly ConcurrentDictionary<string, long> _negativeCache = new();
     private readonly HashSet<string> _missingImages = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<string> _negativeEvictionOrder = new();
@@ -71,9 +95,17 @@ public class ImageService : IDisposable
     /// <summary>Reject only the revision handed to the decoder, never a later replacement.</summary>
     public void RejectImageDecode(ArtworkSource source)
     {
-        if (source.Path is { } path && source.DiskRevision is { } revision)
-            _diskCache.RejectDecode(Path.GetFileName(path), revision);
         if (source.MemoryKey is not { } key) return;
+        if (source.DiskRevision is { } revision)
+            _diskCache.RejectDecode(GetDiskFileName(key), revision);
+        else if (source.Bytes != null)
+        {
+            Publication? publication;
+            lock (_publications) _publications.TryGetValue(key, out publication);
+            if (publication != null)
+                lock (publication)
+                    if (ReferenceEquals(publication.Winner.Bytes, source.Bytes)) publication.Winner = default;
+        }
         lock (_memoryGate)
         {
             if (!_memoryCache.TryGetValue(key, out var entry)) return;
@@ -124,7 +156,7 @@ public class ImageService : IDisposable
         if (TryGetMemoryImage(cacheKey, fileName, out var cached))
         {
             _diskCache.Touch(fileName);
-            return Task.FromResult<byte[]?>(cached);
+            return Task.FromResult(cached.Bytes);
         }
 
         // 2/3. Disk or network path — ALL sync I/O (File.Exists, disk reads,
@@ -132,9 +164,11 @@ public class ImageService : IDisposable
         //      blocks on the filesystem. Under contention (many downloads
         //      completing concurrently), File.Exists alone can take 50-100ms
         //      per call; times N visible cards that's a multi-second freeze.
+        var request = BeginRequest(cacheKey);
         var use = _diskCache.BeginUse(fileName);
         return Task.Run(async () =>
         {
+            using (request)
             using (use)
             {
                 ct.ThrowIfCancellationRequested();
@@ -151,7 +185,7 @@ public class ImageService : IDisposable
                 if (IsNegativeCacheHit(negativeCacheKey))
                     return null;
 
-                var source = await GetOrStartDownloadAsync(negativeCacheKey, cacheKey, fileName, url, http, ct,
+                var source = await GetOrStartDownloadAsync(negativeCacheKey, request, fileName, url, http, ct,
                     serverBaseUrl: serverBaseUrl, onPresetRejected: onPresetRejected)
                     .ConfigureAwait(false);
                 if (source.Bytes != null) return source.Bytes;
@@ -217,9 +251,11 @@ public class ImageService : IDisposable
         // All sync I/O (File.Exists) goes on the thread pool so the UI thread
         // never blocks on disk ops. Fast-path: if download is already inflight,
         // reuse its Task.
+        var request = BeginRequest(cacheKey);
         var use = _diskCache.BeginUse(fileName);
         return Task.Run<ArtworkSource>(async () =>
         {
+            using (request)
             using (use)
             {
                 ct.ThrowIfCancellationRequested();
@@ -228,8 +264,7 @@ public class ImageService : IDisposable
                     if (directory == null)
                     {
                         if (!allowMemory) return default;
-                        if (TryGetMemoryImage(cacheKey, fileName, out var cached))
-                            return new ArtworkSource(null, cached, FromCache: true) { MemoryKey = cacheKey };
+                        if (TryGetMemoryImage(cacheKey, fileName, out var cached)) return cached;
                     }
                     else if (use.Ready.IsCompleted && _diskCache.TryUseFile(directory, fileName, out var revision))
                         return new ArtworkSource(Path.Combine(directory.Path, fileName), null, FromCache: true) { DiskRevision = revision, MemoryKey = cacheKey };
@@ -240,7 +275,7 @@ public class ImageService : IDisposable
                     return default;
 
                 ct.ThrowIfCancellationRequested();
-                return await GetOrStartDownloadAsync(negativeCacheKey, cacheKey, fileName, url, http, ct, waitForSharedDownload, serverBaseUrl)
+                return await GetOrStartDownloadAsync(negativeCacheKey, request, fileName, url, http, ct, waitForSharedDownload, serverBaseUrl)
                     .ConfigureAwait(false);
             }
         });
@@ -264,7 +299,7 @@ public class ImageService : IDisposable
 
     private async Task<ArtworkSource> GetOrStartDownloadAsync(
         string negativeCacheKey,
-        string cacheKey,
+        ArtworkRequest request,
         string fileName,
         string url,
         HttpClient http,
@@ -273,7 +308,7 @@ public class ImageService : IDisposable
         string? serverBaseUrl = null,
         Action? onPresetRejected = null)
     {
-        var download = JoinInflightDownload(negativeCacheKey, cacheKey, fileName, url, http, serverBaseUrl);
+        var download = JoinInflightDownload(negativeCacheKey, request, fileName, url, http, serverBaseUrl);
         try
         {
             var result = await (waitForSharedDownload ? download.Completion! : download.Completion!.WaitAsync(ct)).ConfigureAwait(false);
@@ -288,7 +323,7 @@ public class ImageService : IDisposable
 
     private InflightDownload JoinInflightDownload(
         string negativeCacheKey,
-        string cacheKey,
+        ArtworkRequest request,
         string fileName,
         string url,
         HttpClient http,
@@ -313,7 +348,7 @@ public class ImageService : IDisposable
                         download.Completion = DownloadArtworkAsync(
                             download,
                             download.SlotWait.Token,
-                            cacheKey,
+                            request,
                             fileName,
                             url,
                             http,
@@ -376,36 +411,26 @@ public class ImageService : IDisposable
     private async Task<ArtworkSource> DownloadArtworkAsync(
         InflightDownload download,
         CancellationToken slotWait,
-        string cacheKey,
+        ArtworkRequest request,
         string fileName,
         string url,
         HttpClient http,
         string negativeCacheKey,
         string? serverBaseUrl)
     {
-        Publication publication;
-        int generation;
-        lock (_publications)
-        {
-            if (!_publications.TryGetValue(cacheKey, out publication!)) _publications[cacheKey] = publication = new();
-            publication.Active++;
-            generation = ++publication.Started;
-        }
+        // A slot-owning transfer can outlive even its last cancelled waiter.
+        lock (_publications) request.Publication.Active++;
         try
         {
-            return await TransferAsync(download, slotWait, cacheKey, fileName, url, http, negativeCacheKey, serverBaseUrl,
-                publication, generation).ConfigureAwait(false);
+            return await TransferAsync(download, slotWait, request.Key, fileName, url, http, negativeCacheKey, serverBaseUrl,
+                request.Publication, request.Generation).ConfigureAwait(false);
         }
-        finally
-        {
-            lock (_publications)
-                if (--publication.Active == 0) _publications.Remove(cacheKey);
-        }
+        finally { ReleasePublication(request.Key, request.Publication); }
     }
 
     private async Task<ArtworkSource> TransferAsync(InflightDownload download, CancellationToken slotWait,
         string cacheKey, string fileName, string url, HttpClient http, string negativeCacheKey, string? serverBaseUrl,
-        Publication publication, int generation)
+        Publication publication, long generation)
     {
         // The slot wait has no deadline: a download queued behind a full poster grid or a slow server must still run while a
         // caller waits for it, so the deadline bounds only the transfer and starts once the slot is held. The wait ends early
@@ -438,11 +463,21 @@ public class ImageService : IDisposable
             {
                 if (directory != null && diskUse.Ready.IsCompleted && _diskCache.TryUseFile(directory, fileName, out var revision))
                     return new ArtworkSource(diskPath, null, FromCache: true) { DiskRevision = revision, MemoryKey = cacheKey };
-                if (directory == null && TryGetMemoryImage(cacheKey, fileName, out var cached))
-                    return new ArtworkSource(null, cached, FromCache: true) { MemoryKey = cacheKey };
+                if (directory == null && TryGetMemoryImage(cacheKey, fileName, out var cached)) return cached;
                 return default;
             }
+            ArtworkSource Winner()
+            {
+                var winner = publication.Winner;
+                // A rejected memory winner may still be leaving the LRU. Never reacquire it.
+                if (winner is { Bytes: null, Path: null }) return default;
+                if (winner.Bytes != null || winner.DiskRevision is { } revision && _diskCache.IsCurrent(fileName, revision))
+                    return winner with { FromCache = true };
+                return CachedSource();
+            }
             // Double-check after acquiring a slot; another request may have published the image.
+            lock (publication)
+                if (generation < publication.Published) return Winner();
             var hit = CachedSource();
             if (hit.FromCache) return hit;
 
@@ -503,7 +538,7 @@ public class ImageService : IDisposable
                 if (staged != null) await diskUse.Ready.WaitAsync(ct).ConfigureAwait(false);
                 lock (publication)
                 {
-                    if (generation < publication.Published) return CachedSource();
+                    if (generation < publication.Published) return Winner();
                     ArtworkSource result;
                     if (staged == null)
                     {
@@ -520,6 +555,7 @@ public class ImageService : IDisposable
                         result = new ArtworkSource(diskPath, null) { DiskRevision = revision, MemoryKey = cacheKey };
                     }
                     publication.Published = generation;
+                    publication.Winner = result;
                     return result;
                 }
             }
@@ -575,7 +611,7 @@ public class ImageService : IDisposable
             || prefix.StartsWith("<html", StringComparison.Ordinal);
     }
 
-    private bool TryGetMemoryImage(string key, string fileName, out byte[]? bytes)
+    private bool TryGetMemoryImage(string key, string fileName, out ArtworkSource source)
     {
         lock (_memoryGate)
         {
@@ -584,10 +620,10 @@ public class ImageService : IDisposable
             {
                 _evictionOrder.Remove(entry);
                 _evictionOrder.AddLast(entry);
-                bytes = entry.Value.Bytes;
+                source = new ArtworkSource(null, entry.Value.Bytes, FromCache: true) { MemoryKey = key, DiskRevision = entry.Value.Revision };
                 return true;
             }
-            bytes = null;
+            source = default;
             return false;
         }
     }

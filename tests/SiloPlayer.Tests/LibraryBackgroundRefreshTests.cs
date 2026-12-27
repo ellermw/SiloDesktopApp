@@ -238,6 +238,110 @@ public sealed class LibraryBackgroundRefreshTests
     }
 
     [Fact]
+    public async Task ForegroundRecoveryOwnsTheCountAfterAnUnheldTailJoin()
+    {
+        var (wire, model, _) = Scrolled(sort: "added_at");
+        using (wire)
+        {
+            await wire.Idle();
+            wire.Titles.Insert(0, ("new", "New"));
+            wire.HoldWindowAt = 500;
+            wire.FailWindowAt = 0;
+            var refresh = model.RefreshInPlaceAsync(500, 100, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+            try
+            {
+                await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                var joined = model.RefreshInPlaceAsync(900, 100, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+                wire.ReleaseChunk.TrySetResult();
+                Assert.Equal(LibraryViewModel.CatalogRefreshResult.Failed, await joined);
+                Assert.Equal(LibraryViewModel.CatalogRefreshResult.Failed, await refresh);
+                Assert.Equal("item-999", model.GetRenderableWindowItem(1000)?.ContentId);
+                wire.FailWindowAt = null;
+                await model.LoadWindowAsync(900, 101);
+                await wire.Idle();
+                Assert.Equal(1001, model.DisplayTotalCount);
+                model.SuspendCatalogLoads();
+                Assert.Equal(1001, model.TotalCount);
+                Assert.Equal(1001, model.Items.Count);
+                Assert.Equal("item-999", model.GetWindowItem(1000)?.ContentId);
+            }
+            finally { wire.ReleaseChunk.TrySetResult(); }
+        }
+    }
+
+    [Fact]
+    public async Task TransportHandbackDropsGrowthWhenTheConfirmedViewportLeftTheTail()
+    {
+        var (wire, model, _) = Scrolled(900);
+        using (wire)
+        {
+            await wire.Idle();
+            wire.Titles.Insert(0, ("new", "New"));
+            wire.HoldWindowAt = 800;
+            wire.FailWindowAt = 0;
+            var refresh = model.RefreshInPlaceAsync(900, 100, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+            try
+            {
+                await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(1001, model.TotalCount);
+                var joined = model.RefreshInPlaceAsync(400, 100);
+                wire.ReleaseChunk.TrySetResult();
+                Assert.Equal(LibraryViewModel.CatalogRefreshResult.Failed, await joined);
+                Assert.Equal(LibraryViewModel.CatalogRefreshResult.Failed, await refresh);
+                Assert.Equal("item-399", model.GetRenderableWindowItem(400)?.ContentId);
+                Assert.Equal(1000, model.TotalCount);
+                Assert.Equal(1000, model.Items.Count);
+            }
+            finally { wire.ReleaseChunk.TrySetResult(); }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReturningOrExpandingTheTailPublishesTheSurvivorBeforeTheCount(bool retry)
+    {
+        var (wire, model, _) = Scrolled(900);
+        using (wire)
+        {
+            await wire.Idle();
+            var survivor = model.GetWindowItem(999);
+            Assert.NotNull(survivor);
+            wire.Titles.Insert(0, ("new", "New"));
+            wire.HoldWindowAt = retry ? 800 : 950;
+            if (retry) { wire.ChangeSnapshotAt = 800; wire.SnapshotChangesRemaining = 1; }
+            wire.HoldSecondWindowAt = 0;
+            wire.HoldCount = true;
+            Task<LibraryViewModel.CatalogRefreshResult> Read(int start, int count) =>
+                model.RefreshInPlaceAsync(start, count, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+            var refresh = Read(950, 50);
+            try
+            {
+                await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                if (retry)
+                {
+                    Assert.Same(survivor, model.GetRenderableWindowItem(1000));
+                    wire.Titles.Insert(0, ("another", "Another"));
+                }
+                else _ = Read(400, 50);
+                var joined = Read(950, retry ? 51 : 50);
+                wire.ReleaseChunk.TrySetResult();
+                await wire.SecondChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                var last = retry ? 1001 : 1000;
+                Assert.Equal(last + 1, model.TotalCount);
+                Assert.Same(survivor, model.GetRenderableWindowItem(last));
+                wire.ReleaseSecondChunk.TrySetResult();
+                Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed, await joined);
+                Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed, await refresh);
+                await wire.CountStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Same(survivor, model.GetWindowItem(last));
+            }
+            finally { wire.ReleaseChunk.TrySetResult(); wire.ReleaseSecondChunk.TrySetResult(); wire.ReleaseCount.TrySetResult(); }
+            await wire.Idle();
+        }
+    }
+
+    [Fact]
     public async Task SuspendingDuringTerminalGrowthRestoresTheHeldExtent()
     {
         var (wire, model, _) = Scrolled(900);

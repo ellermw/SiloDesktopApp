@@ -113,6 +113,120 @@ public sealed class ImageServiceTests
     }
 
     [Fact]
+    public async Task ATemporaryDiskOutageDoesNotLoseTheRejectedRevision()
+    {
+        var cacheDir = CreateTempCacheDir();
+        var offline = cacheDir + "-offline";
+        try
+        {
+            using var service = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false);
+            const string url = "https://fixture.s3.amazonaws.com/image?X-Amz-Signature=";
+            var requests = 0;
+            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
+            })));
+            var first = await service.GetImageAsync("movie", "poster", url + "old", http);
+            Directory.Move(cacheDir, offline);
+            var hit = await service.GetImageForDecodeAsync("movie", "poster", url + "new", http);
+            Assert.True(hit.FromCache);
+            Assert.Same(first, hit.Bytes);
+            service.RejectImageDecode(hit);
+            Directory.Move(offline, cacheDir);
+            var retry = await service.GetImageForDecodeAsync("movie", "poster", url + "new", http);
+            Assert.False(retry.FromCache);
+            Assert.Equal(new byte[] { 2 }, (await service.ReadForDecodeAsync(retry, default)).Bytes);
+        }
+        finally { DeleteTempCacheDir(offline); DeleteTempCacheDir(cacheDir); }
+    }
+
+    [Fact]
+    public async Task SnapshotChecksTheOpenedFileEvenWhenSizeAndWriteTimeMatch()
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            using var service = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false, maxImageBytes: 4);
+            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(ImageResponse())));
+            var first = await service.GetImageForDecodeAsync("movie", "poster", "https://fixture.invalid/image", http);
+            var path = first.Path!;
+            var written = File.GetLastWriteTimeUtc(path);
+            File.Move(path, path + ".old");
+            File.WriteAllBytes(path, [4, 3, 2, 1]);
+            File.SetLastWriteTimeUtc(path, written);
+            var replacement = await service.ReadForDecodeAsync(first, default);
+            Assert.NotSame(first.DiskRevision, replacement.DiskRevision);
+            Assert.Equal(new byte[] { 4, 3, 2, 1 }, replacement.Bytes);
+            File.WriteAllBytes(path, [1, 2, 3, 4, 5]);
+            Assert.Null((await service.ReadForDecodeAsync(first, default)).Bytes);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
+    // When the directory is unavailable OpenDirectory checks the retry clock on the lookup worker.
+    private sealed class LookupClock : TimeProvider
+    {
+        internal int HoldNext;
+        internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (Interlocked.Exchange(ref HoldNext, 0) == 1)
+            {
+                Started.TrySetResult();
+                Release.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            }
+            return DateTimeOffset.UnixEpoch;
+        }
+    }
+
+    [Theory]
+    [InlineData(64, false)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task RequestOrderSurvivesDelayedLookupAndAnUncacheableWinner(int budget, bool reject)
+    {
+        var cacheDir = CreateTempCacheDir();
+        var clock = new LookupClock();
+        var freshStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseOld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var blocked = Path.Combine(cacheDir, "blocked");
+            File.WriteAllText(blocked, "occupied");
+            using var service = new ImageService(blocked, clock, automaticMaintenance: false, maxMemoryCacheBytes: budget);
+            using var http = new HttpClient(new DelegateHandler(async (request, ct) =>
+            {
+                var isNew = request.RequestUri!.Query.EndsWith("new", StringComparison.Ordinal);
+                (isNew ? freshStarted : oldStarted).TrySetResult();
+                await (isNew ? releaseFresh : releaseOld).Task.WaitAsync(ct);
+                return isNew ? ImageResponse() : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([9]) };
+            }));
+            const string url = "https://fixture.s3.amazonaws.com/image?X-Amz-Signature=";
+            clock.HoldNext = 1;
+            var old = service.GetImageAsync("movie", "poster", url + "old", http);
+            await clock.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var fresh = service.GetImageForDecodeAsync("movie", "poster", url + "new", http);
+            await freshStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Release.TrySetResult();
+            await oldStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            releaseFresh.TrySetResult();
+            var winner = await fresh;
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, winner.Bytes);
+            if (reject) service.RejectImageDecode(winner);
+            releaseOld.TrySetResult();
+            Assert.Same(reject ? null : winner.Bytes, await old);
+        }
+        finally
+        {
+            clock.Release.TrySetResult(); releaseFresh.TrySetResult(); releaseOld.TrySetResult();
+            DeleteTempCacheDir(cacheDir);
+        }
+    }
+
+    [Fact]
     public async Task DelayedDecoderRejectsTheRevisionItActuallyOpened()
     {
         var cacheDir = CreateTempCacheDir();

@@ -47,7 +47,7 @@ internal static class LibraryLettersNativeFixture
         try
         {
             var runs = verifyScanRefresh
-                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "terminal"), ("movie", 1280, 1000, "terminal-overflow"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
+                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "terminal"), ("movie", 1280, 1000, "terminal-overflow"), ("movie", 1280, 1000, "terminal-return"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
                 : verifySecondBoundary
                 ? new[] { ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "query"), ("movie", 1280, 1000, "manual"), ("movie", 1280, 1000, "visit") }
                 : verifyCursorRecovery ? new[] { ("movie", 1280, 1000, "success"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "manual") }
@@ -547,7 +547,7 @@ internal static class LibraryLettersNativeFixture
                 : "PASS: a later content event populates an empty catalog after a failed reload and its bounded retry.");
             return;
         }
-        if (scenario is "terminal" or "terminal-overflow")
+        if (scenario is "terminal" or "terminal-overflow" or "terminal-return")
         {
             var size = scenario == "terminal" ? 3 : 99;
             var inserted = size == 3 ? 1 : 2;
@@ -571,8 +571,32 @@ internal static class LibraryLettersNativeFixture
             wire.CatalogIndexShift -= inserted;
             try
             {
-                Check(await page.ViewModel.RefreshInPlaceAsync(0, size, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged)
-                    == LibraryViewModel.CatalogRefreshResult.Completed, "terminal insertion failed");
+                Task<LibraryViewModel.CatalogRefreshResult> Read(int start, int count) =>
+                    page.ViewModel.RefreshInPlaceAsync(start, count, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+                if (scenario == "terminal-return")
+                {
+                    var tail = wire.HoldNextWindow();
+                    var distant = wire.HoldNextWindow();
+                    try
+                    {
+                        var tailRefresh = Read(50, size - 50);
+                        await tail.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        var away = Read(0, 10);
+                        var back = Read(50, size - 50);
+                        tail.Release.TrySetResult();
+                        await distant.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        Call("RenderVirtualGrid", true);
+                        await Until(() => Equals(LastCard()?.Tag, size + inserted - 1));
+                        Check(page.ViewModel.TotalCount == size + inserted && ReferenceEquals(last, LastCard())
+                            && ReferenceEquals(last.MediaItem, original) && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action),
+                            "returning to the tail lost the focused survivor before the held merge");
+                        distant.Release.TrySetResult();
+                        Check((await Task.WhenAll(tailRefresh, away, back)).All(result => result == LibraryViewModel.CatalogRefreshResult.Completed),
+                            "joined terminal insertion failed");
+                    }
+                    finally { tail.Release.TrySetResult(); distant.Release.TrySetResult(); }
+                }
+                else Check(await Read(0, size) == LibraryViewModel.CatalogRefreshResult.Completed, "terminal insertion failed");
                 Call("RenderVirtualGrid", true);
                 await Until(() => Equals(LastCard()?.Tag, size + inserted - 1));
                 Check(page.ViewModel.IsExactCountLoading && ReferenceEquals(last, LastCard()) && ReferenceEquals(original, last.MediaItem)
@@ -1679,6 +1703,32 @@ internal static class LibraryLettersNativeFixture
             }
             finally { services.Images = images; File.Delete(blocked); }
 
+            const string server = "https://library-letters.invalid";
+            var logo = server + "/api/v2/tv/channel-logos/scan-poster/" + Guid.NewGuid().ToString("N");
+            if (await images.GetImageDiskPathAsync("live-tv", "tv-logo", logo + "?exp=1&sig=broken", http, serverBaseUrl: server) == null)
+                throw new InvalidOperationException("The broken TV logo was not cached");
+            var logos = typeof(LibraryGridCard).Assembly.GetType("SiloPlayer.Controls.Live.LiveLogos", true)!;
+            var loadLogo = (Task)logos.GetMethod("GetAsync", BindingFlags.Static | BindingFlags.NonPublic)!
+                .Invoke(null, [logo, logo + "?exp=2&sig=logo"])!;
+            await loadLogo.WaitAsync(TimeSpan.FromSeconds(5));
+            if (loadLogo.GetType().GetProperty("Result")!.GetValue(loadLogo) == null || requests.Count(q => q == "?exp=2&sig=logo") != 1)
+                throw new InvalidOperationException("TV logo did not recover from a cached decode failure using the renewed address");
+
+            var admin = typeof(LibraryGridCard).Assembly.GetType("SiloPlayer.Helpers.AdminPosterArtwork", true)!;
+            Microsoft.UI.Xaml.Media.ImageSource? shown = null;
+            Action<Microsoft.UI.Xaml.Media.ImageSource?> show = value => shown = value;
+            var loader = admin.GetConstructors(fields).Single(c => c.GetParameters().Length == 7)
+                .Invoke([card, "dashboard-test", (Func<bool>)(() => true), CancellationToken.None, 120, show, null]);
+            var relative = "/api/v2/artwork/scan-poster/" + Guid.NewGuid().ToString("N");
+            void SetSession(string query) => admin.GetMethod("SetSessionUrl", fields)!.Invoke(loader, [server + relative + query, relative + query]);
+            SetSession("?exp=1&sig=dashboard");
+            await Until(() => shown is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+            var retained = shown;
+            SetSession("?exp=2&sig=dashboard");
+            if (!ReferenceEquals(retained, shown) || admin.GetField("_pending", fields)!.GetValue(loader) != null ||
+                requests.Count(q => q.EndsWith("=dashboard", StringComparison.Ordinal)) != 1)
+                throw new InvalidOperationException("Dashboard signature renewal cleared or reloaded a decoded poster");
+
             await Refresh("?v=6&sig=small");
             await Until(() => requests.Contains("?v=6&sig=small") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
             var small = poster.Source;
@@ -1789,7 +1839,7 @@ internal static class LibraryLettersNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path.StartsWith("/scan-poster/", StringComparison.Ordinal) && PosterRead is { } read) return read(request.RequestUri.Query);
+            if (path.Contains("/scan-poster/", StringComparison.Ordinal) && PosterRead is { } read) return read(request.RequestUri.Query);
             if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (SavedSearch != null && path == "/api/v2/settings/values/effective")

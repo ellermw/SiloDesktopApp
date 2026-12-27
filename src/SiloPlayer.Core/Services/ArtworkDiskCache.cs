@@ -54,6 +54,7 @@ internal sealed class ArtworkDiskCache : IDisposable
     {
         // Touching an entry keeps its token; every publication gets a new one, even on coarse clocks.
         internal object Revision { get; } = new();
+        internal WindowsCacheDirectory.FileIdentity? Identity { get; init; }
     }
 
     // Serialize lookup and publication for the same name without holding the ledger lock over file I/O.
@@ -267,8 +268,31 @@ internal sealed class ArtworkDiskCache : IDisposable
     {
         lock (FileGate(name))
         {
-            revision = UseFile(directory, name);
-            return revision == null ? null : File.ReadAllBytes(Path.Combine(directory.Path, name));
+            revision = null;
+            try
+            {
+                using var handle = directory.OpenForRead(name) ?? (TryAdoptLegacy(directory, name) ? directory.OpenForRead(name) : null);
+                if (handle == null) { Forget(name); return null; }
+                var (attributes, size, written) = WindowsCacheDirectory.Metadata(handle);
+                var file = new DiskFile(name, size, written, 0, attributes);
+                if (file.IsRegular && size > 0 && size <= _maxImageBytes && size <= Array.MaxLength)
+                {
+                    var identity = WindowsCacheDirectory.ReadIdentity(handle);
+                    using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1);
+                    var bytes = new byte[(int)size];
+                    stream.ReadExactly(bytes);
+                    using var snapshot = new MemoryStream(bytes, writable: false);
+                    if (!ImageService.LooksLikeDocument(snapshot))
+                    {
+                        revision = Record(file, used: true, identity: identity);
+                        return revision == null ? null : bytes;
+                    }
+                }
+            }
+            catch (IOException error) when (IsSharingViolation(error)) { return null; }
+            catch (Exception error) when (IsFileError(error)) { }
+            QueueChange(name);
+            return null;
         }
     }
 
@@ -317,15 +341,16 @@ internal sealed class ArtworkDiskCache : IDisposable
         lock (FileGate(name))
         {
             staged.Publish(name);
+            var identity = WindowsCacheDirectory.ReadIdentity(staged.Stream.SafeFileHandle);
             staged.Stream.Dispose(); // Close the exclusive handle before inspecting the final write time.
-            return RecordDownload(name);
+            return ReadFile(name) is { } file ? Record(file, used: true, published: true, identity: identity) : null;
         }
     }
 
     internal object? RecordDownload(string path) => ReadFile(Path.GetFileName(path)) is { } file
         ? Record(file, used: true, published: true) : null;
 
-    private object? Record(DiskFile file, bool used, bool published = false)
+    private object? Record(DiskFile file, bool used, bool published = false, WindowsCacheDirectory.FileIdentity? identity = null)
     {
         bool pressure;
         Entry updated;
@@ -333,15 +358,17 @@ internal sealed class ArtworkDiskCache : IDisposable
         {
             var now = Now;
             _entries.TryGetValue(file.Name, out var previous);
-            if (!published && previous != null && previous.Written == file.Written && previous.Size == file.Size)
+            if (!published && previous != null && previous.Written == file.Written && previous.Size == file.Size &&
+                (identity == null || previous.Identity == null || previous.Identity == identity))
             {
                 // A rejection may have arrived between validation and this lock.
                 if (previous.DecodeFailed) return null;
+                if (identity != null && previous.Identity == null) _entries[file.Name] = previous with { Identity = identity };
                 if (used) TouchLocked(file.Name);
                 return previous.Revision;
             }
             var seen = used ? now : Math.Min(now, Math.Max(file.Written, file.Accessed));
-            updated = new Entry(file.Size, file.Written, seen);
+            updated = new Entry(file.Size, file.Written, seen) { Identity = identity };
             _entries[file.Name] = updated;
             _bytes += file.Size - (previous?.Size ?? 0);
             _revision++;

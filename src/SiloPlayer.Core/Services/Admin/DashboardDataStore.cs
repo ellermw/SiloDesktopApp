@@ -727,7 +727,7 @@ public sealed class DashboardDataStore : IDisposable
                 (pair.First with { PosterUrl = null }) == (pair.Second with { PosterUrl = null }) &&
                 StablePoster(pair.First.PosterUrl) == StablePoster(pair.Second.PosterUrl)));
 
-    private static string? StablePoster(string? url)
+    internal static string? StablePoster(string? url)
     {
         // Resolving against a placeholder host loses the trusted server-relative route.
         // A session-only signature change also goes through SessionPosterUrlsChanged.

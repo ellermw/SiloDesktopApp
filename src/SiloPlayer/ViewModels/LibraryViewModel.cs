@@ -771,6 +771,7 @@ public partial class LibraryViewModel : ObservableObject
 
                 if (_catalogRefreshReleasedVersion == queryVersion)
                 {
+                    _extentBeforeRefreshGrowth = null;
                     _confirmedRefreshViewport = null;
                     if (_snapshot is null)
                     {
@@ -1468,6 +1469,7 @@ public partial class LibraryViewModel : ObservableObject
         var exact = _pageResponses.Values.FirstOrDefault(r => r.TotalExact);
         if (exact != null)
         {
+            _extentBeforeRefreshGrowth = null;
             _hasExactTotal = true;
             _estimatedTotalItems = exact.Total;
             DisplayTotalCount = exact.Total;
