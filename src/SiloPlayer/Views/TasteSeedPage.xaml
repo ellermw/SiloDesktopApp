@@ -69,7 +69,7 @@
         </Border>
         <Border x:Name="TasteSavePanel" Grid.Row="1" Padding="16,12" Background="{StaticResource ErrorTintBrush}" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive">
             <ScrollViewer x:Name="TasteSaveScroller">
-                <StackPanel x:Name="TasteSaveContent" Spacing="8" MaxWidth="1104" HorizontalAlignment="Stretch" />
+                <StackPanel x:Name="TasteSaveContent" Spacing="8" MaxWidth="1152" />
             </ScrollViewer>
         </Border>
         <ScrollViewer x:Name="ItemsScrollViewer" Grid.Row="2" ViewChanged="ItemsScrollViewer_ViewChanged" SizeChanged="ItemsScrollViewer_SizeChanged" UseSystemFocusVisuals="False">

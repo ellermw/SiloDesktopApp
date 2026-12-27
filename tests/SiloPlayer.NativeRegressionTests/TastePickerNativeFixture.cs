@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
 using SiloPlayer.Controls;
+using SiloPlayer.Converters;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -66,7 +67,7 @@ internal static class TastePickerNativeFixture
     private static async Task FirstLoadAsync(Frame frame, Wire wire)
     {
         wire.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        frame.Navigate(typeof(TasteSeedPage), false);
+        Open(frame);
         var page = (TasteSeedPage)frame.Content;
         var skeletons = Find<ItemsRepeater>(page, "TasteSkeletonGrid");
         await Until(() => Shown(skeletons) && skeletons.TryGetElement(0) is FrameworkElement { ActualWidth: > 0 }, "the placeholders were not drawn");
@@ -93,7 +94,8 @@ internal static class TastePickerNativeFixture
             "an existing favorite is not marked");
         Check(AutomationProperties.GetName(Card(page, 1)!) == "Select Title 1" && Card(page, 1)!.Card!.Meta == "Series · 2001",
             "a card's name or caption is wrong: " + Card(page, 1)!.Card!.Meta);
-        await Task.Delay(700);
+        await ArtworkAsync(page, 1);
+        await Task.Delay(400);
         await Capture(frame, "taste-picker-1440.png");
         Program.Log("PASS: placeholders take the cards' places; seven columns, captions, the existing favorite and the waiting Done.");
     }
@@ -222,6 +224,10 @@ internal static class TastePickerNativeFixture
         Check(!Find<Button>(page, "DoneButton").IsEnabled && Equals(Find<Button>(page, "SkipButton").Content, "Cancel") && !Card(page, 5)!.IsEnabled,
             "an unsettled save still accepts edits");
         Check(panel.ActualHeight <= page.ActualHeight * .25 + 1, "the panel takes more than a quarter of the page");
+        var content = Box(Find<StackPanel>(page, "TasteSaveContent"), page);
+        var refresh = Box(Buttons(panel, "Refresh"), page);
+        Check(Math.Abs(content.Left - 144) < 1 && Math.Abs(content.Width - 1152) < 1 && refresh.Left > 900,
+            $"the panel does not use the page column with its choices at the far side: {content} {refresh}");
         await Task.Delay(400);
         await Capture(frame, "taste-picker-recovery-1440.png");
         frame.Width = 560;
@@ -243,7 +249,7 @@ internal static class TastePickerNativeFixture
         frame.Width = 560;
         api.TasteSeedPages.Clear();
         wire.FailItems = true;
-        frame.Navigate(typeof(TasteSeedPage), false);
+        Open(frame);
         var page = (TasteSeedPage)frame.Content;
         var notice = Find<Border>(page, "TasteLoadNotice");
         await Until(() => Shown(notice) && notice.ActualHeight > 0, "a failed read showed no notice");
@@ -270,24 +276,45 @@ internal static class TastePickerNativeFixture
         frame.Width = 1440;
         api.TasteSeedPages.Clear();
         wire.Empty = true;
-        frame.Navigate(typeof(TasteSeedPage), false);
+        Open(frame);
         page = (TasteSeedPage)frame.Content;
         var empty = Find<StackPanel>(page, "TasteEmpty");
         await Until(() => Shown(empty), "an empty lineup did not say so");
         await Settle(frame);
         Check(Texts(empty).Contains("No items to show yet") && !Shown(Find<ItemsRepeater>(page, "TasteSkeletonGrid")), "the empty state is wrong");
+        var middle = Box(Find<Button>(page, "TasteContinueButton"), page);
+        Check(Math.Abs(middle.Left + middle.Width / 2 - page.ActualWidth / 2) < 2, $"the empty state is not centered: {middle}");
         await Capture(frame, "taste-picker-empty-1440.png");
         wire.Empty = false;
         Program.Log("PASS: the failed read retries, the 560 header and three columns, and the empty state.");
     }
 
+    // As the app navigates: a page change swaps in place.
+    private static void Open(Frame frame) => frame.Navigate(typeof(TasteSeedPage), false, PageTransitionHelper.ForPageChange());
+
+    // A card shows its poster, the first time and when it is drawn again.
+    private static async Task ArtworkAsync(TasteSeedPage page, int index)
+    {
+        var card = Card(page, index)!;
+        var picture = All<Image>(card).First();
+        var fallback = All<DefaultArtwork>(card).First();
+        for (var attempt = 0; attempt < 150 && Shown(fallback); attempt++) await Task.Delay(20);
+        if (!Shown(fallback) && picture.Opacity >= 1) return;
+        var again = new UrlToImageSourceConverter().Convert(card.Card!.Item.PosterUrl!, typeof(ImageSource), Math.Ceiling(card.ActualWidth), "") as ImageSource;
+        var outcome = UrlToImageSourceConverter.GetLoadOutcome(again);
+        throw new InvalidOperationException($"Taste picker: card {index} has no artwork: source={picture.Source != null}, " +
+            $"same={ReferenceEquals(again, picture.Source)}, opacity={picture.Opacity}, fallback={fallback.Visibility}, " +
+            $"done={outcome?.IsCompleted}, loaded={(outcome?.IsCompletedSuccessfully == true ? outcome.Result.ToString() : "?")}, width={card.ActualWidth}.");
+    }
+
     private static async Task<TasteSeedPage> OpenAsync(Frame frame, RecommendationsApi api)
     {
         api.TasteSeedPages.Clear();
-        frame.Navigate(typeof(TasteSeedPage), false);
+        Open(frame);
         var page = (TasteSeedPage)frame.Content;
         await Until(() => Card(page, 5) is { ActualWidth: > 0 }, "the picker did not load again");
         await Settle(frame);
+        await ArtworkAsync(page, 1);
         return page;
     }
 

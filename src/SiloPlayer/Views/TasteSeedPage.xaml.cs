@@ -453,8 +453,18 @@ public sealed partial class TasteSeedPage : Page
                     : Text("web.item.menu.addToFavorites", "Add to Favorites"), !session.IsRecovering, RetryPending_Click));
             if (session.CanSkipPending)
                 buttons.Children.Add(PanelButton(Text("web.home.tasteSeed.skip", "Skip"), !session.IsRecovering, SkipPending_Click));
-            if (Group(session, "pending", label, missing, missing.Count) is { } pending) TasteSaveContent.Children.Add(pending);
-            TasteSaveContent.Children.Add(buttons);
+            // The unconfirmed titles with their choices at the far side, or under them on a narrow page.
+            var choice = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+            choice.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            choice.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            choice.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            choice.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            if (Group(session, "pending", label, missing, missing.Count) is { } pending) choice.Children.Add(pending);
+            buttons.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetRow(buttons, Narrow ? 1 : 0);
+            Grid.SetColumn(buttons, Narrow ? 0 : 1);
+            choice.Children.Add(buttons);
+            TasteSaveContent.Children.Add(choice);
         }
         else
         {
@@ -641,7 +651,12 @@ public sealed partial class TasteSeedPage : Page
         SkipButton.Padding = new(narrow ? 8 : 12, 8, narrow ? 8 : 12, 8);
 
         TasteBodyPanel.Padding = new(side, 20, side, _roundLayout ? 12 : 20);
+        // A width of its own: inside the scroll viewer a stretched panel takes only what its children ask for.
         TasteBodyPanel.MaxWidth = _roundLayout ? 1024 : 1152;
+        TasteBodyPanel.Width = Math.Min(TasteBodyPanel.MaxWidth, _width);
+        TasteSaveContent.Width = Math.Max(0, Math.Min(1152, _width - 32));
+        _panelKey = null;
+        if (ViewModel.Session is { SaveError: not null } saving) RenderSavePanel(saving);
 
         var columns = _width < 640 ? 3 : _width < 768 ? 4 : _width < 1024 ? 5 : _width < 1280 ? 6 : 7;
         var roundColumns = _width < 640 ? 3 : _width < 1024 ? 4 : 6;
