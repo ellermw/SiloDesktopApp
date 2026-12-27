@@ -6,13 +6,13 @@ public sealed partial class MpvOscRuntimeTests
     // A session that plays, and the rows the host would say of it.
     private const string LiveInfoSetup = """
         local LONG = 'Passing this stream through failed in the last hour: its video has no clean start points, which some players can’t begin on'
-        local function rows(more)
+        local function rows(more, generation)
             local sections = {
                 {header='PLAYBACK STREAM INFO', rows={{id='live.stream.method', label='Play method', value='Transcode'},
                     {id='live.stream.why.0', label='Why', value=LONG}}},
                 {header='PLAYER', rows={{id='live.player.size', label='Player dimensions', value=more or '1440×900'}}},
                 {header='FOR SUPPORT', rows={{id='live.support.session', label='Session', value='0190f0a2-7f0a-7c11-9a54-3c1b6f3f9d2e'}}}}
-            handlers['osc-live-info'](json.format_json({title='Playback info', sections=sections}))
+            handlers['osc-live-info'](json.format_json({title='Playback info', sections=sections, locale_generation=generation}))
         end
         local function playing(info)
             hud({info=info or 's1/1'}) cover({on=false}) live.cover_alpha = 0 shown(1)
@@ -210,6 +210,19 @@ public sealed partial class MpvOscRuntimeTests
         sent = {}
         handlers['osc-live-clear']()
         assert(has(all(), 'silo-live-info false') and not s.stats_visible and drawn() == '', 'leaving: ' .. all())
+        """));
+
+    [Fact]
+    public void CachedRowsKeepTheirLocaleUntilTheNextReading() => Assert.Equal("passed", LiveInfo("""
+        playing() open() rows(nil, 7)
+        handlers['osc-live-browsing']('true', '0', '0')
+        sent = {}
+        handlers['osc-live-browsing']('false') shown()
+        assert(json.parse_json(s.stats_rows_sent)[1].locale_generation == 7, 'cached rows lost their generation')
+        sent = {}
+        rows(nil, 8)
+        assert(has(all(), 'silo-stats-panel-rows update') and json.parse_json(s.stats_rows_sent)[1].locale_generation == 8,
+            'a fresh locale with unchanged values was not handed back')
         """));
 
     [Fact]

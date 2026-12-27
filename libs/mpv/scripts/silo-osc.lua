@@ -3458,19 +3458,21 @@ local function stats_text_lines(value, capacity)
 end
 
 local function render_stats()
-    if not state.stats_visible then
+    if not state.stats_visible or (state.live_tv.program and state.live_tv.browsing) then
         state.stats_panel_rect = nil
         state.stats_scroll_max = 0
+        if state.stats_overlay then
+            state.stats_overlay.data = ""
+            state.stats_overlay:update()
+        end
+        -- A scheduled program's panel is hidden, not closed, while the channel list owns focus.
+        if state.stats_visible then return end
         -- Tell the host once that the panel it was given rows for has closed,
         -- so its More menu can report whether Playback Info is shown.
         if state.stats_rows_sent then
             mp.commandv("script-message", "silo-stats-panel-rows", "close", "")
         end
         state.stats_rows_sent = nil
-        if state.stats_overlay then
-            state.stats_overlay.data = ""
-            state.stats_overlay:update()
-        end
         -- A channel's panel is fed by the host while it is open.
         if state.live_tv.info_told then state.live_tv.tell_info(false) end
         return
@@ -9706,12 +9708,13 @@ function state.define_live_tv()
         mp.register_script_message("osc-live-browsing", function(value, right, bottom)
             local was_open = live.list_open()
             live.browsing = value == "true"
-            if live.browsing and live.info_told then
+            if live.browsing and state.stats_visible then
                 -- Force an update on return even if the rows haven't changed. An empty string
                 -- keeps the panel open for the host, including if it closes while hidden.
                 if state.stats_rows_sent then state.stats_rows_sent = "" end
                 live.info_placed = nil
             end
+            if live.program and state.stats_visible and was_open ~= live.list_open() then render_stats() end
             live.taken = { right = clamp(tonumber(right) or 0, 0, 0.95), bottom = clamp(tonumber(bottom) or 0, 0, 0.95) }
             if live.list_open() then
                 -- A resize repeats the open message while the list owns focus.
@@ -9893,6 +9896,8 @@ function state.define_live_info()
             end
             sections[#sections + 1] = { header = section.header, rows = rows }
         end
+        -- Keep the snapshot's original locale even when redisplaying cached rows after browsing.
+        if sections[1] then sections[1].locale_generation = live.info.locale_generation end
         state.draw_stats_panel(sections, where)
         refresh_hover()
         request_tick()

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
@@ -319,6 +320,32 @@ public sealed class LiveInfoPlaybackTests
         kit.Player.Step(ChannelStep.Up);
         kit.Clock.Flush();
         Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+    }
+
+    [Fact]
+    public void DismissingTheListBeforeTheNextReadingCannotConsumeALanguageReset()
+    {
+        var locales = new LocaleService();
+        using var english = AppStrings.UseForCurrentFlow(locales.Current);
+        var kit = new ChannelKit().On("a");
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        // The OSC returns the original generation on the first displayed section.
+        string Snapshot() => JsonSerializer.Serialize(new[] { new
+        {
+            locale_generation = kit.Screen.Said["osc-live-info"].GetProperty("locale_generation"),
+            header = Sections(kit)[0].GetProperty("header"), rows = Sections(kit)[0].GetProperty("rows"),
+        } });
+        var queued = Snapshot();
+        Assert.NotNull(PlaybackStatsSnapshot.Parse(queued));
+        kit.Player.SetBrowsing(true);
+        using var translated = AppStrings.UseForCurrentFlow(locales.Create(AppLocaleResolution.Resolve("de", ["de"], "de-DE")));
+        kit.Player.Refresh();
+        kit.Player.SetBrowsing(false);
+        Assert.Null(PlaybackStatsSnapshot.Parse(queued));
+        Assert.Null(PlaybackStatsSnapshot.Parse(Snapshot()));
+        kit.Clock.Advance(1000);
+        Assert.NotNull(PlaybackStatsSnapshot.Parse(Snapshot()));
     }
 
     [Fact]

@@ -42,7 +42,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
-                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
+                    TheCloakedListSuspendsProgramCounters, TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
         }
@@ -264,6 +264,36 @@ internal static partial class LiveTvPlaybackNativeFixture
             await ProgramPlays("The Long Crossing");
             Require(!server.Overlapped, "One kind of channel was started before the other was stopped.");
             Program.Log("PASS: channel up and down go through both kinds, and each gives its stream back before the other starts.");
+        }
+
+        private async Task TheCloakedListSuspendsProgramCounters()
+        {
+            await ProgramPlays("The Long Crossing");
+            var channel = service.LiveChannelForTests()!;
+            void Rows(string reason, int dropped) => Call(service, "AnnouncePlaybackInfoRows", reason,
+                $$$"""[{"header":"VIDEO","rows":[{"id":"video.droppedFrames","label":"Dropped frames","value":"{{{dropped}}}"}]}]""");
+            Rows("open", 0);
+            try
+            {
+                Rows("update", 1);
+                var panel = Get(service, "_playbackInfoAnnouncements")!;
+                Require(Get(panel, "_pending") != null, "No scheduled counter was pending.");
+                // Stay on this dispatcher turn: Show has activated the tray but Reveal hasn't run.
+                channel.ToggleList();
+                Require(Tray != null && !Revealed, "The list was not cloaked.");
+                Call(panel, "Flush"); // A deadline already dispatched before activation.
+                Rows("update", 2);
+                var spoken = (Dictionary<string, string>)Get(panel, "_spoken")!;
+                Require(spoken["video.droppedFrames"] == "0" && Get(panel, "_pending") == null, "The cloaked list admitted counter speech.");
+                channel.CloseList();
+                Rows("update", 3);
+                Require(Get(panel, "_pending") != null, "Dismissal before Reveal left speech suspended.");
+            }
+            finally
+            {
+                channel.CloseList();
+                Call(service, "AnnouncePlaybackInfoRows", "close", "");
+            }
         }
 
         private async Task TheListOpensDuringAProgram()

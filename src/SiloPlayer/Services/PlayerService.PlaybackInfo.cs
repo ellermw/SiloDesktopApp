@@ -40,7 +40,8 @@ public partial class PlayerService
         }
         if (reason is "open" or "update") _playbackInfoShownOn = _mpv;
         // Rows already in transit when the list took focus are no longer displayed.
-        if (_closing || _mpv == null || _live?.IsBrowsing == true || reason is not ("open" or "update") ||
+        var channel = _channel; // Still owns the tray while a scheduled program owns mpv.
+        if (_closing || _mpv == null || channel?.IsBrowsing == true || reason is not ("open" or "update") ||
             App.MainWindowInstance?.Content is not UIElement root) return;
         var rows = PlaybackStatsSnapshot.Parse(json);
         if (rows == null || rows.Count == 0) return;
@@ -51,12 +52,13 @@ public partial class PlayerService
         }
         var clock = new SynchronizationContextLiveClock(new DispatcherQueueSynchronizationContext(root.DispatcherQueue));
         var generation = Volatile.Read(ref _closeGeneration);
-        var channel = _live;
+        var live = _live;
         var key = channel?.InfoKey;
         _playbackInfoAnnouncements = new(clock, rows, changed =>
         {
             if (_closing || !IsPlaybackInfoShown || generation != Volatile.Read(ref _closeGeneration) ||
-                channel != _live || key != channel?.InfoKey || App.MainWindowInstance?.Content is not UIElement current) return;
+                channel != _channel || channel?.IsBrowsing == true || live != _live || key != channel?.InfoKey ||
+                App.MainWindowInstance?.Content is not UIElement current) return;
             SpeakPlaybackInfo(current, "update", "Playback info updated. " + string.Join("; ", changed.Select(Spoken)) + ".");
         });
         SpeakPlaybackInfo(root, "open", HudText("web.player.info.heading", "Playback info") + ". " + string.Join(" ", rows.GroupBy(row => row.Section).Select(section =>

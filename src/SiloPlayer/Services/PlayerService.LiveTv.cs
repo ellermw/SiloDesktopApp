@@ -202,7 +202,7 @@ public partial class PlayerService
         surface.Channel = live;
         live.BrowsingStarted += () =>
         {
-            if (_live == live) _playbackInfoAnnouncements?.Suspend();
+            if (_channel == live) _playbackInfoAnnouncements?.Suspend();
         };
         _channel = _live = live;
         _liveEvents = SubscribeLiveEvents(live, dispatcher);
