@@ -335,6 +335,19 @@ public sealed partial class MpvOscRuntimeTests
         dims.mt, dims.mb = 900, 900
         says({1, 12, 'TOP'}, {2, 12, 'NEXT'}) hidden(1)
         assert(near(live.captions.look.step, 2 * half) and drawn()[2].y + half <= 1020, 'the inset crowded out a line')
+        local upper = drawn()
+        says({1, 12, 'TOP'}, {2, 12, 'NEXT'}, {15, 12, 'FOOT'}) hidden(1)
+        rows = drawn()
+        assert(#rows == 3 and near(rows[3].y + half, 1920 - live.captions.look.margin), 'lost the window foot')
+        assert(near(live.captions.look.step, 2 * half) and rows[1].y - half >= 900 and rows[2].y + half <= 1020, 'foot pushed upper rows into the bars')
+        says({1, 12, 'TOP'}, {2, 12, 'NEXT'}) hidden(1)
+        for i = 1, 2 do
+            assert(near(rows[i].y, upper[i].y) and near(drawn()[i].y, upper[i].y), 'foot moved an upper row')
+        end
+        -- Two separate upper groups need a blank line as well, even with a foot caption.
+        says({1, 12, 'TOP'}, {4, 12, 'NEXT'}, {15, 12, 'FOOT'}) hidden(1)
+        rows, half = drawn(), live.captions.look.step / 2
+        assert(rows[1].y - half >= 899.9 and rows[2].y + half <= 1020.1 and rows[2].y - rows[1].y >= 4 * half - 0.1, 'upper groups did not fit')
         """, 1080, 1920));
 
     [Fact]
@@ -350,18 +363,20 @@ public sealed partial class MpvOscRuntimeTests
         """, 1280, 720));
 
     [Fact]
-    public void ACaptionBlockFollowsItsRowsAcrossRowFiveInBothDirections() => Assert.Equal("passed", LiveCaptions("""
+    public void ACaptionBlockFollowsItsRowsAcrossRowFiveAndNearTheBottomInBothDirections() => Assert.Equal("passed", LiveCaptions("""
         letterbox(90, 90)
         handlers['osc-live-captions']('true')
         local function block(first)
             says({first, 12, 'UPPER'}, {first + 2, 12, 'LOWER'}) hidden(1)
             return drawn()
         end
-        local upper = block(5)
-        local lower = block(6)
-        local back = block(5)
-        for i = 1, 2 do
-            assert(lower[i].y > upper[i].y and near(back[i].y, upper[i].y), 'row moved the wrong way')
+        for _, first in ipairs({5, 11}) do
+            local upper = block(first)
+            local lower = block(first + 1)
+            local back = block(first)
+            for i = 1, 2 do
+                assert(lower[i].y > upper[i].y and lower[i].y > back[i].y and near(back[i].y, upper[i].y), 'row moved the wrong way')
+            end
         end
         """, 1280, 720));
 

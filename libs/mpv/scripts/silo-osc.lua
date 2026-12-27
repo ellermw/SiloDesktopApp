@@ -9173,16 +9173,17 @@ function state.define_live_tv()
         -- screen of 32 columns is in the middle.
         else origin = W / 2 - 16 * look.column end
         origin = clamp(origin, W * 0.05 + look.pad - left, W * 0.95 - look.pad - right)
-        -- Rows moved up for one that has no letters yet: its room is kept.
-        local below = goes_on and captions.foot - foot == 1 and 1 or 0
+        -- Keep room for an empty roll-up row at the foot, not for a block moving within the picture.
+        local below = goes_on and captions.foot == 15 and foot == 14 and 1 or 0
         slots = slots + below
         group.last, group.after = foot + below, slots
         -- Give up the picture inset before shrinking text in a shallow picture.
-        -- A block at the window foot can also use the space below the picture.
+        -- Only the foot block and the gap before it can use space below the picture.
         local window_foot = not look.top and group.last >= 15
         local needed = slots * look.step
-        local in_picture = window_foot and look.step or needed
-        local inset = math.min(look.margin, math.max(0, (captions.picture_bottom - captions.picture_top - in_picture) / 2))
+        local last_in_picture = groups[#groups - (window_foot and 1 or 0)]
+        local in_picture = last_in_picture and last_in_picture.after * look.step or 0
+        local inset = math.min(look.margin, math.max(0, (captions.picture_bottom - captions.picture_top - math.max(look.step, in_picture)) / 2))
         local top, picture_bottom = captions.picture_top + inset, captions.picture_bottom - inset
         local bottom = window_foot and H - look.margin or picture_bottom
         local pitch = math.max(0, (picture_bottom - top - look.step) / 14)
@@ -9191,8 +9192,8 @@ function state.define_live_tv()
         local offset = top
         for _, block in ipairs(groups) do
             if not look.top then
-                -- Follow the first authored row continuously until the block runs out of picture.
-                local preferred = top + math.max(0, block.first - 1) * pitch - block.slot * look.step
+                local above = math.max(0, block.first - 1)
+                local preferred = top + above * pitch - block.slot * look.step
                 if block.last >= 15 then
                     -- Roll-up rows rest at the window margin. A block spanning both anchors
                     -- shares spare space between authored rows, never between wrapped parts.
@@ -9202,7 +9203,13 @@ function state.define_live_tv()
                     end
                     preferred = at_foot
                 else
-                    preferred = math.min(preferred, picture_bottom - block.after * look.step)
+                    -- Keep the first five grid anchors when they fit, then distribute the
+                    -- remaining travel over the rows this packed block can move through.
+                    local travel = picture_bottom - top - (block.after - block.slot) * look.step
+                    local fixed = travel > 4 * pitch and math.min(4, above) or 0
+                    local fraction = (above - fixed) / (above - fixed + 15 - block.last)
+                    local shift = fixed * pitch + fraction * (travel - fixed * pitch)
+                    preferred = math.min(preferred, top + shift - block.slot * look.step, picture_bottom - in_picture)
                 end
                 offset = math.max(offset, preferred)
             end
@@ -9230,9 +9237,10 @@ function state.define_live_tv()
         end
         -- Fit at the requested size when possible. Rewrap at the smaller size so continuations
         -- can share a row again rather than shrinking a screen full of unnecessary line breaks.
-        local available = bottom - top
-        if needed > available and look.size > 1 then
-            local smaller = math.floor(look.size * math.max(available / needed, 0.75))
+        local fit = (bottom - top) / needed
+        if in_picture > 0 then fit = math.min(fit, (picture_bottom - top) / in_picture) end
+        if fit < 1 - 1e-9 and look.size > 1 then
+            local smaller = math.floor(look.size * math.max(fit, 0.75))
             return arrange_captions(W, H, controls, math.min(smaller, look.size - 1))
         end
         captions.fresh, captions.origin, captions.foot = false, origin, foot + below
