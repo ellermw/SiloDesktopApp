@@ -1,6 +1,7 @@
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Core.Services.Tv;
 
 namespace SiloPlayer.Core.Api;
 
@@ -15,8 +16,25 @@ public sealed class AdminLiveViewersApi(SiloApiClient client, AdminMonitorApi mo
     public Task<AdminLiveViewersSettings> SettingsAsync(MonitorAuthorityLease lease) =>
         client.AdminTvChannelsSendAsync<AdminLiveViewersSettings>(lease, HttpMethod.Get, AdminTvAvailability.SettingsPath);
 
-    public Task<AdminLiveViewersStreams> StreamsAsync(MonitorAuthorityLease lease) =>
-        client.AdminTvChannelsSendAsync<AdminLiveViewersStreams>(lease, HttpMethod.Get, StreamsPath);
+    public async Task<AdminLiveViewersStreams> StreamsAsync(MonitorAuthorityLease lease)
+    {
+        var origin = new Uri(lease.Context.BaseUrl);
+        var streams = await client.AdminTvChannelsSendAsync<AdminLiveViewersStreams>(lease, HttpMethod.Get, StreamsPath).ConfigureAwait(false);
+        return streams with
+        {
+            Viewers = streams.Viewers?.Select(viewer => viewer with { ChannelLogoUrl = Logo(origin, viewer.ChannelLogoUrl) }).ToArray(),
+        };
+    }
+
+    // Only a signed server logo, never a URL resolved later against another account's server.
+    private static string? Logo(Uri origin, string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(origin, url, out var logo) || logo.Scheme is not ("http" or "https") ||
+            logo.Scheme != origin.Scheme || logo.IdnHost != origin.IdnHost || logo.Port != origin.Port || logo.UserInfo.Length != 0 ||
+            logo.Fragment.Length != 0 || !logo.AbsolutePath.StartsWith(TvImages.LogoPath, StringComparison.Ordinal)) return null;
+        var key = logo.AbsolutePath[TvImages.LogoPath.Length..];
+        return key.Length > 0 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') ? logo.AbsoluteUri : null;
+    }
 
     /// <summary>Every account's name by its id. A live viewer carries the id alone.</summary>
     public async Task<IReadOnlyDictionary<string, string>> NamesAsync(MonitorAuthorityLease lease)

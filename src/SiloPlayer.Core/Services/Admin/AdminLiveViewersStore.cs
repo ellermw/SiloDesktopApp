@@ -10,6 +10,7 @@ namespace SiloPlayer.Core.Services.Admin;
 public sealed record AdminLiveEntry(AdminLiveViewer Viewer, AdminLivePlayback? Playback, string Channel, string UserName, string Method, DateTimeOffset ReadAt)
 {
     public string SessionId => Viewer.SessionId;
+    public CancellationToken LogoToken { get; internal init; }
 }
 
 /// <param name="On">Live channels are turned on. While they are not, nobody is watching and no page changes.</param>
@@ -49,6 +50,8 @@ public sealed class AdminLiveViewersStore : IDisposable
     private readonly IAdminScheduler _scheduler;
     private readonly object _gate = new();
     private MonitorAuthorityLease? _lease;
+    // The cache belongs to _lease. Only this shorter lease can make reads or publish their results.
+    private MonitorAuthorityLease? _reads;
     private int _demand;
     private bool _disposed;
     private Mode _mode;
@@ -61,6 +64,7 @@ public sealed class AdminLiveViewersStore : IDisposable
     private DateTimeOffset? _namesAt;
     private IReadOnlyList<AdminLiveEntry> _entries = [];
     private Task? _running;
+    private Task? _namesRead;
     private IDisposable? _timer;
 
     /// <param name="availability">The shell's own question to the same route. Its answer is waited for, so an older server is asked once.</param>
@@ -110,14 +114,30 @@ public sealed class AdminLiveViewersStore : IDisposable
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _owner, null) is not { } store) return;
+            MonitorAuthorityLease? reads;
             lock (store._gate)
             {
                 if (store._demand > 0 && --store._demand > 0) return;
-                store._timer?.Dispose();
-                store._timer = null;
+                reads = store.StopReadsNoLock();
             }
+            reads?.Dispose();
         }
     }
+
+    private MonitorAuthorityLease? StopReadsNoLock()
+    {
+        var reads = _reads;
+        _reads = null;
+        _timer?.Dispose();
+        _timer = null;
+        if (_running != null) _settingsDue = true;
+        _running = null;
+        if (_namesRead is { IsCompleted: false }) _namesAt = null;
+        _namesRead = null;
+        return reads;
+    }
+
+    private bool CurrentReadNoLock(MonitorAuthorityLease lease) => ReferenceEquals(_reads, lease) && lease.IsCurrent;
 
     /// <summary>A page that shows the viewers opened: reads them again, and the settings when those are not fresh.</summary>
     public Task EnsureAsync()
@@ -139,6 +159,28 @@ public sealed class AdminLiveViewersStore : IDisposable
         return StartRead();
     }
 
+    /// <summary>A save or reconciliation supersedes even an outstanding settings or streams response.</summary>
+    internal void SettingsAdopted(MonitorAuthorityLease owner, bool on)
+    {
+        MonitorAuthorityLease? reads;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(owner.Owner, _authority) || !owner.IsCurrent || _lease?.Epoch != owner.Epoch || _mode == Mode.Unsupported) return;
+            reads = StopReadsNoLock();
+            _settingsDue = false;
+            _settingsAt = _scheduler.UtcNow;
+            _mode = on ? Mode.On : Mode.Off;
+            if (!on)
+            {
+                ForgetStreamsNoLock();
+                if (_demand > 0) _timer = _scheduler.Schedule(RetryEvery, () => _ = StartRead());
+            }
+        }
+        reads?.Dispose();
+        Publish();
+        if (on) _ = StartRead();
+    }
+
     /// <summary>Reads again now (Refresh, Retry).</summary>
     public Task RefreshAsync() => StartRead();
 
@@ -146,21 +188,20 @@ public sealed class AdminLiveViewersStore : IDisposable
 
     private void Synchronize()
     {
-        MonitorAuthorityLease? old;
+        MonitorAuthorityLease? old, reads;
         lock (_gate)
         {
             if (_disposed) return;
             old = _lease;
             _lease = null;
-            _running = null;
-            _timer?.Dispose();
-            _timer = null;
+            reads = StopReadsNoLock();
             _mode = Mode.Unknown;
             _settingsDue = false;
             _names = new Dictionary<string, string>();
             _namesAt = null;
             ForgetStreamsNoLock();
         }
+        reads?.Dispose();
         old?.Dispose();
         if (_authority.IsAvailable)
         {
@@ -191,12 +232,13 @@ public sealed class AdminLiveViewersStore : IDisposable
         _entries = [];
     }
 
-    private Task StartRead()
+    private Task StartRead(MonitorAuthorityLease? expected = null)
     {
         bool unsupported;
         lock (_gate)
         {
-            if (_disposed || _demand == 0 || _lease is not { } lease || _mode == Mode.Unsupported) return Task.CompletedTask;
+            if (_disposed || _demand == 0 || _lease is not { IsCurrent: true } lease || _mode == Mode.Unsupported) return Task.CompletedTask;
+            if (expected != null && !CurrentReadNoLock(expected)) return Task.CompletedTask;
             if (_running is { IsCompleted: false } running) return running;
             var known = _availability == null ? true : _availability.Current;
             if (known == null) return Task.CompletedTask; // The shell is asking; its answer starts this.
@@ -208,9 +250,24 @@ public sealed class AdminLiveViewersStore : IDisposable
             }
             else
             {
+                if (_reads == null)
+                {
+                    MonitorAuthorityLease reads;
+                    try { reads = _authority.Capture(lease.Token); }
+                    catch (OperationCanceledException) { return Task.CompletedTask; }
+                    catch (ObjectDisposedException) { return Task.CompletedTask; }
+                    // Capture can synchronously retire the authority and start a replacement read.
+                    if (!ReferenceEquals(lease, _lease) || !reads.IsCurrent)
+                    {
+                        reads.Dispose();
+                        return Task.CompletedTask;
+                    }
+                    _reads = reads;
+                    if (_entries.Count > 0) _entries = _entries.Select(entry => entry with { LogoToken = reads.Token }).ToArray();
+                }
                 _timer?.Dispose();
                 _timer = null;
-                return _running = ReadAsync(lease);
+                return _running = ReadAsync(_reads);
             }
         }
         Publish();
@@ -225,12 +282,13 @@ public sealed class AdminLiveViewersStore : IDisposable
             bool settings;
             lock (_gate)
             {
+                if (!CurrentReadNoLock(lease)) return;
                 settings = _mode != Mode.On || _settingsDue;
                 _settingsDue = false;
             }
             if (settings) await ReadSettingsAsync(lease).ConfigureAwait(false);
             bool streams;
-            lock (_gate) streams = ReferenceEquals(_lease, lease) && _mode == Mode.On && _reading != Reading.NotInBuild;
+            lock (_gate) streams = CurrentReadNoLock(lease) && _mode == Mode.On && _reading != Reading.NotInBuild;
             if (streams) await ReadStreamsAsync(lease).ConfigureAwait(false);
         }
         catch (Exception) when (!lease.IsCurrent) { } // Read for an authority that is gone.
@@ -291,22 +349,28 @@ public sealed class AdminLiveViewersStore : IDisposable
     /// <summary>Reads the accounts' names when a viewer has none yet, and waits for them a moment.</summary>
     private async Task NameAsync(MonitorAuthorityLease lease, AdminLiveViewersStreams streams)
     {
+        Task lookup;
         lock (_gate)
         {
+            if (!CurrentReadNoLock(lease) || _namesRead is { IsCompleted: false }) return;
             var viewers = Watching(streams);
             if (viewers.Count == 0) return;
             var age = _scheduler.UtcNow - _namesAt;
             if (age < (viewers.All(viewer => _names.ContainsKey(viewer.UserId)) ? NamesStaleAfter : NamesRetryAfter)) return;
             _namesAt = _scheduler.UtcNow;
+            lookup = _namesRead = ReadNamesAsync(lease);
         }
-        await Task.WhenAny(ReadNamesAsync(lease), Task.Delay(NamesWait, lease.Token)).ConfigureAwait(false);
+        // Only the card's wait expires. Later polls must not start a competing account drain.
+        await Task.WhenAny(lookup, Task.Delay(NamesWait, lease.Token)).ConfigureAwait(false);
         lease.ThrowIfRetired();
     }
 
     private async Task ReadNamesAsync(MonitorAuthorityLease lease)
     {
+        await Task.Yield();
         try
         {
+            lock (_gate) if (!CurrentReadNoLock(lease)) return;
             var names = await _api.NamesAsync(lease).ConfigureAwait(false);
             Apply(lease, () => { _names = names; _entries = EntriesNoLock(); });
         }
@@ -326,7 +390,7 @@ public sealed class AdminLiveViewersStore : IDisposable
             var playback = viewer.IngestId is { } id && ingests.TryGetValue(id, out var ingest) ? ingest.Playback : null;
             return new AdminLiveEntry(viewer, playback, AdminLiveActivityPresentation.Channel(viewer),
                 _names.GetValueOrDefault(viewer.UserId) is { Length: > 0 } name ? name : AdminLiveActivityText.T("streams.unknownUser"),
-                AdminLiveActivityPresentation.Method(playback?.Method), _streamsAt);
+                AdminLiveActivityPresentation.Method(playback?.Method), _streamsAt) { LogoToken = _reads!.Token };
         }).ToArray();
     }
 
@@ -335,9 +399,8 @@ public sealed class AdminLiveViewersStore : IDisposable
         var again = false;
         lock (_gate)
         {
-            if (_disposed || !ReferenceEquals(_lease, lease)) return;
+            if (!CurrentReadNoLock(lease)) return;
             _running = null;
-            if (_demand == 0) return;
             TimeSpan? next = _mode switch
             {
                 Mode.On => _reading switch { Reading.NotInBuild => null, Reading.Failed => RetryEvery, _ => ListEvery },
@@ -349,17 +412,17 @@ public sealed class AdminLiveViewersStore : IDisposable
             if (!again && next is { } delay)
             {
                 _timer?.Dispose();
-                _timer = _scheduler.Schedule(delay, () => _ = StartRead());
+                _timer = _scheduler.Schedule(delay, () => _ = StartRead(lease));
             }
         }
-        if (again) _ = StartRead();
+        if (again) _ = StartRead(lease);
     }
 
     private void Apply(MonitorAuthorityLease lease, Action apply)
     {
         lock (_gate)
         {
-            if (_disposed || !ReferenceEquals(_lease, lease) || !lease.IsCurrent) return;
+            if (!CurrentReadNoLock(lease)) return;
             apply();
         }
         Publish();
@@ -378,18 +441,18 @@ public sealed class AdminLiveViewersStore : IDisposable
 
     public void Dispose()
     {
-        MonitorAuthorityLease? lease;
+        MonitorAuthorityLease? lease, reads;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
             lease = _lease;
             _lease = null;
-            _timer?.Dispose();
-            _timer = null;
+            reads = StopReadsNoLock();
         }
         _authority.AvailabilityChanged -= Synchronize;
         if (_availability != null) _availability.Changed -= OnAvailabilityKnown;
+        reads?.Dispose();
         lease?.Dispose();
         Changed = null;
     }

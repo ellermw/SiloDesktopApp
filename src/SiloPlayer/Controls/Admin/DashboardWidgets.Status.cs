@@ -76,12 +76,22 @@ internal abstract class StreamsTile(DashboardWidgetContext c) : StatTileWidget(c
     protected override bool ShowsLive => true;
     protected abstract (string Value, string Sub) Describe(IReadOnlyList<string> methods);
 
+    internal static string? LibraryNotice(DashboardQueryState state) => !state.IsLoading && state.Error == null ? null :
+        AdminLiveActivityText.T("web.admin.activity.summary.library") + " · " + (state.Error != null
+            ? T("web.admin.dashboard.widgets.statTile.unavailable") : AdminText.T("web.admin.activity.page.loading"));
+
     protected override (bool, Exception?, string, string) Read()
     {
         var state = Store.Get(DashboardDataStore.Sessions);
         var live = Live;
+        if (LibraryNotice(state) is { } notice)
+        {
+            if (!live.On || !live.Complete) return (state.IsLoading, state.Error, "", "");
+            return (false, null, Describe(live.Entries.Select(entry => entry.Method).ToArray()).Value, notice);
+        }
         var (value, sub) = Describe([.. (state.As<IReadOnlyList<DashboardSession>>() ?? []).Select(DashboardPresentation.ClassifyMethod), .. live.Entries.Select(entry => entry.Method)]);
-        return (state.IsLoading, state.Error, value, live.Failed ? AdminLiveActivityText.T("web.admin.dashboard.widgets.liveUnread") : sub);
+        if (live.Pending) sub = AdminLiveActivityText.T("activity.title") + " · " + AdminText.T("web.admin.activity.page.loading");
+        return (false, null, value, live.Failed ? AdminLiveActivityText.T("web.admin.dashboard.widgets.liveUnread") : sub);
     }
 }
 

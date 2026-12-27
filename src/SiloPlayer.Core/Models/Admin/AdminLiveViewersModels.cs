@@ -57,7 +57,12 @@ public sealed record AdminLivePlayback
     public AdminLiveSource? Source { get; init; }
     public AdminLiveVideoPlan? Video { get; init; }
     public AdminLiveAudioPlan? Audio { get; init; }
-    public IReadOnlyList<AdminLiveReason>? Reasons { get; init; }
+    private readonly IReadOnlyList<AdminLiveReason>? _reasons;
+    public IReadOnlyList<AdminLiveReason>? Reasons
+    {
+        get => _reasons;
+        init => _reasons = value?.Where(reason => !string.IsNullOrWhiteSpace(reason?.Code)).ToArray();
+    }
     public AdminLiveHealth? Health { get; init; }
     /// <summary>Present when the channel was planned again while it ran.</summary>
     public AdminLiveReplan? Replanned { get; init; }

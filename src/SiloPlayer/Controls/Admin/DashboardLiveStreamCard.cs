@@ -71,7 +71,7 @@ internal sealed class DashboardLiveStreamCard
         _entry = entry;
         var viewer = entry.Viewer;
         AutomationProperties.SetAutomationId(Element, "DashboardLiveCard:" + entry.SessionId);
-        _tile.Show(new TvChannel { Name = string.IsNullOrEmpty(viewer.ChannelName) ? entry.Channel : viewer.ChannelName, Color = viewer.ChannelColor, LogoUrl = viewer.ChannelLogoUrl });
+        _tile.Show(new TvChannel { Name = string.IsNullOrEmpty(viewer.ChannelName) ? entry.Channel : viewer.ChannelName, Color = viewer.ChannelColor, LogoUrl = viewer.ChannelLogoUrl }, entry.LogoToken);
         if (_channel.Text != entry.Channel)
         {
             _channel.Text = entry.Channel;

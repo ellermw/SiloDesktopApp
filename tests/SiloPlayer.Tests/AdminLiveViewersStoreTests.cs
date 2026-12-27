@@ -112,6 +112,103 @@ public sealed class AdminLiveViewersStoreTests
     }
 
     [Theory]
+    [InlineData(Settings)]
+    [InlineData(Streams)]
+    [InlineData(Users)]
+    public async Task LeavingCancelsTheVisitAndAQuickReturnDoesNotJoinIt(string path)
+    {
+        using var h = new Harness();
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var respond = h.Kit.Http.Respond;
+        h.Kit.Http.Respond = async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath != path || !started.TrySetResult(ct)) return await respond(request, ct);
+            await release.Task; // Even a transport that ignores cancellation must not publish or follow a cursor.
+            return AdminMonitorKit.Json(path switch
+            {
+                Settings => """{"enabled":true,"live_enabled":true}""",
+                Streams => Viewers("old"),
+                _ => """{"items":[{"id":"7","username":"old"}],"page":{"has_more":true,"next_cursor":"old"}}""",
+            });
+        };
+        using var first = h.Store.AcquireReads();
+        var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var retired = h.Store.RefreshAsync();
+        first.Dispose();
+        using var next = h.Store.AcquireReads();
+        try
+        {
+            Assert.True(token.IsCancellationRequested);
+            await h.Until(() => h.Clock.Pending == 1 && h.Store.Current.Entries.Count == 1);
+        }
+        finally { release.TrySetResult(); }
+        await retired;
+        var entry = Assert.Single(h.Store.Current.Entries);
+        Assert.Equal(("s1", "robin"), (entry.SessionId, entry.UserName));
+        Assert.Equal(path == Settings ? 1 : 2, h.Count(Streams));
+        Assert.Equal(path == Users ? 2 : 1, h.Count(Users));
+        Assert.Equal(1, h.Clock.Pending);
+    }
+
+    [Fact]
+    public async Task TimedOutNameDrainStaysSingleFlightAndCannotOverwriteTheNextVisit()
+    {
+        using var h = new Harness();
+        var page = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var respond = h.Kit.Http.Respond;
+        h.Kit.Http.Respond = async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath != Users) return await respond(request, ct);
+            if (h.Count(Users) == 1) return AdminMonitorKit.Json("""{"items":[{"id":"7","username":"old"}],"page":{"has_more":true,"next_cursor":"tail"}}""");
+            if (!request.RequestUri.Query.Contains("cursor=tail")) return await respond(request, ct);
+            page.TrySetResult(ct);
+            await release.Task;
+            return AdminMonitorKit.Json("""{"items":[],"page":{"has_more":false}}""");
+        };
+        using var first = h.Store.AcquireReads();
+        var token = await page.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            await h.Until(() => h.Clock.Pending == 1);
+            Assert.Equal("Unknown viewer", Assert.Single(h.Store.Current.Entries).UserName);
+            h.Clock.Advance(60);
+            await h.Until(() => h.Count(Streams) == 2 && h.Clock.Pending == 1);
+            Assert.Equal(2, h.Count(Users)); // No second drain while the tail is outstanding.
+            first.Dispose();
+            Assert.True(token.IsCancellationRequested);
+            using var next = h.Store.AcquireReads();
+            await h.Until(() => h.Clock.Pending == 1 && h.Store.Current.Entries[0].UserName == "robin");
+            release.SetResult();
+            await h.Store.RefreshAsync();
+            Assert.Equal("robin", Assert.Single(h.Store.Current.Entries).UserName);
+            Assert.Equal(3, h.Count(Users));
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Theory]
+    [InlineData("/api/v2/tv/channel-logos/news?sig=a", "https://silo.test/api/v2/tv/channel-logos/news?sig=a")]
+    [InlineData("//other.test/api/v2/tv/channel-logos/news", null)]
+    [InlineData("https://silo.test:8443/api/v2/tv/channel-logos/news", null)]
+    [InlineData("http://silo.test/api/v2/tv/channel-logos/news", null)]
+    [InlineData("https://other.test/api/v2/tv/channel-logos/news", null)]
+    [InlineData("/api/v2/admin/users?next=/api/v2/tv/channel-logos/news", null)]
+    [InlineData("/api/v2/tv/channel-logos/..%2fsecret", null)]
+    public async Task OnlyServerLogosArePublishedAndTheirLifetimeEndsWithDemand(string url, string? expected)
+    {
+        using var h = new Harness { Body = Viewers("s").Replace("\"channel_id\"", $"\"channel_logo_url\":\"{url}\",\"channel_id\"") };
+        using var reads = h.Store.AcquireReads();
+        await h.Until(() => h.Clock.Pending == 1);
+        var entry = Assert.Single(h.Store.Current.Entries);
+        Assert.Equal(expected, entry.Viewer.ChannelLogoUrl);
+        Assert.False(entry.LogoToken.IsCancellationRequested);
+        reads.Dispose();
+        Assert.True(entry.LogoToken.IsCancellationRequested);
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.MethodNotAllowed)]
     [InlineData(HttpStatusCode.NotImplemented)]
@@ -239,6 +336,38 @@ public sealed class AdminLiveViewersStoreTests
         var before = h.Count(Settings);
         await h.Store.EnsureAsync();
         Assert.Equal(before + 1, h.Count(Settings));
+    }
+
+    [Fact]
+    public async Task SavedOffSupersedesAnOutstandingStreamsResponse()
+    {
+        using var h = new Harness();
+        using var owner = h.Authority.Capture();
+        using var reads = h.Store.AcquireReads();
+        await h.Until(() => h.Clock.Pending == 1);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var respond = h.Kit.Http.Respond;
+        h.Kit.Http.Respond = async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath == Streams)
+            {
+                started.TrySetResult(ct);
+                await release.Task;
+            }
+            return await respond(request, ct);
+        };
+        var refresh = h.Store.RefreshAsync();
+        var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        h.LiveEnabled = false;
+        h.Store.SettingsAdopted(owner, false);
+        release.SetResult();
+        await refresh;
+        Assert.True(token.IsCancellationRequested);
+        Assert.True(h.Store.Current is { On: false, Entries.Count: 0 });
+        h.Clock.Advance(60);
+        await h.Until(() => h.Count(Settings) == 2 && h.Clock.Pending == 1);
+        Assert.Equal(2, h.Count(Streams));
     }
 
     [Fact]

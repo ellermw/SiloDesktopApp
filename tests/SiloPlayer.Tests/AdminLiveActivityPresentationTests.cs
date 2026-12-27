@@ -80,6 +80,16 @@ public sealed class AdminLiveActivityPresentationTests
     }
 
     [Fact]
+    public void MalformedReasonsDoNotHideValidReasons()
+    {
+        var playback = Playback("""{"reasons":[null,{"code":null},{},{"code":"interlaced"},{"code":" "}]}""");
+        Assert.Equal("interlaced", Assert.Single(playback.Reasons!).Code);
+        Assert.Equal("Interlaced", Assert.Single(L.Reasons(playback)).Short);
+        Assert.Empty(L.Parts(null).Short);
+        Assert.Empty(L.Parts(new AdminLiveReason { Code = null! }).Short);
+    }
+
+    [Fact]
     public void AConvertedStreamIsSaidShortOnTheCardAndWholeInTheDetails()
     {
         Assert.Equal("1080i MPEG-2", L.SourceVideo(Converted));

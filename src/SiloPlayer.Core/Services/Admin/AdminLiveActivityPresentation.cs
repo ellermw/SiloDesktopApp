@@ -83,8 +83,9 @@ public static class AdminLiveActivityPresentation
 
     public static IReadOnlyList<ReasonParts> Reasons(AdminLivePlayback? playback) => (playback?.Reasons ?? []).Select(Parts).ToArray();
 
-    public static ReasonParts Parts(AdminLiveReason reason)
+    public static ReasonParts Parts(AdminLiveReason? reason)
     {
+        if (reason == null || string.IsNullOrWhiteSpace(reason.Code)) return new("", "", "");
         var raw = reason.Value ?? "";
         var own = raw is "unknown" or "may_be_he" or "not_hdr";
         var value = own || raw.Length == 0 ? "" : reason.Code switch

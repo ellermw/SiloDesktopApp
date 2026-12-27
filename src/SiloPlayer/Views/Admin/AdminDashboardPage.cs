@@ -508,7 +508,11 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _updatedLabel.VerticalAlignment = VerticalAlignment.Center;
         _headerGroup.Children.Add(_updatedLabel);
         var refresh = OutlineButton(DashboardText.T("web.admin.dashboard.page.refresh"),
-            "refresh-cw", async (_, _) => { if (_store is { } s) await s.RefreshDashboardAsync(manual: true, freshInsights: true); });
+            "refresh-cw", async (_, _) =>
+            {
+                if (_store is { IsCurrent: true } s)
+                    await s.RefreshDashboardAsync(manual: true, freshInsights: true, liveViewers: _liveViewers);
+            });
         refresh.MinWidth = 132;
         var customize = OutlineButton(DashboardText.T("web.admin.dashboard.page.customize"),
             "layout-dashboard", (_, _) => ToggleCustomizing());

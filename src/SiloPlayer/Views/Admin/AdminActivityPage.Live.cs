@@ -242,7 +242,7 @@ public sealed partial class AdminActivityPage
         Name = string.IsNullOrEmpty(entry.Viewer.ChannelName) ? entry.Channel : entry.Viewer.ChannelName,
         Color = entry.Viewer.ChannelColor,
         LogoUrl = entry.Viewer.ChannelLogoUrl,
-    });
+    }, entry.LogoToken);
 
     private static Border LiveMethodBadge(string method)
     {

@@ -54,7 +54,7 @@ internal static class AdminLiveMonitoringNativeFixture
 
     private sealed class Server : HttpMessageHandler
     {
-        public int Sessions = 3, SettingsStatus = 200, StreamsStatus = 200;
+        public int Sessions = 3, SessionsStatus = 200, SettingsStatus = 200, StreamsStatus = 200;
         public TaskCompletionSource? Gate;
         public JsonArray Viewers = [];
         public JsonArray Ingests = [];
@@ -66,7 +66,7 @@ internal static class AdminLiveMonitoringNativeFixture
             await Task.Yield();
             var path = request.RequestUri!.AbsolutePath;
             Reads.Enqueue(path);
-            if (path == "/channel-logo.bmp")
+            if (path == "/api/v2/tv/channel-logos/channel-logo.bmp")
             {
                 var picture = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Logo()) };
                 picture.Content.Headers.ContentType = new("image/bmp");
@@ -80,6 +80,7 @@ internal static class AdminLiveMonitoringNativeFixture
                     ? Json(new JsonObject { ["ingests"] = Ingests.DeepClone(), ["viewers"] = Viewers.DeepClone(), ["resting"] = new JsonArray(), ["first_to_stop"] = new JsonArray(), ["scratch_bytes"] = 0, ["scratch_budget_bytes"] = 0 }.ToJsonString())
                     : Problem(StreamsStatus);
             }
+            if (path == "/api/v2/admin/sessions" && SessionsStatus != 200) return Problem(SessionsStatus);
             var layout = path == "/api/v2/admin/dashboard/layout";
             var response = Json(path switch
             {
@@ -150,7 +151,7 @@ internal static class AdminLiveMonitoringNativeFixture
         server.Viewers =
         [
             Server.Viewer("live-1", "21", "in-1", "4.1", "Harbour News", "Evening Report", color: "blue", profile: "Kids"),
-            Server.Viewer("live-2", "22", "in-2", "12", "Lakeside Movies Around The Clock With A Very Long Channel Name", "A Feature Film With An Equally Long Title That Ends In An Ellipsis", logo: "/channel-logo.bmp?sig=a", paused: true, profile: "A profile with a long name"),
+            Server.Viewer("live-2", "22", "in-2", "12", "Lakeside Movies Around The Clock With A Very Long Channel Name", "A Feature Film With An Equally Long Title That Ends In An Ellipsis", logo: "/api/v2/tv/channel-logos/channel-logo.bmp?sig=a", paused: true, profile: "A profile with a long name"),
             Server.Viewer("live-3", "23", "in-3", "31", "Meadow Kids", null),
             // Starting: nothing is known of its stream yet, and its account is not in the list.
             Server.Viewer("live-4", "99", null, null, null, null, watched: 3),
@@ -189,6 +190,7 @@ internal static class AdminLiveMonitoringNativeFixture
         }
 
         await using var services = Build();
+        await using var failedSessions = Build();
         await using var older = Build();
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var previous = field.GetValue(null);
@@ -362,6 +364,23 @@ internal static class AdminLiveMonitoringNativeFixture
             await Task.Delay(500);
             await CaptureAsync(host, "live-dashboard-only-1440.png");
             var dashboard = (AdminDashboardPage)inner.Content;
+            var refresh = (Button)Field(dashboard, "_refreshButton")!;
+            async Task RefreshDashboard()
+            {
+                var reads = server.Count(Streams);
+                Invoke(refresh);
+                await Until(() => server.Count(Streams) > reads && refresh.IsEnabled, "Dashboard Refresh including live viewers");
+            }
+            async Task CheckPartial(AdminDashboardPage target, string when)
+            {
+                const string warning = "Library playback · Unavailable";
+                await Until(() => Find<Border>(target, "DashboardLiveCard:live-1")?.ActualHeight > 0 &&
+                    Tile(target, "now-playing").Contains(warning) && Tile(target, "stat-active-streams").Contains(warning) &&
+                    Tile(target, "stat-transcode-share").Contains(warning), when);
+                var cards = Tile(target, "now-playing");
+                Check(Has(cards, "View all 4 streams", "Harbour News") && !cards.Contains("Synthetic Movie"), when + ": only live cards count");
+                Check(Tile(target, "stat-active-streams").Contains("\n4\n") && Tile(target, "stat-transcode-share").Contains("25%"), when + ": partial totals");
+            }
             var liveHeight = Find<Border>(shell, "DashboardLiveCard:live-1")!.ActualHeight;
             Check(Tile(dashboard, "stat-active-streams").StartsWith("Active Streams\n4\n", StringComparison.Ordinal), "Active Streams counts live viewers: " + Tile(dashboard, "stat-active-streams").Replace('\n', '|'));
             Check(Tile(dashboard, "stat-transcode-share").Contains("25%"), "Transcode share counts them too: " + Tile(dashboard, "stat-transcode-share").Replace('\n', '|'));
@@ -383,11 +402,22 @@ internal static class AdminLiveMonitoringNativeFixture
                 $"a live card is as high as a library card: {liveHeight:0.0}, {libraryCard.ActualHeight:0.0}");
             var liveCard = Find<Border>(shell, "DashboardLiveCard:live-1")!;
             server.Viewers[0]!["program_title"] = "Night Report";
-            await Store().RefreshAsync();
+            server.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var updating = RefreshDashboard();
+            await Until(() => !refresh.IsEnabled, "Dashboard Refresh starts");
+            await Task.Delay(1200); // Longer than the minimum spinner duration.
+            Check(!refresh.IsEnabled && dashboard.Store!.ManualRefreshPending, "Refresh waits for the live response");
+            server.Gate.SetResult();
+            server.Gate = null;
+            await updating;
             await Until(() => AllText(liveCard).Contains("Night Report"), "the new program on the Dashboard");
             Check(ReferenceEquals(liveCard, Find<Border>(shell, "DashboardLiveCard:live-1")), "a read changes a live card in place");
+            server.SessionsStatus = 502;
+            await RefreshDashboard();
+            await CheckPartial(dashboard, "failed library refetch");
+            server.SessionsStatus = 200;
             server.StreamsStatus = 502;
-            await Store().RefreshAsync();
+            await RefreshDashboard();
             await Until(() => Tile(dashboard, "stat-active-streams").Contains("Couldn’t load live viewers"), "the tile's second line");
             await Task.Delay(400);
             Check(Tile(dashboard, "now-playing").Contains("Couldn’t load live viewers") && Tile(dashboard, "stat-transcode-share").Contains("Couldn’t load live viewers"), "a failed read is said on both tiles and in Now Playing");
@@ -395,10 +425,17 @@ internal static class AdminLiveMonitoringNativeFixture
             server.StreamsStatus = 200;
             server.Viewers = [];
             server.Sessions = 0;
-            await Store().RefreshAsync();
-            await dashboard.Store!.RefreshDashboardAsync(manual: true);
+            await RefreshDashboard();
             await Until(() => Tile(dashboard, "now-playing").Contains("Nothing playing right now"), "the idle strip");
             Check(!Tile(dashboard, "stat-active-streams").Contains("Couldn’t"), "with both empty and nothing failed the widget is idle");
+            Check(Field(shell, "_sessionCount") is 0, "Dashboard Refresh clears the recovered sidebar count");
+
+            server.SessionsStatus = 502;
+            FourViewers(server);
+            await EnterAsync(failedSessions, AdminRoute.Dashboard);
+            await Until(() => inner.Content is AdminDashboardPage { LayoutSync.IsLoaded: true }, "Dashboard with no library response");
+            await CheckPartial((AdminDashboardPage)inner.Content, "initial library failure");
+            server.SessionsStatus = 200;
 
             // A server without live channels: as before, and asked for nothing more.
             server.SettingsStatus = 404;
@@ -420,7 +457,7 @@ internal static class AdminLiveMonitoringNativeFixture
             await Task.Delay(200);
             window.Content = previousContent;
             field.SetValue(null, previous);
-            foreach (var provider in new[] { services, older }) provider.GetRequiredService<AdminMonitorAuthority>().Dispose();
+            foreach (var provider in new[] { services, failedSessions, older }) provider.GetRequiredService<AdminMonitorAuthority>().Dispose();
         }
         if (Failures.Count > 0) throw new InvalidOperationException("Live monitoring fixture failed: " + string.Join("; ", Failures));
     }

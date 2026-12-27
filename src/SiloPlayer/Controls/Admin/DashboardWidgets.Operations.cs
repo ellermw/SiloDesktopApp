@@ -309,7 +309,8 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
     protected override FrameworkElement Render()
     {
         var state = Store.Get(DashboardDataStore.Sessions);
-        var sessions = state.As<IReadOnlyList<DashboardSession>>() ?? [];
+        // A failed refetch leaves stale library data in the query cache. Do not count it as current.
+        IReadOnlyList<DashboardSession> sessions = state.Error == null ? state.As<IReadOnlyList<DashboardSession>>() ?? [] : [];
         var live = Live;
         var count = SessionCount = sessions.Count + live.Entries.Count;
         // Library streams show as soon as they are read, whatever the live list does.
@@ -322,7 +323,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         C.SetCollapsed(idle);
         var activity = C.Navigate(DashboardDestination.Activity);
         _livePositions.Clear();
-        if (count > 0 && !loading && state.Error == null) return RenderStreams(sessions, live, activity);
+        if (count > 0) return RenderStreams(sessions, live, activity, StreamsTile.LibraryNotice(state));
         _positionTimer.Stop();
         _streamCards.Clear();
         _liveCards.Clear();
@@ -352,7 +353,6 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         root.RowDefinitions.Add(new RowDefinition { Height = Fixed ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
         head.Children.Add(Text(T("web.admin.dashboard.widgets.nowPlaying.title"), 16, Bold));
-        if (count > 0) AddViewAll(head, count, activity);
         root.Children.Add(head);
         if (live.Failed) root.Children.Add(LiveUnread());
         var columns = Columns;
@@ -396,7 +396,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         return line;
     }
 
-    private FrameworkElement RenderStreams(IReadOnlyList<DashboardSession> sessions, AdminLiveViewersSnapshot live, Action? activity)
+    private FrameworkElement RenderStreams(IReadOnlyList<DashboardSession> sessions, AdminLiveViewersSnapshot live, Action? activity, string? libraryNotice)
     {
         var count = sessions.Count + live.Entries.Count;
         if (_liveRoot == null)
@@ -420,7 +420,10 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         }
         var grid = _cards!;
         var header = _liveHeader!;
-        _liveUnread!.Visibility = live.Failed ? Visibility.Visible : Visibility.Collapsed;
+        var notice = live.Failed ? AdminLiveActivityText.T("web.admin.dashboard.widgets.liveUnread") : "";
+        if (libraryNotice != null) notice = notice.Length == 0 ? libraryNotice : libraryNotice + " · " + notice;
+        _liveUnread!.Text = notice;
+        _liveUnread.Visibility = notice.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _liveRoot.RowDefinitions[2].Height = Fixed ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         if (_headerCount != count)
         {

@@ -325,7 +325,7 @@ public sealed class DashboardDataStore : IDisposable
     /// <paramref name="freshInsights"/> (official <c>freshInsights</c>): it opens the shared Refresh window and marks every Insights read
     /// stale, so mounted ones re-read with <c>refresh=true</c>. The 60s loop and the page-return catch-up leave Insights to its own pacing.
     /// </summary>
-    public async Task RefreshDashboardAsync(bool manual, bool freshInsights = false)
+    public async Task RefreshDashboardAsync(bool manual, bool freshInsights = false, AdminLiveViewersStore? liveViewers = null)
     {
         if (!IsCurrent || _refreshing) return;
         _refreshing = true;
@@ -337,6 +337,8 @@ public sealed class DashboardDataStore : IDisposable
         }
         try
         {
+            var liveRead = liveViewers != null && liveViewers.Current.Epoch == _lease.Epoch
+                ? liveViewers.RefreshAsync() : Task.CompletedTask;
             foreach (var key in new[] { Stats, Sessions, Libraries, Users }) Invalidate(key, refetch: false);
             foreach (var prefix in WidgetPrefixes) Invalidate(prefix);
             if (freshInsights)
@@ -347,7 +349,7 @@ public sealed class DashboardDataStore : IDisposable
             }
             await FetchAsync(Stats, force: true, refreshStats: true);
             if (!IsCurrent) return;
-            await Task.WhenAll(FetchAsync(Sessions, force: true), FetchAsync(Libraries, force: true), FetchAsync(Users, force: true));
+            await Task.WhenAll(liveRead, FetchAsync(Sessions, force: true), FetchAsync(Libraries, force: true), FetchAsync(Users, force: true));
             if (!IsCurrent) return;
             LastUpdatedAt = Now;
             Raise("page");
