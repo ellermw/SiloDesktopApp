@@ -124,7 +124,7 @@ public partial class PlayerService
         }
         catch (Exception ex)
         {
-            LogToFile("state_trace.txt", $"Marker editor view skipped: {ex.GetType().Name}: {ex.Message}");
+            LogToFile("state_trace.txt", $"Marker editor view skipped: {ex}");
             _markerEditor.Cancel();
             _markersEdited = _markersShown = false;
             PublishMarkerEdit(shown: false);

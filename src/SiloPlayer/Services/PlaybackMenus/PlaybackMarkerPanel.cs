@@ -140,7 +140,7 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         };
         root.Children.Add(_frame);
         root.PreviewKeyDown += OnKeyDown;
-        root.LayoutUpdated += OnLayoutUpdated;
+        _frame.SizeChanged += OnFrameSizeChanged;
         _head.PointerPressed += OnHeadPressed;
         _head.PointerMoved += OnHeadMoved;
         _head.PointerReleased += (_, args) => { _dragging = false; _head.ReleasePointerCapture(args.Pointer); };
@@ -239,12 +239,13 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         if (_height > 0) Outline(_window.Width, (int)Math.Ceiling(_height * scale), (int)Math.Round(PlaybackMenuStyle.PanelRadius * scale), CompanionCorners.All);
     }
 
-    private void OnLayoutUpdated(object? sender, object args)
+    private void OnFrameSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        // It shows once its height is known, and keeps its lower edge when a message adds a line.
-        if (_frame.ActualHeight <= 0 || Math.Abs(_frame.ActualHeight - _height) < .5) return;
-        _height = _frame.ActualHeight;
-        Place();
+        // It shows once its height is known, and keeps its lower edge when a message adds a line. A window is not moved from
+        // inside its own layout.
+        if (args.NewSize.Height <= 0 || Math.Abs(args.NewSize.Height - _height) < .5) return;
+        _height = args.NewSize.Height;
+        _root.DispatcherQueue.TryEnqueue(Place);
     }
 
     private void OnHeadPressed(object sender, PointerRoutedEventArgs args)
@@ -503,7 +504,7 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
 
     public override void Dispose()
     {
-        _root.LayoutUpdated -= OnLayoutUpdated;
+        _frame.SizeChanged -= OnFrameSizeChanged;
         base.Dispose();
     }
 
