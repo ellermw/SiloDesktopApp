@@ -166,6 +166,7 @@ public sealed class AdminTvAllowances : IDisposable
             lock (_gate)
             {
                 if (Stale(version)) return;
+                InvalidateIfDenied(error);
                 LoadError = Describe(error, Text.T("access.card.loadFailed"));
             }
         }
@@ -305,7 +306,7 @@ public sealed class AdminTvAllowances : IDisposable
                             SaveError = Refusal(error, mine);
                             return false;
                         }
-                        // Only an uncertain write or rejected precondition invalidates the baseline, not a voluntary refresh.
+                        // An uncertain write or rejected precondition requires a verified readback before discard.
                         _read = null;
                         OutcomeUnknown = error is AdminResourceOutcomeUnknownException;
                         ReviewRequired |= OutcomeUnknown || error is ApiException { StatusCode: 428 };
@@ -321,8 +322,8 @@ public sealed class AdminTvAllowances : IDisposable
                 if (!Current()) return false;
                 if (!AdminValidators.IsStrong(read.ETag))
                 {
-                    // Keep the confirmed set for discard, but never reuse its validator after a read-only response.
-                    if (_read is { } confirmed) _read = confirmed with { Read = confirmed.Read with { ETag = null } };
+                    // Refresh the discard snapshot, not the draft's base or a still-unverified write.
+                    if (_read != null) _read = new(read, mine.Base.Owner, Subject);
                     ReloadError = Text.T("access.card.validator");
                 }
                 // A GET can overtake a timed-out PUT or repeat the validator that a 412/428 rejected.
@@ -342,7 +343,11 @@ public sealed class AdminTvAllowances : IDisposable
         {
             lock (_gate)
             {
-                if (!Stale(version) && Owns(mine)) ReloadError = Describe(error, Text.T("access.card.reloadFailed"));
+                if (!Stale(version) && Owns(mine))
+                {
+                    InvalidateIfDenied(error);
+                    ReloadError = Describe(error, Text.T("access.card.reloadFailed"));
+                }
             }
             return false;
         }
@@ -439,6 +444,13 @@ public sealed class AdminTvAllowances : IDisposable
 
     public static string Describe(Exception error, string fallback) =>
         error is ApiException { ProblemDetail: { Length: > 0 } detail } ? detail : fallback;
+
+    private void InvalidateIfDenied(Exception error)
+    {
+        // A failed authorization check invalidates write access even if the resource version hasn't changed.
+        if (error is ApiException { StatusCode: 401 or 403 } && _read is { } confirmed)
+            _read = confirmed with { Read = confirmed.Read with { ETag = null } };
+    }
 
     private void Adopt(Baseline record)
     {

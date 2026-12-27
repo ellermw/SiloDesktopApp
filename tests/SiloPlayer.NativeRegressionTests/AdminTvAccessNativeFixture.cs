@@ -132,7 +132,7 @@ internal static class AdminTvAccessNativeFixture
                 await group.Task.WaitAsync(ct);
             }
             if (request.Method == HttpMethod.Get && FailAccountRead && path == Root + "/access/users/2")
-                return Json("{}", HttpStatusCode.Forbidden);
+                return Json("{}", HttpStatusCode.ServiceUnavailable);
             if (request.Method == HttpMethod.Get && Hold is { } hold) await hold.Task.WaitAsync(ct);
             lock (_gate)
             {
@@ -667,6 +667,20 @@ internal static class AdminTvAccessNativeFixture
             await Until(() => Dialog(frame) == null && HasText(Page(), "Recently watched"), "verified readback continues to Overview");
             Check(!server.LoseNextResponse && server.Puts.Count == puts + 1, "the committed write was not repeated");
 
+            await Click(Find<Button>(Page(), "UserTab_access"));
+            await Until(() => TryFind<Button>(Page(), "LiveAccess_user_Remove_all___") is { IsEnabled: true }, "the saved account grant");
+            server.RefuseNext = true;
+            await Click(Find<Button>(Page(), "LiveAccess_user_Remove_all___"));
+            await Until(() => Shown(TryFind<TextBlock>(Page(), "LiveAccess_user_Error")), "the removal was refused");
+            puts = server.Puts.Count;
+            var breadcrumb = SiloPlayer.Core.Services.Admin.Users.AdminUsersText.T("web.admin.users.detail.header.breadcrumbUsers");
+            await Click(All(Page()).OfType<Button>().First(button => AutomationProperties.GetName(button) == breadcrumb));
+            await Until(() => Dialog(frame) is { PrimaryButtonText: "Save and continue" } prompt &&
+                All(prompt).OfType<Button>().Any(button => button.Name == "PrimaryButton" && Shown(button)), "the Users breadcrumb offers to save");
+            await Click(All(Dialog(frame)!).OfType<Button>().First(button => button.Name == "PrimaryButton"));
+            await Until(() => Dialog(frame) == null && Shown(TryFind<Button>(Page(), "UsersTab_users")), "saving returns to the Users list");
+            Check(server.Puts.Count == puts + 1 && server.Puts[^1] == server.Puts[^2], "the breadcrumb saved the refused draft exactly once");
+
             await LeaveAsync(frame);
             server.LaterGroup = true;
             server.Set("groups/g1");
@@ -674,6 +688,7 @@ internal static class AdminTvAccessNativeFixture
             Check(AdminShellPage.Open(request), "reopen with membership outside the first page");
             await Until(() => TryFind<FrameworkElement>(Page(), "LiveAccess_user") is { } live && HasText(live, "From g1") &&
                 HasText(live, "Collection: Evening news") && server.ConflictRead.Task.IsCompleted, "account loaded before inherited permissions");
+            Check(TryFind<Button>(Page(), "LiveAccess_user_Remove_all___") == null, "the saved removal persists on reopening");
             server.HoldGroup.SetResult();
             await Until(() => HasText(Find<FrameworkElement>(Page(), "LiveAccess_user"), "No permissions added."), "empty group replaces the inherited loading skeleton");
         }

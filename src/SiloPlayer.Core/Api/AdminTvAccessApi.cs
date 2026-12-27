@@ -58,7 +58,7 @@ public sealed class AdminTvAccessApi(SiloApiClient client)
             channel.Visible && !result.Allowed || channel.Rules is not { Count: > 0 } ||
             channel.Rules.Any(rule => rule == null || string.IsNullOrWhiteSpace(rule.Rule) ||
                 string.IsNullOrWhiteSpace(rule.Result) || !ValidRefs(rule.Via) || channel.Visible && rule.Result == "deny") ||
-            !channel.Visible && channel.Rules.Any(rule => rule.Result == "pass") && channel.Rules.All(rule => rule.Result is "pass" or "skipped"))
+            !channel.Rules.Any(rule => rule.Result == (channel.Visible ? "pass" : "deny")))
             throw new InvalidDataException("Invalid Live channel explanation.");
         return result;
     }

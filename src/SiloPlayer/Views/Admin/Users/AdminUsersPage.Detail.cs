@@ -117,11 +117,23 @@ public sealed partial class AdminUsersPage
 
         // Breadcrumb: Admin › Users › name
         var crumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        // Navigation may synchronously ask to save a Live draft. Check the action guard without taking its busy flag.
+        void WireBreadcrumb(Button button, Action navigate)
+        {
+            var generation = _generation;
+            var load = _loadRevision;
+            var actionRevision = _actionRevision;
+            button.Click += (_, _) =>
+            {
+                if (!_loading && !_actionBusy && _dialog == null && load == _loadRevision && actionRevision == _actionRevision && CanPublish(generation))
+                    navigate();
+            };
+        }
         TextBlock Crumb(string text) { var block = Text(text, 14, true); block.IsTextSelectionEnabled = false; block.TextWrapping = TextWrapping.NoWrap; return block; }
         var admin = AdminMonitorUi.LinkButton(Crumb(T("web.admin.users.detail.header.breadcrumbAdmin")), T("web.admin.users.detail.header.breadcrumbAdmin"), AdminMonitorUi.Muted);
-        Wire(admin, () => { AdminShellPage.Open(new(AdminRoute.Dashboard)); return Task.CompletedTask; });
+        WireBreadcrumb(admin, () => AdminShellPage.Open(new(AdminRoute.Dashboard)));
         var users = AdminMonitorUi.LinkButton(Crumb(T("web.admin.users.detail.header.breadcrumbUsers")), T("web.admin.users.detail.header.breadcrumbUsers"), AdminMonitorUi.Muted);
-        Wire(users, () => { Navigate(null, "users"); return Task.CompletedTask; });
+        WireBreadcrumb(users, () => Navigate(null, "users"));
         crumbs.Children.Add(admin); crumbs.Children.Add(MutedIcon("chevron-right", 14)); crumbs.Children.Add(users); crumbs.Children.Add(MutedIcon("chevron-right", 14));
         var current = Truncated(username, 14, medium: true); current.MaxWidth = 360; crumbs.Children.Add(current);
         AutomationProperties.SetName(crumbs, T("web.admin.users.detail.header.breadcrumb"));

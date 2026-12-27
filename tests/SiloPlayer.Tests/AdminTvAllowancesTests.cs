@@ -247,6 +247,7 @@ public sealed class AdminTvAllowancesTests
         var refusal = card.SaveError;
         Assert.NotNull(refusal);
 
+        h.Server.ReadFailureStatus = HttpStatusCode.ServiceUnavailable;
         h.Server.ReadFailures = 1;
         await card.LoadAsync(force: true);
 
@@ -270,6 +271,7 @@ public sealed class AdminTvAllowancesTests
         await card.LoadAsync();
         h.Server.PutProblem = (422, "{}");
         await card.AddAsync(All);
+        h.Server.ReadFailureStatus = HttpStatusCode.ServiceUnavailable;
         h.Server.ReadFailures = 1;
         await card.LoadAsync(force: true);
 
@@ -279,6 +281,58 @@ public sealed class AdminTvAllowancesTests
         Assert.Equal(2, h.Server.Puts.Count);
         Assert.Equal(h.Server.Puts[0], h.Server.Puts[1]);
         Assert.False(card.Dirty);
+    }
+
+    [Fact]
+    public async Task ForbiddenRefreshBlocksWritesUntilAnAuthorizedStrongRead()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        h.Server.ReadFailureStatus = HttpStatusCode.Forbidden;
+        h.Server.ReadFailures = 1;
+        await card.LoadAsync(force: true);
+
+        Assert.NotNull(card.ReloadError);
+        Assert.True(card.Dirty);
+        Assert.False(card.CanWrite);
+        Assert.False(card.CanSave);
+        await card.AddAsync(Source("11"));
+        Assert.False(await card.SaveAsync());
+        Assert.Single(h.Server.Puts);
+
+        await card.RetryReloadAsync();
+        Assert.True(await card.SaveAsync());
+        Assert.Equal(2, h.Server.Puts.Count);
+        Assert.Equal(h.Server.Puts[0], h.Server.Puts[1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscardShowsTheLatestReadOnlyGrantsWithoutRebasingTheDraft(bool missing)
+    {
+        using var h = new Harness();
+        h.Server.Set(UserPath, Entry("source", "10"));
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        h.Server.Set(UserPath, Entry("source", "11"));
+        h.Server.WeakVersion = !missing;
+        h.Server.MissingVersion = missing;
+        await card.LoadAsync(force: true);
+
+        Assert.Equal([Source("10").Key, All.Key], card.Items.Select(item => item.Key));
+        Assert.Equal(1, card.Changes);
+        Assert.False(card.CanSave);
+        card.Discard();
+        Assert.Equal(Source("11").Key, Assert.Single(card.Items).Key);
+        Assert.False(card.CanWrite);
+        Assert.NotNull(card.LoadError);
+        Assert.Single(h.Server.Puts);
     }
 
     [Theory]
@@ -666,6 +720,7 @@ public sealed class AdminTvAllowancesTests
         public string Mode { get; set; } = "restricted";
         public bool Child { get; set; }
         public int ReadFailures { get; set; }
+        public HttpStatusCode ReadFailureStatus { get; set; } = HttpStatusCode.Forbidden;
         public bool LoseResponse, MalformedResponse, WeakVersion, MissingVersion;
         public (int Status, string Body)? PutProblem { get; set; }
         public int SettingsStatus { get; set; } = 200;
@@ -689,7 +744,7 @@ public sealed class AdminTvAllowancesTests
                 if (ReadFailures > 0)
                 {
                     ReadFailures--;
-                    return AdminMonitorKit.Json("{}", HttpStatusCode.Forbidden);
+                    return AdminMonitorKit.Json("{}", ReadFailureStatus);
                 }
                 return Answer(path);
             }

@@ -96,6 +96,25 @@ public sealed class AdminTvAccessContractTests
     }
 
     [Theory]
+    [InlineData(true, "skipped")]
+    [InlineData(false, "skipped")]
+    [InlineData(true, "unrecognized")]
+    [InlineData(false, "unrecognized")]
+    public async Task AChannelVerdictRequiresADecisiveRule(bool visible, string result)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var body = JsonSerializer.Serialize(new
+        {
+            user = new { id = "7" }, profile = new { id = "p" }, allowed = true, channels = 1,
+            channel = new { id = "41", name = "Four", visible, rules = new[] { new { rule = "child", result } } },
+        });
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
+        await Assert.ThrowsAsync<InvalidDataException>(() => new AdminTvAccessApi(kit.Client).ExplainAsync(lease, "7", "p", "41"));
+    }
+
+    [Theory]
     [InlineData(true, "pass")]
     [InlineData(false, "deny")]
     public async Task AnAllowedLineupCanIncludeOrExcludeTheSelectedChannel(bool visible, string result)
