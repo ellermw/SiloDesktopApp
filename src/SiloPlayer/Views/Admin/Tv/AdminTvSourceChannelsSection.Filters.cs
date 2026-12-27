@@ -78,7 +78,7 @@ internal sealed partial class AdminTvSourceChannelsSection
         _filterRow.IsHitTestVisible = !covered;
         // Nothing under the bar is reached with the keyboard either.
         _search.Box.IsEnabled = _state.Box.IsEnabled = !covered;
-        Kit.Show(_filterCover, covered);
+        Parts.Show(_filterCover, covered);
         if (!covered) return;
         _group.IsEnabled = _makeCollection.IsEnabled = false;
         ShowGroupPicker(s_hadGroups);
@@ -86,8 +86,8 @@ internal sealed partial class AdminTvSourceChannelsSection
 
     private void ShowGroupPicker(bool shown)
     {
-        Kit.Show(_group, shown);
-        Kit.Show(_makeCollection, shown);
+        Parts.Show(_group, shown);
+        Parts.Show(_makeCollection, shown);
     }
 
     private void DrawFilters()
@@ -105,7 +105,7 @@ internal sealed partial class AdminTvSourceChannelsSection
         Kit.SetText(_groupValue, _controller.Group ?? Text.T("live.channels.allGroups"));
         Kit.SetTip(_groupValue, _controller.Group);
         AutomationProperties.SetItemStatus(_group, _groupValue.Text);
-        Kit.Show(_groupsFailed, _controller.GroupsFailed);
+        Parts.Show(_groupsFailed, _controller.GroupsFailed);
         DrawGroups();
     }
 
@@ -155,7 +155,7 @@ internal sealed partial class AdminTvSourceChannelsSection
         var groups = _controller.Groups;
         if (!_controller.OffersGroups) { _groupFlyout.Hide(); return; }
         _groupSearch.Show(groups.Typed);
-        Kit.Show(_groupSearch.Box, groups.Searchable);
+        Parts.Show(_groupSearch.Box, groups.Searchable);
         _groupScroll.Opacity = groups.Loading ? .6 : 1;
         var chosen = _controller.Group;
         var names = new List<string?> { null };
@@ -168,8 +168,8 @@ internal sealed partial class AdminTvSourceChannelsSection
             ((AdminTvGroupOption)_groupOptions.Children[at]).Show(names[at], names[at] == chosen);
         }
         while (_groupOptions.Children.Count > names.Count) _groupOptions.Children.RemoveAt(_groupOptions.Children.Count - 1);
-        Kit.Show(_groupNone, groups is { Loading: false, Failed: false, Searchable: true, Names.Count: 0 });
-        Kit.Show(_groupPager, groups.HasPages);
+        Parts.Show(_groupNone, groups is { Loading: false, Failed: false, Searchable: true, Names.Count: 0 });
+        Parts.Show(_groupPager, groups.HasPages);
         if (!groups.Loading) Kit.SetText(_groupPage, Text.T("web.ui.pagination.page", ("page", Text.Number(groups.Page))));
         Parts.HoldPager(_groupPrevious, _groupNext, groups.HasPrevious, groups.CanGoNext, settled: !groups.Loading);
     }

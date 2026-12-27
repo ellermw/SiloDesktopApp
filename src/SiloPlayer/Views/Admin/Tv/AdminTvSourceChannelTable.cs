@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml.Automation;
 using SiloPlayer.Controls;
 using Windows.Foundation;
 using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
+using Parts = SiloPlayer.Views.Admin.Tv.AdminTvSourceChannelsUi;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvSourceChannelsText;
 using Ui = SiloPlayer.Controls.AdminMonitorUi;
 
@@ -64,7 +65,7 @@ internal abstract class AdminTvSourceChannelLine : Panel
     protected virtual void Follow(bool wide) { }
 
     /// <summary>A line under it, to the next one.</summary>
-    internal bool HasLine { set => Kit.Show(_line, value); }
+    internal bool HasLine { set => Parts.Show(_line, value); }
 
     protected void AddCells()
     {

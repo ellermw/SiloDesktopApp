@@ -41,6 +41,17 @@ internal static class AdminTvSourceChannelsUi
         return key;
     }
 
+    /// <summary>
+    /// Shows a part or takes it away. A panel that lays out only what is shown has never measured a part that was not: it has to be asked to, or the
+    /// part comes without a size.
+    /// </summary>
+    internal static void Show(FrameworkElement element, bool shown)
+    {
+        if (element.Visibility == Visibility.Visible == shown) return;
+        Kit.Show(element, shown);
+        (element.Parent as UIElement)?.InvalidateMeasure();
+    }
+
     /// <summary>What went wrong, said at once.</summary>
     internal static TextBlock Problem(string id)
     {
@@ -54,7 +65,7 @@ internal static class AdminTvSourceChannelsUi
     /// <summary>Shows a text, or nothing when there is none.</summary>
     internal static void Say(TextBlock block, string? text)
     {
-        Kit.Show(block, !string.IsNullOrEmpty(text));
+        Show(block, !string.IsNullOrEmpty(text));
         AdminSettingsUi.UpdateLiveText(block, text ?? "");
     }
 

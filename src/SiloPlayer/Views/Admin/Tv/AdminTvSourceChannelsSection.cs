@@ -10,6 +10,7 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
 using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
+using Parts = SiloPlayer.Views.Admin.Tv.AdminTvSourceChannelsUi;
 using Presentation = SiloPlayer.Core.Services.Admin.AdminTvSourceChannelsPresentation;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvSourceChannelsText;
 
@@ -175,8 +176,8 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
             else if ((_controller.Page != null || _controller.Failed) && !_reveal.IsRunning) _reveal.Start();
         }
         if (_controller.Source.Id.Length > 0) Kit.SetText(_summary, Presentation.Summary(_controller.Source));
-        Kit.Show(_none, empty);
-        Kit.Show(_list, !empty);
+        Parts.Show(_none, empty);
+        Parts.Show(_list, !empty);
         if (!empty)
         {
             DrawAdvice();
@@ -195,22 +196,22 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
     private void DrawAdvice()
     {
         var advice = _controller.Advice;
-        Kit.Show(_advice, advice != null);
+        Parts.Show(_advice, advice != null);
         if (advice == null) return;
         AdminSettingsUi.UpdateLiveText(_adviceText, _controller.AdviceText ?? "");
-        Kit.Show(_trouble, advice.Trouble is { } guide && CanOpen(GuideHref(guide.Id)));
+        Parts.Show(_trouble, advice.Trouble is { } guide && CanOpen(GuideHref(guide.Id)));
         if (advice.Trouble != null) Kit.Relabel(_trouble, Text.T("live.steps.choose.open", ("name", advice.Trouble.Name)));
-        Kit.Show(_refresh, advice.Kind == AdminTvGuideAdviceKind.Behind);
+        Parts.Show(_refresh, advice.Kind == AdminTvGuideAdviceKind.Behind);
         Kit.Relabel(_refresh, Text.T(_controller.IsRefreshingGuides ? "live.channels.refreshingGuide" : "live.channels.refreshGuide"));
         _refresh.IsEnabled = !_controller.IsRefreshingGuides;
-        Kit.Show(_unmatched, _controller.OffersUnmatched);
+        Parts.Show(_unmatched, _controller.OffersUnmatched);
     }
 
     /// <summary>The section before anything is read: every part where it will be.</summary>
     private void ShowPlaceholders()
     {
         _revealed = false;
-        foreach (var part in new FrameworkElement[] { _none, _advice, _groupsFailed, _failed, _noMatch, _pager }) Kit.Show(part, false);
+        foreach (var part in new FrameworkElement[] { _none, _advice, _groupsFailed, _failed, _noMatch, _pager }) Parts.Show(part, false);
         CoverFilters(true);
         HoldBar();
         ClearRows();

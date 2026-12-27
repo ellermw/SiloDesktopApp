@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml.Automation;
 using SiloPlayer.Core.Models.Admin;
 using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
+using Parts = SiloPlayer.Views.Admin.Tv.AdminTvSourceChannelsUi;
 using Shared = SiloPlayer.Core.Services.Admin.AdminTvChannelsText;
 using Presentation = SiloPlayer.Core.Services.Admin.AdminTvSourceChannelsPresentation;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvSourceChannelsText;
@@ -137,26 +138,26 @@ internal sealed class AdminTvSourceChannelRow : AdminTvSourceChannelLine
             Kit.SetTip(_name, channel.Name);
             Kit.SetText(_group, channel.SourceGroup ?? "");
             Kit.SetTip(_group, string.IsNullOrEmpty(channel.SourceGroup) ? null : channel.SourceGroup);
-            Kit.Show(_group, !string.IsNullOrEmpty(channel.SourceGroup));
+            Parts.Show(_group, !string.IsNullOrEmpty(channel.SourceGroup));
             ShowUnplayable(Presentation.UnplayableText(channel));
         }
         var gone = Presentation.GoneText(channel, state.SourceEnabled);
         Kit.SetText(_goneText, gone ?? "");
-        Kit.Show(_gone, gone != null);
+        Parts.Show(_gone, gone != null);
         ShowGuide(state);
     }
 
     private void ShowUnplayable((string Codecs, string When)? why)
     {
-        Kit.Show(_unplayable, why != null);
+        Parts.Show(_unplayable, why != null);
         if (why is { } said && _codecs == null)
         {
             _names.Children.Insert(1, _codecs = Kit.Text("", 12, muted: true));
             _names.Children.Insert(2, _since = Kit.Text("", 12, muted: true));
         }
         if (_codecs == null || _since == null) return;
-        Kit.Show(_codecs, why != null);
-        Kit.Show(_since, why != null);
+        Parts.Show(_codecs, why != null);
+        Parts.Show(_since, why != null);
         Kit.SetText(_codecs, why?.Codecs ?? "");
         Kit.SetText(_since, why?.When ?? "");
     }
@@ -169,8 +170,8 @@ internal sealed class AdminTvSourceChannelRow : AdminTvSourceChannelLine
         Kit.SetText(_match, match);
         _match.Foreground = channel.HasGuide ? Kit.Ink : Kit.Muted;
         Kit.SetText(_key, channel.Guide.ChannelKey ?? "");
-        Kit.Show(_key, !string.IsNullOrEmpty(channel.Guide.ChannelKey));
-        Kit.Show(_choose, state.CanMatch && !channel.HasGuide && !channel.Guide.IsOff);
+        Parts.Show(_key, !string.IsNullOrEmpty(channel.Guide.ChannelKey));
+        Parts.Show(_choose, state.CanMatch && !channel.HasGuide && !channel.Guide.IsOff);
         Kit.SetTip(_guideCell, Presentation.MatchReason(channel.Guide.Match));
         if (_canMatch != state.CanMatch)
         {
@@ -179,7 +180,7 @@ internal sealed class AdminTvSourceChannelRow : AdminTvSourceChannelLine
             _guideCell.Children.Remove(_guide);
             if (state.CanMatch) _pick.Content = _guide;
             else _guideCell.Children.Add(_guide);
-            Kit.Show(_pick, state.CanMatch);
+            Parts.Show(_pick, state.CanMatch);
         }
         // Named by what it shows, then by what it does.
         AutomationProperties.SetName(_pick, string.Join(", ", new[] { match, channel.Guide.ChannelKey, Text.T("live.suggest.open", ("name", channel.Name)) }.Where(part => !string.IsNullOrEmpty(part))));

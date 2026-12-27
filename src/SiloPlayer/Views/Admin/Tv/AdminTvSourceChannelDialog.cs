@@ -266,14 +266,14 @@ internal sealed class AdminTvSourceChannelDialog
         Kit.SetText(_now, Text.T("live.mapping.now", ("how", Presentation.MatchText(channel.Guide.Match))));
         Kit.SetText(_nowKey, channel.Guide.ChannelKey ?? "");
         var reason = Presentation.MatchReason(channel.Guide.Match);
-        Kit.Show(_nowReason, reason != null);
+        Parts.Show(_nowReason, reason != null);
         Kit.SetText(_nowReason, reason ?? "");
 
         var suggested = _editor.Suggested;
         var waits = suggested.IsPending;
-        Kit.Show(_suggestedBox, _editor.OffersSuggestions && (waits || suggested.Offers.Count > 0));
-        Kit.Show(_suggestedWait, waits);
-        Kit.Show(_suggestedFrame, !waits);
+        Parts.Show(_suggestedBox, _editor.OffersSuggestions && (waits || suggested.Offers.Count > 0));
+        Parts.Show(_suggestedWait, waits);
+        Parts.Show(_suggestedFrame, !waits);
         _suggestedList.Set(suggested.Offers);
 
         foreach (var (way, button, help) in _ways)
@@ -286,7 +286,7 @@ internal sealed class AdminTvSourceChannelDialog
         }
 
         var picks = _editor.Guide.Way == AdminTvGuideWay.Pick;
-        Kit.Show(_picking, picks);
+        Parts.Show(_picking, picks);
         if (picks) FollowPicking(waits);
 
         _kind.Set([.. Presentation.ProgramKinds.Select(kind => (kind, Presentation.KindText(kind)))], _editor.Kind);
@@ -294,9 +294,9 @@ internal sealed class AdminTvSourceChannelDialog
         var seconds = _editor.Guide.PlaceholderSeconds;
         _placeholder.Set([.. Presentation.PlaceholderChoices(seconds).Select(choice => (Invariant(choice), Presentation.PlaceholderText(choice)))], Invariant(seconds));
 
-        Kit.Show(_gone, _editor.IsGone);
-        Kit.Show(_changed, !_editor.IsGone && _editor.ChangedElsewhere != null);
-        Kit.Show(_changedFields, _editor.ChangedFieldsText != null);
+        Parts.Show(_gone, _editor.IsGone);
+        Parts.Show(_changed, !_editor.IsGone && _editor.ChangedElsewhere != null);
+        Parts.Show(_changedFields, _editor.ChangedFieldsText != null);
         Kit.SetText(_changedFields, _editor.ChangedFieldsText ?? "");
         Parts.Say(_error, _editor.Error);
 
@@ -309,20 +309,20 @@ internal sealed class AdminTvSourceChannelDialog
 
     private void FollowPicking(bool waits)
     {
-        Kit.Show(_noneSuggested, !waits && !_editor.Suggested.Failed && _editor.Suggested.Offers.Count == 0);
+        Parts.Show(_noneSuggested, !waits && !_editor.Suggested.Failed && _editor.Suggested.Offers.Count == 0);
         _source.Set([.. _editor.ListedGuides.Select(guide => (guide.Id, guide.Name))], _editor.Guide.GuideSourceId);
         _search.Show(_editor.Typed);
-        Kit.Show(_picked, _editor.Guide.Key.Length > 0);
+        Parts.Show(_picked, _editor.Guide.Key.Length > 0);
         Kit.SetText(_pickedKey, _editor.Guide.Key);
         var search = _editor.Search;
-        Kit.Show(_results, _editor.HasSearch);
+        Parts.Show(_results, _editor.HasSearch);
         _foundList.Set(search.Failed ? [] : search.Offers);
         // What was found before stays until the next answer is in, and cannot be mistaken for it.
         _foundScroll.Opacity = search.IsPending ? .6 : 1;
-        Kit.Show(_foundState, !search.Failed && search.Offers.Count == 0);
+        Parts.Show(_foundState, !search.Failed && search.Offers.Count == 0);
         Kit.SetText(_foundState, Text.T(search.IsPending ? "common.loading" : "live.mapping.noneFound"));
         Parts.Say(_searchProblem, search.Failed || search is { Partial: true, IsPending: false } ? Text.T("live.mapping.searchFailed") : null);
-        Kit.Show(_more, search.HasMore);
+        Parts.Show(_more, search.HasMore);
         _more.IsEnabled = !search.IsReadingMore;
     }
 
@@ -394,7 +394,7 @@ internal sealed class AdminTvGuideChoiceView : ContentControl
         Kit.SetText(_key, offer.Key);
         var why = Presentation.ReasonText(offer.Reason) ?? "";
         Kit.SetText(_why, why);
-        Kit.Show(_why, why.Length > 0);
+        Parts.Show(_why, why.Length > 0);
         _line.BorderThickness = new(0, divided ? 1 : 0, 0, 0);
         _button.IsChecked = chosen;
         AutomationProperties.SetAutomationId(_button, _id + "_" + offer.GuideSourceId + "_" + offer.Key);

@@ -92,10 +92,10 @@ internal static class AdminTvSourceAddToCollection
         {
             var creating = draft.IsCreating;
             var ready = !draft.IsSaving;
-            Kit.Show(description, !creating);
-            Kit.Show(failed, !creating && draft.ReadFailed);
-            Kit.Show(pick, !creating && !draft.ReadFailed);
-            Kit.Show(fields, creating);
+            Parts.Show(description, !creating);
+            Parts.Show(failed, !creating && draft.ReadFailed);
+            Parts.Show(pick, !creating && !draft.ReadFailed);
+            Parts.Show(fields, creating);
             select.Set([.. (draft.Offered ?? []).Select(row => (row.Id, row.Name))], draft.CollectionId);
             name.Show(draft.Name);
             select.Box.IsEnabled = name.Box.IsEnabled = everyone.IsEnabled = granted.IsEnabled = ready;
@@ -103,9 +103,9 @@ internal static class AdminTvSourceAddToCollection
             granted.IsChecked = !draft.Everyone;
             Parts.Say(nameProblem, draft.NameError);
             Parts.Say(problem, draft.Error);
-            Kit.Show(swap, !draft.HasNoneToChoose);
-            Kit.Show(toNew, !creating);
-            Kit.Show(back, creating);
+            Parts.Show(swap, !draft.HasNoneToChoose);
+            Parts.Show(toNew, !creating);
+            Parts.Show(back, creating);
             toNew.IsEnabled = back.IsEnabled = cancel.IsEnabled = ready;
             submit.IsEnabled = draft.CanSubmit;
             Kit.Relabel(submit, Text.T(draft.IsSaving ? "web.ui.saving" : creating ? "collections.create.submit" : "live.collect.submit"));

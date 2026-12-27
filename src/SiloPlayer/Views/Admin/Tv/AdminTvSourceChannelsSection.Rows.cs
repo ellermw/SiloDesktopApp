@@ -62,11 +62,11 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
 
     private void ClearRows()
     {
-        foreach (var row in _rows) Kit.Show(row, false);
-        foreach (var row in _placeholders) Kit.Show(row, true);
+        foreach (var row in _rows) Parts.Show(row, false);
+        foreach (var row in _placeholders) Parts.Show(row, true);
         _table.SetNumbers("");
         _rowsMissing = 0;
-        Kit.Show(_tablePanel, true);
+        Parts.Show(_tablePanel, true);
         AutomationProperties.SetItemStatus(_table, Text.T("common.loading"));
     }
 
@@ -75,10 +75,10 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
         var rows = _controller.Rows;
         var failed = _controller.Failed;
         var first = _controller.Page == null && !failed;
-        Kit.Show(_failed, failed);
-        Kit.Show(_noMatch, !first && !failed && rows.Count == 0);
-        Kit.Show(_tablePanel, first || rows.Count > 0);
-        foreach (var row in _placeholders) Kit.Show(row, first);
+        Parts.Show(_failed, failed);
+        Parts.Show(_noMatch, !first && !failed && rows.Count == 0);
+        Parts.Show(_tablePanel, first || rows.Count > 0);
+        foreach (var row in _placeholders) Parts.Show(row, first);
 
         // The rows of the list before stay until the next one is there, dimmed. They keep the keyboard, and nothing is done to them.
         var waits = !first && !_controller.CanChoose;
@@ -95,7 +95,7 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
         for (var at = 0; at < _rows.Count; at++)
         {
             var row = _rows[at];
-            Kit.Show(row, at < rows.Count);
+            Parts.Show(row, at < rows.Count);
             if (at >= rows.Count) continue;
             row.HasLine = at < rows.Count - 1;
             row.Update(new(rows[at], _controller.IsChosen(rows[at]), _controller.IsOn(rows[at]), canMatch, sourceEnabled));
@@ -124,7 +124,7 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
     private void DrawPager()
     {
         // Also after a page that could not be read: the one before it can be gone back to.
-        Kit.Show(_pager, _controller.HasPager && _rowsMissing == 0);
+        Parts.Show(_pager, _controller.HasPager && _rowsMissing == 0);
         // The page is said once it is the page shown, never while the rows of the last one are still up.
         if (_controller.Settled)
         {

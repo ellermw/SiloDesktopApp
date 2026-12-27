@@ -17,7 +17,7 @@ internal static partial class AdminTvSourceChannelsNativeFixture
         public string? Logo { get; init; }
         public string? Kind { get; set; }
         public bool Enabled { get; set; } = true;
-        public bool Present { get; init; } = true;
+        public bool Present { get; set; } = true;
         public long? RemovalInSeconds { get; init; }
         public (string Video, string Audio)? Unplayable { get; init; }
         public string Match { get; set; } = "none";

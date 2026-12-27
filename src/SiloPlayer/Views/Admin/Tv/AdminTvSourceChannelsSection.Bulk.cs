@@ -1,6 +1,7 @@
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services.Admin;
 using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
+using Parts = SiloPlayer.Views.Admin.Tv.AdminTvSourceChannelsUi;
 using Shared = SiloPlayer.Core.Services.Admin.AdminTvChannelsPresentation;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvSourceChannelsText;
 
@@ -80,13 +81,13 @@ internal sealed partial class AdminTvSourceChannelsSection
         }
     }
 
-    private void FitBar(double width) => Kit.Show(_barRoom, width >= AdminTvSourceChannelTable.WideFrom);
+    private void FitBar(double width) => Parts.Show(_barRoom, width >= AdminTvSourceChannelTable.WideFrom);
 
     /// <summary>The bar before the list is read: at the size it has for a list of more than one page.</summary>
     private void HoldBar()
     {
-        foreach (var part in new FrameworkElement[] { _commands, _elsewhere }) Kit.Show(part, false);
-        foreach (var part in _wholeParts) Kit.Show(part, false);
+        foreach (var part in new FrameworkElement[] { _commands, _elsewhere }) Parts.Show(part, false);
+        foreach (var part in _wholeParts) Parts.Show(part, false);
         _choosePage.IsChecked = false;
         _chosen.Text = "";
         const int two = 2 * AdminTvSourceChannelsController.PageSize;
@@ -98,7 +99,7 @@ internal sealed partial class AdminTvSourceChannelsSection
 
     private void RoomForShown(long matching)
     {
-        Kit.Show(_shownRoom, matching > 0);
+        Parts.Show(_shownRoom, matching > 0);
         Kit.SetText(_shownRoom, matching > AdminTvSourceChannelsController.PageSize ? Shared.ShownText(matching - 1, 1, matching) : "");
     }
 
@@ -120,12 +121,12 @@ internal sealed partial class AdminTvSourceChannelsSection
             RoomForShown(_controller.ChosenCount > 0 || _controller.Failed ? 0 : total ?? 0);
             AdminSettingsUi.UpdateLiveText(_chosen, _controller.Failed && _controller.ChosenCount == 0 ? "" : count);
         }
-        Kit.Show(_elsewhere, _controller.ChosenElsewhere > 0);
+        Parts.Show(_elsewhere, _controller.ChosenElsewhere > 0);
         Kit.SetText(_elsewhere, Text.Counted("channels.bulk.selectedElsewhere", _controller.ChosenElsewhere));
         var parts = _controller.WholeParts;
         for (var at = 0; at < _wholeParts.Length; at++)
         {
-            Kit.Show(_wholeParts[at], at < parts.Count);
+            Parts.Show(_wholeParts[at], at < parts.Count);
             if (at >= parts.Count) continue;
             Kit.SetText((TextBlock)_wholeParts[at].Child, parts[at]);
             Kit.SetTip(_wholeParts[at], parts[at]);
@@ -136,17 +137,17 @@ internal sealed partial class AdminTvSourceChannelsSection
         {
             var more = rows > 0 && total > rows;
             _whole.Opacity = 1;
-            Kit.Show(_whole, more && !whole);
-            Kit.Show(_wholeRoom, more);
+            Parts.Show(_whole, more && !whole);
+            Parts.Show(_wholeRoom, more);
             if (more) foreach (var button in new[] { _whole, _wholeRoom }) Kit.Relabel(button, Text.Counted("live.channels.chooseAll", total!.Value));
             _whole.IsEnabled = true;
         }
-        else if (whole || rows == 0) Kit.Show(_whole, false);
+        else if (whole || rows == 0) Parts.Show(_whole, false);
 
-        Kit.Show(_commands, whole || _controller.ChosenCount > 0);
+        Parts.Show(_commands, whole || _controller.ChosenCount > 0);
         // Acted on only when the list on screen is the one that was asked for.
         _commands.IsHitTestVisible = _controller.OffersActions;
-        Kit.Show(_collect, !whole);
+        Parts.Show(_collect, !whole);
         // What is chosen can be let go of while a switch runs.
         _enable.IsEnabled = _disable.IsEnabled = _collect.IsEnabled = !_controller.Working;
     }

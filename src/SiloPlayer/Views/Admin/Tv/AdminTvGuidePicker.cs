@@ -186,14 +186,14 @@ internal sealed class AdminTvGuidePicker
         if (_model is not { } model) return;
         Kit.SetText(_title, model.Title);
         Kit.SetTip(_title, model.Title);
-        Kit.Show(_guide.Box, model.HasSeveralGuides);
+        Parts.Show(_guide.Box, model.HasSeveralGuides);
         if (model.HasSeveralGuides)
             _guide.Set([(AllGuides, Text.T("live.suggest.allGuides")), .. model.Guides.Select(guide => (guide.Id, guide.Name))], model.SearchedGuide ?? AllGuides);
 
         var searching = model.IsSearching;
         var failed = searching ? model.Search.Failed : model.Suggested.Failed;
         var offers = failed ? [] : model.Offers;
-        Kit.Show(_heading, !searching);
+        Parts.Show(_heading, !searching);
         _offers.Set(offers);
         // What was found before stays until the next answer is in, and cannot be mistaken for it.
         _offers.Root.Opacity = model.IsWaiting ? .6 : 1;
@@ -201,7 +201,7 @@ internal sealed class AdminTvGuidePicker
             : Text.T(model.IsWaiting ? "common.loading" : searching ? "live.mapping.noneFound" : "live.suggest.none"));
         Parts.Say(_problem, failed ? Text.T(searching ? "live.mapping.searchFailed" : "live.suggest.loadFailed")
             : searching && model.Search.Partial && !model.IsWaiting ? Text.T("live.mapping.searchFailed") : null);
-        Kit.Show(_more, searching && model.Search.HasMore);
+        Parts.Show(_more, searching && model.Search.HasMore);
         _more.IsEnabled = !model.Search.IsReadingMore;
         var shared = searching || failed ? [] : model.Suggested.Shared;
         if (!ReferenceEquals(_sharedShown, shared))
@@ -210,12 +210,12 @@ internal sealed class AdminTvGuidePicker
             _shared.Children.Clear();
             foreach (var one in shared) _shared.Children.Add(Shared(one));
         }
-        Kit.Show(_shared, shared.Count > 0);
-        Kit.Show(_partial, !searching && !failed && !model.IsWaiting && model.Suggested.Partial);
+        Parts.Show(_shared, shared.Count > 0);
+        Parts.Show(_partial, !searching && !failed && !model.IsWaiting && model.Suggested.Partial);
         Parts.Say(_error, model.Error);
 
-        Kit.Show(_off, model.OffersOff);
-        Kit.Show(_auto, model.OffersAuto);
+        Parts.Show(_off, model.OffersOff);
+        Parts.Show(_auto, model.OffersAuto);
         _off.IsEnabled = _auto.IsEnabled = !model.IsPicking;
     }
 
@@ -280,9 +280,9 @@ internal sealed class AdminTvGuideOfferView : ContentControl
         Kit.SetText(_key, offer.Key);
         var guide = model.HasSeveralGuides ? model.GuideName(offer.GuideSourceId) : "";
         Kit.SetText(_guide, guide);
-        Kit.Show(_guide, guide.Length > 0);
+        Parts.Show(_guide, guide.Length > 0);
         var badge = model.BadgeOf(offer);
-        Kit.Show(_badge, badge != null);
+        Parts.Show(_badge, badge != null);
         if (badge is { } mark)
         {
             Kit.SetText(_why, mark.Text);

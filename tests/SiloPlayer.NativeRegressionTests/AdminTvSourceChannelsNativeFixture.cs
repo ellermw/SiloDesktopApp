@@ -300,6 +300,7 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 await Task.Delay(100);
                 var offset = scroll.VerticalOffset;
                 server.Row(3).Name = "Lakeside Weather renamed";
+                server.Row(12).Present = false;
                 // The source was refreshed: the page tells it, and the list is read again.
                 var refreshed = server.Source();
                 refreshed["last_refresh_at"] = "2026-12-25T09:00:00.000Z";
@@ -307,6 +308,8 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 await Until(() => section.Names.Contains("Lakeside Weather renamed"), "the renamed channel");
                 Check(views.SequenceEqual(section.Rows) && Math.Abs(scroll.VerticalOffset - offset) < 1, "a refresh of the source changes the row in place and keeps the scroll position");
                 Check(ReferenceEquals(Focused(), focused), "a refresh keeps the keyboard focus");
+                var badge = Tree(section.Rows.ElementAt(11)).OfType<TextBlock>().FirstOrDefault(text => text.Text == "Unlisted");
+                Check(IsShown(badge) && Bounds(badge!, page).Left > Bounds(Find<TextBlock>(page, "TvSourceChannelName_ch-12")!, page).Right, "a channel the source stopped listing is marked in its row");
                 await TopAsync();
             });
 
@@ -372,7 +375,6 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 await Until(() => section.Drawn && Controller().ChosenElsewhere == 2, "the next page");
                 var elsewhere = (TextBlock)section.Own("_elsewhere")!;
                 var (count, whole) = (Bounds(Find<TextBlock>(page, "TvSourceChannelsChosen")!, page), Bounds(Find<Button>(page, "TvSourceChannelsSelectWhole")!, page));
-                Program.Log($"INFO: '{elsewhere.Text}' {elsewhere.Visibility} desired {elsewhere.DesiredSize} actual {elsewhere.ActualSize} at {Bounds(elsewhere, page)}, count {count}, whole {whole}");
                 Check(elsewhere.Text == "2 on other pages" && IsShown(elsewhere) && Bounds(elsewhere, page) is var said && said.Left >= count.Right && said.Right <= whole.Left, "those on another page are counted beside the count");
                 await TopAsync();
                 await CaptureAsync(root, "admin-tv-source-channels-selected-elsewhere.png");
@@ -583,8 +585,10 @@ internal static partial class AdminTvSourceChannelsNativeFixture
 
                 await Choose(Find<RadioButton>(dialog, "TvSourceChannelWayPick"));
                 await Until(() => Controller().Editing is { Guide.Way: AdminTvGuideWay.Pick } && IsShown(Find<TextBox>(dialog, "TvSourceChannelGuideSearch")), "picking by hand");
+                // Only what is in sight has a view.
+                Find<TextBox>(dialog, "TvSourceChannelGuideSearch")!.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .3 });
                 Find<TextBox>(dialog, "TvSourceChannelGuideSearch")!.Text = "lake";
-                await Until(() => Find<RadioButton>(dialog, "TvSourceChannelFound_g1_g1.lake.001") is { ActualHeight: > 0 }, "what the search found");
+                await Until(() => Find<RadioButton>(dialog, "TvSourceChannelFound_g1_g1.lake.002") is { ActualHeight: > 0 }, "what the search found");
                 await Choose(Find<RadioButton>(dialog, "TvSourceChannelFound_g1_g1.lake.002"));
                 await Until(() => Controller().Editing is { Guide.Key: "g1.lake.002" } && Texts(dialog).Contains("g1.lake.002"), "one of them");
                 Check(Ground(dialog).ActualSize == size, $"the dialog keeps its size through all of it ({size} -> {Ground(dialog).ActualSize})");
