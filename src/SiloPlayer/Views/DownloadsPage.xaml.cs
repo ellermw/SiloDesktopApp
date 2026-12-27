@@ -122,7 +122,7 @@ public sealed partial class DownloadsPage : Page
         var failed = dl.Status == "failed";
         var statusColor = dl.Status switch
         {
-            "ready" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"],
+            "ready" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"],
             "pending" or "processing" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
             // Official: text-destructive-label on bg-destructive/10 (the plain red is under 4.5:1 on its own tint).
             "failed" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorLabelBrush"],

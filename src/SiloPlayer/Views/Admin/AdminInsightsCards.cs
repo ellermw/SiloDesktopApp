@@ -350,7 +350,7 @@ internal sealed class AdminInsightsPinButton : ContentControl
         button.Height = 28;
         button.CornerRadius = new CornerRadius(6);
         button.HorizontalContentAlignment = HorizontalAlignment.Left;
-        void Tint(bool hot) => brush.Color = hot ? A.Primary : A.Muted;
+        void Tint(bool hot) => brush.Color = hot ? A.PrimaryText : A.Muted;
         if (add)
         {
             AutomationProperties.SetName(button, AdminInsightsText.T("web.admin.insights.addToDashboard.addLabel", ("chart", _chartName)));

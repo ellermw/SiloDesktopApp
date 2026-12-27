@@ -14,9 +14,10 @@ using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
 
 /// <summary>
-/// Official #5729: a dark server accent keeps its borders, rings and selected-state outlines visible on Cinema Dark. The accent is
-/// applied through the real ThemeService; the subtitle colour swatches of Settings and the current episode of an episode carousel are
-/// captured with it, and the focus ring and mark brushes are measured. Selector: accent-marks.
+/// Official #5729: a dark server accent keeps its borders, rings and selected-state outlines visible, and its text readable, on Cinema
+/// Dark. The accent is applied through the real ThemeService; the subtitle colour swatches of Settings and the current episode of an
+/// episode carousel (its title and a link beside it) are captured with it, and the focus ring, mark and text brushes are measured.
+/// Selector: accent-marks.
 /// </summary>
 internal static class AccentMarksNativeFixture
 {
@@ -86,6 +87,12 @@ internal static class AccentMarksNativeFixture
         Program.Log($"MEASURE {accent}: raw accent {AccentMarks.ContrastRatio(raw, Page):F2}:1 on the page and {AccentMarks.ContrastRatio(raw, Surface):F2}:1 on the lightest surface; " +
             $"mark {marks.Mark} {AccentMarks.ContrastRatio(marks.Mark, Page):F2}:1 and {AccentMarks.ContrastRatio(marks.Mark, Surface):F2}:1");
 
+        // Text and icons in the accent use the 4.5:1 reading; links are text.
+        Same("AccentTextBrush", marks.Text); Same("HyperlinkButtonForeground", marks.Text);
+        Require(AccentMarks.ContrastRatio(marks.Text, Surface) >= 4.5 && AccentMarks.ContrastRatio(marks.Text, Page) >= 4.5,
+            $"{accent}: the text colour {marks.Text} must reach 4.5:1 on the page and on the lightest surface.");
+        Program.Log($"MEASURE {accent}: text {marks.Text} {AccentMarks.ContrastRatio(marks.Text, Page):F2}:1 and {AccentMarks.ContrastRatio(marks.Text, Surface):F2}:1");
+
         // A real keyboard-focused control whose style names the ring draws its focus visual with the ring brush (the mark colour).
         var focus = new Button { Content = "Focus sample", Style = (Style)Application.Current.Resources["PosterHitTargetButtonStyle"] };
         parent.Children.Add(focus);
@@ -103,10 +110,12 @@ internal static class AccentMarksNativeFixture
         await vm.SetAccessibilityAsync(textScale: "default", textWeight: "default", highContrast: true);
         await theme.SyncFromServerAsync();
         Same("AccentMarkBrush", marks.MarkHighContrast);
+        Same("AccentTextBrush", marks.TextHighContrast);
         Same("AccentBrush", raw);
         await vm.SetAccessibilityAsync(textScale: "default", textWeight: "default", highContrast: false);
         await theme.SyncFromServerAsync();
         Same("AccentMarkBrush", marks.Mark);
+        Same("AccentTextBrush", marks.Text);
 
         foreach (var width in new[] { 900, 460 })
         {
@@ -166,6 +175,7 @@ internal static class AccentMarksNativeFixture
         };
         var current = Card(true);
         strip.Children.Add(current); strip.Children.Add(Card(false));
+        strip.Children.Add(new HyperlinkButton { Content = "A link in the accent", VerticalAlignment = VerticalAlignment.Center });
         parent.Children.Add(strip);
         try
         {
@@ -173,6 +183,8 @@ internal static class AccentMarksNativeFixture
             var border = (Border)current.FindName("CurrentItemBorder");
             Require(border.Visibility == Visibility.Visible && border.BorderThickness.Left == 2, "The current episode must carry its 2px ring.");
             Require(ReferenceEquals(border.BorderBrush, Application.Current.Resources["AccentMarkBrush"]), "The current episode's ring must be the mark brush.");
+            Require(ReferenceEquals(((TextBlock)current.FindName("SubtitleText")).Foreground, Application.Current.Resources["AccentTextBrush"]),
+                "The current episode's title must be drawn in the accent text brush.");
             await MediaParityNativeFixture.CaptureAsync(strip, $"accent-marks-current-episode-{label}-{width}.png");
         }
         finally { parent.Children.Remove(strip); await Task.Delay(100); }

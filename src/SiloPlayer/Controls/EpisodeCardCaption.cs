@@ -35,7 +35,7 @@ public sealed partial class EpisodeCardCaption : StackPanel
         TitleText = new TextBlock
         {
             Text = Presentation.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = (Brush)Application.Current.Resources[current ? "AccentBrush" : "PrimaryTextBrush"],
+            Foreground = (Brush)Application.Current.Resources[current ? "AccentTextBrush" : "PrimaryTextBrush"],
             TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1,
         };
         AutomationProperties.SetName(TitleText, Presentation.SpokenTitle);

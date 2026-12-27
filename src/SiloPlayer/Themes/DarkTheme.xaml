@@ -40,6 +40,8 @@
     <Color x:Key="AccentColor">#E8E8EC</Color>
     <!-- The accent as borders, rings and selected-state outlines draw it (official #5729): lightened to 3:1 on Cinema Dark when a server accent is set. -->
     <Color x:Key="AccentMarkColor">#E8E8EC</Color>
+    <!-- Text and icons in the accent (official #5729 --primary-text): lightened to 4.5:1 when a server accent is set. -->
+    <Color x:Key="AccentTextColor">#E8E8EC</Color>
     <Color x:Key="AmbientColor">#E8E8EC</Color>
     <Color x:Key="AccentHoverColor">#D3D3D7</Color>
     <Color x:Key="AccentPressedColor">#D3D3D7</Color>
@@ -103,6 +105,7 @@
     <!-- ===== Brushes: Accent ===== -->
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="AccentMarkBrush" Color="{StaticResource AccentMarkColor}" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="{StaticResource AccentTextColor}" />
     <SolidColorBrush x:Key="AmbientBrush" Color="{StaticResource AmbientColor}" />
     <SolidColorBrush x:Key="AccentForegroundBrush" Color="{StaticResource AccentForegroundColor}" />
 
@@ -416,7 +419,7 @@
     <SolidColorBrush x:Key="NavigationViewContentBackground" Color="{StaticResource AppBackgroundColor}" />
 
     <!-- ── HyperlinkButton ── -->
-    <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="{StaticResource AccentTextColor}" />
     <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="{StaticResource AccentHoverColor}" />
     <SolidColorBrush x:Key="HyperlinkButtonForegroundPressed" Color="{StaticResource AccentPressedColor}" />
 

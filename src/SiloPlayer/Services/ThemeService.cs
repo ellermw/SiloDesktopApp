@@ -229,6 +229,10 @@ public class ThemeService
         UpdateColor(res, "AccentMarkColor", colors.Primary);
         UpdateBrush(res, "AccentMarkBrush", colors.Primary);
 
+        // Text and icons in the accent (the server accent overrides it with a 4.5:1 variant below)
+        UpdateColor(res, "AccentTextColor", colors.Primary);
+        UpdateBrush(res, "AccentTextBrush", colors.Primary);
+
         // Chart colors
         UpdateColor(res, "Chart1Color", colors.Chart1);
         UpdateColor(res, "Chart2Color", colors.Chart2);
@@ -283,6 +287,8 @@ public class ThemeService
             // Marks read on high contrast's lighter surfaces (official #5729).
             if (_sharedAppearance.Colors.TryGetValue("primary-mark-high-contrast", out var highContrastMark))
                 SetToken(res, "AccentMark", ColorFromHex(highContrastMark));
+            if (_sharedAppearance.Colors.TryGetValue("primary-text-high-contrast", out var highContrastText))
+                SetToken(res, "AccentText", ColorFromHex(highContrastText));
             SetToken(res, "TertiaryText", ColorFromHex("#B6C0CE"));
             Boost("SecondaryText", .72);
             Boost("Border", .34);
@@ -360,6 +366,7 @@ public class ThemeService
         "PopoverForeground", "ThemeAccentForeground", "SidebarForeground", "SidebarAccentForeground",
         "Border", "InputBorder", "SidebarBorder",
         "Error", "ErrorLabel", "SuccessLabel", // status labels read as text
+        "AccentText", // text and icons in the accent are text, as forced colors draws them
     ];
     // The destructive fill is a solid button or badge fill: Highlight with HighlightText on it, like the accent.
     private static readonly string[] SystemHighlightTokens = ["Accent", "AccentMark", "Ring", "SidebarPrimary", "SidebarRing", "DestructiveFill"];
@@ -509,6 +516,7 @@ public class ThemeService
         ["popover-foreground"] = ("PopoverForegroundBrush", "PopoverForegroundColor"),
         ["ring"] = ("RingBrush", "RingColor"),
         ["primary-mark"] = ("AccentMarkBrush", "AccentMarkColor"),
+        ["primary-text"] = ("AccentTextBrush", "AccentTextColor"),
         ["sidebar-accent-foreground"] = ("SidebarAccentForegroundBrush", "SidebarAccentForegroundColor"),
         ["sidebar-foreground"] = ("SidebarForegroundBrush", "SidebarForegroundColor"),
         ["sidebar-primary"] = ("SidebarPrimaryBrush", "SidebarPrimaryColor"),
@@ -565,12 +573,13 @@ public class ThemeService
             "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver",
             "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver");
         CopyBrushColor(resources, "AccentBrush",
-            "SystemControlHighlightAccentBrush", "NavigationViewItemForegroundSelected",
-            "HyperlinkButtonForeground", "HyperlinkButtonForegroundPointerOver", "HyperlinkButtonForegroundPressed",
+            "SystemControlHighlightAccentBrush",
             "ToggleSwitchFillOn", "ToggleSwitchFillOnPointerOver", "ToggleSwitchFillOnPressed",
             "ToggleSwitchStrokeOn", "ToggleSwitchStrokeOnPointerOver",
             "SliderTrackValueFill", "SliderTrackValueFillPointerOver", "SliderTrackValueFillPressed",
             "SliderThumbBorderBrush", "SliderThumbBorderBrushPointerOver", "SliderThumbBorderBrushPressed");
+        CopyBrushColor(resources, "AccentTextBrush", "NavigationViewItemForegroundSelected",
+            "HyperlinkButtonForeground", "HyperlinkButtonForegroundPointerOver", "HyperlinkButtonForegroundPressed");
         CopyBrushColor(resources, "RingBrush", "FocusVisualPrimaryBrush", "TextControlBorderBrushFocused");
         CopyBrushColor(resources, "AccentForegroundBrush", "ToggleSwitchKnobFillOn",
             "ToggleSwitchKnobFillOnPointerOver", "ToggleSwitchKnobFillOnPressed");

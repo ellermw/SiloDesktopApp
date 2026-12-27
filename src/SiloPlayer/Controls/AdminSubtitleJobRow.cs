@@ -41,7 +41,7 @@ internal static class AdminSubtitleJobRow
             {
                 Style = (Style)Application.Current.Resources["RequestDownloadProgressBarStyle"],
                 Background = A.Solid(A.Primary, .20), Value = percent, Maximum = 100, Height = 4, MinHeight = 4,
-                VerticalAlignment = VerticalAlignment.Center, Foreground = A.Solid(A.Primary),
+                VerticalAlignment = VerticalAlignment.Center, Foreground = A.Solid(A.PrimaryText),
             };
             AutomationProperties.SetName(progress, title);
             var progressLine = new Grid

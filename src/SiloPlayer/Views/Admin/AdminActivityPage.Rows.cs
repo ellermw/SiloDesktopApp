@@ -233,7 +233,7 @@ public sealed partial class AdminActivityPage
     {
         var profile = string.IsNullOrWhiteSpace(s.ProfileName) ? s.ProfileId?.Trim() : s.ProfileName.Trim();
         if (string.IsNullOrEmpty(profile)) return null;
-        var chip = A.Badge(profile, A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.30);
+        var chip = A.Badge(profile, A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.30, foreground: A.PrimaryText);
         chip.MaxWidth = 112; // max-w-[7rem] truncate
         ToolTipService.SetToolTip(chip, profile);
         return chip;
@@ -689,7 +689,7 @@ public sealed partial class AdminActivityPage
     /// <summary>Official <c>SiloDirectBadge</c>.</summary>
     private static FrameworkElement SiloDirectBadge()
     {
-        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.20);
+        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.20, foreground: A.PrimaryText);
         ToolTipService.SetToolTip(badge, AdminText.T("web.player.routeBadge.siloDirectTitle"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(badge, "SiloDirectBadge");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(badge, AdminText.T("web.player.routeBadge.siloDirect"));
@@ -701,7 +701,7 @@ public sealed partial class AdminActivityPage
         var panel = new LogsWrapPanel { Spacing = 4, RowSpacing = 4 };
         if (showLocation && !string.IsNullOrEmpty(s.StreamLocation))
         {
-            var location = A.Badge(AdminText.T(s.StreamLocation == "local" ? "web.player.routeBadge.local" : "web.player.routeBadge.remote"), A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20);
+            var location = A.Badge(AdminText.T(s.StreamLocation == "local" ? "web.player.routeBadge.local" : "web.player.routeBadge.remote"), A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20, foreground: A.PrimaryText);
             ToolTipService.SetToolTip(location, AdminText.T("web.player.routeBadge.locationTitle", new { location = s.StreamLocation }));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(location, AdminText.T("web.player.routeBadge.locationAria", new { location = s.StreamLocation }));
             panel.Children.Add(location);
@@ -715,7 +715,7 @@ public sealed partial class AdminActivityPage
         if (P.IsSiloDirect(s.MediaTransport)) panel.Children.Add(SiloDirectBadge());
         else
         {
-            var network = A.Badge($"{AdminText.T("web.player.routeBadge.network")} · {networkName}", A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20);
+            var network = A.Badge($"{AdminText.T("web.player.routeBadge.network")} · {networkName}", A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20, foreground: A.PrimaryText);
             ToolTipService.SetToolTip(network, networkTitle);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(network, AdminText.T("web.player.routeBadge.networkAria", new { name = networkName }));
             panel.Children.Add(network);

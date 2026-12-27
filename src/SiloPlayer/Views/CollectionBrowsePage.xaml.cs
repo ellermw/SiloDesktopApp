@@ -870,8 +870,8 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         {
             PinLabel.Text = CollectionText.Get("web.collections.copy.pinned", "Pinned");
             PinIcon.Glyph = "\uE841"; // Pinned (filled)
-            PinIcon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"];
-            PinLabel.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"];
+            PinIcon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"];
+            PinLabel.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"];
         }
         else
         {

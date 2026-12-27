@@ -178,7 +178,7 @@ public sealed partial class ToastContainer : UserControl
             ToastKind.Success => ("\uE73E", (Brush)new SolidColorBrush(Color.FromArgb(0xFF, 0x22, 0xC5, 0x5E))),
             ToastKind.Error => ("\uEA39", (Brush)Application.Current.Resources["ErrorLabelBrush"]),
             ToastKind.Warning => ("\uE7BA", (Brush)new SolidColorBrush(Color.FromArgb(0xFF, 0xFB, 0xBF, 0x24))),
-            _ => ("\uE946", (Brush)new SolidColorBrush((Color)Application.Current.Resources["AccentColor"])),
+            _ => ("\uE946", (Brush)new SolidColorBrush((Color)Application.Current.Resources["AccentTextColor"])),
         };
 
         var root = existing ?? new Border

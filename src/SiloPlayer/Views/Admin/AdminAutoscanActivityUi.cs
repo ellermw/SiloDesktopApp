@@ -23,7 +23,7 @@ internal static class AutoscanUi
     internal static Windows.UI.Color Warning => ToneColor("WarningBrush", Windows.UI.Color.FromArgb(255, 0xEA, 0xB5, 0x32));
     internal static Windows.UI.Color Info => ToneColor("InfoBrush", Windows.UI.Color.FromArgb(255, 0x4B, 0xA3, 0xF7));
     internal static Windows.UI.Color Destructive => Brush("ErrorBrush") is SolidColorBrush error ? error.Color : Windows.UI.Color.FromArgb(255, 239, 68, 68);
-    internal static Windows.UI.Color Primary => Brush("AccentBrush") is SolidColorBrush accent ? accent.Color : Info;
+    internal static Windows.UI.Color Primary => Brush("AccentTextBrush") is SolidColorBrush accent ? accent.Color : Info;
     internal static Windows.UI.Color Muted => Brush("SecondaryTextBrush") is SolidColorBrush text ? text.Color : Windows.UI.Color.FromArgb(255, 144, 160, 181);
     private static Windows.UI.Color ToneColor(string key, Windows.UI.Color fallback) => Brush(key) is SolidColorBrush tone ? tone.Color : fallback;
 

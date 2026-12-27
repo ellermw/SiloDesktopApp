@@ -429,7 +429,7 @@
                         <Grid>
                             <StackPanel Orientation="Horizontal" Spacing="12">
                                 <Border Width="32" Height="32" CornerRadius="8" Background="#1F7C3AED">
-                                    <FontIcon Glyph="&#xE74A;" FontSize="14" Foreground="{StaticResource AccentBrush}" />
+                                    <FontIcon Glyph="&#xE74A;" FontSize="14" Foreground="{StaticResource AccentTextBrush}" />
                                 </Border>
                                 <StackPanel Spacing="2">
                                     <TextBlock Text="Suggestions" loc:Localized.Text="web.watchTogether.lobby.suggestions" FontSize="18" FontWeight="SemiBold" />

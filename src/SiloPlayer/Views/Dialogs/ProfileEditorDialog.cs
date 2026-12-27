@@ -326,7 +326,7 @@ public sealed partial class ProfileEditorDialog
             HorizontalAlignment = HorizontalAlignment.Center,
             Child = new Grid { Children = { _avatarFallback, _avatarPreview } },
         };
-        _avatarFallback.Foreground = Brush("AccentBrush");
+        _avatarFallback.Foreground = Brush("AccentTextBrush");
         var previewStack = new StackPanel { Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
         previewStack.Children.Add(new Grid { Width = 96, Height = 96, Children = { previewBorder } });
         _avatarNamePreview.TextAlignment = TextAlignment.Center;

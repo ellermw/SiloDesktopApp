@@ -194,7 +194,7 @@ public sealed partial class ItemDetailPage
             CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock { FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
                 Text = AppStrings.Get(upcoming ? "web.detail.upcoming.tag" : "web.detail.missing.tag").ToUpper(AppStrings.FormatCulture),
-                Foreground = upcoming ? SeriesBrush("AccentBrush") : amber } });
+                Foreground = upcoming ? SeriesBrush("AccentTextBrush") : amber } });
         if (upcoming && day is { } air && air > screen.Today)
         {
             var days = air.DayNumber - screen.Today.DayNumber;

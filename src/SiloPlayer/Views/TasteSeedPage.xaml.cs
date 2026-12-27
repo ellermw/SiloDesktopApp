@@ -22,7 +22,7 @@ public sealed partial class TasteSeedPage : Page
         InitializeComponent();
         SiloPlayer.Services.AppLocalization.Register(this, ViewModel.RefreshLocalization);
         TasteTitleRow.Children.RemoveAt(0);
-        TasteTitleRow.Children.Insert(0, WebUiIcon.Create("sparkles", 20, (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"]));
+        TasteTitleRow.Children.Insert(0, WebUiIcon.Create("sparkles", 20, (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"]));
         SizeChanged += (_, _) => ReflowTastePicker();
     }
 

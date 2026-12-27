@@ -649,7 +649,7 @@ internal sealed class DashboardAddSheet : Grid
             var plus = new Border
             {
                 Width = 24, Height = 24, CornerRadius = new CornerRadius(10), Background = B(Primary, 0.1), VerticalAlignment = VerticalAlignment.Top,
-                Child = new Grid { Children = { CenterIcon("plus", 14, Primary) } },
+                Child = new Grid { Children = { CenterIcon("plus", 14, PrimaryText) } },
             };
             var text = Column(0, Text(widget.Title, 14, Semibold, wrap: true), Text(widget.Description, 12, color: MutedForeground, wrap: true));
             var content = new Grid { ColumnSpacing = 12 };

@@ -126,7 +126,7 @@ public sealed partial class AdminAutoscanActivityPage
     {
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var heading = Stack(4); var line = Inline(8); line.Children.Add(Glyph(icon, 16, Brush("AccentBrush")));
+        var heading = Stack(4); var line = Inline(8); line.Children.Add(Glyph(icon, 16, Brush("AccentTextBrush")));
         var label = Text(title, 14); label.FontWeight = FontWeights.SemiBold; line.Children.Add(label); heading.Children.Add(line); heading.Children.Add(Dim(description));
         grid.Children.Add(heading);
         if (badge != null) { var chip = ToneBadge(badge, AutoscanUi.Muted, secondary: true); chip.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(chip, 1); grid.Children.Add(chip); }

@@ -69,7 +69,7 @@
                     HorizontalAlignment="Center"  loc:Localized.Text="web.recommendations.sectionLoadFailed"/>
                 <Button
                     Style="{StaticResource GhostButtonStyle}"
-                    Foreground="{StaticResource AccentBrush}"
+                    Foreground="{StaticResource AccentTextBrush}"
                     HorizontalAlignment="Center"
                     Click="Retry_Click">
                     <StackPanel Orientation="Horizontal" Spacing="8">
