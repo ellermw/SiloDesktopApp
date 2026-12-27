@@ -47,7 +47,7 @@ public sealed class FullGuideViewModelTests
                 if (Fails(Asked[^1])) return TvHarness.Problem(503, "unavailable");
                 var at = int.Parse(Value("around")![3..], CultureInfo.InvariantCulture);
                 if (at >= Total) return TvHarness.Problem(404, "not_found");
-                var lineup = Enumerable.Range(0, Total).Where(row => Value("program_kind") == null || Finds(row)).ToList();
+                var lineup = Enumerable.Range(0, Total).Where(row => Value("program_kind") == null && Value("q") == null || Finds(row)).ToList();
                 var offset = lineup.IndexOf(at);
                 if (offset < 0) return TvHarness.Problem(404, "not_found");
                 return TvHarness.Json($$"""{"items":[{{TvJson.Channel("ch-" + at)}}],"page":{"has_more":false},"position":{"offset":{{offset}},"total":{{lineup.Count}}},"lineup_revision":"rev"}""");
@@ -490,6 +490,66 @@ public sealed class FullGuideViewModelTests
         Assert.Null(g.View.State.Error);
         Assert.Equal(2, g.Asked.Count(asked => asked == "place ch-1600"));
         Assert.Equal(1600, g.View.Reveal?.Row);
+        Assert.Equal("Title ch-1600@12", g.Title);
+    }
+
+    [Fact]
+    public void ANewProgramAddressUsesItsSearchBeforeLookingUpTheRow()
+    {
+        using var g = new Guide { Total = 2000, Finds = row => row % 2 == 0 };
+        g.Open(new() { Ready = true, Search = "old" });
+        g.Show(g.Request with { Search = "news", TargetChannelId = "ch-1600", TargetAt = TvTestClock.Start.AddHours(12) });
+        g.Rest();
+        var lookup = Assert.Single(g.H.Requests, request => request.Query.GetValueOrDefault("around") == "ch-1600");
+        Assert.Equal("news", lookup.Query["q"]);
+        Assert.Equal(800, g.View.Reveal?.Row);
+        Assert.Equal("Title ch-1600@12", g.Title);
+    }
+
+    [Fact]
+    public void ChangingTheSearchReplacesAFailedLookupButNotAConsumedTarget()
+    {
+        using var g = new Guide { Total = 2000, Finds = row => row % 2 == 0 };
+        g.Fails = asked => asked == "place ch-1600";
+        g.Open(new() { Ready = true, Search = "old", TargetChannelId = "ch-1600", TargetAt = TvTestClock.Start.AddHours(12) });
+        Assert.NotNull(g.View.State.Error);
+        g.Fails = _ => false;
+        g.Show(g.Request with { Search = "" });
+        g.Rest();
+        Assert.Null(g.View.State.Error);
+        Assert.Equal(1600, g.View.Reveal?.Row);
+        Assert.Equal("Title ch-1600@12", g.Title);
+        g.Show(g.Request with { Search = "news" });
+        g.Rest();
+        Assert.Equal(2, g.Asked.Count(asked => asked == "place ch-1600"));
+    }
+
+    [Fact]
+    public async Task AStalePositionDoesNotConsumeTheTargetDuringRefreshOrOnFailure()
+    {
+        using var g = new Guide { Total = 2000, Finds = row => row % 2 == 0 };
+        var place = g.H.Reads.PlaceOf(new() { Kind = "news" }, "ch-1600");
+        Assert.Equal(800, (await place.GetAsync()).Row);
+        g.H.Advance(61);
+        g.Finds = row => row % 8 == 0;
+        var respond = g.H.Respond;
+        var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        g.H.Respond = request => request.Query.GetValueOrDefault("around") == "ch-1600" ? held.Task : respond(request);
+        g.Open(new() { Ready = true, Kind = "news", TargetChannelId = "ch-1600", TargetAt = TvTestClock.Start.AddHours(12) });
+        Assert.True(place.State.IsFetching);
+        Assert.Null(g.View.Reveal);
+        held.SetResult(TvHarness.Problem(503, "unavailable"));
+        await g.H.Until(() => g.View.State.Error != null);
+        Assert.Null(g.View.Reveal);
+        Assert.Equal(800, place.State.Data?.Row);
+
+        g.H.Respond = respond;
+        g.View.Retry();
+        g.H.Pump();
+        g.Arrive();
+        g.Rest();
+        Assert.Null(g.View.State.Error);
+        Assert.Equal(200, g.View.Reveal?.Row);
         Assert.Equal("Title ch-1600@12", g.Title);
     }
 

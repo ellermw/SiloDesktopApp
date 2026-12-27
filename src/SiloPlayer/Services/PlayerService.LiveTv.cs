@@ -27,7 +27,6 @@ public partial class PlayerService
     private LatestSettingsWriter<(SettingsIdentityContext Owner, string ChannelId)>? _lastChannelWriter;
     private Task _liveOutput = Task.CompletedTask;
     private ApiIdentityContext _liveOwner;
-    private LiveBrowse _liveBrowse = LiveBrowse.Everything;
     private TimeZoneInfo _liveZone = TimeZoneInfo.Local;
     private (string Zone, long HalfHour, string Language, string Label)? _liveZoneLabel;
     private bool _liveSnapshotSeen;
@@ -79,8 +78,7 @@ public partial class PlayerService
         }
         if (!_closing && _live is { IsStopped: false } current && owner == _liveOwner)
         {
-            if (request.ProfileId == owner.ProfileId && request.Browse != null) _liveBrowse = LiveBrowse.Parse(request.Browse);
-            current.Pick(request.ChannelId);
+            current.Pick(request.ChannelId, request.ProfileId == owner.ProfileId && request.Browse != null ? LiveBrowse.Parse(request.Browse) : null);
             if (State == PlayerState.Minimized) SetState(PlayerState.Expanded);
             return true;
         }
@@ -154,7 +152,7 @@ public partial class PlayerService
         var owner = settingsOwner.Identity;
         var takesStalls = capabilities.LiveStallReports == true;
         // A page address made for another profile is not this one's way back.
-        _liveBrowse = request.ProfileId == owner.ProfileId ? LiveBrowse.Parse(request.Browse) : LiveBrowse.Everything;
+        var browse = request.ProfileId == owner.ProfileId && request.Browse != null ? LiveBrowse.Parse(request.Browse) : null;
         var page = App.Services.GetService<ILivePage>();
 
         PublishPlaybackHudPreferences(mpv);
@@ -188,7 +186,7 @@ public partial class PlayerService
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
             // Reopen in the list of the latest tune, not at a one-shot program destination.
-            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, _liveBrowse with { View = LiveView.Guide, TargetChannelId = null, TargetAt = null }, owner.ProfileId),
+            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, _live?.Browse?.ReopenGuide() ?? new LiveBrowse { View = LiveView.Guide }, owner.ProfileId),
             // A search in the player is always of the whole lineup, not the list playback started in.
             ShowInGuide = page?.CanShowInGuide != true ? null
                 : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Everything.ShowInGuide(id, at), owner.ProfileId),
@@ -200,7 +198,7 @@ public partial class PlayerService
         _live = live;
         _liveEvents = SubscribeLiveEvents(live, dispatcher);
         SetState(PlayerState.Expanded);
-        live.Start(request.ChannelId, restored);
+        live.Start(request.ChannelId, restored, browse);
         _ = ReadLiveZoneAsync(live, settings, settingsOwner);
         LogToFile("state_trace.txt", "Live channel opened");
     }
@@ -253,7 +251,6 @@ public partial class PlayerService
             KeepVideoOutput(mpv, false);
         }
         _live = null;
-        _liveBrowse = LiveBrowse.Everything;
         LogToFile("state_trace.txt", "Live channel left");
     }
 

@@ -113,6 +113,47 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public async Task APlainVisitKeepsACollectionUnhiddenAndSelectedInTheDock()
+    {
+        using var p = new Page { Collections = Page.Collection("c1", "Kids") };
+        using var page = p.Open();
+        page.Deactivate();
+        using var dock = p.Open(docked: "ch-9");
+        p.Collections += "," + Page.Collection("c2", "News");
+        await dock.SetCollectionHiddenAsync("c2", false);
+        p.H.Pump();
+        dock.PickCollection("c2");
+        Assert.Equal("News", dock.ActiveCollection?.Name);
+        dock.Deactivate();
+
+        page.Open(LiveBrowse.Everything);
+        Assert.Equal("c2", p.Kept.CollectionId);
+        page.Activate();
+        p.H.Pump();
+        Assert.Equal("News", page.ActiveCollection?.Name);
+        Assert.Equal("c2", p.Kept.CollectionId);
+    }
+
+    [Fact]
+    public void AWholeLineupTuneReopensOutsideTheSavedCollectionWithoutChangingIt()
+    {
+        using var p = new Page();
+        p.Leave(new() { CollectionId = "c1" });
+        var kit = new SiloPlayer.Tests.LiveTv.ChannelKit();
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=c1"));
+        kit.Show();
+        var match = LiveBrowse.Everything.ShowInGuide("b", TvTestClock.Start.AddHours(3));
+        using var dock = p.Open(match.ToString(), docked: "a");
+        kit.Player.Pick("b", LiveBrowse.Parse(dock.Browse.ToString()));
+        kit.Show();
+        dock.Deactivate();
+        using var reopened = p.Open(kit.Player.Browse!.ReopenGuide().ToString(), docked: kit.Player.ChannelId);
+        Assert.True(reopened.Browse is { ShowsAll: true, TargetChannelId: null, TargetAt: null, View: LiveView.Guide });
+        Assert.Equal("b", reopened.FollowedChannelId);
+        Assert.Equal("c1", p.Kept.CollectionId);
+    }
+
+    [Fact]
     public void ManualSearchLeavesTheProgramAddressButKeepsTheGuide()
     {
         using var p = new Page();

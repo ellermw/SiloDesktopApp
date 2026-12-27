@@ -73,7 +73,8 @@ public sealed class GuideSheetEngineTests
             // The day is said for any but the first.
             var ask = new Ask(start.StartsWith("2 ") ? start[2..] : start, request.Offset, H.Revision, request.Query.ContainsKey("q"));
             ask = ask with { Revision = RevisionFor(ask) ?? H.Revision };
-            Asked.Add(ask);
+            // Multiple freed slots can start queued requests on different threads at the same time.
+            lock (Asked) Asked.Add(ask);
             var (search, partial) = (Search(), Partial);
             if (Hold(ask) is { } gate) await gate;
             if (Fails(ask) is { } failure) return TvHarness.Problem(failure.Status, failure.Type);
@@ -234,7 +235,7 @@ public sealed class GuideSheetEngineTests
         g.H.Advance(.3);
         Assert.Equal([1_000, 1_050, 1_100, 1_150], g.Offsets.Skip(1));
         gate.SetResult();
-        await g.H.Until(() => g.Row(1_250) != null);
+        await g.H.Until(() => g.Row(1_200) != null && g.Row(1_250) != null);
         Assert.Equal([1_200, 1_250], g.Offsets.Skip(5).Take(2).Order());
     }
 

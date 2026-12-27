@@ -111,6 +111,9 @@ public sealed class TvRead<T> : TvRead where T : class
 
     public TvReadState<T> State { get { lock (Owner.Gate) return _state; } }
 
+    /// <summary>An answer current enough to act on, not a previous answer retained for display during a refresh or failure.</summary>
+    public T? FreshData { get { lock (Owner.Gate) return Retired || StaleLocked || _state.IsFetching || _state.Error != null ? null : _state.Data; } }
+
     internal override Task? InFlightLocked => _flight?.Done.Task;
     internal override CancellationToken FlightTokenLocked => _flight?.Cancellation.Token ?? default;
     internal override bool RefusedLocked => _state.Error is Api.ApiException { StatusCode: 422 };

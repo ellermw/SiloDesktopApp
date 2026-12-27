@@ -413,6 +413,24 @@ internal static partial class LivePageNativeFixture
             provider.GetRequiredService<ILivePage>().Open(null, null);
             await Until(() => page.IsLoaded, "the page returns");
             Check(Callbacks() == 1, "only one callback on reactivation");
+
+            // Playback covers the retained page without navigating away. The dock changes its saved view.
+            void SetShown(bool shown) => typeof(LivePage).GetMethod("SetShown", Any)!.Invoke(page, [shown]);
+            SetShown(false);
+            using (var dock = provider.GetRequiredService<ILivePage>().CreateDock(Opening, null))
+            {
+                var browser = ((Border)dock.View).Child;
+                var model = (LiveViewModel)browser.GetType().GetField("_model", Any)!.GetValue(browser)!;
+                model.PickView(LiveView.OnNow);
+            }
+            SetShown(true);
+            await Until(() => Descendants(page).Any(node => node.GetType().Name == "OnNowView"), "the retained page reloaded the dock's view");
+            var onNow = Descendants(page).Single(node => node.GetType().Name == "OnNowView");
+            int OnNowCallbacks() => (typeof(LiveChannelFindings).GetField("Changed", Any)!.GetValue(null) as Delegate)?.GetInvocationList()
+                .Count(handler => ReferenceEquals(handler.Target, onNow)) ?? 0;
+            Check(OnNowCallbacks() == 1, "one callback after switching to On Now during activation");
+            SetShown(false);
+            Check(OnNowCallbacks() == 0, "no On Now callback while the page is covered");
         });
     }
 

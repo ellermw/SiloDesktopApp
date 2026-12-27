@@ -173,14 +173,15 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         }
         if ((App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1) != _context.TextScale) Remake(_model.Browse);
         if (_view is GuideView { IsOutdated: true }) SwitchView();
-        _active = true;
         AskForArtwork();
         _reads.ViewerChanged += OnViewerChanged;
         _reads.WindowShownChanged += OnMoment;
         _reads.Clock.Changed += OnMoment;
         _context.Now = _reads.Clock.Now;
         TellTime(force: false);
+        // Reloading the dock's choices can synchronously replace the view. Activate only the resulting view.
         _model.Activate();
+        _active = true;
         _view.Activate();
         _clock.Start();
         Draw();

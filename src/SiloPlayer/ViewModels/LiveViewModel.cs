@@ -152,6 +152,7 @@ public sealed class LiveViewModel : IDisposable
         // A retained browser can receive a new address before it is activated again.
         ReloadChoices();
         Browse = address.Restore(Choices);
+        if (Browse.CollectionId != null) _ = _collections?.Read.RefreshIfNeededAsync();
         DropGoneCollection();
         Changed?.Invoke();
     }
@@ -346,8 +347,9 @@ public sealed class LiveViewModel : IDisposable
     /// <summary>A collection the profile is no longer offered cannot filter anything, and is not brought back next time either.</summary>
     private void DropGoneCollection()
     {
-        if (Collections == null || Browse.CollectionId == null || ActiveCollection != null) return;
-        var gone = Browse.CollectionId;
+        // Open can precede Activate. The retained display list may predate a selection made in the dock.
+        if (Browse.CollectionId is not { } gone || _collections?.Read.FreshData is not { } currentList
+            || currentList.Items.Find(collection => collection.Id == gone) != null) return;
         Browse = Browse.DropList();
         if (Choices.CollectionId != gone) return;
         Save(current => current.CollectionId == gone ? current with { CollectionId = null, CollectionName = null } : current);

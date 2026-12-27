@@ -126,7 +126,7 @@ public sealed class FullGuideViewModel : IDisposable
     public bool IsNarrowed => _search.Length > 0 || Request.Kind != null;
     public bool IsSearching => _search.Length > 0;
     private GuideSheetEngine Engine => IsNarrowed ? _found : _listed;
-    public GuideSheetState State => _targetPending && _opening?.Read.State.Error is { } error
+    public GuideSheetState State => _targetPending && _opening?.Read.State is { IsFetching: false, Error: { } error }
         ? new() { Error = error } : Engine.Current;
     /// <summary>The row the list shown is at: where the viewer was in it.</summary>
     public int FirstRow => Engine.FirstRow;
@@ -294,6 +294,13 @@ public sealed class FullGuideViewModel : IDisposable
             OpeningRow = null;
             Wait(null);
         }
+        // Resolve a program address in its own search, even if those words were still being debounced.
+        // Once consumed, ordinary edits must not send the viewer back to the program.
+        if (_targetPending && _search != _typed)
+        {
+            Rest(_typing);
+            _search = _typed;
+        }
         FindOpening();
         if (_targetPending && !_openingKnown) return;
         if (_openingKnown) _listed.Show(Request.List, _spanMs, IsNarrowed && _targetPending ? null : OpeningRow);
@@ -318,15 +325,21 @@ public sealed class FullGuideViewModel : IDisposable
             return;
         }
         var filter = _targetPending ? FoundFilter : Request.List;
-        _opening ??= _reads.PlaceOf(filter, id).Watch(() => _post(() =>
+        var place = _reads.PlaceOf(filter, id);
+        if (_opening != null && _opening.Read != place)
+        {
+            _opening.Leave();
+            _opening = null;
+        }
+        _opening ??= place.Watch(() => _post(() =>
         {
             if (_disposed || _opening == null) return;
             using var _ = Quietly();
             Read();
         }));
         if (_opening.Read.State is not { } state || state.Data == null && state.Error == null) return;
-        // A missing channel has a successful answer with no row. A failed target lookup still needs its watch for Retry.
-        if (_targetPending && state.Data == null)
+        // Only a current success (including a missing channel) consumes a target. A failed refresh keeps stale Data.
+        if (_targetPending && (state.IsFetching || state.IsInvalidated || state.Error != null || state.Data == null))
         {
             _dirty = true;
             return;

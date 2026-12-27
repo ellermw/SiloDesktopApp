@@ -3,6 +3,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services.LiveTv;
+using LiveBrowse = SiloPlayer.Core.Services.Tv.LiveBrowse;
 
 namespace SiloPlayer.Services.LiveTv;
 
@@ -190,6 +191,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private readonly List<long> _reloads = [];
 
     private string? _channelId;
+    private LiveBrowse? _pendingBrowse;
+    internal LiveBrowse? Browse { get; private set; }
     // Counts every change of channel: what was begun for the one before is dropped.
     private long _goes;
     private int _moving;
@@ -309,24 +312,37 @@ public sealed class LiveChannelPlayback : ILiveTransport
 
     /// <summary>Opens the player on a channel.</summary>
     /// <param name="restored">It is the channel last watched, not one the viewer picked.</param>
-    public void Start(string channelId, bool restored = false)
+    public void Start(string channelId, bool restored = false, LiveBrowse? browse = null)
     {
+        Browse = browse;
         Go(channelId, ChannelMove.Pick);
         _restored = restored;
         Publish();
     }
 
     /// <summary>The viewer picked a channel, in a list or the guide.</summary>
-    public void Pick(string channelId)
+    public void Pick(string channelId) => Pick(channelId, null);
+
+    internal void Pick(string channelId, LiveBrowse? browse)
     {
         if (_stopped) return;
         if (channelId == _channelId && !_returning)
         {
             // Already there. One that did not start is tried again.
+            if (browse != null) _pendingBrowse = browse;
+            CommitBrowse();
             if (Mine is LiveRefused or LiveEnded) _controller.Retry();
             return;
         }
-        Go(channelId, ChannelMove.Pick);
+        Go(channelId, ChannelMove.Pick, browse: browse);
+    }
+
+    // A refusal returns to the last playing session. Never replace its list with a pending pick's.
+    private void CommitBrowse()
+    {
+        if (_pendingBrowse == null || Mine is not LivePlaying) return;
+        Browse = _pendingBrowse;
+        _pendingBrowse = null;
     }
 
     /// <param name="held">The key repeats because it is held.</param>
@@ -335,9 +351,10 @@ public sealed class LiveChannelPlayback : ILiveTransport
         if (!_stopped) _switching.Press(step, held);
     }
 
-    private void Go(string channelId, ChannelMove by, TvPlayChannel? channel = null)
+    private void Go(string channelId, ChannelMove by, TvPlayChannel? channel = null, LiveBrowse? browse = null)
     {
         if (_stopped) return;
+        _pendingBrowse = browse;
         // Said once, when everything is of the new channel: nothing of the last one may show under its name.
         _moving++;
         try { Move(channelId, by, channel); }
@@ -374,6 +391,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
                 Remember(state.ChannelId);
                 _controller.Watch(state.ChannelId);
                 // Turned back to before its session was let go: nothing new is said of it, and its picture was dropped.
+                CommitBrowse();
                 if (_load == null && Mine is LivePlaying { Resting: false } playing) Load(playing.Session);
                 break;
             case TunerTuning or TunerError:
@@ -430,6 +448,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     {
         if (_stopped) return;
         _session = state;
+        CommitBrowse();
         if (_switching.On(state) is { } back)
         {
             // The channel that was playing is gone back to, once this turn is over: its session is asked anew.
