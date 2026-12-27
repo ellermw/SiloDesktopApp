@@ -124,6 +124,9 @@ public class NavigationService
     }
     public bool IsRefreshingCurrentEntry { get; private set; }
 
+    // A Settings refresh replaces the page, but the pending profile choice belongs to the whole visit.
+    internal long SettingsProfileUseRevision { get; set; }
+
     /// <summary>
     /// True while the page on screen holds unsaved edits that a refresh would lose (the shell answers for an Admin page with a draft, and only while the account
     /// still acts as admin). A refresh of the current entry is then skipped: it neither navigates nor asks. See <see cref="RefreshCurrentEntry"/>.

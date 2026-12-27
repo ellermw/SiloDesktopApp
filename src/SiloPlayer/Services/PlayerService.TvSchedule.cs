@@ -166,7 +166,8 @@ public partial class PlayerService
             _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, manager)) _playbackProgressOwner = null;
             var stopping = manager.StopSessionAsync(at > 0 ? ToSessionPosition(at) : null, isPaused: true);
-            // An account may have one stream only: what comes next waits for this, and so does closing the app.
+            // The next program waits only briefly. An identity change must wait for the actual stop, including the DELETE.
+            TrackFinalProgressSave(stopping, _liveOwner, local: true);
             program.Channel.ProgramStopping(stopping);
             _ = FinishClosingSessionAsync(manager, stopping);
         }
