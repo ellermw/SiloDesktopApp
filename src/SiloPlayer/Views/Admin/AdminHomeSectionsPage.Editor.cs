@@ -48,12 +48,13 @@ public sealed partial class AdminHomeSectionsPage
 
     private void OpenAdd()
     {
-        if (_controller?.CanWrite != true || _editor != null) return;
+        if (!CanWrite || _editor != null) return;
         _session = null; _draft = null; _original = null; BeginEditor(); RenderPicker();
     }
     private async Task OpenEditAsync(string id)
     {
-        var controller = _controller; if (controller?.CanWrite != true || _editor != null || _dialog != null) return;
+        if (IsOnNow(id)) { OpenOnNowEdit(id); return; }
+        var controller = _controller; if (controller == null || !CanWrite || _editor != null || _dialog != null) return;
         var revision = ++_dialogRevision;
         try
         {
@@ -69,8 +70,10 @@ public sealed partial class AdminHomeSectionsPage
         Enabled = draft.Enabled, ItemLimit = draft.ItemLimit, Config = (JsonObject)draft.Config.DeepClone()
     };
 
-    private void BeginEditor()
+    /// <param name="onNowRow">The On Now row the editor is for; null for Add row and for a section.</param>
+    private void BeginEditor(string? onNowRow = null)
     {
+        CloseOnNowForm(); _onNowEdit = onNowRow;
         // One overlay at a time: an editor still open is taken off the page, so none is left covering it.
         if (_editorOverlay != null) { _root.Children.Remove(_editorOverlay); _editorReads?.Cancel(); _editorReads?.Dispose(); _editorReads = null; }
         _dialogRevision++; _editorOwner = _controller!.State.Owner;
@@ -91,7 +94,7 @@ public sealed partial class AdminHomeSectionsPage
         };
         // StepDialog: rounded-[20px], a header (back link, title, description, search), the body, and a footer on a tinted band.
         _editor = new Border { Background = U.Brush("AppBackgroundBrush"), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .9), BorderThickness = new(1), CornerRadius = new(20), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetAutomationId(_editor, "HomeSectionEditor"); AutomationProperties.SetName(_editor, T(_session == null ? "web.home.addRow.addRow" : "web.home.addRow.editRow"));
+        AutomationProperties.SetAutomationId(_editor, "HomeSectionEditor"); AutomationProperties.SetName(_editor, T(EditingRow ? "web.home.addRow.editRow" : "web.home.addRow.addRow"));
         var layout = new Grid { TabFocusNavigation = KeyboardNavigationMode.Cycle };
         layout.RowDefinitions.Add(new() { Height = GridLength.Auto }); layout.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) }); layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var header = new StackPanel { Spacing = 6, Padding = new(28, 24, 56, 16) };
@@ -161,12 +164,13 @@ public sealed partial class AdminHomeSectionsPage
         else if (_draft != null && _pickerOnly) { _pickerOnly = false; RenderForm(); }
         else RenderPicker();
     }
-    private async void EditorDeleteClick(object sender, RoutedEventArgs args) { if (_session != null) await DeleteAsync([_session.Row.Id]); }
+    private async void EditorDeleteClick(object sender, RoutedEventArgs args) { if ((_session?.Row.Id ?? _onNowEdit) is { } id) await DeleteAsync([id]); }
 
     private async void EditorSaveClick(object sender, RoutedEventArgs args)
     {
-        if (_draft == null || _controller?.CanWrite != true || _fieldErrors.Count > 0 || _editorOwner?.IsCurrent != true) return;
-        var controller = _controller; var revision = _dialogRevision; var draft = _draft;
+        if (_draft == null || !CanWrite || _fieldErrors.Count > 0 || _editorOwner?.IsCurrent != true) return;
+        if (IsOnNow(_draft)) { await SaveOnNowAsync(_draft); return; }
+        var controller = _controller!; var revision = _dialogRevision; var draft = _draft;
         var fallback = draft.SectionType == "collection" && _choiceLabels.TryGetValue(AdminHomeSectionsDraftFactory.CollectionIdOf(draft.Config), out var collectionName) ? collectionName : null;
         // The name a save sends: typed, the collection's, the variant's or the kind's plain name.
         draft.Title = AdminHomeSectionsDraftFactory.SavedTitle(draft, Catalog, fallback);
@@ -241,10 +245,11 @@ public sealed partial class AdminHomeSectionsPage
         _dialogRevision++; _previewRevision++; _pickerRevision++;
         _editorReads?.Cancel(); _editorReads?.Dispose(); _editorReads = null;
         if (_editorOverlay != null) _root.Children.Remove(_editorOverlay);
+        CloseOnNowForm(); _onNowEdit = null;
         _editorFields.Children.Clear(); _editor = null; _editorOverlay = null; _draft = null; _original = null; _session = null; _editorOwner = null;
         _editorDirty = false; _pickerOnly = false; _fieldErrors.Clear(); _scroll.IsEnabled = true; _choiceLabels.Clear(); _collectionOptions = null; _ruleCapabilities = null; _seasonalCatalog = null;
         _linkedCollection = false; _afterLibraryChange = null; _libraryFocus = null;
-        if (_active) { _add.IsEnabled = _controller?.CanWrite == true; _more.IsEnabled = _controller?.CanWrite == true; _pages.PillsEnabled = _controller?.State is { Busy: false, Owner.IsCurrent: true }; }
+        if (_active) { _add.IsEnabled = CanWrite; _more.IsEnabled = CanWrite; _pages.PillsEnabled = !OnNowBusy && _controller?.State is { Busy: false, Owner.IsCurrent: true }; }
         if (_active && _add.IsLoaded && _add.IsEnabled) _add.Focus(FocusState.Programmatic);
     }
 
@@ -262,7 +267,7 @@ public sealed partial class AdminHomeSectionsPage
         _pickerOnly = _draft != null; _editorBack.Visibility = _draft == null ? Visibility.Collapsed : Visibility.Visible;
         SetBack(changing ? T("web.home.addRow.editRow") : T("web.home.addRow.allRows"));
         SetFooterStart(1, changing); FitEditor();
-        var catalog = Catalog;
+        var catalog = PickerCatalog(changing);
         if (catalog == null)
         {
             var state = _controller?.State;
@@ -271,7 +276,7 @@ public sealed partial class AdminHomeSectionsPage
             retry.Click += async (_, _) => { retry.IsEnabled = false; await _controller!.ReloadCatalogAsync(); if (_editor != null) RenderPicker(); };
             _editorFields.Children.Add(retry); return;
         }
-        var rows = _controller?.State.Snapshot?.Rows ?? [];
+        var rows = _rows.Select(view => view.Row).ToArray();
         var typesOnPage = rows.Select(row => row.SectionType).ToHashSet(StringComparer.Ordinal);
         var search = Input(T("web.home.addRow.searchRows"), "HomeSectionKindSearch", "", _ => { });
         search.PlaceholderText = T(_phone ? "web.home.addRow.searchRows" : "web.home.addRow.searchRowsPlaceholder"); search.Width = double.NaN; search.HorizontalAlignment = HorizontalAlignment.Stretch; search.Height = 44; search.MinHeight = 44; search.Margin = new(0, 6, 0, 0);
@@ -389,7 +394,7 @@ public sealed partial class AdminHomeSectionsPage
             _editorFields.Padding = new(28, 0, 28, 0);
             _editorFields.Children.Add(new ScrollViewer { Content = railChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled });
             _editorFields.Children.Add(pane);
-            if (rows.Count > 0) _editorFields.Children.Add(U.Text(T("web.home.addRow.picker.onPageNote", new { page = PageLabel }), 12, true));
+            if (rows.Length > 0) _editorFields.Children.Add(U.Text(T("web.home.addRow.picker.onPageNote", new { page = PageLabel }), 12, true));
         }
         else
         {
@@ -397,7 +402,7 @@ public sealed partial class AdminHomeSectionsPage
             var split = new Grid { BorderThickness = new(0, 1, 0, 0), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .9) }; split.ColumnDefinitions.Add(new() { Width = new(232) }); split.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             var left = new StackPanel { BorderThickness = new(0, 0, 1, 0), BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .9), Height = _paneHeight }; var leftScroll = new ScrollViewer { Content = rail, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             left.Children.Add(leftScroll);
-            if (rows.Count > 0) { var note = U.Text(T("web.home.addRow.picker.onPageNote", new { page = PageLabel }), 13, true); note.Margin = new(20, 4, 12, 12); rail.Children.Add(note); }
+            if (rows.Length > 0) { var note = U.Text(T("web.home.addRow.picker.onPageNote", new { page = PageLabel }), 13, true); note.Margin = new(20, 4, 12, 12); rail.Children.Add(note); }
             split.Children.Add(left); Grid.SetColumn(pane, 1); split.Children.Add(pane); _editorFields.Children.Add(split);
         }
         search.Focus(FocusState.Programmatic);
@@ -413,23 +418,25 @@ public sealed partial class AdminHomeSectionsPage
     private void RenderForm(string? focus = "HomeSectionTitle")
     {
         var draft = _draft; if (draft == null || _editor == null) return;
+        _onNowPicker?.Detach(); _onNowTitle = null;
         _pickerRevision++; _previewRevision++; _editorFields.Children.Clear(); _fieldErrors.Clear(); _pickerOnly = false; _refocus = focus; _afterLibraryChange = null;
-        var editing = _session != null; var onLibraryPage = _scope.Kind == "library";
+        var editing = EditingRow; var onLibraryPage = _scope.Kind == "library"; var onNow = IsOnNow(draft);
         _editorTitle.Text = editing ? T("web.home.addRow.editRow") : KindLabel(draft.SectionType);
         _editorNotice.Text = editing ? T("web.home.addRow.editDescription", new { page = PageLabel })
             : draft.SectionType == "custom_filter" ? T("web.home.addRow.customFilterDescription") : AdminHomeSectionsKinds.Sentence(draft.SectionType);
         var copies = !editing && onLibraryPage && !draft.Featured && draft.CanCopy && CopyTargets(draft).Count > 0;
         _editorFooter.Text = editing ? "" : T(copies ? "web.home.addRow.footerFormStepCopies" : "web.home.addRow.footerFormStep", new { page = PageLabel });
         _editorSave.Visibility = Visibility.Visible; _editorStep = 2; _editorHeaderExtra.Children.Clear(); _editorFields.Padding = new(28, 0, 28, 24);
-        _editorSave.IsEnabled = _controller?.CanWrite == true; _editorDelete.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        _editorSave.IsEnabled = CanWrite; _editorDelete.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         SetFooterStart(2, editing); FitEditor();
-        var kindLocked = AdminHomeSectionsKinds.VariantLocked(draft.SectionType, draft.Config);
+        // An On Now row is not a section, so neither turns into the other.
+        var kindLocked = onNow && editing || AdminHomeSectionsKinds.VariantLocked(draft.SectionType, draft.Config);
         // Editing has no back link: what the row shows is changed from its Shows line.
         _editorBack.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
         SetBack(editing ? T("web.home.addRow.changeTitle") : T("web.home.addRow.allRows"));
         if (CanReturn) { SetBack(T("web.home.rows.links.back", new { collection = _choiceLabels.GetValueOrDefault(AdminHomeSectionsDraftFactory.CollectionIdOf(draft.Config), KindLabel("collection")) })); _editorBack.Visibility = Visibility.Visible; }
         var rules = draft.SectionType is "custom_filter" or "genre";
-        var control = draft.SectionType is "collection" or "collection_posters" or "admin_curated_list" || rules;
+        var control = draft.SectionType is "collection" or "collection_posters" or "admin_curated_list" || rules || onNow;
         // Collection, rule and Editor's picks rows put their control above the preview; the others show the preview first.
         var previewHost = new StackPanel { Spacing = 10 };
         if (editing) ShowsSummary(draft, kindLocked);
@@ -439,8 +446,9 @@ public sealed partial class AdminHomeSectionsPage
         BuildPrimaryParams(draft, onLibraryPage);
         BuildName(draft);
         BuildCopies(draft, editing, onLibraryPage);
-        if (!AdminHomeSectionsKinds.HoldsCollections(draft.SectionType)) BuildMore(draft, rules);
-        BuildPreview(previewHost, draft);
+        if (onNow) BuildOnNowMore(draft);
+        else if (!AdminHomeSectionsKinds.HoldsCollections(draft.SectionType)) BuildMore(draft, rules);
+        if (onNow) BuildOnNowPreview(previewHost, draft); else BuildPreview(previewHost, draft);
         RefreshSave(); _refocus = null;
     }
 
@@ -488,7 +496,12 @@ public sealed partial class AdminHomeSectionsPage
     private void BuildName(AdminHomeSectionDraft draft)
     {
         var fallback = draft.SectionType == "collection" ? _choiceLabels.GetValueOrDefault(AdminHomeSectionsDraftFactory.CollectionIdOf(draft.Config)) : null;
-        var name = Input(T("web.home.addRow.form.rowName"), "HomeSectionTitle", draft.Title, value => { AdminHomeSectionsDraftFactory.WithTitle(draft, value); Dirty(); }, 500);
+        // The server takes 200 characters of an On Now row's name.
+        var name = Input(T("web.home.addRow.form.rowName"), "HomeSectionTitle", draft.Title, value =>
+        {
+            AdminHomeSectionsDraftFactory.WithTitle(draft, value); Dirty();
+            if (IsOnNow(draft) && _onNowTitle != null) _onNowTitle.Text = value.Trim() is { Length: > 0 } typed ? typed : AdminHomeSectionsKinds.Name(draft.SectionType);
+        }, IsOnNow(draft) ? 200 : 500);
         name.PlaceholderText = AdminHomeSectionsDraftFactory.SavedTitle(new AdminHomeSectionDraft { SectionType = draft.SectionType, Config = draft.Config }, Catalog, fallback);
         Refocus(name, "HomeSectionTitle");
         var box = new StackPanel { Spacing = 6 }; box.Children.Add(name);
@@ -617,7 +630,8 @@ public sealed partial class AdminHomeSectionsPage
 
     private void BuildKindControl(AdminHomeSectionDraft draft, bool rules)
     {
-        if (draft.SectionType == "collection") CollectionSelector(_editorFields, multiple: false);
+        if (IsOnNow(draft)) BuildOnNowSource(draft);
+        else if (draft.SectionType == "collection") CollectionSelector(_editorFields, multiple: false);
         else if (draft.SectionType == "collection_posters") CollectionSelector(_editorFields, multiple: true);
         else if (rules) RulesEditor(_editorFields);
         else if (draft.SectionType == "admin_curated_list") CuratedEditor(_editorFields);
@@ -628,6 +642,7 @@ public sealed partial class AdminHomeSectionsPage
     private bool DraftCanSave()
     {
         if (_draft == null) return false;
+        if (IsOnNow(_draft)) return OnNowSourceOf(_draft).Complete && _draft.Title.Length <= 200;
         try
         {
             new AdminHomeSectionDraft { SectionType = _draft.SectionType, Title = string.IsNullOrWhiteSpace(_draft.Title) ? "Row" : _draft.Title,
@@ -637,10 +652,10 @@ public sealed partial class AdminHomeSectionsPage
     }
     private void RefreshSave()
     {
-        _editorSave.IsEnabled = _controller?.CanWrite == true && _fieldErrors.Count == 0 && DraftCanSave();
+        _editorSave.IsEnabled = CanWrite && _fieldErrors.Count == 0 && DraftCanSave();
         // Add row names the pages it will reach once more than this one is picked; Save keeps its own name.
         if (_editorStep == 2 && _draft != null)
-            SetSave(_session != null ? T("web.home.addRow.save") : _extraCopies.Count > 0 ? T("web.home.addRow.addToPages", AdminHomeSectionsText.Count(_extraCopies.Count + 1)) : T("web.home.addRow.addRow"), _session == null);
+            SetSave(EditingRow ? T("web.home.addRow.save") : _extraCopies.Count > 0 ? T("web.home.addRow.addToPages", AdminHomeSectionsText.Count(_extraCopies.Count + 1)) : T("web.home.addRow.addRow"), !EditingRow);
     }
     private long _draftVersion;
     private void Dirty() { _editorDirty = true; _draftVersion++; RefreshSave(); }

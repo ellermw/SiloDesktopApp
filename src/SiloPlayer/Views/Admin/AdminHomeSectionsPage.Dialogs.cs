@@ -44,16 +44,19 @@ public sealed partial class AdminHomeSectionsPage
 
     private async Task DeleteAsync(IReadOnlyList<string> ids)
     {
-        var controller = _controller; if (controller?.CanWrite != true || _dialog != null || ids.Count == 0) return;
+        var controller = _controller; if (controller == null || !CanWrite || _dialog != null || ids.Count == 0) return;
         var revision = _editor == null ? ++_dialogRevision : _dialogRevision;
+        // On Now rows go first, in their own write; the sections are deleted one by one over their versions.
+        var onNowIds = ids.Where(IsOnNow).ToArray(); var sectionIds = ids.Where(id => !IsOnNow(id)).ToArray();
+        var onNowTitle = _rows.FirstOrDefault(row => onNowIds.Contains(row.Row.Id))?.Title ?? "";
         AdminHomeSectionsDeletePlan plan;
         // Each row's version is read before the confirmation, so a row that changes meanwhile fails instead of going.
-        try { plan = await controller.PrepareDeletesAsync(ids); }
+        try { plan = sectionIds.Length > 0 ? await controller.PrepareDeletesAsync(sectionIds) : new([], []); }
         catch (Exception) { if (_active && revision == _dialogRevision) Toasts?.Error(T("web.admin.homeRows.page.loadRowsFailed")); return; }
         if (!_active || revision != _dialogRevision || !ReferenceEquals(controller, _controller)) return;
         var owner = controller.State.Owner!; var count = ids.Count; var many = count > 1;
-        if (plan.Sessions.Count == 0) { await RunDeleteAsync(controller, plan, ids, null); return; }
-        var first = plan.Sessions[0].Row;
+        if (plan.Sessions.Count == 0 && onNowIds.Length == 0) { await RunDeleteAsync(controller, plan, sectionIds, null); return; }
+        var first = plan.Sessions.Count > 0 ? RowTitle(plan.Sessions[0].Row) : onNowTitle;
         var conflict = U.Text(T("web.home.rows.delete.conflict"), 13); conflict.Visibility = Visibility.Collapsed;
         var error = U.Text("", 13); error.Visibility = Visibility.Collapsed; AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
         var panel = new StackPanel { Spacing = 12 };
@@ -61,7 +64,7 @@ public sealed partial class AdminHomeSectionsPage
         panel.Children.Add(conflict); panel.Children.Add(error); panel.Children.Add(U.Text(T("web.home.rows.cantUndo"), 13, true));
         var dialog = new ContentDialog
         {
-            Title = many ? T("web.home.rows.deleteMany.title", AdminHomeSectionsText.Count(count)) : T("web.home.rows.deleteTitle", new { row = RowTitle(first) }), Content = panel,
+            Title = many ? T("web.home.rows.deleteMany.title", AdminHomeSectionsText.Count(count)) : T("web.home.rows.deleteTitle", new { row = first }), Content = panel,
             PrimaryButtonText = many ? T("web.home.rows.deleteMany.confirm", AdminHomeSectionsText.Count(count)) : T("web.home.rows.deleteRow"),
             CloseButtonText = AdminHomeSectionsText.T("common.cancel"), DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot, PrimaryButtonStyle = AdminHomeSectionsUi.DestructiveButtonStyle()
         };
@@ -70,14 +73,26 @@ public sealed partial class AdminHomeSectionsPage
         {
             if (reloading)
             {
-                try { plan = await controller.PrepareDeletesAsync(ids); reloading = false; conflict.Visibility = Visibility.Collapsed; sender.PrimaryButtonText = deleteLabel; }
+                try { plan = await controller.PrepareDeletesAsync(sectionIds); reloading = false; conflict.Visibility = Visibility.Collapsed; sender.PrimaryButtonText = deleteLabel; }
                 catch (Exception) { error.Text = T("web.admin.homeRows.page.loadRowsFailed"); error.Visibility = Visibility.Visible; }
                 return false;
             }
             error.Visibility = Visibility.Collapsed;
+            if (onNowIds.Length > 0)
+            {
+                // Sections are not deleted without the rest: a failure here is said and nothing else is sent.
+                try { await _onNow!.DeleteAsync(onNowIds); NoteOnNowWritten(); }
+                catch (Exception failure) { error.Text = AdminHomeOnNowRows.FailureText(failure); error.Visibility = Visibility.Visible; return false; }
+                if (!_active || !owner.IsCurrent) return true;
+                foreach (var id in onNowIds) _selection.Remove(id);
+                onNowIds = [];
+                if (sectionIds.Length == 0) { _selection.Clear(); CloseEditor(); return true; }
+            }
             var result = await controller.DeleteAsync(plan, (done, total) => DispatcherQueue.TryEnqueue(() => { if (many) sender.PrimaryButtonText = T("web.admin.homeRows.delete.progress", new { done = (long)done, total = (long)total }); }));
             if (!_active || !owner.IsCurrent) return true;
-            if (many || result.FailedIds.Count == 0 || result.Unknown) { Report(result, ids, many); return true; }
+            // On Now rows stand after sections: where they stand is read again once one has gone.
+            if (result.Deleted > 0) _ = ReloadOnNowAsync();
+            if (many || result.FailedIds.Count == 0 || result.Unknown) { Report(result, sectionIds, many); return true; }
             if (result.Conflict) { reloading = true; conflict.Visibility = Visibility.Visible; sender.PrimaryButtonText = T("web.home.rows.delete.reloadRow"); }
             else { error.Text = result.FirstError ?? T("web.admin.homeRows.delete.failed"); error.Visibility = Visibility.Visible; }
             return false;
@@ -114,7 +129,7 @@ public sealed partial class AdminHomeSectionsPage
 
     private async Task RestoreAsync()
     {
-        var controller = _controller; if (controller?.CanWrite != true || _dialog != null) return;
+        var controller = _controller; if (controller == null || !CanWrite || _dialog != null) return;
         var revision = ++_dialogRevision;
         // The dialog names what the page's current version holds, and the restore is checked against that same version.
         await controller.ReloadAsync();
@@ -174,7 +189,7 @@ public sealed partial class AdminHomeSectionsPage
             var targets = all ? others.Select(library => new AdminHomeSectionScope("library", library.Id)).ToArray() : null;
             var result = await controller.RestoreAsync(snapshot, resetSupported && reset, targets);
             if (!_active || !owner.IsCurrent) return true;
-            if (result.PrimaryRestored) { ReportRestore(others, all, result); return true; }
+            if (result.PrimaryRestored) { _ = ReloadOnNowAsync(); ReportRestore(others, all, result); return true; }
             var state = controller.State;
             if (state.Failure == AdminHomeSectionsFailure.Conflict) { conflict.Visibility = Visibility.Visible; dialog.IsPrimaryButtonEnabled = false; return false; }
             if (state.Failure == AdminHomeSectionsFailure.Refused) { error.Text = state.Error ?? T("web.admin.homeRows.restore.failed"); error.Visibility = Visibility.Visible; return false; }

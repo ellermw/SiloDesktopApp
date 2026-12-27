@@ -66,10 +66,10 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     private static ToastService? Toasts => App.Services.GetService<ToastService>();
 
     public AdminHomeSectionsPage() : this(App.Services.GetRequiredService<AdminHomeSectionsApi>(),
-        App.Services.GetRequiredService<AdminMonitorAuthority>(), App.Services.GetRequiredService<AdminServerSettingsApi>()) { }
-    public AdminHomeSectionsPage(AdminHomeSectionsApi api, AdminMonitorAuthority authority, AdminServerSettingsApi settingsApi)
+        App.Services.GetRequiredService<AdminMonitorAuthority>(), App.Services.GetRequiredService<AdminServerSettingsApi>(), App.Services.GetRequiredService<AdminHomeOnNowApi>()) { }
+    public AdminHomeSectionsPage(AdminHomeSectionsApi api, AdminMonitorAuthority authority, AdminServerSettingsApi settingsApi, AdminHomeOnNowApi onNowApi)
     {
-        InitializeComponent(); _api = api; _authority = authority; _settingsApi = settingsApi;
+        InitializeComponent(); _api = api; _authority = authority; _settingsApi = settingsApi; _onNowApi = onNowApi;
         NavigationCacheMode = NavigationCacheMode.Disabled;
         AutomationProperties.SetAutomationId(this, "AdminHomeSectionsPage");
         AutomationProperties.SetLiveSetting(_status, AutomationLiveSetting.Polite);
@@ -101,14 +101,14 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         _list.ItemClick += async (_, args) => { if (!_selectMode && args.ClickedItem is RowView row) await OpenEditAsync(row.Row.Id); };
         _list.DragItemsStarting += (_, args) =>
         {
-            if (_selectMode || _controller?.CanWrite != true || args.Items.Count != 1) { args.Cancel = true; return; }
-            _dragSnapshot = _controller.State.Snapshot;
+            if (_selectMode || !CanWrite || args.Items.Count != 1) { args.Cancel = true; return; }
+            _dragSnapshot = _controller!.State.Snapshot; _dragIds = _rows.Select(row => row.Row.Id).ToArray();
         };
         _list.DragItemsCompleted += async (_, _) =>
         {
             var snapshot = _dragSnapshot; _dragSnapshot = null;
-            if (snapshot != null && _controller != null && !snapshot.Rows.Select(row => row.Id).SequenceEqual(_rows.Select(row => row.Row.Id)))
-                await _controller.ReorderAsync(snapshot, _rows.Select(row => row.Row.Id).ToArray());
+            var ids = _rows.Select(row => row.Row.Id).ToArray();
+            if (snapshot != null && !_dragIds.SequenceEqual(ids)) await ReorderRowsAsync(snapshot, ids);
             if (_active) Render();
         };
         _list.SizeChanged += (_, _) => { if (_active && Math.Abs(_list.ActualWidth - _lastListWidth) > 8) { _lastListWidth = _list.ActualWidth; Render(); } };
@@ -177,13 +177,14 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     {
         if (_active) return; _active = true;
         _controller = new(_api, _authority); _controller.Changed += QueueRender; _controller.Saved += InvalidateHome;
+        _onNow = new(_onNowApi); _onNow.Changed += QueueRender;
         _authority.AvailabilityChanged += AuthorityChanged; _ = OpenAsync(); Fit();
     }
     private async Task OpenAsync()
     {
         if (!_active || _opening || !_authority.IsAvailable || _controller == null) return;
         _opening = true; var controller = _controller;
-        try { await controller.OpenAsync(_scope); if (ReferenceEquals(controller, _controller) && _active) { await LoadPagesAsync(); await LoadDefaultsAsync(); await ReadLinksAsync(); } }
+        try { await OpenRowsAsync(controller); if (ReferenceEquals(controller, _controller) && _active) { await LoadPagesAsync(); await LoadDefaultsAsync(); await ReadLinksAsync(); } }
         finally
         {
             _opening = false;
@@ -192,7 +193,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     }
     private void AuthorityChanged() => DispatcherQueue.TryEnqueue(() =>
     {
-        if (!_active) return; CloseEditor(); _dialogRevision++; _dialog?.Hide(); _settings = null; _defaults.Children.Clear(); _defaults.Visibility = Visibility.Collapsed;
+        if (!_active) return; CloseEditor(); _dialogRevision++; _dialog?.Hide(); _onNow?.Clear(); _settings = null; _defaults.Children.Clear(); _defaults.Visibility = Visibility.Collapsed;
         if (_authority.IsAvailable) _ = OpenAsync();
     });
     private void QueueRender() => DispatcherQueue.TryEnqueue(() => { if (_active) Render(); });
@@ -201,18 +202,21 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     {
         var controller = _controller; if (controller == null || !await CanLeaveAsync()) return;
         CloseEditor(); _selection.Clear(); _librariesFailed = false;
+        var onNow = ReloadOnNowAsync();
         await controller.ReloadAsync();
+        await onNow;
         if (_active && ReferenceEquals(controller, _controller)) { await LoadPagesAsync(); await LoadDefaultsAsync(); await ReadLinksAsync(); }
     }
 
     private void Render()
     {
         if (_controller == null) return; var state = _controller.State;
-        var current = state.Owner?.IsCurrent == true; var canWrite = _controller.CanWrite;
+        var current = state.Owner?.IsCurrent == true; var canWrite = CanWrite;
         if (!current) { CloseEditor(); _dialog?.Hide(); _selection.Clear(); _selectMode = false; _settings = null; _defaults.Children.Clear(); ClearPageNames(); }
         _add.IsEnabled = canWrite && _editor == null; _more.IsEnabled = canWrite && _editor == null;
-        var rows = current ? state.Snapshot?.Rows ?? [] : [];
-        var ready = current && state.Snapshot != null;
+        // On Home the list waits for both reads, so no On Now row arrives among sections already shown.
+        var ready = current && state.Snapshot is { } read && (read.Scope.Kind != "home" || _onNow?.Settled == true);
+        var rows = ready ? MergedRows(state.Snapshot!) : [];
         _alerts.Children.Clear();
         if (current && state.Failure == AdminHomeSectionsFailure.Conflict)
             _alerts.Children.Add(ConflictBanner(state.Busy));
@@ -222,9 +226,11 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             _alerts.Children.Add(ReadFailedPanel(state.Error ?? T("web.home.rows.page.loadFailed"), state.Busy));
         else if (current && _librariesFailed)
             _alerts.Children.Add(Banner(AdminHomeSectionsText.T("native.homeSections.librariesFailed"), state.Busy));
+        if (ready && OnHome && _onNow?.Failed == true) _alerts.Children.Add(OnNowWarning());
         _alerts.Visibility = _alerts.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         _status.Text = !current ? AdminHomeSectionsText.T("native.homeSections.adminRequired")
             : state.Busy ? (state.Snapshot == null ? T("web.home.rows.page.loading") : T("web.admin.homeRows.page.loadingRows"))
+            : state.Snapshot != null && !ready ? T("web.home.rows.page.loading")
             : state.Failure == AdminHomeSectionsFailure.Refused ? state.Error ?? "" : "";
         _status.Visibility = _status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _panel.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
@@ -237,9 +243,9 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         _reorderHint.Text = ready && rows.Count > 0 && !_selectMode ? T("web.home.rows.notes.reorderHint") : "";
         _reorderRow.Visibility = _reorderHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _defaults.Visibility = _defaults.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _list.CanDragItems = _list.CanReorderItems = canWrite && !_selectMode; _list.IsEnabled = !state.Busy && current;
+        _list.CanDragItems = _list.CanReorderItems = canWrite && !_selectMode; _list.IsEnabled = !state.Busy && !OnNowBusy && current;
         AutomationProperties.SetName(_list, T("web.home.rows.page.listLabel", new { page = PageLabel }));
-        _pages.PillsEnabled = !state.Busy && current && _editor == null;
+        _pages.PillsEnabled = !state.Busy && !OnNowBusy && current && _editor == null;
         _dock.Visibility = _narrow && !_selectMode ? Visibility.Visible : Visibility.Collapsed;
         _selectFloat.Visibility = _selectMode ? Visibility.Visible : Visibility.Collapsed;
         _body.Padding = new(0, 0, 0, _narrow || _selectMode ? 96 : 24);
@@ -329,10 +335,9 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
 
     private void MoreClick(object sender, RoutedEventArgs args)
     {
-        var rows = _controller?.State.Snapshot?.Rows ?? [];
-        var canWrite = _controller?.CanWrite == true;
+        var canWrite = CanWrite;
         var menu = new MenuFlyout { Placement = _narrow ? Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.TopEdgeAlignedLeft : Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
-        Menu(menu, T("web.admin.homeRows.more.select"), () => { _selectMode = true; Render(); FocusSelectAll(); }, canWrite && !_selectMode && rows.Count > 0, "\uE73A", T("web.admin.homeRows.more.selectHelp"));
+        Menu(menu, T("web.admin.homeRows.more.select"), () => { _selectMode = true; Render(); FocusSelectAll(); }, canWrite && !_selectMode && _rows.Count > 0, "\uE73A", T("web.admin.homeRows.more.selectHelp"));
         MenuAsync(menu, T("web.admin.homeRows.more.restore"), RestoreAsync, canWrite && _controller?.State.Busy != true, "\uE777", help: T("web.admin.homeRows.more.restoreHelp"));
         menu.ShowAt(_more);
     }
@@ -346,7 +351,8 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         // A report from a switch that is not yet this row's own is rejected, and the switch shows the row's saved value: were its container ever missed, it would otherwise read as saved with nothing sent.
         if (!ReferenceEquals(toggle.Tag, row)) { RowView.SetQuietly(() => toggle.IsOn = row.Row.Enabled); return; }
         if (toggle.IsOn == row.Row.Enabled) return;
-        await _controller.QuickAsync(row.Row, shown: toggle.IsOn);
+        if (IsOnNow(row.Row.Id)) await SetOnNowShownAsync(row.Row.Id, toggle.IsOn);
+        else await _controller.QuickAsync(row.Row, shown: toggle.IsOn);
     }
 
     private void RowSelectionChanged(object sender, RoutedEventArgs args)
@@ -362,18 +368,20 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     private void RowMenuClick(object sender, RoutedEventArgs args)
     {
         if (sender is not Button { DataContext: RowView row } button || _controller == null) return;
-        var canWrite = _controller.CanWrite; var index = _rows.IndexOf(row);
+        var canWrite = CanWrite; var index = _rows.IndexOf(row);
+        // An On Now row is never the hero, has no section preview and stays on Home.
+        var section = !IsOnNow(row.Row.Id);
         var menu = new MenuFlyout();
         MenuAsync(menu, T("web.admin.homeRows.rowMenu.edit"), async () => await OpenEditAsync(row.Row.Id), canWrite, "\uE70F");
         MenuAsync(menu, T(row.Row.Featured ? "web.admin.homeRows.rowMenu.stopUsingAsHero" : "web.admin.homeRows.rowMenu.useAsHero"),
-            async () => await _controller.QuickAsync(row.Row, hero: !row.Row.Featured), canWrite && (row.Row.Featured || !AdminHomeSectionsKinds.HoldsCollections(row.Row.SectionType)), row.Row.Featured ? "\uE735" : "\uE734");
+            async () => await _controller.QuickAsync(row.Row, hero: !row.Row.Featured), canWrite && section && (row.Row.Featured || !AdminHomeSectionsKinds.HoldsCollections(row.Row.SectionType)), row.Row.Featured ? "\uE735" : "\uE734");
         menu.Items.Add(new MenuFlyoutSeparator());
         MenuAsync(menu, T("web.home.rows.page.moveToTop"), async () => await MoveAsync(row.Row.Id, 0), canWrite && index > 0, "\uE74A");
         MenuAsync(menu, T("web.home.rows.page.moveToBottom"), async () => await MoveAsync(row.Row.Id, _rows.Count - 1), canWrite && index < _rows.Count - 1, "\uE74B");
         // Native keyboard path for ordering; the WebUI's handle-and-arrow drag has no native list equivalent.
         MenuAsync(menu, AdminHomeSectionsText.T("native.homeSections.moveUp"), async () => await MoveAsync(row.Row.Id, index - 1), canWrite && index > 0);
         MenuAsync(menu, AdminHomeSectionsText.T("native.homeSections.moveDown"), async () => await MoveAsync(row.Row.Id, index + 1), canWrite && index < _rows.Count - 1);
-        if (_controller.State.Capabilities?.Preview == true) MenuAsync(menu, AdminHomeSectionsText.T("native.homeSections.preview"), async () => await PeekAsync(row.Row), true, "\uE7B3");
+        if (section && _controller.State.Capabilities?.Preview == true) MenuAsync(menu, AdminHomeSectionsText.T("native.homeSections.preview"), async () => await PeekAsync(row.Row), true, "\uE7B3");
         if (_scope.Kind == "library" && AdminHomeSectionDraft.From(row.Row) is { CanCopy: true } copyable && CopyTargets(copyable).Count > 0)
             MenuAsync(menu, T("web.admin.homeRows.rowMenu.addToOtherLibraries"), async () => await CopyAsync(row.Row), canWrite, "\uE8C8");
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -382,9 +390,9 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     }
     private async Task MoveAsync(string id, int target)
     {
-        if (_controller?.State.Snapshot is not { } snapshot || !_controller.CanWrite || target < 0 || target >= snapshot.Rows.Count) return;
-        var ids = snapshot.Rows.Select(row => row.Id).ToList(); ids.Remove(id); ids.Insert(target, id);
-        await _controller.ReorderAsync(snapshot, ids);
+        if (_controller?.State.Snapshot is not { } snapshot || !CanWrite || target < 0 || target >= _rows.Count) return;
+        var ids = _rows.Select(row => row.Row.Id).ToList(); ids.Remove(id); ids.Insert(target, id);
+        await ReorderRowsAsync(snapshot, ids);
     }
 
     // ── Select mode ──────────────────────────────────────────
@@ -400,12 +408,12 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         _selectionHeader.Visibility = _selectMode ? Visibility.Visible : Visibility.Collapsed;
         _selectFloat.Visibility = _selectMode ? Visibility.Visible : Visibility.Collapsed;
         if (!_selectMode) return;
-        var rows = _controller?.State.Snapshot?.Rows ?? [];
+        var rows = _rows.Select(view => view.Row).ToArray();
         // SelectAllHeader: the checkbox, its limit and Done, over a hairline.
         _selectionHeader.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _selectionHeader.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _selectionHeader.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         var all = new CheckBox { Content = AdminHomeSectionsText.T("web.ui.selectMode.selectAll"), MinWidth = 0, Padding = new(8, 0, 0, 0), FontSize = 13.5, FontWeight = FontWeights.Medium };
         AutomationProperties.SetAutomationId(all, "HomeSectionsSelectAll");
-        all.IsChecked = rows.Count > 0 && rows.Take(MaxSelected).All(row => _selection.Contains(row.Id)) ? true : _selection.Count > 0 ? null : false;
+        all.IsChecked = rows.Length > 0 && rows.Take(MaxSelected).All(row => _selection.Contains(row.Id)) ? true : _selection.Count > 0 ? null : false;
         all.Click += (_, _) =>
         {
             if (_selection.Count > 0 && rows.Take(MaxSelected).All(row => _selection.Contains(row.Id)) || all.IsChecked != true) _selection.Clear();
@@ -417,7 +425,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         var limit = U.Text(T("web.common.ui.selectMode.rows.limit", new { limit = (long)MaxSelected }), 13, true); Grid.SetColumn(limit, 1); _selectionHeader.Children.Add(limit);
         Grid.SetColumn(done, 2); done.HorizontalAlignment = HorizontalAlignment.Right; _selectionHeader.Children.Add(done);
         // SelectModeBar: the count, then what to do to the picked rows; the labels drop to icons on a phone.
-        var tooMany = _selection.Count > MaxSelected; var busy = _controller?.CanWrite != true || _selection.Count == 0 || tooMany;
+        var tooMany = _selection.Count > MaxSelected; var busy = !CanWrite || _selection.Count == 0 || tooMany;
         var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 8, 0), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = U.Brush("PrimaryTextBrush") };
         count.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = T("web.ui.selectedCount", new { count = (long)_selection.Count, shown = _selection.Count }) });
         if (tooMany) count.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " " + T("web.common.ui.selectMode.rows.tooMany", new { limit = (long)MaxSelected }), FontWeight = FontWeights.Normal, Foreground = AdminHomeSectionsUi.Solid(AdminMonitorUi.Warning) });
@@ -438,8 +446,19 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     private async Task SetSelectedShownAsync(bool shown)
     {
         var controller = _controller; if (controller == null || _selection.Count is 0 or > MaxSelected) return;
-        AdminHomeSectionsBatchResult? result;
-        try { result = await controller.SetShownManyAsync(_selection.ToArray(), shown); }
+        var picked = _selection.ToArray();
+        var sections = picked.Where(id => !IsOnNow(id)).ToArray(); var onNowIds = picked.Where(IsOnNow).ToArray();
+        AdminHomeSectionsBatchResult? result = new([], true);
+        try
+        {
+            var sectionRun = sections.Length > 0 ? controller.SetShownManyAsync(sections, shown) : Task.FromResult<AdminHomeSectionsBatchResult?>(result);
+            // The On Now rows are one write; what became of them is reported with the sections.
+            var onNowRun = onNowIds.Length > 0 && _onNow != null ? _onNow.SetShownManyAsync(onNowIds, shown) : Task.FromResult<IReadOnlyList<AdminHomeSectionsRowResult>>([]);
+            result = await sectionRun;
+            var rows = await onNowRun;
+            if (rows.Any(row => row.Outcome == AdminHomeSectionsRowOutcome.Applied)) NoteOnNowWritten();
+            if (result != null) result = new([.. result.Rows, .. rows], result.Completed);
+        }
         catch (Exception) { if (_active) Toasts?.Error(T("web.admin.homeRows.select.changeFailed")); return; }
         if (!_active || result == null) { if (_active && controller.State.Error != null) Toasts?.Error(controller.State.Error); return; }
         ReportShown(result, shown);
@@ -508,6 +527,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         if (!_active) return; _active = false; _dialogRevision++; _dialog?.Hide(); CloseEditor();
         _authority.AvailabilityChanged -= AuthorityChanged;
         if (_controller != null) { _controller.Changed -= QueueRender; _controller.Saved -= InvalidateHome; _controller.Dispose(); _controller = null; }
+        if (_onNow != null) { _onNow.Changed -= QueueRender; _onNow.Clear(); _onNow = null; }
         _rows.Clear(); _selection.Clear(); _selectMode = false; _settings = null; _defaults.Children.Clear(); _defaults.Visibility = Visibility.Collapsed; _status.Text = ""; ClearPageNames();
     }
     // Home keeps its page and view model mounted, and a resolved HomeViewModel is a new one. Only the message reaches the mounted Home.
@@ -611,7 +631,10 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         public Thickness RowMargin => Row.Enabled ? new(0) : new(0, 6, 0, 6);
         public double MenuWidth => Layout.Narrow ? 44 : 36;
         public double TitleMaxWidth => Layout.TitleRoom;
-        private string TitleCountSuffix => !AdminHomeSectionsKinds.HoldsCollections(Row.SectionType) && Row.ItemLimit > 0 ? AdminHomeSectionsDescription.TitleCount(Row.ItemLimit) : "";
+        private string TitleCountSuffix => AdminHomeSectionsKinds.HoldsCollections(Row.SectionType) || Row.ItemLimit <= 0 ? ""
+            // An On Now row shows channels, at most one read's worth.
+            : Row.SectionType == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind ? AdminHomeSectionsDescription.ChannelCount(Math.Min(Row.ItemLimit, SiloPlayer.Core.Services.HomeOnNow.HomeOnNowSource.MostShown))
+            : AdminHomeSectionsDescription.TitleCount(Row.ItemLimit);
         /// <summary>The dot between the parts of a meta line: a quiet separator.</summary>
         private static Microsoft.UI.Xaml.Documents.Run Dot() => new() { Text = " · ", Foreground = AdminHomeSectionsUi.Themed("SecondaryTextBrush"), FontWeight = FontWeights.Normal };
         private (bool Typed, string Title, string Words)? _collapsedKey;

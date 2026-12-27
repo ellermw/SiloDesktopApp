@@ -90,6 +90,8 @@ public static class AdminHomeSectionsDraftFactory
         if (draft.SectionType == "collection" && CollectionIdOf(draft.Config) == "") return AdminHomeSectionsText.T("web.home.rows.draft.pickCollection");
         if (draft.SectionType == "admin_curated_list" && draft.Config["item_ids"] is not JsonArray { Count: > 0 }) return AdminHomeSectionsText.T("web.home.rows.draft.addTitles");
         if (draft.SectionType == "collection_posters" && AdminHomeSectionsDescription.CollectionIds(draft.Config).Count == 0) return AdminHomeSectionsText.T("web.home.rows.draft.addCollection");
+        // An On Now row's cards are what is on now; the section preview does not read them.
+        if (draft.SectionType == "tv_on_now") return AdminHomeSectionsText.T("web.home.rows.draft.onNowPreview");
         return null;
     }
 
