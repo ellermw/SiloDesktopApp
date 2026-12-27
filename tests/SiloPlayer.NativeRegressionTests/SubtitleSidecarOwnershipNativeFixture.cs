@@ -1227,8 +1227,11 @@ internal static class SubtitleSidecarOwnershipNativeFixture
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var drained = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var notices = new ConcurrentQueue<string>();
+        var reloadOffered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Observe(string[] message)
         {
+            if (message.Length >= 3 && message[0] == "silo-timing-reload" && message[1] == key &&
+                message[2] == "Couldn't check sync status. Reload to try again.") reloadOffered.TrySetResult();
             if (message.FirstOrDefault() == "silo-timing-read-ready") ready.TrySetResult();
             if (message.FirstOrDefault() == "silo-timing-read-drained" && message.Length > 1) drained.TrySetResult(message[1]);
             if (message.FirstOrDefault() == "silo-timing-read-notice" && message.Length > 1) notices.Enqueue(message[1]);
@@ -1244,6 +1247,11 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 mp.register_script_message('osc-set-active-subtitle', function(index) active = index end)
                 mp.register_script_message('osc-show-notice', function(payload)
                     mp.commandv('script-message', 'silo-timing-read-notice', payload)
+                end)
+                mp.register_script_message('osc-set-subtitle-sync', function(payload)
+                    for _, row in ipairs(require('mp.utils').parse_json(payload)) do
+                        if row.reload then mp.commandv('script-message', 'silo-timing-reload', row.key, row.status) end
+                    end
                 end)
                 mp.register_script_message('silo-timing-read-barrier', function()
                     mp.commandv('script-message', 'silo-timing-read-drained', active)
@@ -1296,6 +1304,19 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 wire.RequestedPreferences.SequenceEqual(new[] { 0 }) && subtitles.EnglishRequests == 2 &&
                 !ReferenceEquals(choice, Get(service, "_subtitleSelectionOperation")),
                 "An explicit retry after timing retirement did not apply and save its fresh owner exactly once.");
+
+            // A shared reset must offer Reload on timeout even though the last job is finished.
+            var timing = new SubtitleTiming { OffsetMs = 75 };
+            lock (Get(service, "_subtitleSyncGate")!)
+                Call(service, "ApplySubtitleSyncState", new SubtitleSyncState
+                {
+                    Key = key, MediaFileId = 42, Source = "external", Format = "srt", Timing = timing,
+                    Sync = new() { Id = "4", Status = "synced", Result = timing },
+                }, CancellationToken.None, false, null);
+            wire.TimeoutNextSyncKey = key;
+            Call(service, "ApplySubtitleSyncEvent", push.RootElement, true);
+            await reloadOffered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Require(wire.TimeoutNextSyncKey == null, "The timing change did not reach the simulated sync timeout.");
         }
         finally
         {
@@ -3388,12 +3409,19 @@ internal static class SubtitleSidecarOwnershipNativeFixture
         public TaskCompletionSource SettingsEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SettingsRelease { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Action? BeforeSyncStatus;
+        public string? TimeoutNextSyncKey;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri is not { } uri || uri.Host != "sidecar-ownership.invalid" && uri.GetLeftPart(UriPartial.Authority) != origin)
                 throw new InvalidOperationException("Fixture attempted external networking.");
             var path = request.RequestUri.AbsolutePath;
             if (path == "/api/v2/subtitles/sync/status") Interlocked.Exchange(ref BeforeSyncStatus, null)?.Invoke();
+            if (TimeoutNextSyncKey != null && path == "/api/v2/subtitles/42/sync/" + TimeoutNextSyncKey)
+            {
+                ct.ThrowIfCancellationRequested();
+                TimeoutNextSyncKey = null;
+                throw new TaskCanceledException("Sync read timed out.", new TimeoutException());
+            }
             if (InitialWatchDetail != null && path.StartsWith("/api/v2/watch/", StringComparison.Ordinal))
                 return Json(JsonSerializer.Serialize(InitialWatchDetail, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower }));
             if (path == "/api/v2/subtitles/42")

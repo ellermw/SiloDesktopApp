@@ -196,7 +196,7 @@ public partial class PlayerService
                     if (result.Body.Subtitle.Key == key) ApplySubtitleSyncState(result.Body.Subtitle, ct, readRevision: sentRevision);
                 }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (ApiException ex) when (ex.StatusCode == 404)
             {
                 lock (_subtitleSyncGate) if (SyncCurrent(ct) && entry.CanApplyRead(sentRevision) &&
