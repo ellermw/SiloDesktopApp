@@ -215,6 +215,8 @@ public sealed partial class AdminAccessGroupsPage
         }
         var names = _libraries.GroupBy(x => x.Text("id")).ToDictionary(x => x.Key, x => x.First().Text("name"), StringComparer.Ordinal);
         var panel = Stack(12); panel.Children.Add(Text(G("moveConfirm.description"), 12, true));
+        var liveNotCompared = _liveApi != null && _liveGate?.Availability != false;
+        if (liveNotCompared) panel.Children.Add(Text(AdminTvAccessText.T("access.card.move")));
         foreach (var source in bySource)
         {
             var count = source.Count().ToString(); var key = source.Key; var sourceGroup = policies.FirstOrDefault(x => x.Text("id") == key);
@@ -226,7 +228,7 @@ public sealed partial class AdminAccessGroupsPage
             {
                 var changes = AdminAccessGroupBody.PolicyChanges(key.Length == 0 ? AdminAccessGroupBody.NoGroupPolicy : sourceGroup, target, names).ToList();
                 if (termsMatter && server is { RequestsEnabled: true }) changes.AddRange(AdminRequestAccess.TermsChanges(layers.GetValueOrDefault(key), layers.GetValueOrDefault(targetId), server));
-                if (changes.Count == 0) block.Children.Add(Text(G("moveConfirm.noChanges"), 12, true));
+                if (changes.Count == 0 && !liveNotCompared) block.Children.Add(Text(G("moveConfirm.noChanges"), 12, true));
                 foreach (var change in changes) block.Children.Add(Text("• " + G("moveConfirm.change", ("label", Safe(change.Label, 200)), ("from", Safe(change.From, 400)), ("to", Safe(change.To, 400))), 12, true));
             }
             panel.Children.Add(block);
