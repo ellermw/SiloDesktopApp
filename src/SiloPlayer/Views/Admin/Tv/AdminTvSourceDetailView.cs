@@ -146,13 +146,18 @@ internal sealed class AdminTvSourceDetailView : AdminTvSourcesRecordView<AdminTv
         _channels.Child = _summary.Root;
     }
 
-    protected override void CoverMore()
+    internal override void Leave()
     {
         _section?.Dispose();
         _section = null;
         _summary = null;
         _channels.Child = null;
         _told = default;
+    }
+
+    protected override void CoverMore()
+    {
+        Leave();
         _refused = _added = _matched = false;
         _settings.Open(false);
         _reach.Section.Open(false);

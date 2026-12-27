@@ -25,6 +25,8 @@ internal abstract class AdminTvSourcesView(AdminTvSourcesHost host)
     internal abstract void Open();
     /// <summary>Shows the placeholders, and nothing of what was read.</summary>
     internal abstract void Cover();
+    /// <summary>Releases the view's resources even when the model stays to finish a write.</summary>
+    internal virtual void Leave() { }
     internal abstract void Draw();
     /// <param name="window">The window's width, which the WebUI's breakpoints are of.</param>
     internal virtual void Fit(double window) { }
@@ -149,6 +151,7 @@ internal sealed class AdminTvSourcesHost
         _view = null;
         view.Model.Changed -= Queue;
         view.Model.Retired -= OnRetired;
+        view.Leave();
         _slot.Children.Clear();
         if (view.Overlay is { } overlay) Root.Children.Remove(overlay);
         if (finish && view.Model is { IsWriting: true, Owner: { IsCurrent: true } }) LetFinish(view.Model);

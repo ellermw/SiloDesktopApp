@@ -33,7 +33,7 @@ public sealed partial class AdminTvChannelsPage
 
     /// <summary>The templates say what a channel starts with. A new channel's page takes that only with the section for what it plays: until it is there, the genre question makes the channel.</summary>
     private bool CanBuild => CanOpen(NewChannel) && App.Services.GetService<IAdminTvScheduleSectionFactory>() != null;
-    private bool CanImport => _controller?.HasLivePart == true && CanOpen("/admin/tv/sources");
+    private bool CanImport => _controller?.HasLivePart == true && CanOpen("/admin/tv/sources") && CanOpen(ImportSource);
     private static IAdminTvGenreChannels? Genres => App.Services.GetService<IAdminTvGenreChannels>();
 
     private void BuildEmpty()
