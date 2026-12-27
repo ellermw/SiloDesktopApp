@@ -7547,6 +7547,8 @@ public partial class PlayerService : IDisposable
             _loadedExternalSubtitleSids.Clear();
             _prefetchedSubtitleSids.Clear();
             _staleExternalSubtitleIndices.Clear();
+            // The session's attached fonts stay for its reloads; another session's folder is gone.
+            _mpv.SetSubtitleFontsDirectory(_attachedSubtitleFonts is { Applied: true } fonts ? fonts.Folder.FolderPath : null);
             var preparedSubtitle = TakePreparedSubtitleReload();
             if (Volatile.Read(ref _loadedMediaInitCts) != null && _playbackManager?.CurrentSession is { } loadedSession)
             {
@@ -8880,7 +8882,7 @@ public partial class PlayerService : IDisposable
     private TimeProvider _subtitleUrlFallbackTimeProvider = TimeProvider.System;
 
     private Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForSelectionAsync(SubtitleTrackInfo track, Func<bool> current)
-        => PrefetchSubtitleSidecarForOwnerAsync(track, current);
+        => WithAttachedSubtitleFontsAsync(track, current, PrefetchSubtitleSidecarForOwnerAsync(track, current));
 
     private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForOwnerAsync(SubtitleTrackInfo track, Func<bool>? currentOwner)
     {

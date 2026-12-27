@@ -46,6 +46,7 @@ public partial class PlayerService
     private void StopSubtitleSync()
     {
         CancelSubtitleSelectionRead();
+        AttachedSubtitleFonts? retiredFonts;
         lock (_subtitleSyncGate)
         {
             _subtitleSyncCts?.Cancel(); _subtitleSyncCts?.Dispose(); _subtitleSyncCts = null;
@@ -63,12 +64,15 @@ public partial class PlayerService
                 _prefetchedSubtitleSids.Clear();
                 _preparedSubtitleReload = null;
                 _subtitleSidecarGeneration++;
+                retiredFonts = _attachedSubtitleFonts;
+                _attachedSubtitleFonts = null;
             }
             foreach (var file in _subtitleSyncFiles) { try { File.Delete(file); } catch { } }
             _subtitleSyncFiles.Clear();
             _mpv?.SendScriptMessage("osc-subtitle-sync-notice", "{}");
             _mpv?.SendScriptMessage("osc-set-subtitle-sync", "[]");
         }
+        retiredFonts?.Retire();
     }
 
     private void EnsureSubtitleSync()

@@ -35,6 +35,9 @@ public static partial class UninstallUserData
             foreach (var file in Directory.GetFiles(profile.Temp, "silo-subtitle-*"))
                 if (SubtitleTemporaryFile().IsMatch(Path.GetFileName(file)))
                     SideBySideInstallation.DeleteTreeWithoutFollowingLinks(file, report, queueLockedForRestart: false);
+            foreach (var directory in Directory.GetDirectories(profile.Temp, "silo-subtitle-fonts-*"))
+                if (SubtitleFontFolderName().IsMatch(Path.GetFileName(directory)))
+                    SideBySideInstallation.DeleteTreeWithoutFollowingLinks(directory, report, queueLockedForRestart: false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
     }
@@ -42,6 +45,10 @@ public static partial class UninstallUserData
     // PlayerService and PlayerService.SubtitleSync: silo-subtitle-<guid>.<ext> and silo-subtitle-sync-<guid>.<ext>.
     [GeneratedRegex(@"^silo-subtitle-(?:sync-)?[0-9a-f]{32}\.[A-Za-z0-9]{1,16}$", RegexOptions.CultureInvariant)]
     private static partial Regex SubtitleTemporaryFile();
+
+    // SubtitleFontFolder: silo-subtitle-fonts-<guid>.
+    [GeneratedRegex(@"^silo-subtitle-fonts-[0-9a-f]{32}$", RegexOptions.CultureInvariant)]
+    private static partial Regex SubtitleFontFolderName();
 
     /// <summary>
     /// The account running uninstall, plus the signed-in user of this session when an administrator
