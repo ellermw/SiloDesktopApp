@@ -85,13 +85,29 @@ public partial class PlaybackApi
             if (!request.ClientFeatures.Contains("buffering_quality_v1"))
             { request.BandwidthEstimateSource = null; request.ObservedThroughputKbps = null; request.LearnedLimit = null; }
             var body = StartBody(request);
+            async Task<PlaybackDecisionResponseV3> DeliverAsync(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    return await SendOwnedAsync<PlaybackDecisionResponseV3>(HttpMethod.Post, "/api/v2/playback/start", body, token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not ApiException && ex.InnerException is not ApiException)
+                {
+                    // A cancelled read or retry delay alone cannot allocate a session. A lost
+                    // POST can, until a decision for that same attempt resolves it.
+                    request.UnansweredStart = true;
+                    throw;
+                }
+            }
             try
             {
-                var decision = await RetryStartAsync(
-                    token => SendOwnedAsync<PlaybackDecisionResponseV3>(HttpMethod.Post, "/api/v2/playback/start", body, token),
+                var decision = await RetryStartAsync(DeliverAsync,
                     authority, retry, ct, summaryWaitToken, isStart: true).ConfigureAwait(false);
                 EnsureAuthority(authority);
-                var session = decision.PlaybackPlan?.SessionId ?? decision.SessionId;
+                var session = !string.IsNullOrWhiteSpace(decision.SessionId) ? decision.SessionId : decision.PlaybackPlan?.SessionId;
+                request.UnansweredStart = decision.Outcome == "playable" && string.IsNullOrWhiteSpace(session);
                 if (decision.Outcome == "playable" && !string.IsNullOrEmpty(session))
                 {
                     // A replacement or installation_changed retry may have fetched a new snapshot.
@@ -258,8 +274,24 @@ public partial class PlaybackApi
 
     internal async Task<PlaybackMutationReceipt> StopV2Async(string sessionId, CancellationToken ct,
         double? finalPosition = null, bool isPaused = false)
+        => await StopSessionV2Async(sessionId, Session(sessionId), ct, finalPosition, isPaused).ConfigureAwait(false);
+
+    // Retain this session's owner and write-once StopBody independently of the bounded
+    // history. Capture before the first DELETE, which can itself outlive cache eviction.
+    internal Func<Task> CaptureStopRetry(string sessionId)
     {
-        var state = Session(sessionId);
+        _sessions.TryGetValue(sessionId, out var state);
+        return async () =>
+        {
+            if (state == null) throw new InvalidOperationException("Scheduled session installation is unavailable.");
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await StopSessionV2Async(sessionId, state, budget.Token).ConfigureAwait(false);
+        };
+    }
+
+    private async Task<PlaybackMutationReceipt> StopSessionV2Async(string sessionId, SessionState state, CancellationToken ct,
+        double? finalPosition = null, bool isPaused = false)
+    {
         Dictionary<string, object?> body;
         var newlyStopping = false;
         lock (state.Gate)

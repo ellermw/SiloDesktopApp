@@ -42,8 +42,8 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
-                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind,
-                    ProfileSwitchWaitsForScheduledStop);
+                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ProfileSwitchWaitsForScheduledStop,
+                    ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
         }
@@ -338,10 +338,15 @@ internal static partial class LiveTvPlaybackNativeFixture
                 service.LiveChannelForTests()!.Pick("x");
                 await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 Require(service.ContentId == "film-43" && Mpv.Position > 0, "The new title did not have an old picture's sample.");
-                var closing = service.CloseAsync();
+                // The client cannot see the refusal after its dispatched POST is cancelled.
+                // This unresolved retirement must block the first switch despite a null session id.
+                await service.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
                 release.SetResult();
-                await closing;
                 await answered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var blocked = false;
+                try { using var lease = await service.CloseBeforeProfileSwitchAsync("second"); }
+                catch (InvalidOperationException) { blocked = true; }
+                Require(blocked, "A cancelled scheduled POST was treated as an unsent start.");
                 Require(_progress.Count == 0, "Exit during preparation published another picture's progress.");
             }
             finally
@@ -356,7 +361,6 @@ internal static partial class LiveTvPlaybackNativeFixture
 
         private async Task ProfileSwitchWaitsForScheduledStop()
         {
-            await provider.GetRequiredService<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer>().OpenAsync(new("m", auth.SelectedProfileId));
             await ProgramPlays("The Long Crossing");
             var guard = (SemaphoreSlim)Get(service.Manager!, "_progressGuard")!;
             await guard.WaitAsync();
@@ -377,6 +381,8 @@ internal static partial class LiveTvPlaybackNativeFixture
                     Require(server.Playing == 0, "The scheduled program did not stop before the profile switch.");
             }
             finally { release.TrySetResult(); server.BeforeReply = null; }
+            await provider.GetRequiredService<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer>().OpenAsync(new("m", auth.SelectedProfileId));
+            await ProgramPlays("The Long Crossing");
         }
 
         private async Task ExitLeavesNothingBehind()

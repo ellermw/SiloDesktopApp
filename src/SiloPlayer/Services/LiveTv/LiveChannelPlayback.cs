@@ -1345,6 +1345,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         private Task _starts = Task.CompletedTask;
         private Task _drain = Task.CompletedTask;
         internal bool Checked { get; private set; }
+        internal bool Settled => _drain.IsCompleted;
         internal bool Confirmed => _drain.IsCompletedSuccessfully;
 
         internal void Track(LiveSessionStop stop)

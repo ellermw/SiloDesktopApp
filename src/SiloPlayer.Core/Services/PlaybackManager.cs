@@ -1,6 +1,7 @@
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Helpers;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services.LiveTv;
 
 namespace SiloPlayer.Core.Services;
 
@@ -37,6 +38,7 @@ public partial class PlaybackManager : IDisposable
     /// channel named and leaves progress to the client: it writes no resume point and no history.
     /// </summary>
     public bool ForChannel { get; init; }
+    private LiveSessionStop? _channelStartRetirement;
     private string? _playbackAttemptIdV3;
     private string? _planAttemptIdV3;
     private string _qualityPreferenceV3 = "auto";
@@ -328,8 +330,18 @@ public partial class PlaybackManager : IDisposable
 
         await ConfigureConnectionStartAsync(request, preferences, ct, owner).ConfigureAwait(false);
         request.MediaTransport = await StartMediaTransportAsync(ct).ConfigureAwait(false);
-        var decision = await StartWithReplayReplacementAsync(request, ct, owner).ConfigureAwait(false);
-        return await AcceptStartedDecisionAsync(request, decision, subtitleRevision, audioRevision, ct).ConfigureAwait(false);
+        try
+        {
+            var decision = await StartWithReplayReplacementAsync(request, ct, owner).ConfigureAwait(false);
+            return await AcceptStartedDecisionAsync(request, decision, subtitleRevision, audioRevision, ct).ConfigureAwait(false);
+        }
+        catch when (ForChannel && request.UnansweredStart)
+        {
+            // No id to DELETE. Retrying a start after departure could create another stream.
+            _channelStartRetirement = new(static () => Task.FromException(
+                new InvalidOperationException("The scheduled playback start was not confirmed.")));
+            throw;
+        }
     }
 
     private static bool RequiresReplayReplacement(PlaybackDecisionResponseV3 decision) =>
@@ -413,13 +425,16 @@ public partial class PlaybackManager : IDisposable
     {
         // Match the API's registered identity. Never relabel a stop to the
         // current account, or stop a session already owned by the manager.
-        var sessionId = decision?.PlaybackPlan?.SessionId ?? decision?.SessionId;
+        var sessionId = !string.IsNullOrWhiteSpace(decision?.SessionId) ? decision.SessionId : decision?.PlaybackPlan?.SessionId;
         if (!string.Equals(decision?.Outcome, "playable", StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(sessionId) || string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return;
         try
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await _playbackApi.StopPlaybackAsync(sessionId, cleanup.Token).ConfigureAwait(false);
+            var retry = ForChannel ? _playbackApi.CaptureStopRetry(sessionId) : null;
+            var stopping = _playbackApi.StopPlaybackAsync(sessionId, cleanup.Token);
+            if (retry != null) _channelStartRetirement = new(stopping, retry);
+            await stopping.ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1745,6 +1760,21 @@ public partial class PlaybackManager : IDisposable
         LogToStateTrace($"Session {sessionId} ended by the server ({reason}).");
         try { SessionEnded?.Invoke(sessionId, reason); } catch { }
         return ended;
+    }
+
+    public LiveSessionStop StopChannelSession(double? position = null)
+    {
+        // Preparation can have retired a playable decision before it ever became CurrentSession.
+        if (_sessionId is not { } id)
+            return _channelStartRetirement ?? new LiveSessionStop(static () => Task.CompletedTask);
+
+        var retry = _playbackApi.CaptureStopRetry(id);
+        static async Task ConfirmAsync(Task<bool> result)
+        {
+            if (!await result.ConfigureAwait(false))
+                throw new InvalidOperationException("The scheduled program stop was not confirmed.");
+        }
+        return new(ConfirmAsync(StopSessionAsync(position, isPaused: true)), retry);
     }
 
     public Task<bool> StopSessionAsync(

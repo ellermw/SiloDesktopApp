@@ -158,26 +158,8 @@ public partial class PlayerService
     private Task StopPreparationAsync(PlaybackManager manager, TvProgram? program)
     {
         if (program == null) return manager.StopSessionAsync();
-        program.PreparationStop = StopProgramSession(manager);
+        program.PreparationStop = manager.StopChannelSession();
         return program.PreparationStop.Completion;
-    }
-
-    private LiveSessionStop StopProgramSession(PlaybackManager manager, double? position = null)
-    {
-        var sessionId = manager.SessionId;
-        var api = _localAuthority.PlaybackApi;
-        static async Task ConfirmAsync(Task<bool> result, string? id)
-        {
-            if (!await result.ConfigureAwait(false) && id != null)
-                throw new InvalidOperationException("The scheduled program stop was not confirmed.");
-        }
-        return new(ConfirmAsync(manager.StopSessionAsync(position, isPaused: true), sessionId), async () =>
-        {
-            // The manager is disposed. Replay only the original owner-bound DELETE and stop id.
-            if (sessionId == null) return;
-            using var budget = new CancellationTokenSource(ProfileSwitchDrain);
-            await api.StopPlaybackAsync(sessionId, budget.Token).ConfigureAwait(false);
-        });
     }
 
     private Action RetireTvProgram(TvProgram program)
@@ -202,7 +184,7 @@ public partial class PlayerService
             WatchDirectTransport(null);
             _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, manager)) _playbackProgressOwner = null;
-            var stopping = StopProgramSession(manager, at > 0 ? ToSessionPosition(at) : null);
+            var stopping = manager.StopChannelSession(at > 0 ? ToSessionPosition(at) : null);
             // An account may have one stream only: what comes next waits for this, and so does closing the app.
             program.Channel.ProgramStopping(stopping);
             _ = FinishClosingSessionAsync(manager, stopping.Completion);

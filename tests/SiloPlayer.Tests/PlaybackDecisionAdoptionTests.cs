@@ -68,6 +68,63 @@ public sealed class PlaybackDecisionAdoptionTests
         Assert.DoesNotContain(fixture.Wire.Stops, stop => stop.SessionId == "active");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScheduledStopSurvivesCancellationAndEviction(bool cancelBeforeAdoption)
+    {
+        await using var fixture = new Fixture(channel: true);
+        fixture.Wire.NextSession = "unused";
+        fixture.Wire.FailUnusedStop = true;
+        if (cancelBeforeAdoption)
+        {
+            var request = new PlaybackStartRequestV3 { FileId = 41, Origin = "tv" };
+            var decision = await fixture.Playback.StartPlaybackV3Async(request);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Accept(fixture.Manager, request, decision, new(true)));
+            Assert.Null(fixture.Manager.SessionId);
+        }
+        else await fixture.StartCurrent();
+
+        var stop = fixture.Manager.StopChannelSession(12);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => stop.Completion);
+        var first = Assert.Single(fixture.Wire.Stops);
+        Assert.Equal("unused", first.SessionId);
+        for (var i = 0; i < 65; i++)
+        {
+            fixture.Wire.NextSession = $"later-{i}";
+            await fixture.Playback.StartPlaybackV3Async(new() { FileId = 41 });
+            await fixture.Playback.StopPlaybackAsync(fixture.Wire.NextSession);
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Playback.StopPlaybackAsync("unused"));
+        fixture.Wire.FailUnusedStop = false;
+        stop.RetryFailed();
+        await stop.Completion;
+        Assert.Equal(first.Body, fixture.Wire.Stops.Last().Body);
+        Assert.Equal(2, fixture.Wire.Stops.Count(s => s.SessionId == "unused"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyADispatchedScheduledStartCanLeaveAnUnknownSession(bool dispatched)
+    {
+        await using var fixture = new Fixture(channel: true);
+        using var cancellation = new CancellationTokenSource();
+        if (dispatched) fixture.Wire.OnStart = cancellation.Cancel;
+        else cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Manager.StartSessionAsync(41,
+            preferences: fixture.Preferences("1080p"), ct: cancellation.Token));
+        var stop = fixture.Manager.StopChannelSession();
+        if (dispatched)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => stop.Completion);
+            stop.RetryFailed();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => stop.Completion);
+        }
+        else await stop.Completion;
+        Assert.Empty(fixture.Wire.Stops);
+    }
+
     [Fact]
     public async Task LateCanceledDecisionForAlreadyActiveSessionNeverStopsThatSession()
     {
@@ -160,13 +217,13 @@ public sealed class PlaybackDecisionAdoptionTests
         internal PlaybackApi Playback { get; }
         internal PlaybackManager Manager { get; }
 
-        internal Fixture()
+        internal Fixture(bool channel = false)
         {
             _http = new HttpClient(Wire);
             Api = new SiloApiClient(_http); Api.SetBaseUrl("https://adoption.fixture.invalid"); Api.SetProfile("synthetic");
             Playback = new PlaybackApi(Api);
             _auth = new AuthService(Api, new AuthApi(Api));
-            Manager = new PlaybackManager(Playback, new CatalogApi(Api), _auth, Api);
+            Manager = new PlaybackManager(Playback, new CatalogApi(Api), _auth, Api) { ForChannel = channel };
         }
 
         internal PlaybackQualityPreferences Preferences(string quality) => new(Api.CaptureContext(), quality, 6000);
@@ -180,7 +237,7 @@ public sealed class PlaybackDecisionAdoptionTests
         }
     }
 
-    private sealed record Stop(string SessionId, bool WasCanceled, bool CanBeCanceled);
+    private sealed record Stop(string SessionId, bool WasCanceled, bool CanBeCanceled, string Body);
 
     private sealed class Wire : HttpMessageHandler
     {
@@ -189,6 +246,8 @@ public sealed class PlaybackDecisionAdoptionTests
         internal int? AlternateFileId { get; set; }
         internal bool? StartAllowsAlternateVersions { get; private set; }
         internal bool HoldUnusedStop { get; set; }
+        internal bool FailUnusedStop { get; set; }
+        internal Action? OnStart { get; set; }
         internal ConcurrentQueue<Stop> Stops { get; } = new();
         internal TaskCompletionSource UnusedStopStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseUnusedStop { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -203,6 +262,8 @@ public sealed class PlaybackDecisionAdoptionTests
             if (request.Method == HttpMethod.Post && (path == "/api/v2/playback/start" || path.EndsWith("/replan", StringComparison.Ordinal)))
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                OnStart?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
                 var replan = path.EndsWith("/replan", StringComparison.Ordinal);
                 if (replan)
                 {
@@ -218,9 +279,11 @@ public sealed class PlaybackDecisionAdoptionTests
             if (request.Method == HttpMethod.Delete && path.StartsWith("/api/v2/playback/", StringComparison.Ordinal))
             {
                 var id = path.Split('/')[4];
-                Stops.Enqueue(new(id, cancellationToken.IsCancellationRequested, cancellationToken.CanBeCanceled));
+                Stops.Enqueue(new(id, cancellationToken.IsCancellationRequested, cancellationToken.CanBeCanceled,
+                    await request.Content!.ReadAsStringAsync(cancellationToken)));
                 if (id == "unused")
                 {
+                    if (FailUnusedStop) throw new InvalidOperationException("Synthetic DELETE failure.");
                     UnusedStopStarted.TrySetResult();
                     if (HoldUnusedStop) await ReleaseUnusedStop.Task.WaitAsync(cancellationToken);
                 }

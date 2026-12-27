@@ -34,6 +34,8 @@ public partial class ProfileSelectViewModel : ObservableObject
     public bool CanUseProfileCards => !IsManagementBusy && !IsEndingPlayback;
     /// <summary>Ends playback when another profile than the active one is about to be selected.</summary>
     public Func<string, Task<IDisposable?>>? BeforeProfileSwitch { get; set; }
+    // A verified choice may need another ContentDialog. The picker runs it only after ShowAsync returns.
+    public Action<Func<Task>>? AfterPinDialog { get; set; }
     public event Action? ManageProfilesSelected;
 
     public async Task BeginManagementAsync(bool adding)
@@ -253,7 +255,9 @@ public partial class ProfileSelectViewModel : ObservableObject
             {
                 IsPinRequired = false;
                 Pin = "";
-                await ActivateProfileAsync(profile, response.ProfileToken);
+                Task ActivateIfCurrent() => IsCurrent() ? ActivateProfileAsync(profile, response.ProfileToken) : Task.CompletedTask;
+                if (AfterPinDialog is { } defer) defer(ActivateIfCurrent);
+                else await ActivateIfCurrent();
             }
             else
             {
@@ -478,7 +482,9 @@ public partial class ProfileSelectViewModel : ObservableObject
             if (!result.Valid || string.IsNullOrWhiteSpace(result.ProfileToken))
             { PinErrorMessage = ShellText(nameof(PinErrorMessage), () => AppStrings.Get("web.profiles.pin.incorrect", fallback: "Incorrect PIN")); return; }
             IsPinRequired = false;
-            await ContinueManagementAsync(result.ProfileToken);
+            Task ContinueIfCurrent() => Current() ? ContinueManagementAsync(result.ProfileToken) : Task.CompletedTask;
+            if (AfterPinDialog is { } defer) defer(ContinueIfCurrent);
+            else await ContinueIfCurrent();
         }
         catch (OperationCanceledException) when (!Current()) { }
         catch (Exception ex)

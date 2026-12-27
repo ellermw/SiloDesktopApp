@@ -484,6 +484,34 @@ internal static partial class LiveTvPlaybackNativeFixture
                 Require(disconnected.EndReason == "stopped" && server.Count("DELETE", path) == 3,
                     "Retrying the profile choice did not stop the original session after connectivity returned.");
 
+            await player.OpenAsync(new("c", auth.SelectedProfileId));
+            await Watching("c");
+            var attempts = 0;
+            var slowStop = new LiveSessionStop(Task.FromException(new InvalidOperationException("Offline")), async () =>
+            {
+                if (++attempts > 1) return;
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await Task.Delay(Timeout.Infinite, budget.Token); }
+                finally { await Task.Delay(200); } // The transport has to unwind after cancellation.
+            });
+            Call(service.LiveChannelForTests()!, "ProgramStopping", slowStop);
+            var destination = new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" };
+            await page.ViewModel.SelectProfileCommand.ExecuteAsync(destination);
+            Require(auth.SelectedProfileId == "fixture" && attempts == 0, "The first failed stop bypassed retry.");
+            var retry = page.ViewModel.SelectProfileCommand.ExecuteAsync(destination);
+            Button? stay = null;
+            await Until(() => (stay = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+                .SelectMany(popup => Descendants(popup.Child)).OfType<Button>()
+                .FirstOrDefault(button => button.Content as string == "Stay on this profile")) != null,
+                "A slow DELETE never offered cleanup recovery.", 9);
+            Require(slowStop.Completion.IsCanceled && !retry.IsCompleted && auth.SelectedProfileId == "fixture",
+                "Cleanup recovery was offered before cancellation settled.");
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(stay!)
+                .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+            await retry.WaitAsync(TimeSpan.FromSeconds(3));
+            using (await choose("second"))
+                Require(attempts == 2 && auth.SelectedProfileId == "fixture", "Staying did not preserve the failed DELETE for retry.");
+
             Task<IDisposable?>? switching = null;
             await WithHeldReply("POST", "/api/v2/tv/channels/d/session", () => player.OpenAsync(new("d", auth.SelectedProfileId)), async _ =>
             {

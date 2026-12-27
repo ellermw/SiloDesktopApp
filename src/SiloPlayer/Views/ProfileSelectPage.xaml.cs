@@ -224,10 +224,21 @@ public sealed partial class ProfileSelectPage : Page
         };
 
         _activePinDialog = dialog;
-        var result = await dialog.ShowAsync();
-        if (ReferenceEquals(_activePinDialog, dialog)) _activePinDialog = null;
+        Func<Task>? verified = null;
+        ViewModel.AfterPinDialog = continuation => verified = continuation;
+        ContentDialogResult result;
+        try { result = await dialog.ShowAsync(); }
+        finally
+        {
+            if (ReferenceEquals(_activePinDialog, dialog))
+            {
+                _activePinDialog = null;
+                ViewModel.AfterPinDialog = null;
+            }
+        }
         if (ViewModel.IsPinRequired && result != ContentDialogResult.Primary)
             ViewModel.CancelPinCommand.Execute(null);
+        else if (verified != null) await verified();
     }
 
     private void ProfileCard_PointerEntered(object sender, PointerRoutedEventArgs e)

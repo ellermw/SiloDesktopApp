@@ -993,6 +993,12 @@ internal static class ExpiredSessionResumeNativeFixture
         {
             var book = await BeginBookAsync();
             var starts = wire.Starts;
+            Task ContinuePart()
+            {
+                var seek = (long)Field(service, "_audiobookSeekRevision")! + 1;
+                Set(service, "_audiobookSeekRevision", seek);
+                return (Task)Call(service, "ContinueAudiobookPartAsync", book.ContentId, 42, 300d, seek)!;
+            }
             if (viewerFirst)
             {
                 var confirm = typeof(PlayerService).GetProperty("ConfirmSoloPlayback", Flags)!;
@@ -1016,7 +1022,7 @@ internal static class ExpiredSessionResumeNativeFixture
                     var pending = service.PlayAsync("fixture-episode", fromStart: true);
                     Check(current?.Invoke() == true && !pending.IsCompleted, "Viewer confirmation was not held.");
                     var saves = wire.SyncBodies.Count;
-                    await ((Task)Call(service, "ContinueAudiobookPartAsync", book.ContentId, 42, 300d)!).WaitAsync(TimeSpan.FromSeconds(5));
+                    await ContinuePart().WaitAsync(TimeSpan.FromSeconds(5));
                     Check(wire.SyncBodies.Count > saves && current?.Invoke() == true && wire.Starts == starts && !service.IsSwitchingContent,
                         "Audiobook EOF retired the pending confirmation or skipped the progress save.");
                     if (acceptedBetween)
@@ -1115,7 +1121,7 @@ internal static class ExpiredSessionResumeNativeFixture
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.BeforeSync = ct => { held.TrySetResult(); return release.Task.WaitAsync(ct); };
-            var continuation = (Task)Call(service, "ContinueAudiobookPartAsync", book.ContentId, 42, 300d)!;
+            var continuation = ContinuePart();
             // Reserve a same-authority viewer start without changing the active manager yet.
             var gate = (SemaphoreSlim)Field(service, "_authoritySwitchGate")!;
             await gate.WaitAsync();
@@ -1754,7 +1760,7 @@ internal static class ExpiredSessionResumeNativeFixture
             }
             finally { wire.BeforeSync = null; earlier.TrySetResult(); last.TrySetResult(); }
             await CheckBookSeekOrderingAsync();
-            await service.CloseAsync();
+            await CheckFailedBookCloseAsync();
 
             wire.NextPlan = new(Direct, origin, SourceStart: 1);
             await service.PlayAsync("fixture-book", startPositionOverride: 301);
@@ -1811,6 +1817,35 @@ internal static class ExpiredSessionResumeNativeFixture
             finally { wire.BeforeSync = null; overwrite.TrySetResult(); acknowledgement.TrySetResult(); }
         }
 
+        private async Task CheckFailedBookCloseAsync()
+        {
+            var listener = api.CaptureIdentityContext();
+            async Task FailCloseAsync()
+            {
+                await service.PendingProgressSave;
+                wire.BeforeSync = _ => Task.FromException(new HttpRequestException("Offline"));
+                try { await service.CloseAsync(); }
+                finally { wire.BeforeSync = null; }
+            }
+            await FailCloseAsync();
+            var failed = wire.BookPositions.Last();
+            var sent = wire.BookPositions.Count;
+            Call(service, "RetryFailedBookSaves", listener);
+            await service.PendingProgressSave;
+            Check(wire.BookPositions.Skip(sent).SequenceEqual(new[] { failed }), "Retry lost the detached listener's last position.");
+            await (Task)Call(service, "DrainOutgoingPlaybackAsync", true)!;
+
+            await BeginBookAsync();
+            await FailCloseAsync();
+            await BeginBookAsync();
+            await (Task)Call(service, "ReportAudiobookProgressAsync", 13d, true)!;
+            sent = wire.BookPositions.Count;
+            Call(service, "RetryFailedBookSaves", listener);
+            await service.PendingProgressSave;
+            Check(wire.BookPositions.Count == sent, "Retry overwrote a newer listening position.");
+            await service.CloseAsync();
+        }
+
         private async Task CheckBookSeekOrderingAsync()
         {
             await Until(() => service.ActiveMediaFileId == 41 && !service.IsSwitchingContent && (bool)Field(service, "_transportHasFirstOutput")!,
@@ -1844,6 +1879,18 @@ internal static class ExpiredSessionResumeNativeFixture
                 10, "The latest part change did not play.");
             service.SetPaused(true);
             await Until(() => service.IsPaused, 3, "Part two did not pause.");
+            // Hold the final EOF between its claim and publication, then commit a newer local seek.
+            var end = Call(service, "TryClaimMpvEndSignal", "eof-reached", null);
+            Check(end != null, "The final EOF could not be claimed.");
+            var boundary = (long)Field(service, "_audiobookSeekRevision")! + 1;
+            Set(service, "_audiobookSeekRevision", boundary);
+            var beforeSeek = wire.BookPositions.Count;
+            service.SeekTo(304);
+            await Until(() => wire.BookPositions.Skip(beforeSeek).Contains(304000), 3, "The local seek did not commit.");
+            Call(service, "CompleteAudiobook", end, boundary, 1499d, 1500d);
+            await service.PendingProgressSave;
+            Check(Field(service, "_completedAudiobook") == null && !wire.BookPositions.Skip(beforeSeek).Contains(1500000),
+                "A stale final EOF overwrote the local seek.");
             var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var posted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.BeforeProgress = ct => { posted.TrySetResult(); return reply.Task.WaitAsync(ct); };
@@ -1887,6 +1934,27 @@ internal static class ExpiredSessionResumeNativeFixture
                     "The outgoing file completed the book instead of honoring the listener's position.");
             }
             finally { wire.BeforeSync = null; held.TrySetResult(); }
+
+            var sleepHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => sleepHold.Task.WaitAsync(ct);
+            try
+            {
+                var saving = (Task)Call(service, "ReportAudiobookProgressAsync", 9d, true)!;
+                starts = wire.Starts;
+                service.SeekTo(350);
+                await Until(() => Field(service, "_playRequestCts") != null, 3, "The seek did not wait for the held save.");
+                Call(service, "HandleMpvEndSignal", "eof-reached");
+                Check(Field(service, "_suppressedEpisodeEnd") != null, "The part boundary was not deferred.");
+                service.SetAudiobookSleepTimer(TimeSpan.FromMilliseconds(100), null);
+                await Until(() => service.AudiobookSleepDeadline == null && service.Mpv!.IsPaused, 5, "Sleep did not stop the outgoing part.");
+                Check(Field(service, "_suppressedEpisodeEnd") == null, "Sleep left a deferred EOF available for replay.");
+                sleepHold.SetResult();
+                await saving;
+                await Until(() => Field(service, "_viewerPlayReservation") == null, 5, "Sleep did not retire the seek.");
+                Check(service.ActiveMediaFileId == 41 && service.Mpv!.IsPaused && wire.Starts == starts,
+                    "A deferred part boundary restarted playback after sleep.");
+            }
+            finally { wire.BeforeSync = null; sleepHold.TrySetResult(); }
         }
 
         private async Task EndAsync(Case run)

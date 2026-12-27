@@ -29,11 +29,14 @@ public partial class PlayerService
         {
             Task<bool[]> books;
             lock (_progressSaveGate)
-                books = Task.WhenAll(_finalBookSaves.Where(entry => entry.Key.Owner == owner).Select(entry => entry.Value));
+                books = Task.WhenAll(_finalBookSaves.Where(entry => entry.Key.Owner == owner).Select(entry => entry.Value.Done.Task));
             if ((await books).Contains(false)) throw new InvalidOperationException("The last audiobook position was not confirmed.");
         }
         var confirmation = signingOut ? ConfirmBookSavesAsync() : Task.CompletedTask;
-        try { await Task.WhenAll(PendingProgressSave, live, confirmation).WaitAsync(ProfileSwitchDrain); }
+        // A retried DELETE has its own five-second cancellation budget. Allow its transport
+        // and retirement continuations to unwind before checking for outstanding work.
+        var deadline = retrying ? ProfileSwitchDrain + TimeSpan.FromSeconds(2) : ProfileSwitchDrain;
+        try { await Task.WhenAll(PendingProgressSave, live, confirmation).WaitAsync(deadline); }
         catch (Exception ex)
         {
             // An already-issued write may outlive the switch. A late live start or a
@@ -86,6 +89,8 @@ public partial class PlayerService
         using var lease = new ProfileSwitch(this);
         try
         {
+            // Retry only failures from an earlier close, never loop on this attempt's final save.
+            RetryFailedBookSaves(_localAuthority.ApiClient.CaptureIdentityContext());
             // A timeout cannot stop a player still waiting for its transport gate.
             await CloseLocalAsync();
         }
@@ -99,6 +104,11 @@ public partial class PlayerService
         catch (Exception ex)
         {
             LogToFile("state_trace.txt", $"Playback cleanup before logout: {ex.GetType().Name}");
+            if (_liveRetirements.Any(entry => !entry.Cleanup.Settled))
+            {
+                App.Services.GetService<ToastService>()?.Error("Playback is still stopping. Try signing out again.");
+                return;
+            }
             if (session != auth.SessionGeneration || !await ConfirmUncertainCleanupAsync(true)) return;
         }
         if (session == auth.SessionGeneration) await auth.LogoutAsync();

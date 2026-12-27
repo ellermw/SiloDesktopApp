@@ -1070,13 +1070,13 @@ public partial class PlayerService : IDisposable
             : positionSeconds);
         if (IsAudiobook)
         {
-            // Even a local seek moves away from a deferred part boundary.
-            var seekRevision = Interlocked.Increment(ref _audiobookSeekRevision);
             var targetPart = FindAudiobookPart(mediaPosition);
             var activeFileId = _playbackManager?.CurrentSession?.MediaFileId;
             if (targetPart.HasValue && targetPart.Value.Version.FileId != activeFileId &&
                 !string.IsNullOrWhiteSpace(ContentId))
             {
+                long seekRevision;
+                lock (_playbackBusyLock) seekRevision = Interlocked.Increment(ref _audiobookSeekRevision);
                 _ = PlayWithOwnerAsync(
                     ContentId, automaticContinuation: true, audiobookSeekRevision: seekRevision,
                     fileId: targetPart.Value.Version.FileId,
@@ -1094,7 +1094,12 @@ public partial class PlayerService : IDisposable
              plan.ContainsPlannedCopyPosition(localMediaPosition) ||
              (plan.IsHls && _canSeekAnywhere && !targetPrecedesTransportWindow));
 
-        RetireEpisodeEnd(seeking: !canSeekLocally);
+        lock (_playbackBusyLock)
+        {
+            // Retire the native claim and the catalog boundary together, even for a local seek.
+            if (IsAudiobook) Interlocked.Increment(ref _audiobookSeekRevision);
+            RetireEpisodeEnd(seeking: !canSeekLocally);
+        }
         if (canSeekLocally)
         {
             SeekLoadedTransport(mpv, mediaPosition, transportPosition, fast, forceResume);
@@ -2364,10 +2369,12 @@ public partial class PlayerService : IDisposable
     private PlaybackProgressOwner? _playbackProgressOwner;
     private readonly object _progressSaveGate = new();
     private readonly List<(Task Save, ApiIdentityContext? Identity)> _profileProgressSaves = [];
-    private sealed class BookWrite(BookProgress sample)
+    // A retry needs the listening identity and sample, not the retired playback manager.
+    private sealed record BookSample(ApiIdentityContext Identity, CatalogApi Catalog, string Content, double Position, double Duration);
+    private sealed class BookWrite(BookSample sample)
     {
-        public BookProgress Sample { get; set; } = sample;
-        public ApiIdentityContext Identity => Sample.Owner.Identity;
+        public BookSample Sample { get; set; } = sample;
+        public ApiIdentityContext Identity => Sample.Identity;
         public bool Matches(string? content, ApiIdentityContext listener) =>
             (content == null || Sample.Content == content) && Identity.AuthenticationGeneration == listener.AuthenticationGeneration &&
             Identity.BaseUrl == listener.BaseUrl && Identity.ProfileId == listener.ProfileId;
@@ -2377,7 +2384,7 @@ public partial class PlayerService : IDisposable
     }
     private readonly List<BookWrite> _bookWrites = [];
     // Keep the final outcome even if a fast failure preceded the end of local teardown.
-    private readonly Dictionary<(ApiIdentityContext Owner, string Content), Task<bool>> _finalBookSaves = [];
+    private readonly Dictionary<(ApiIdentityContext Owner, string Content), BookWrite> _finalBookSaves = [];
     private Task _pendingProgressSave = Task.CompletedTask;
     /// <summary>Outstanding final writes belonging to the current local playback identity.</summary>
     public Task PendingProgressSave
@@ -2745,6 +2752,7 @@ public partial class PlayerService : IDisposable
                         // part paused, even if its native load has not begun yet.
                         Interlocked.Increment(ref _audiobookSeekRevision);
                         ++_audiobookSleepRevision;
+                        if (IsAudiobook) RetireEpisodeEnd();
                         _mpv?.Pause();
                     }
                 }
@@ -2833,17 +2841,24 @@ public partial class PlayerService : IDisposable
 
             // Only the latest unsent overwrite matters. Close replaces that sample with
             // its final position and shares its completion barrier with replay.
+            var sample = new BookSample(book.Owner.Identity, book.Catalog, book.Content, book.Position, book.Duration);
             preceding = _bookWrites.LastOrDefault(entry => entry.Matches(book.Content, book.Owner.Identity));
-            write = preceding is { Started: false } ? preceding : new(book) { Started = preceding == null };
-            if (final && !HasRemoteAuthority)
+            write = preceding is { Started: false } ? preceding : new(sample) { Started = preceding == null };
+            if (!HasRemoteAuthority)
             {
-                foreach (var key in _finalBookSaves.Keys.Where(key => key.Owner != book.Owner.Identity).ToArray())
-                    _finalBookSaves.Remove(key);
-                _finalBookSaves[(book.Owner.Identity, book.Content)] = write.Done.Task;
+                // A new overwrite supersedes even a failed close from an earlier play.
+                var key = (book.Owner.Identity, book.Content);
+                if (final)
+                {
+                    foreach (var stale in _finalBookSaves.Keys.Where(k => k.Owner != book.Owner.Identity).ToArray())
+                        _finalBookSaves.Remove(stale);
+                    _finalBookSaves[key] = write;
+                }
+                else _finalBookSaves.Remove(key);
             }
             if (preceding is { Started: false })
             {
-                preceding.Sample = book;
+                preceding.Sample = sample;
                 return preceding.Done.Task;
             }
             _bookWrites.Add(write);
@@ -2853,20 +2868,40 @@ public partial class PlayerService : IDisposable
         return write.Done.Task;
     }
 
-    private async Task SendBookWriteAsync(BookWrite write, Task preceding)
+    private void RetryFailedBookSaves(ApiIdentityContext owner)
+    {
+        List<BookWrite> retries = [];
+        lock (_progressSaveGate)
+        {
+            foreach (var (key, failed) in _finalBookSaves.ToArray())
+            {
+                if (key.Owner != owner || !failed.Done.Task.IsCompletedSuccessfully || failed.Done.Task.Result) continue;
+                // Reserve the queue slot before releasing the gate, so a newer write must follow it.
+                var retry = new BookWrite(failed.Sample) { Started = true };
+                _finalBookSaves[key] = retry;
+                _bookWrites.Add(retry);
+                TrackFinalProgressSave(retry.Done.Task, owner, local: true);
+                retries.Add(retry);
+            }
+        }
+        foreach (var retry in retries) _ = SendBookWriteAsync(retry, Task.CompletedTask, retrying: true);
+    }
+
+    private async Task SendBookWriteAsync(BookWrite write, Task preceding, bool retrying = false)
     {
         var accepted = false;
         try
         {
             await preceding.ConfigureAwait(false);
-            BookProgress book;
+            BookSample book;
             lock (_progressSaveGate)
             {
                 write.Started = true;
                 book = write.Sample;
             }
-            var sending = book.Catalog.SyncProgressAsync(book.Owner.Identity, AudiobookProgressSync.Create(
-                book.Content, book.Position, book.Duration));
+            using var budget = retrying ? new CancellationTokenSource(ProfileSwitchDrain) : null;
+            var sending = book.Catalog.SyncProgressAsync(book.Identity, AudiobookProgressSync.Create(
+                book.Content, book.Position, book.Duration), budget?.Token ?? CancellationToken.None);
             write.Sent.TrySetResult();
             await sending.ConfigureAwait(false);
             accepted = true;
@@ -2883,7 +2918,7 @@ public partial class PlayerService : IDisposable
                 write.Sent.TrySetResult();
                 write.Done.TrySetResult(accepted);
                 var key = (write.Identity, write.Sample.Content);
-                if (accepted && _finalBookSaves.GetValueOrDefault(key) == write.Done.Task) _finalBookSaves.Remove(key);
+                if (accepted && _finalBookSaves.GetValueOrDefault(key) == write) _finalBookSaves.Remove(key);
             }
         }
     }
@@ -6644,18 +6679,7 @@ public partial class PlayerService : IDisposable
                 return;
             }
 
-            // Accepting the final part as complete also commits its pause,
-            // even when the catalog duration exceeds the decoded audio.
-            _pausedBeforeEof = true;
-            var completion = _completedAudiobook ??= new(dur > 0 ? dur : pos, Math.Max(_audiobookPartOffsetSeconds, pos - 2));
-            Position = completion.Position;
-            IsPaused = true;
-            _mpv?.Pause();
-            UpdatePlaybackManagerPosition(Position, true);
-            _ = ReportAudiobookProgressAsync(Position, force: true);
-            InvokeSubscribersSafely(PositionChanged, Position, nameof(PositionChanged));
-            InvokeSubscribersSafely(PauseChanged, true, nameof(PauseChanged));
-            LogToFile("state_trace.txt", "  -> Audiobook complete; retaining the listening surface at the end");
+            CompleteAudiobook(end, seek, pos, dur);
             return;
         }
 
@@ -6781,6 +6805,27 @@ public partial class PlayerService : IDisposable
             PrefetchQueuedEpisodeWatchDetail();
         }
         InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
+    }
+
+    private void CompleteAudiobook(EpisodeEnd end, long seek, double pos, double dur)
+    {
+        lock (_playbackBusyLock)
+        {
+            // Sampling the parts can overlap a newer seek. Commit the pause and queue its
+            // overwrite only while this boundary still belongs to the loaded file.
+            if (!IsAudiobook || _closing || end.Load != Volatile.Read(ref _fileLoadGeneration) ||
+                end.Seek != _episodeSeek || seek != _audiobookSeekRevision) return;
+            _pausedBeforeEof = true;
+            var completion = _completedAudiobook ??= new(dur > 0 ? dur : pos, Math.Max(_audiobookPartOffsetSeconds, pos - 2));
+            Position = completion.Position;
+            IsPaused = true;
+            _mpv?.Pause();
+            UpdatePlaybackManagerPosition(Position, true);
+            _ = SaveAudiobookProgressAsync(CaptureAudiobookProgress(_playbackManager, Position), force: true, seekRevision: seek);
+        }
+        InvokeSubscribersSafely(PositionChanged, Position, nameof(PositionChanged));
+        InvokeSubscribersSafely(PauseChanged, true, nameof(PauseChanged));
+        LogToFile("state_trace.txt", "  -> Audiobook complete; retaining the listening surface at the end");
     }
 
     private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart, long seek)
