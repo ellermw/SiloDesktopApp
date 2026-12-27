@@ -5,7 +5,6 @@ using SiloPlayer.Core.Services.Tv;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
-using SiloPlayer.Views;
 
 namespace SiloPlayer.Controls.Live;
 
@@ -154,7 +153,7 @@ internal sealed class GuideHoverCard
     private void OpenTitle(string id)
     {
         Close();
-        App.Services.GetRequiredService<NavigationService>().Navigate<ItemDetailPage>(new ItemDetailNavigationArgs(id));
+        _grid.OpenTitle(id);
     }
 
     private void Draw()

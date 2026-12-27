@@ -17,6 +17,7 @@ using SiloPlayer;
 using SiloPlayer.Core.Models.Tv;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.Services.LiveTv;
 using Windows.System;
@@ -105,7 +106,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             _guide = guide;
             return StepsAsync(ChipsThatComeLaterMoveNoRow, TheListOpensBesideThePicture, TheRowsSayWhatIsOn, TheKeysMoveInTheWholeLineup, ASearchLooksInAll, TheGroupsNarrowTheList,
                 PagesComeInWithoutAJump, ALiveUpdateMovesNothing, AFailedReadIsSaid, ARowPicksItsChannel, DigitsAndPressesOnThePicture, TheListFollowsTheWindow,
-                ALaterProgramPlaysItsChannelWithoutAGuide, ALaterProgramOpensTheGuide, TheRegisteredGuideKeepsTheSession,
+                ALaterProgramPlaysItsChannelWithoutAGuide, ALaterProgramOpensTheGuide, TheRegisteredGuideKeepsTheSession, DockedLibraryActionsExposeTheFrame,
                 NothingOfTheLibraryWasAsked, NoAddressWasLogged);
         }
 
@@ -742,9 +743,78 @@ internal static partial class LiveTvPlaybackNativeFixture
                 await Watching("n6");
                 Require(ReferenceEquals(dock, Dock()) && Descendants((FrameworkElement)dock.View).Any(node => node.GetType().Name == "GuideView" &&
                     Get(node, "_page") is SiloPlayer.ViewModels.LiveViewModel { FollowedChannelId: "n6" }), "The dock did not follow the new picture.");
+
+                var browser = Descendants((FrameworkElement)dock.View).Single(node => node.GetType().Name == "LiveBrowserView");
+                var guide = Descendants(browser).Single(node => node.GetType().Name == "GuideView");
+                var switched = (SiloPlayer.ViewModels.FullGuideViewModel)Prop(guide, "Model")!;
+                ((SiloPlayer.ViewModels.LiveViewModel)Get(guide, "_page")!).PickCollection("c-news");
+                await Until(() => switched.State.Sheet is { Total: 5 } sheet && sheet.RowOf("n2") != null, "The dock did not switch collections.");
+                Call(browser, "Watch", switched.State.Sheet!.RowOf("n2")!.Channel);
+                await Watching("n2");
+                service.LiveChannelForTests()!.CloseList();
+                await Gone("The switched guide did not close.");
+                service.LiveChannelForTests()!.OpenGuide();
+                await Until(() => Revealed && Dock() != null, "The switched guide did not reopen.");
+                Require(LiveBrowse.Parse(Dock()!.Browse) is { CollectionId: "c-news", TargetChannelId: null, TargetAt: null }, "Reopening restored the original collection or program.");
+                await Until(() => Descendants((FrameworkElement)Dock()!.View).Any(node => node.GetType().Name == "GuideView" &&
+                    Prop(node, "Model") is SiloPlayer.ViewModels.FullGuideViewModel reopened && reopened.Selected?.Row.Channel.Id == "n2"), "The reopened guide did not show the channel playing.");
             }
             finally { await service.CloseAsync(); }
             Require(Tray == null, "The guide remained after playback ended.");
+        }
+
+        private async Task DockedLibraryActionsExposeTheFrame()
+        {
+            var navigation = provider.GetRequiredService<NavigationService>();
+            var previous = navigation.NavigationRequestHandler;
+            try
+            {
+                foreach (var hover in new[] { true, false })
+                {
+                    await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("n3", auth.SelectedProfileId));
+                    await Watching("n3");
+                    service.LiveChannelForTests()!.ShowInGuide("n4", Lists.LaterAt);
+                    await Until(() => Revealed && Prop(OpenTray, "Dock") != null, "The program guide did not open.");
+                    var dock = (ILiveDock)Prop(OpenTray, "Dock")!;
+                    var guide = Descendants((FrameworkElement)dock.View).Single(node => node.GetType().Name == "GuideView");
+                    var model = (SiloPlayer.ViewModels.FullGuideViewModel)Prop(guide, "Model")!;
+                    await Until(() => model.Selected?.Cell.Program?.MediaItemId == "later-item", "No library program selected.");
+                    object panel;
+                    if (hover)
+                    {
+                        var grid = Get(guide, "_grid")!;
+                        var card = Get(grid, "_card")!;
+                        var selected = model.Selected!;
+                        await Until(() => Call(grid, "BoundsOf", "n4", selected.Cell.Key) != null, "The library program was not drawn.");
+                        Call(card, "Over", selected.Row, selected.Cell, 400d);
+                        await Until(() => Prop(card, "Surface") is FrameworkElement { Opacity: 1 }, "The hover card did not open.");
+                        panel = Get(card, "_view")!;
+                    }
+                    else
+                    {
+                        Call(guide, "OpenDetails");
+                        panel = Get(guide, "_sheet") is { } sheet ? Prop(sheet, "View")! : Get(guide, "_panel")!;
+                    }
+                    var button = (Button)Get(panel, "_open")!;
+                    await Until(() => Shown(button), "Open in library was not shown.");
+                    bool? exposed = null;
+                    navigation.NavigationRequestHandler = (type, args) =>
+                    {
+                        exposed = type.Name == "ItemDetailPage" && args != null && Prop(args, "ContentId") as string == "later-item"
+                            && Tray == null && service.State == PlayerState.Idle && !service.IsLiveTv;
+                        return true;
+                    };
+                    Invoke(button);
+                    await Until(() => exposed.HasValue, "Open in library did not navigate.");
+                    Require(exposed == true, "The library destination was wrong or covered by the player.");
+                    navigation.NavigationRequestHandler = previous;
+                }
+            }
+            finally
+            {
+                navigation.NavigationRequestHandler = previous;
+                await service.CloseAsync();
+            }
         }
     }
 

@@ -15,6 +15,9 @@ internal static partial class LivePageNativeFixture
 {
     private static async Task GuideMouseAsync(IServiceProvider provider)
     {
+        // Simulate an interrupted drag without touching the desktop.
+        static void UnexpectedInput() => throw new InvalidOperationException("Mouse cleanup injected input after ownership was lost.");
+        Mouse.Cleanup(false, true, UnexpectedInput, UnexpectedInput);
         var player = (FakePlayer)provider.GetRequiredService<ILiveChannelPlayer>();
         var settings = provider.GetRequiredService<SettingsService>();
         var guide = await OpenGuideAsync(provider);
@@ -212,7 +215,7 @@ internal static partial class LivePageNativeFixture
         private readonly ScreenPoint _before;
         private ScreenPoint _expected;
         private uint _lastInput;
-        private bool _down, _arrived;
+        private bool _down, _arrived, _lost;
 
         internal Mouse()
         {
@@ -249,13 +252,15 @@ internal static partial class LivePageNativeFixture
             return known;
         }
 
-        private bool OwnsPointer(bool hitTest) => GetForegroundWindow() == _handle && Last(out var last) && last == _lastInput
+        private bool OwnsPointer(bool hitTest) => !_lost && GetForegroundWindow() == _handle && Last(out var last) && last == _lastInput
             && GetCursorPos(out var at) && at.X == _expected.X && at.Y == _expected.Y
             && (!hitTest || GetAncestor(WindowFromPoint(at), 2) == _handle);
 
         internal void Verify(bool hitTest = true)
         {
-            if (!OwnsPointer(hitTest)) throw new InvalidOperationException("Mouse checks aborted: unexpected input, cursor movement or loss of the fixture window.");
+            if (OwnsPointer(hitTest)) return;
+            _lost = true;
+            throw new InvalidOperationException("Mouse checks aborted: unexpected input, cursor movement or loss of the fixture window.");
         }
 
         /// <summary>Moves to a place in the window in small steps, as a hand does.</summary>
@@ -295,7 +300,11 @@ internal static partial class LivePageNativeFixture
             Verify(hitTest: !moving || _arrived);
             mouse_event(flags, x, y, data, 0);
             if (flags == 2 || flags == 4) _down = flags == 2;
-            if (!Last(out _lastInput)) throw new InvalidOperationException("Lost mouse input tracking.");
+            if (!Last(out _lastInput))
+            {
+                _lost = true;
+                throw new InvalidOperationException("Lost mouse input tracking.");
+            }
         }
 
         internal void Down() => Inject(2);
@@ -304,12 +313,22 @@ internal static partial class LivePageNativeFixture
         internal void Wheel(int notches) => Inject(0x0800, data: unchecked((uint)(notches * 120)));
         internal void WheelAcross(int notches) => Inject(0x1000, data: unchecked((uint)(notches * 120)));
 
+        internal static void Cleanup(bool ownsPointer, bool down, Action release, Action restore)
+        {
+            if (!ownsPointer) return;
+            if (down) release();
+            else restore();
+        }
+
         public void Dispose()
         {
-            if (_down) mouse_event(4, 0, 0, 0, 0);
-            else if (OwnsPointer(true)) SetCursorPos(_before.X, _before.Y);
-            if (_presenter != null) _presenter.IsAlwaysOnTop = false;
-            s_window.AppWindow.Move(_position);
+            // A failed ownership check is final, even if our window has come back to the foreground.
+            try { Cleanup(OwnsPointer(true), _down, Up, () => SetCursorPos(_before.X, _before.Y)); }
+            finally
+            {
+                if (_presenter != null) _presenter.IsAlwaysOnTop = false;
+                s_window.AppWindow.Move(_position);
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)] private struct ScreenPoint { public int X, Y; }

@@ -73,7 +73,7 @@ internal sealed class GuideView : Grid, ILiveView
         _page = page;
         _openTitle = openTitle;
         _model = new(reads, post);
-        _grid = new(_model, context);
+        _grid = new(_model, context, openTitle);
         _palette = GuidePaint.Rgb("SurfaceBrush");
 
         // ---- the times to go to, and how the guide is drawn

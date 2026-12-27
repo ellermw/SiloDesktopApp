@@ -90,6 +90,39 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public void RetainedPageAndDockKeepEachOthersGuideChoices()
+    {
+        using var p = new Page();
+        using var page = p.Open();
+        page.Deactivate();
+        using var dock = p.Open(docked: "ch-9");
+        dock.SetCompactRows(true);
+        dock.Deactivate();
+        page.Activate();
+        p.H.Pump();
+        Assert.True(page.Choices.CompactRows);
+        page.SetColorBy(GuideColorBy.Channel);
+        Assert.True(p.Kept is { CompactRows: true, ColorBy: GuideColorBy.Channel });
+
+        // Even when both are active, an unrelated edit must not restore a stale snapshot.
+        dock.Activate();
+        dock.SetDetailsPanel(false);
+        dock.PickCollection("c2");
+        page.SetColorBy(GuideColorBy.None);
+        Assert.True(p.Kept is { CompactRows: true, DetailsPanel: false, ColorBy: GuideColorBy.None, CollectionId: "c2", CollectionName: "News" });
+    }
+
+    [Fact]
+    public void ManualSearchLeavesTheProgramAddressButKeepsTheGuide()
+    {
+        using var p = new Page();
+        using var page = p.Open();
+        page.ShowInGuide("ch-9", TvTestClock.Start.AddHours(3));
+        page.SetSearch("news");
+        Assert.True(page.Browse is { TargetChannelId: null, TargetAt: null, Search: "news", View: LiveView.Guide });
+    }
+
+    [Fact]
     public void AVisitOpensOnWhatTheProfileLeftFromItsFirstMomentAndAnAddressWithAFilterStandsAsItIs()
     {
         using var p = new Page();

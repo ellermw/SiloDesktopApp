@@ -126,7 +126,8 @@ public sealed class FullGuideViewModel : IDisposable
     public bool IsNarrowed => _search.Length > 0 || Request.Kind != null;
     public bool IsSearching => _search.Length > 0;
     private GuideSheetEngine Engine => IsNarrowed ? _found : _listed;
-    public GuideSheetState State => Engine.Current;
+    public GuideSheetState State => _targetPending && _opening?.Read.State.Error is { } error
+        ? new() { Error = error } : Engine.Current;
     /// <summary>The row the list shown is at: where the viewer was in it.</summary>
     public int FirstRow => Engine.FirstRow;
     /// <summary>The row of the channel the guide opens at; null when it has none, or that is not known yet.</summary>
@@ -253,7 +254,15 @@ public sealed class FullGuideViewModel : IDisposable
         _dirty = true;
     }
 
-    public void Retry() => Engine.Retry();
+    public void Retry()
+    {
+        if (_targetPending && _opening != null)
+        {
+            _ = _opening.Read.RefreshAsync();
+            OnSheet();
+        }
+        else Engine.Retry();
+    }
 
     /// <summary>Details of another cell than the selected one, for the card at the mouse.</summary>
     public GuideDetailsViewModel NewDetails() => new(_reads, _post);
@@ -272,7 +281,9 @@ public sealed class FullGuideViewModel : IDisposable
     private void Read()
     {
         if (!_active || _disposed || _spanMs <= 0) return;
-        (string, DateTimeOffset, string)? target = Request is { TargetChannelId: { } id, TargetAt: { } at } ? (id, at, FoundKey) : null;
+        // Typing and clearing a search change the rows, not the navigation request.
+        (string, DateTimeOffset, string)? target = Request is { TargetChannelId: { } id, TargetAt: { } at }
+            ? (id, at, (Request.List with { Kind = Request.Kind }).Key) : null;
         if (target != _destination)
         {
             _destination = target;
@@ -314,7 +325,12 @@ public sealed class FullGuideViewModel : IDisposable
             Read();
         }));
         if (_opening.Read.State is not { } state || state.Data == null && state.Error == null) return;
-        // Not found, or not told: the guide opens at its first row.
+        // A missing channel has a successful answer with no row. A failed target lookup still needs its watch for Retry.
+        if (_targetPending && state.Data == null)
+        {
+            _dirty = true;
+            return;
+        }
         (_openingKnown, OpeningRow) = (true, state.Data?.Row);
         _opening.Leave();
         _opening = null;

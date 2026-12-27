@@ -66,10 +66,13 @@ internal sealed partial class GuideGridView : UserControl
     private double _seenLeft;
     private long _acrossAt;
 
-    internal GuideGridView(FullGuideViewModel model, LiveContext context)
+    internal Action<string> OpenTitle { get; }
+
+    internal GuideGridView(FullGuideViewModel model, LiveContext context, Action<string> openTitle)
     {
         _model = model;
         _context = context;
+        OpenTitle = openTitle;
         _settings = App.Services.GetRequiredService<SettingsService>();
         _walk = new(model.Frame);
         _drawing = new() { Context = context, Grid = this, Paint = new(GuideColorBy.Type, null), Readability = App.Services.GetService<AccessibilityService>() };

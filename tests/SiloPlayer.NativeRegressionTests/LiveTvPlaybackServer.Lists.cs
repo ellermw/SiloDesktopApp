@@ -86,7 +86,7 @@ internal sealed partial class LiveTvPlaybackServer
                     var until = lists.LaterAt.AddHours(1);
                     at = until < end ? until : end;
                     yield return new { start_at = lists.LaterAt, end_at = at, status = "program", program = new
-                        { id = "later", channel_id = channel.Id, title = lists.Later.Title, start_at = lists.LaterAt, end_at = until, categories = Array.Empty<string>(), is_live = false, is_new = false } };
+                        { id = "later", channel_id = channel.Id, media_item_id = "later-item", title = lists.Later.Title, start_at = lists.LaterAt, end_at = until, categories = Array.Empty<string>(), is_live = false, is_new = false } };
                 }
                 if (at < end) yield return new { start_at = at, end_at = end, status = "unavailable" };
             }

@@ -318,7 +318,22 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         }
     }
 
-    private void OpenTitle(string id) => App.Services.GetRequiredService<NavigationService>().Navigate<ItemDetailPage>(new ItemDetailNavigationArgs(id));
+    private async void OpenTitle(string id)
+    {
+        if (_disposed || !_model.IsCurrent()) return;
+        // Live has no minimized player. Expose the frame even when it already holds this title and Navigate is a no-op.
+        if (_dockedChannelId != null && App.Services.GetService<PlayerService>() is { IsLiveTv: true } player)
+        {
+            try { await player.CloseAsync(); }
+            catch (Exception error)
+            {
+                LocalLog.AppendException("errors.txt", error, "live_open_title");
+                return;
+            }
+            if (!_model.IsCurrent() || player.State != PlayerState.Idle) return;
+        }
+        App.Services.GetRequiredService<NavigationService>().Navigate<ItemDetailPage>(new ItemDetailNavigationArgs(id));
+    }
 
     // ---- keys pressed beside the page, while it is docked ------------------------------------------------------
 

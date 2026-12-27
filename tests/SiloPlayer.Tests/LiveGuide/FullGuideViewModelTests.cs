@@ -44,6 +44,7 @@ public sealed class FullGuideViewModelTests
             if (request.Path.EndsWith("/channels"))
             {
                 Asked.Add("place " + Value("around"));
+                if (Fails(Asked[^1])) return TvHarness.Problem(503, "unavailable");
                 var at = int.Parse(Value("around")![3..], CultureInfo.InvariantCulture);
                 if (at >= Total) return TvHarness.Problem(404, "not_found");
                 var lineup = Enumerable.Range(0, Total).Where(row => Value("program_kind") == null || Finds(row)).ToList();
@@ -449,6 +450,47 @@ public sealed class FullGuideViewModelTests
         g.Show(g.Request with { TargetChannelId = "ch-12000" });
         g.Rest();
         Assert.Equal("Title ch-12000@26", g.Title);
+    }
+
+    [Fact]
+    public void SearchingAfterScrollingAwayDoesNotReopenTheProgram()
+    {
+        using var g = new Guide().Open(new() { Ready = true, TargetChannelId = "ch-120", TargetAt = TvTestClock.Start.AddHours(26) });
+        g.Rest();
+        Assert.Equal("Title ch-120@26", g.Title);
+        g.See(48 * Hour);
+        g.View.SeeRows(64, 74);
+        g.Rest();
+        var before = (g.View.Go, g.View.Reveal);
+        g.Asked.Clear();
+        g.Show(g.Request with { Search = "news" });
+        g.H.Advance(.3);
+        Assert.True(g.View.IsSearching);
+        Assert.Equal(before, (g.View.Go, g.View.Reveal));
+        g.Show(g.Request with { Search = "" });
+        Assert.Equal(before, (g.View.Go, g.View.Reveal));
+        Assert.Equal((GuideMode.Free, 64), (g.View.Mode, g.View.FirstRow));
+        Assert.DoesNotContain("place ch-120", g.Asked);
+    }
+
+    [Fact]
+    public void RetryResolvesAFailedProgramPositionBeforeConsumingTheAddress()
+    {
+        using var g = new Guide { Total = 2000 }.Open();
+        g.Fails = asked => asked == "place ch-1600";
+        g.Show(g.Request with { TargetChannelId = "ch-1600", TargetAt = TvTestClock.Start.AddHours(12) });
+        Assert.NotNull(g.View.State.Error);
+        Assert.Null(g.View.Reveal);
+        g.H.Advance(11);
+        g.Fails = _ => false;
+        g.View.Retry();
+        g.H.Pump();
+        g.Arrive();
+        g.Rest();
+        Assert.Null(g.View.State.Error);
+        Assert.Equal(2, g.Asked.Count(asked => asked == "place ch-1600"));
+        Assert.Equal(1600, g.View.Reveal?.Row);
+        Assert.Equal("Title ch-1600@12", g.Title);
     }
 
     [Fact]

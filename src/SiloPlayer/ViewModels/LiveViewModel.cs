@@ -103,6 +103,7 @@ public sealed class LiveViewModel : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_channels != null) return;
+        ReloadChoices();
         _channels = _reads.Count(TvListFilter.Everything).Watch(Post);
         _favorites = _reads.Count(new() { FavoritesOnly = true }).Watch(Post);
         _collections = _reads.Collections().Watch(Post);
@@ -148,6 +149,8 @@ public sealed class LiveViewModel : IDisposable
     /// </summary>
     public void Open(LiveBrowse address)
     {
+        // A retained browser can receive a new address before it is activated again.
+        ReloadChoices();
         Browse = address.Restore(Choices);
         DropGoneCollection();
         Changed?.Invoke();
@@ -157,7 +160,7 @@ public sealed class LiveViewModel : IDisposable
     {
         var search = TvListFilter.CapSearch(text);
         if (Browse.Search == search) return;
-        Browse = Browse with { Search = search };
+        Browse = Browse with { Search = search, TargetChannelId = null, TargetAt = null };
         Changed?.Invoke();
     }
 
@@ -174,21 +177,14 @@ public sealed class LiveViewModel : IDisposable
     /// <summary>The type of program is a passing choice and is not remembered.</summary>
     public void PickKind(string? kind) => Choose(Browse.PickKind(kind));
 
-    public void PickLayout(OnNowLayout layout)
-    {
-        if (Choices.Layout == layout) return;
-        Choices = Choices with { Layout = layout };
-        Save();
-        Changed?.Invoke();
-    }
+    public void PickLayout(OnNowLayout layout) => Remember(current => current with { Layout = layout });
 
     /// <summary>The viewer's own choice replaces what the address asked for.</summary>
     public void PickView(LiveView view)
     {
         if (Choices.View == view && Browse.View == null) return;
         Browse = Browse with { View = null, TargetChannelId = null, TargetAt = null };
-        Choices = Choices with { View = view };
-        Save();
+        Save(current => current with { View = view });
         Changed?.Invoke();
     }
 
@@ -208,16 +204,15 @@ public sealed class LiveViewModel : IDisposable
     }
 
     /// <summary>How the Full Guide is drawn. Each is remembered for the profile on this PC.</summary>
-    public void SetCompactRows(bool compact) => Remember(Choices with { CompactRows = compact });
-    public void SetDetailsPanel(bool open) => Remember(Choices with { DetailsPanel = open });
-    public void SetColorBy(GuideColorBy colorBy) => Remember(Choices with { ColorBy = colorBy });
+    public void SetCompactRows(bool compact) => Remember(current => current with { CompactRows = compact });
+    public void SetDetailsPanel(bool open) => Remember(current => current with { DetailsPanel = open });
+    public void SetColorBy(GuideColorBy colorBy) => Remember(current => current with { ColorBy = colorBy });
 
-    private void Remember(LiveGuideChoices choices)
+    private void Remember(Func<LiveGuideChoices, LiveGuideChoices> change)
     {
-        if (Choices == choices) return;
-        Choices = choices;
-        Save();
-        Changed?.Invoke();
+        var before = Choices;
+        Save(change);
+        if (Choices != before) Changed?.Invoke();
     }
 
     /// <summary>
@@ -291,9 +286,13 @@ public sealed class LiveViewModel : IDisposable
     private void Choose(LiveBrowse next)
     {
         if (next == Browse) return;
+        var changedList = (next.CollectionId, next.Favorites, next.Group) != (Browse.CollectionId, Browse.Favorites, Browse.Group);
         Browse = next;
-        Choices = Noted(next.Keep(Choices));
-        Save();
+        if (changedList) Save(current => next.Keep(current) with
+        {
+            CollectionName = Collections?.Items.Find(collection => collection.Id == next.CollectionId)?.Name
+                ?? (next.CollectionId == current.CollectionId ? current.CollectionName : null),
+        });
         Raise();
     }
 
@@ -302,12 +301,21 @@ public sealed class LiveViewModel : IDisposable
     {
         ChannelCount = ChannelCount, FavoriteCount = FavoriteCount, GroupCount = Groups?.Count ?? choices.GroupCount,
         CollectionName = choices.CollectionId == null ? null
-            : Collections?.Items.Find(collection => collection.Id == choices.CollectionId)?.Name ?? (choices.CollectionId == Choices.CollectionId ? choices.CollectionName : null),
+            : Collections?.Items.Find(collection => collection.Id == choices.CollectionId)?.Name ?? choices.CollectionName,
     };
 
-    private void Save()
+    private void ReloadChoices()
+    {
+        if (string.IsNullOrWhiteSpace(ProfileId)) return;
+        Choices = LiveGuidePreferences.Get(_local.Load(), _serverUrl, ProfileId);
+        (ChannelCount, FavoriteCount) = (Choices.ChannelCount, Choices.FavoriteCount);
+    }
+
+    // The retained page and the player dock can both write this profile. Apply only this edit to its latest choices.
+    private void Save(Func<LiveGuideChoices, LiveGuideChoices> change)
     {
         var settings = _local.Load();
+        Choices = change(string.IsNullOrWhiteSpace(ProfileId) ? Choices : LiveGuidePreferences.Get(settings, _serverUrl, ProfileId));
         if (!LiveGuidePreferences.Set(settings, _serverUrl, ProfileId, Choices)) return;
         _ = _local.SaveInBackground(settings).ContinueWith(static write => LocalLog.AppendException("errors.txt", write.Exception!, "live_page_choices"),
             CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
@@ -331,11 +339,7 @@ public sealed class LiveViewModel : IDisposable
         Collections = _collections!.Read.State.Data ?? Collections;
         Groups = _groups!.Read.State.Data?.Items ?? Groups;
         DropGoneCollection();
-        if (Noted(Choices) is var noted && noted != Choices)
-        {
-            Choices = noted;
-            Save();
-        }
+        if (Noted(Choices) != Choices) Save(Noted);
         Changed?.Invoke();
     }
 
@@ -346,8 +350,7 @@ public sealed class LiveViewModel : IDisposable
         var gone = Browse.CollectionId;
         Browse = Browse.DropList();
         if (Choices.CollectionId != gone) return;
-        Choices = Choices with { CollectionId = null };
-        Save();
+        Save(current => current.CollectionId == gone ? current with { CollectionId = null, CollectionName = null } : current);
     }
 
     private void Raise() { if (!_disposed) Changed?.Invoke(); }
