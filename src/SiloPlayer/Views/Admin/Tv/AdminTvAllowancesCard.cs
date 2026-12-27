@@ -322,7 +322,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
         if (Model.OverCap)
             U.SetText(_overCap, Text.Counted("access.card.overCap", items.Count - AdminTvAllowances.Limit, ("max_text", AdminText.FormatNumber(AdminTvAllowances.Limit))));
         U.Show(_commands, Model.Dirty && Model.Unsaved && !Model.Saving);
-        _save.IsEnabled = !locked && Model.ReloadError == null && !Model.OverCap;
+        _save.IsEnabled = Model.CanSave;
         _discard.IsEnabled = !Model.Saving && !Model.NeedsReadback;
 
         if (_focusAfter != null && Model.ReloadError != null) _focusAfter = () => _reloadRetry;

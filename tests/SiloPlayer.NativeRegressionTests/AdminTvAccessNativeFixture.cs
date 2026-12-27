@@ -65,7 +65,7 @@ internal static class AdminTvAccessNativeFixture
         private readonly Dictionary<string, (JsonArray Entries, int Version)> _sets = new(StringComparer.Ordinal);
         internal readonly List<(string Path, string Body, string IfMatch)> Puts = [];
         internal string Mode = "restricted";
-        internal bool Absent, LiveEnabled = true, RefuseNext, LoseNextResponse, LaterGroup;
+        internal bool Absent, LiveEnabled = true, RefuseNext, LoseNextResponse, LaterGroup, FailAccountRead;
         internal TaskCompletionSource? Hold, HoldPut, HoldGroup, HoldSettings;
         internal readonly TaskCompletionSource PutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource ConflictRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -131,6 +131,8 @@ internal static class AdminTvAccessNativeFixture
                 ConflictRead.TrySetResult();
                 await group.Task.WaitAsync(ct);
             }
+            if (request.Method == HttpMethod.Get && FailAccountRead && path == Root + "/access/users/2")
+                return Json("{}", HttpStatusCode.Forbidden);
             if (request.Method == HttpMethod.Get && Hold is { } hold) await hold.Task.WaitAsync(ct);
             lock (_gate)
             {
@@ -641,6 +643,18 @@ internal static class AdminTvAccessNativeFixture
             Find<ComboBox>(card, "LiveAccess_user_Kind").SelectedIndex = 0;
             await Click(Find<Button>(card, "LiveAccess_user_Add"));
             await Until(() => Shown(TryFind<TextBlock>(card, "LiveAccess_user_Error")), "the account has a refused draft");
+            server.FailAccountRead = true;
+            var reload = SiloPlayer.Core.Services.Admin.Users.AdminUsersText.T("admin.native.users.reloadName");
+            await Click(All(Page()).OfType<Button>().First(button => AutomationProperties.GetName(button) == reload));
+            await Until(() => Shown(TryFind<Button>(card, "LiveAccess_user_ReloadRetry")), "a failed voluntary refresh is shown");
+            server.FailAccountRead = false;
+            var save = Find<Button>(card, "LiveAccess_user_Save");
+            await Until(() => Shown(save) && save.IsEnabled, "a failed refresh still allows a guarded retry");
+            var refused = server.Puts.Count;
+            server.RefuseNext = true;
+            await Click(save);
+            await Until(() => server.Puts.Count == refused + 1 && Shown(save), "the retry was refused again");
+            Check(server.Puts[^1] == server.Puts[^2], "Save retried the same draft under the confirmed validator");
             var viewAs = SiloPlayer.Core.Services.Admin.Users.AdminUsersText.T("web.admin.users.detail.header.viewAs");
             await Click(All(Page()).OfType<Button>().First(button => AutomationProperties.GetName(button) == viewAs));
             await Until(() => HasText(Page(), "Resolve the pending Live permissions"), "the blocked header action explains how to continue");

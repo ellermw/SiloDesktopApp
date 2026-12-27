@@ -57,7 +57,8 @@ public sealed class AdminTvAccessApi(SiloApiClient client)
             body.Member("channel") is not { } detail || detail.Member("visible") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } ||
             channel.Visible && !result.Allowed || channel.Rules is not { Count: > 0 } ||
             channel.Rules.Any(rule => rule == null || string.IsNullOrWhiteSpace(rule.Rule) ||
-                string.IsNullOrWhiteSpace(rule.Result) || !ValidRefs(rule.Via)))
+                string.IsNullOrWhiteSpace(rule.Result) || !ValidRefs(rule.Via) || channel.Visible && rule.Result == "deny") ||
+            !channel.Visible && channel.Rules.Any(rule => rule.Result == "pass") && channel.Rules.All(rule => rule.Result is "pass" or "skipped"))
             throw new InvalidDataException("Invalid Live channel explanation.");
         return result;
     }

@@ -83,6 +83,7 @@ public sealed class AdminTvAllowances : IDisposable
     public bool NeedsReadback => _draft != null && _read == null;
     public bool CanWrite => !_disposed && !_retired && !Saving && LoadError == null && _read is { } basis &&
         AdminValidators.IsStrong(basis.Read.ETag) && basis.Owner.IsCurrent && (WriteAllowed?.Invoke() ?? true);
+    public bool CanSave => _draft is { } draft && ReferenceEquals(_read, draft.Base) && draft.Items.Count <= Limit && CanWrite;
     // The Users page also reserves its workspace writer for the PUT and any readback.
     public Func<bool>? WriteAllowed { get; set; }
     public Func<IDisposable?>? TryEnterWrite { get; set; }
@@ -256,7 +257,7 @@ public sealed class AdminTvAllowances : IDisposable
         lock (_gate)
         {
             if (mine == null || _disposed || _retired || Saving || !Owns(mine)) return false;
-            if (!reloadOnly && (!CanWrite || !ReferenceEquals(_read, mine.Base) || mine.Items.Count > Limit)) return false;
+            if (!reloadOnly && !CanSave) return false;
             Saving = true;
             ReloadError = null;
             Reloaded = null;
@@ -318,7 +319,12 @@ public sealed class AdminTvAllowances : IDisposable
             lock (_gate)
             {
                 if (!Current()) return false;
-                if (!AdminValidators.IsStrong(read.ETag)) ReloadError = Text.T("access.card.validator");
+                if (!AdminValidators.IsStrong(read.ETag))
+                {
+                    // Keep the confirmed set for discard, but never reuse its validator after a read-only response.
+                    if (_read is { } confirmed) _read = confirmed with { Read = confirmed.Read with { ETag = null } };
+                    ReloadError = Text.T("access.card.validator");
+                }
                 // A GET can overtake a timed-out PUT or repeat the validator that a 412/428 rejected.
                 else if (NeedsReadback && read.ETag == mine.Base.Read.ETag)
                     ReloadError = Text.T(OutcomeUnknown ? "access.card.pending" : "access.card.validator");
@@ -359,6 +365,7 @@ public sealed class AdminTvAllowances : IDisposable
         {
             if (_disposed || Saving || NeedsReadback) return;
             Drop();
+            if (_read is { } basis && !AdminValidators.IsStrong(basis.Read.ETag)) LoadError = Text.T("access.card.validator");
         }
         Raise();
     }

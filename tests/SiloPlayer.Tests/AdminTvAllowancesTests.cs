@@ -263,6 +263,73 @@ public sealed class AdminTvAllowancesTests
     }
 
     [Fact]
+    public async Task FailedVoluntaryRefreshStillAllowsAConditionalRetry()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        h.Server.ReadFailures = 1;
+        await card.LoadAsync(force: true);
+
+        Assert.NotNull(card.ReloadError);
+        Assert.True(card.CanSave);
+        Assert.True(await card.SaveAsync());
+        Assert.Equal(2, h.Server.Puts.Count);
+        Assert.Equal(h.Server.Puts[0], h.Server.Puts[1]);
+        Assert.False(card.Dirty);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnusableRefreshValidatorBlocksARefusedDraftUntilAStrongRead(bool missing)
+    {
+        using var h = new Harness();
+        h.Server.Set(UserPath, Entry("source", "10"));
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        h.Server.WeakVersion = !missing;
+        h.Server.MissingVersion = missing;
+        await card.LoadAsync(force: true);
+
+        Assert.NotNull(card.ReloadError);
+        Assert.False(card.NeedsReadback);
+        Assert.False(card.CanWrite);
+        Assert.False(card.CanSave);
+        await card.AddAsync(Source("11"));
+        await card.RemoveAsync(All.Key);
+        Assert.False(await card.SaveAsync());
+        Assert.True(card.ReachesAll);
+        Assert.Equal(2, card.Items.Count);
+        Assert.Single(h.Server.Puts);
+
+        h.Server.ReadFailures = 1;
+        await card.RetryReloadAsync();
+        Assert.False(card.CanWrite);
+        Assert.False(card.CanSave);
+        if (missing)
+        {
+            card.Discard();
+            Assert.False(card.Dirty);
+            Assert.Equal(Source("10").Key, Assert.Single(card.Items).Key);
+            Assert.False(card.CanWrite);
+            Assert.NotNull(card.LoadError);
+        }
+
+        h.Server.WeakVersion = h.Server.MissingVersion = false;
+        h.Server.Set(UserPath, Entry("source", "10"));
+        await card.LoadAsync(force: true);
+        Assert.True(card.CanWrite);
+        if (missing) await card.AddAsync(All);
+        else Assert.True(await card.SaveAsync());
+        Assert.Equal("\"v2\"", h.Server.Puts[1].IfMatch);
+    }
+
+    [Fact]
     public async Task SaveAndContinueSucceedsWhenReadbackConfirmsTheLostResponse()
     {
         using var h = new Harness();
@@ -599,7 +666,7 @@ public sealed class AdminTvAllowancesTests
         public string Mode { get; set; } = "restricted";
         public bool Child { get; set; }
         public int ReadFailures { get; set; }
-        public bool LoseResponse, MalformedResponse, WeakVersion;
+        public bool LoseResponse, MalformedResponse, WeakVersion, MissingVersion;
         public (int Status, string Body)? PutProblem { get; set; }
         public int SettingsStatus { get; set; } = 200;
 
@@ -663,7 +730,7 @@ public sealed class AdminTvAllowancesTests
                 ["allowances"] = entries.DeepClone(),
             };
             var response = AdminMonitorKit.Json(body.ToJsonString());
-            response.Headers.TryAddWithoutValidation("ETag", (WeakVersion ? "W/" : "") + $"\"v{version}\"");
+            if (!MissingVersion) response.Headers.TryAddWithoutValidation("ETag", (WeakVersion ? "W/" : "") + $"\"v{version}\"");
             return response;
         }
     }
