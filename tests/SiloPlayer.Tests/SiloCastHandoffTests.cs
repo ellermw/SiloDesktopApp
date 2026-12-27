@@ -126,6 +126,17 @@ public sealed class SiloCastHandoffTests
     }
 
     [Fact]
+    public async Task EveryHandoffRequestNamesTheAppVersion()
+    {
+        var handler = new ScriptedHandler();
+        using var identity = await new SiloCastHandoff(() => handler, () => Now, clientVersion: "1.2.3137-beta.1")
+            .PrepareAsync(Offer(), "PC", "id", _ => Task.CompletedTask, default);
+        Assert.NotEmpty(handler.ClientVersions);
+        Assert.Equal(handler.Paths.Count, handler.ClientVersions.Count);
+        Assert.All(handler.ClientVersions, version => Assert.Equal("1.2.3137-beta.1", version));
+    }
+
+    [Fact]
     public async Task IdentityMismatchStopsBeforeDeviceStart()
     {
         var handler = new ScriptedHandler { Identity = "other-deployment" };
@@ -272,6 +283,7 @@ public sealed class SiloCastHandoffTests
         public List<string> Paths { get; } = [];
         public List<string> Hosts { get; } = [];
         public List<string?> BootstrapAuthorization { get; } = [];
+        public List<string?> ClientVersions { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -279,6 +291,7 @@ public sealed class SiloCastHandoffTests
             Paths.Add(path);
             Hosts.Add(request.RequestUri.Host);
             BootstrapAuthorization.Add(request.Headers.Authorization?.ToString());
+            ClientVersions.Add(request.Headers.TryGetValues("X-Silo-Client-Version", out var sent) ? string.Join(",", sent) : null);
             if (request.RequestUri.Host == UnreachableHost) throw new HttpRequestException("unreachable");
             if (path == "/api/v2/system/identity") return Json(new JsonObject { ["server_id"] = Identity }.ToJsonString());
             if (path == "/api/v2/auth/device/capability")

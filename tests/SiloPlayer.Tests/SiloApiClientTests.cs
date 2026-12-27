@@ -418,7 +418,8 @@ public sealed class SiloApiClientTests
         });
 
         var client = CreateClient(handler);
-        client.SetClientMetadata(SiloApiClient.DefaultClientName);
+        // The release travels in its own header (official #6691); the client name stays the same between releases.
+        client.SetClientMetadata(SiloApiClient.DefaultClientName, "1.2.3137-beta.1");
         var api = new PlaybackApi(client);
 
         await api.StartPlaybackV3Async(new PlaybackStartRequestV3
@@ -430,7 +431,7 @@ public sealed class SiloApiClientTests
         Assert.Equal("/api/v2/playback/start", path);
         Assert.Equal("Silo for Windows", clientName);
         Assert.Equal("desktop", clientFamily);
-        Assert.Null(clientVersion);
+        Assert.Equal("1.2.3137-beta.1", clientVersion);
     }
 
     [Fact]

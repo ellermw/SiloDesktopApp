@@ -51,11 +51,13 @@ public sealed class SiloCastHandoff
     private readonly Func<HttpMessageHandler> _handlerFactory;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
+    private readonly string? _clientVersion;
     private static readonly JsonSerializerOptions ApiJson = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     public SiloCastHandoff(Func<HttpMessageHandler>? handlerFactory = null, Func<DateTimeOffset>? utcNow = null,
-        Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null, string? clientVersion = null)
     {
+        _clientVersion = clientVersion ?? InstalledClientVersion.Current;
         _handlerFactory = handlerFactory ?? (() => new SocketsHttpHandler { AllowAutoRedirect = false });
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _delayAsync = delayAsync ?? Task.Delay;
@@ -87,7 +89,9 @@ public sealed class SiloCastHandoff
         http.DefaultRequestHeaders.Add("X-Silo-Device-Platform", "windows");
         http.DefaultRequestHeaders.Add("X-Silo-Client", SiloApiClient.DefaultClientName);
         http.DefaultRequestHeaders.Add("X-Silo-Client-Family", SiloApiClient.ClientFamily);
+        if (_clientVersion != null) http.DefaultRequestHeaders.TryAddWithoutValidation("X-Silo-Client-Version", _clientVersion);
         var api = new SiloApiClient(http);
+        api.SetClientMetadata(SiloApiClient.DefaultClientName, _clientVersion);
         api.SetDeviceMetadata(deviceId, deviceName, "windows");
         string? deviceCode = null;
         bool supportsCancel = false;
