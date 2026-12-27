@@ -38,6 +38,7 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
     public AdminTvCollectionEditorController(AdminTvCollectionsStore store) : base(store)
     {
         Known = new(Time);
+        Known.Updated += RefreshCounts;
         Own = new(this, Known, () => Contents.ChannelIds);
         LeftOut = new(this, Known, () => Contents.LeftOut);
         Preview = new(this);
@@ -84,6 +85,7 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
         });
         Raise();
         if (await loading) Raise();
+        ReadNews();
     }
 
     // --- Details --------------------------------------------------------------------------
@@ -143,6 +145,7 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
     public AdminTvCollectionRows LeftOut { get; }
     /// <summary>The groups it keeps in sync. A group keeps its row while it is kept.</summary>
     public IReadOnlyList<AdminTvCollectionGroupRow> Groups => _groups;
+    private bool EditingContents => Add?.IsAdding == true || _groups.Any(row => row.IsEnding);
     public AdminTvCollectionPreview Preview { get; }
 
     private bool IsManual => Details.Order == "manual";
@@ -197,8 +200,9 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
 
     private void SetContents(AdminTvCollectionContents contents)
     {
-        Contents = contents;
         ContentsDirty = Record != null && !contents.SameAs(AdminTvCollectionContents.Of(Record));
+        if (Record != null) contents = ContentsDirty ? contents.Counted(Record, Known) : AdminTvCollectionContents.Of(Record);
+        Contents = contents;
         _own = contents.ChannelIds.ToHashSet(StringComparer.Ordinal);
         _leftOut = contents.LeftOut.ToHashSet(StringComparer.Ordinal);
         var before = _groups.ToDictionary(row => row.Group.Key);
@@ -212,13 +216,20 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
         foreach (var row in before.Values) row.Dispose();
     }
 
+    private void RefreshCounts()
+    {
+        if (!ContentsDirty || _groups.Count == 0 || Record == null) return;
+        Contents = Contents.Counted(Record, Known);
+        for (var at = 0; at < _groups.Count; at++) _groups[at].Group = Contents.Groups[at];
+    }
+
     /// <summary>Reads what the contents, the order and the pages now need and that is not there yet.</summary>
     private void Follow(bool again = false)
     {
         if (Record is not { } record) return;
         Own.Follow(again);
         LeftOut.Follow(again);
-        Preview.Follow(record.Id, Contents, Details.Order, !ContentsDirty, again);
+        Preview.Follow(record.Id, Contents, Details.Order, !ContentsDirty && !HasConflict, again);
     }
 
     /// <summary>After an edit of any part.</summary>
@@ -275,7 +286,7 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
 
     public void CloseAdd()
     {
-        if (Add is not { } add) return;
+        if (Add is not { IsAdding: false } add) return;
         Add = null;
         add.Dispose();
         AskFocus(AdminTvCollectionFocus.Contents);
@@ -285,7 +296,7 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
 
     // --------------------------------------------------------------------------------------------
 
-    private protected override bool IsAtRest => State == AdminTvCollectionState.Ready && !IsBusy && !AskingDelete && Add == null;
+    private protected override bool IsAtRest => CanEdit && !AskingDelete && Add == null;
 
     private protected override void SharedAnswered()
     {
@@ -293,17 +304,62 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
         base.SharedAnswered();
     }
 
-    private protected override void ReadAgain()
+    private protected override void ReadAgain(bool news)
     {
         if (Record == null) return;
-        Known.MarkStale();
-        Follow(again: true);
-        foreach (var row in _groups) row.ReadAgain();
+        // A save or explicit reload already supplied the record unless news also arrived.
+        if (news) _ = RefreshRecordAsync();
+        else RefreshChannels();
         // The list counts what this page may just have changed: it is read again when it is shown.
         Store.Collections.MarkStale();
         _ = SourcesRead.ReadAgainAsync();
         _ = ReadGrantsAsync();
         if (Reach != null) _ = Reach.ReadAgainAsync();
+    }
+
+    private async Task RefreshRecordAsync()
+    {
+        AdminTvCollectionRecord? latest = null;
+        Exception? failure = null;
+        if (!await _loading.RunAsync(Owner, ct => Api.GetAsync(Owner!, _id, ct), answer => latest = answer, error => failure = error)) return;
+        if (!IsAtRest || HoldsNews) { LineupChanged(); return; }
+        if (failure is ApiException { StatusCode: 404 })
+        {
+            Store.Deleted(_id);
+            if (RequiresLeaveConfirmation || EditingContents)
+            {
+                HasConflict = true;
+                Error = Text.T("collections.notFoundDescription");
+            }
+            else State = AdminTvCollectionState.NotFound;
+        }
+        else if (latest != null && Record is { } previous)
+        {
+            if (!RequiresLeaveConfirmation && !HasConflict && !EditingContents)
+            {
+                Record = latest;
+                Store.Wrote(latest);
+                Details = AdminTvCollectionDetails.Of(latest);
+                SetContents(AdminTvCollectionContents.Of(latest));
+            }
+            else if (latest.Etag != previous.Etag) HasConflict = true;
+            else if (!EditingContents)
+            {
+                // A source refresh can change counts and group states without a new version.
+                Record = latest;
+                SetContents(Contents);
+            }
+        }
+        if (State == AdminTvCollectionState.Ready) RefreshChannels();
+        Raise();
+    }
+
+    private void RefreshChannels()
+    {
+        Known.MarkStale();
+        RefreshCounts();
+        Follow(again: true);
+        foreach (var row in _groups) row.ReadAgain();
     }
 
     private protected override void ClearPage()

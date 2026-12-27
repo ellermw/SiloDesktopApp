@@ -25,6 +25,7 @@ public sealed class AdminTvCollectionAdd : IDisposable
     public AdminTvCollectionChannelPicker Channels { get; }
     /// <summary>Not shown when <see cref="HasGroups"/> is false.</summary>
     public AdminTvCollectionGroupPicker Groups { get; }
+    public bool IsAdding => Channels.IsAdding || Groups.IsAdding;
     /// <summary>The tab "Source groups" is there: this server has live channels.</summary>
     public bool HasGroups => _page.HasLivePart;
     /// <summary>What the last addition came to, beside "Done".</summary>
@@ -121,7 +122,8 @@ public sealed class AdminTvCollectionGroupPicker : IDisposable
     public string Error { get; private set; } = "";
     public bool IsAdding => _adding.IsRunning;
     public string AddLabel => Text.Counted("collections.contents.addGroups", Chosen.Count);
-    public bool CanAdd => _page.CanEdit && !IsAdding && Chosen.Count > 0;
+    public bool CanAdd => _page.CanEdit && !IsAdding && Chosen.Count > 0
+        && !(KeepsInSync && _page.GrantsLoading && _page.Record is { GrantedProfileCount: > 0 });
 
     public void SetSource(string sourceId) => Search.SetSource(sourceId);
 

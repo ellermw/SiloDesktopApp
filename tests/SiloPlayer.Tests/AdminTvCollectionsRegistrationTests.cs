@@ -33,6 +33,20 @@ public sealed class AdminTvCollectionsRegistrationTests
     }
 
     [Fact]
+    public void EveryAdminPageIsInThePublishedResourceAllowlist()
+    {
+        var app = Path.Combine(TestRepository.Root, "src", "SiloPlayer");
+        var script = Read("installer/build.ps1");
+        var start = script.IndexOf("$ApprovedMonitorPublishedResources = @(", StringComparison.Ordinal);
+        var allowed = script[start..script.IndexOf(')', start)];
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(app, "Views", "Admin"), "*.xaml", SearchOption.AllDirectories))
+        {
+            var resource = Path.ChangeExtension(Path.GetRelativePath(app, file), ".xbf").Replace('\\', '/');
+            Assert.Contains($"'{resource}'", allowed);
+        }
+    }
+
+    [Fact]
     public void ALinkToAnotherPageIsOnlyDrawnWhenItIsThere()
     {
         Assert.Contains("else if (CanOpen(href)) Item(Text.T(\"collections.link.openSource\")", Read(Views + "AdminTvCollectionsPage.Contents.cs"));

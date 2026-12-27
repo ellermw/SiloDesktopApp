@@ -34,14 +34,16 @@ public sealed class AdminTvCollectionGroupRow
     public string Source => _page.Sources?.FirstOrDefault(row => row.Id == Group.SourceId)?.Name
         ?? Text.T(Group.IsSourceMissing ? "collections.contents.sourceDeleted" : "common.loading");
     /// <summary>How many channels it gives, and how many are left out.</summary>
-    public string Facts => Text.Counted("collections.card.channels", Group.ChannelCount)
+    public string Facts => _page.Contents.CountsPending && !Group.IsMissing ? Text.T("collections.contents.pendingCounts")
+        : Text.Counted("collections.card.channels", Group.ChannelCount)
         + (Group.LeftOutCount > 0 ? Text.Separator + Text.Counted("collections.contents.leftOutCount", Group.LeftOutCount) : "");
     /// <summary>Why it gives nothing, or null.</summary>
     public string? Missing => !Group.IsMissing ? null : Text.T(Group.IsSourceMissing ? "collections.contents.sourceMissing" : "collections.contents.groupMissing");
     /// <summary>Why the sync could not be ended.</summary>
     public string Error { get; private set; } = "";
     /// <summary>Its buttons are on.</summary>
-    public bool CanChange => _page.CanEdit && !_ending.IsRunning;
+    public bool CanChange => _page.CanEdit && !IsEnding;
+    internal bool IsEnding => _ending.IsRunning;
     /// <summary>Its channels can be shown, and kept when the sync ends.</summary>
     public bool HasChannels => !Group.IsMissing;
     /// <summary>The source's page; null when the source is deleted, where the menu offers "Remove group" in its place.</summary>
@@ -95,7 +97,15 @@ public sealed class AdminTvCollectionGroupRow
 
     internal void ReadAgain()
     {
-        if (IsOpen) _ = ReadAsync();
+        if (!IsOpen) return;
+        if (HasChannels) _ = ReadAsync();
+        else
+        {
+            _reading.Stop();
+            IsOpen = false;
+            _cursors.Clear();
+            _shown = null;
+        }
     }
 
     private async Task ReadAsync()
@@ -105,6 +115,7 @@ public sealed class AdminTvCollectionGroupRow
             page =>
             {
                 _shown = page;
+                _page.Known.Supplied(Group.Key, page.Items.Select(channel => channel.ChannelId));
                 // A later page that has emptied is not a place to be left: back to the first.
                 if (page.Items.Count == 0 && _cursors.Count > 0) { _cursors.Clear(); _ = ReadAsync(); }
             },
@@ -131,13 +142,26 @@ public sealed class AdminTvCollectionGroupRow
         if (!CanChange) return;
         Error = "";
         IReadOnlyList<string> ids = [];
-        if (!Group.IsMissing && (keep || _page.Contents.LeftOut.Count > 0))
+        var exclusions = new HashSet<string>(StringComparer.Ordinal);
+        if (keep || _page.Contents is { Groups.Count: > 1, LeftOut.Count: > 0 })
         {
             AdminTvListIds? found = null;
-            // Taken out, none of its channels is left out of anything any more, on or off. The answer is for the contents it was asked under: a save,
-            // a discard or a reload meanwhile, and it changes nothing.
             var query = new AdminTvCollectionQuery(new() { SourceId = Group.SourceId, SourceGroup = Group.Group, Enabled = keep ? true : null }, Listed: keep);
-            var asking = _ending.RunAsync(_page.Owner, ct => _page.Api.IdsAsync(_page.Owner!, query, ct), answer => found = answer,
+            var asking = _ending.RunAsync(_page.Owner, async ct =>
+            {
+                var owner = _page.Owner!;
+                var members = Group.IsMissing ? new AdminTvListIds() : await _page.Api.IdsAsync(owner, query, ct);
+                if (keep && members.Matching > members.Ids.Count) return members;
+                // The copy omits disabled/unlisted channels. A removal may also have a truncated
+                // membership list. Resolve outstanding exclusions directly, without either filter.
+                if (_page.Contents.Groups.Count > 1)
+                {
+                    foreach (var batch in _page.Contents.LeftOut.Except(members.Ids, StringComparer.Ordinal).Chunk(AdminTvCollectionsApi.IdsPerRead))
+                        foreach (var channel in await _page.Api.ChannelsByIdAsync(owner, batch, ct: ct))
+                            if (channel.Live is { } live && live.Source.Id == Group.SourceId && live.SourceGroup == Group.Group) exclusions.Add(channel.Id);
+                }
+                return members;
+            }, answer => found = answer,
                 error => Error = Presentation.ErrorText(error), _page.DraftToken);
             _page.Raise();
             var answered = await asking;
@@ -155,7 +179,7 @@ public sealed class AdminTvCollectionGroupRow
             }
             ids = found.Ids;
         }
-        _page.Edit(now => now.WithoutGroup(Group.Key, [.. ids], keep));
+        _page.Edit(now => now.WithoutGroup(Group.Key, [.. ids], keep, exclusions));
         _page.Announce(Text.T(keep ? "collections.contents.stopped" : "collections.contents.groupRemoved", ("group", Name)));
         _page.AskFocus(AdminTvCollectionFocus.Contents);
     }

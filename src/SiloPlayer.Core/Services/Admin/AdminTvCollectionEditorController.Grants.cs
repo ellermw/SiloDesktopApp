@@ -51,6 +51,7 @@ public sealed partial class AdminTvCollectionEditorController
         if (!CanEdit || _storedGrants is not { } stored) return;
         // The baseline is what the page showed when the editing began.
         _grants = new(_grants?.Base ?? stored, AdminTvCollectionGrants.With(Grants, profiles, granted));
+        if (!_grants.IsDirty) _grants = null;
         Edited();
     }
 

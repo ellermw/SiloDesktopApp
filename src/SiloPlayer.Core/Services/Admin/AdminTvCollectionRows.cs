@@ -13,7 +13,27 @@ internal sealed class AdminTvCollectionKnown(TimeProvider time)
 {
     private readonly Dictionary<string, (AdminTvListChannel Channel, DateTimeOffset ReadAt, int Round)> _channels = new(StringComparer.Ordinal);
     private readonly HashSet<string> _gone = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AdminTvCollectionGroupKey> _supplied = new(StringComparer.Ordinal);
     private int _round;
+
+    internal event Action? Updated;
+
+    internal void Supplied(AdminTvCollectionGroupKey group, IEnumerable<string> ids)
+    {
+        foreach (var id in ids) _supplied[id] = group;
+        Updated?.Invoke();
+    }
+
+    // True with no group means the channel is known not to contribute to a synced group.
+    internal bool TryGroup(string id, out AdminTvCollectionGroupKey? key)
+    {
+        key = null;
+        if (_supplied.TryGetValue(id, out var supplied)) { key = supplied; return true; }
+        if (!_channels.TryGetValue(id, out var entry) || entry.Round != _round) return IsGone(id);
+        var channel = entry.Channel;
+        if (channel.Enabled && channel.Live is { Present: true, SourceGroup: { } group } live) key = new(live.Source.Id, group);
+        return true;
+    }
 
     public AdminTvListChannel? Find(string id) => _channels.TryGetValue(id, out var known) ? known.Channel : null;
     public bool IsGone(string id) => _gone.Contains(id);
@@ -27,27 +47,35 @@ internal sealed class AdminTvCollectionKnown(TimeProvider time)
         foreach (var channel in channels)
         {
             _channels[channel.Id] = (channel, now, _round);
+            _supplied.Remove(channel.Id);
             _gone.Remove(channel.Id);
         }
+        Updated?.Invoke();
     }
 
     /// <summary>The answer to a read by id: one that is not in it no longer exists.</summary>
     public void Answered(IReadOnlyList<string> asked, IReadOnlyList<AdminTvListChannel> channels)
     {
-        Take(channels);
         foreach (var id in asked.Except(channels.Select(channel => channel.Id), StringComparer.Ordinal))
         {
             _channels.Remove(id);
+            _supplied.Remove(id);
             _gone.Add(id);
         }
+        Take(channels);
     }
 
     /// <summary>Everything read is read again when it is shown. It goes on being named meanwhile.</summary>
-    public void MarkStale() => _round++;
+    public void MarkStale()
+    {
+        _supplied.Clear();
+        _round++;
+    }
 
     public void Clear()
     {
         _channels.Clear();
+        _supplied.Clear();
         _gone.Clear();
     }
 }

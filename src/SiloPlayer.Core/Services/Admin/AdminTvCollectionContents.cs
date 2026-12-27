@@ -36,6 +36,10 @@ public sealed record AdminTvCollectionContents(IReadOnlyList<string> ChannelIds,
 
     public bool IsEmpty => ChannelIds.Count == 0 && Groups.Count == 0;
 
+    // Newly chosen groups start with the source's total, before any of our own channels are deducted.
+    private IReadOnlyDictionary<AdminTvCollectionGroupKey, long> AddedCounts { get; init; } = new Dictionary<AdminTvCollectionGroupKey, long>();
+    internal bool CountsPending { get; private init; }
+
     /// <summary>The same channels and groups. What a group counts now is the server's, not an edit.</summary>
     public bool SameAs(AdminTvCollectionContents other) =>
         (ReferenceEquals(ChannelIds, other.ChannelIds) || ChannelIds.SequenceEqual(other.ChannelIds, StringComparer.Ordinal))
@@ -55,7 +59,45 @@ public sealed record AdminTvCollectionContents(IReadOnlyList<string> ChannelIds,
     public AdminTvCollectionContents WithGroups(IEnumerable<AdminTvCollectionGroup> groups)
     {
         var held = Groups.Select(group => group.Key).ToHashSet();
-        return this with { Groups = [.. Groups, .. groups.Where(group => held.Add(group.Key))] };
+        var added = groups.Where(group => held.Add(group.Key)).ToArray();
+        var counts = new Dictionary<AdminTvCollectionGroupKey, long>(AddedCounts);
+        foreach (var group in added) counts[group.Key] = group.ChannelCount;
+        return this with { Groups = [.. Groups, .. added], AddedCounts = counts };
+    }
+
+    /// <summary>Apply membership differences once, relative to the server's counts, not to a previous draft.</summary>
+    internal AdminTvCollectionContents Counted(AdminTvCollectionRecord record, AdminTvCollectionKnown known)
+    {
+        if (Groups.Count == 0) return this;
+        var saved = record.Groups.ToDictionary(group => group.Key);
+        var totals = Groups.ToDictionary(group => group.Key, group => saved.GetValueOrDefault(group.Key)
+            ?? group with { ChannelCount = AddedCounts.GetValueOrDefault(group.Key, group.ChannelCount), LeftOutCount = 0 });
+        var adding = totals.Keys.Any(key => !saved.ContainsKey(key));
+        var pending = false;
+
+        void Adjust(IReadOnlyList<string> before, IReadOnlyList<string> after, bool excluded)
+        {
+            var was = before.ToHashSet(StringComparer.Ordinal);
+            var now = after.ToHashSet(StringComparer.Ordinal);
+            foreach (var id in was.Union(now))
+            {
+                if (!adding && was.Contains(id) == now.Contains(id)) continue;
+                if (!known.TryGroup(id, out var key)) { pending = true; continue; }
+                if (key == null || !totals.TryGetValue(key.Value, out var group) || group.IsMissing) continue;
+                var delta = (saved.ContainsKey(key.Value) && was.Contains(id) ? 1 : 0) - (now.Contains(id) ? 1 : 0);
+                if (delta != 0) totals[key.Value] = group with
+                {
+                    ChannelCount = group.ChannelCount + delta,
+                    LeftOutCount = group.LeftOutCount - (excluded ? delta : 0),
+                };
+            }
+        }
+
+        Adjust(record.ChannelIds, ChannelIds, false);
+        Adjust(record.LeftOutChannelIds, LeftOut, true);
+        // A source can change between the count and the channel read.
+        pending |= totals.Values.Any(group => group.ChannelCount < 0 || group.LeftOutCount < 0);
+        return this with { Groups = [.. Groups.Select(group => totals[group.Key])], CountsPending = pending };
     }
 
     /// <summary>
@@ -63,9 +105,10 @@ public sealed record AdminTvCollectionContents(IReadOnlyList<string> ChannelIds,
     /// left out of anything any more.
     /// </summary>
     /// <param name="ids">The channels the group has now, as far as they are known.</param>
-    public AdminTvCollectionContents WithoutGroup(AdminTvCollectionGroupKey group, IReadOnlyCollection<string> ids, bool keep)
+    public AdminTvCollectionContents WithoutGroup(AdminTvCollectionGroupKey group, IReadOnlyCollection<string> ids, bool keep, IEnumerable<string>? exclusions = null)
     {
         var its = ids.ToHashSet(StringComparer.Ordinal);
+        if (exclusions != null) its.UnionWith(exclusions);
         var groups = Groups.Where(held => held.Key != group).ToArray();
         var rest = this with
         {

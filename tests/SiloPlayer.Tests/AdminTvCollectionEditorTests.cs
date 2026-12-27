@@ -168,6 +168,64 @@ public sealed class AdminTvCollectionEditorTests
     });
 
     [Fact]
+    public void GroupCountsFollowPromotionsAndRemovals() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.The.LeftOut = ["1"];
+        await bench.OpenAsync();
+        var group = bench.Page.Groups[0];
+        bench.Page.OpenAdd();
+        var channels = bench.Page.Add!.Channels;
+        await Until(() => channels.Settled, "the channels");
+        channels.Tick("1", true);
+        channels.AddSelected();
+        Assert.Empty(bench.Page.Contents.LeftOut);
+        Assert.Equal((1L, 0L), (group.Group.ChannelCount, group.Group.LeftOutCount));
+        channels.Tick("2", true);
+        channels.AddSelected();
+        Assert.Equal(0, group.Group.ChannelCount);
+        bench.Page.CloseAdd();
+        bench.Page.RemoveChannel("2");
+        Assert.Equal(1, group.Group.ChannelCount);
+        bench.Page.RemoveChannel("1");
+        Assert.Equal(2, group.Group.ChannelCount);
+    });
+
+    [Fact]
+    public void ANewGroupDoesNotCountAnOwnedChannel() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.The.Groups.Clear();
+        bench.Server.The.Channels = ["1"];
+        await bench.OpenAsync();
+        bench.Page.OpenAdd();
+        var groups = bench.Page.Add!.Groups;
+        await Until(() => groups.Rows != null, "the group");
+        groups.Tick(groups.Rows![0].Offer, true);
+        await groups.AddAsync();
+        Assert.Equal("1 channel", Assert.Single(bench.Page.Groups).Facts);
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ExclusionsAreResolvedEvenOutsideTheMembershipAnswer(bool keep) => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Lineup[0] = bench.Server.Lineup[0] with { Enabled = false };
+        bench.Server.Lineup.Add(new("5", "Match", "5", "src-1", "Sports"));
+        bench.Server.The.Groups.Add(("src-1", "Sports", "following"));
+        bench.Server.The.LeftOut = ["1", "5"];
+        await bench.OpenAsync();
+        var group = bench.Page.Groups[0];
+        if (keep) await group.StopSyncingAsync();
+        else
+        {
+            bench.Server.Intercept = asked => asked.Op == Server.Ids ? AdminTvServer.Json(new() { ["ids"] = AdminTvRow.Strings(["2"]), ["matching"] = 10_001 }) : null;
+            await group.RemoveAsync();
+        }
+        Assert.Equal(["5"], bench.Page.Contents.LeftOut);
+        Assert.Equal(keep ? "2" : "", Own(bench));
+    });
+
+    [Fact]
     public void EndingASyncKeepsTodaysChannels() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
     {
         bench.Server.The.Channels = ["9"];
@@ -336,6 +394,69 @@ public sealed class AdminTvCollectionEditorTests
         Assert.Equal("Open to everyone \u00B7 2 enabled channels", reach.Summary);
         Assert.Equal(("Change access mode", "settings"), reach.EveryoneNotice!.Single(part => part.Tag != null));
         Assert.Contains("only administrators can watch", reach.EmptyText);
+    });
+
+    [Fact]
+    public void SourceAndAccessNamesStayWhileTheEditorIsOpen() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.ReachItems = new JsonArray(JsonNode.Parse("""{"subject":{"kind":"group","name":"Family"},"via":[{"kind":"source","source_id":"src-1"},{"kind":"collection","collection_id":"3"}],"whole":true}"""));
+        await bench.OpenAsync();
+        bench.Page.OpenWho();
+        var reach = bench.Page.Reach!;
+        await Until(() => !reach.IsLoading, "the access list");
+        var before = Assert.Single(reach.Rows);
+        bench.Time.Advance(TimeSpan.FromMinutes(6));
+        bench.Page.SetName("Edited");
+        Assert.Equal("Playlist A", bench.Page.Groups[0].Source);
+        Assert.False(reach.IsLoading);
+        Assert.Equal(before, Assert.Single(reach.Rows));
+    });
+
+    [Fact]
+    public void NewsRefreshesTheRecordAndReportsDeletion() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        await bench.OpenAsync();
+        var page = bench.Page;
+        bench.Server.The.Name = "New name";
+        bench.Server.The.Channels = ["9"];
+        bench.Server.The.Revision++;
+        page.LineupChanged();
+        bench.Time.Advance(TimeSpan.FromSeconds(1));
+        await Until(() => page.Details.Name == "New name", "the refreshed record");
+        Assert.Equal("9", Own(bench));
+        Assert.Equal(bench.Server.The.Etag, page.Record!.Etag);
+        bench.Server.The.Groups[0] = ("src-1", "News", "group_missing");
+        page.LineupChanged();
+        bench.Time.Advance(TimeSpan.FromSeconds(1));
+        await Until(() => page.Groups[0].Missing != null, "the missing group");
+        Assert.Equal(1, page.Record!.ChannelCount);
+        Assert.False(page.Groups[0].HasChannels);
+        Assert.False(page.IsDirty);
+        await bench.SettleAsync();
+        bench.Server.Collections.Clear();
+        page.LineupChanged();
+        bench.Time.Advance(TimeSpan.FromSeconds(1));
+        await Until(() => page.State == AdminTvCollectionState.NotFound, "the deletion");
+        Assert.False(page.CanEdit);
+    });
+
+    [Fact]
+    public void NewsCannotAdvanceTheVersionUnderEdits() => AdminTvCollectionBench.Run(Server.WithOwn(2), async bench =>
+    {
+        await bench.OpenAsync();
+        var etag = bench.Page.Record!.Etag;
+        bench.Page.SetName("Mine");
+        bench.Page.RemoveChannel("c1");
+        bench.Server.The.Name = "Theirs";
+        bench.Server.The.Channels = ["c1"];
+        bench.Server.The.Revision++;
+        bench.Page.LineupChanged();
+        bench.Time.Advance(TimeSpan.FromSeconds(1));
+        await Until(() => bench.Page.HasConflict, "the conflict");
+        Assert.Equal(etag, bench.Page.Record!.Etag);
+        Assert.Equal("Mine", bench.Page.Details.Name);
+        Assert.Equal("c2", Own(bench));
+        Assert.False(bench.Page.CanSave);
     });
 
     [Fact]

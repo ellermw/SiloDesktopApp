@@ -138,12 +138,13 @@ public sealed class AdminTvCollectionChannelPicker : IDisposable
         get
         {
             if (Shown is not { } page) return null;
-            var synced = _page.Contents.Groups.Select(group => group.Key).ToHashSet();
+            var synced = _page.Contents.Groups.Where(group => !group.IsMissing).Select(group => group.Key).ToHashSet();
             var ticked = _ticked.ToHashSet(StringComparer.Ordinal);
             return [.. page.Items.Select(channel =>
             {
                 var held = _page.Holds(channel.Id);
-                var through = !held && channel.Live is { SourceGroup: { } group } live && !_page.LeavesOut(channel.Id) && synced.Contains(new(live.Source.Id, group));
+                var through = !held && channel.Enabled && channel.Live is { Present: true, SourceGroup: { } group } live
+                    && !_page.LeavesOut(channel.Id) && synced.Contains(new(live.Source.Id, group));
                 return new AdminTvCollectionChannelChoice(channel, held ? AdminTvCollectionChannelState.Held : through ? AdminTvCollectionChannelState.Synced
                     : channel.Enabled ? AdminTvCollectionChannelState.On : AdminTvCollectionChannelState.Off, held || ticked.Contains(channel.Id));
             })];
@@ -310,7 +311,8 @@ public sealed class AdminTvCollectionChannelPicker : IDisposable
         _cut = null;
         _failedAdd = "";
         var filter = asked.Of.Filter;
-        var groups = _page.Contents.Groups.Select(group => group.Key).Where(group => filter.Kind != "scheduled"
+        var groups = _page.Contents.Groups.Where(group => !group.IsMissing).Select(group => group.Key)
+            .Where(group => filter.Kind != "scheduled" && filter.Enabled != false && filter.HasRule != false
             && (filter.SourceId == null || filter.SourceId == group.SourceId) && (filter.SourceGroup == null || filter.SourceGroup == group.Group)).ToArray();
         IReadOnlyList<string>? ids = null;
         var adding = _adding.RunAsync(_page.Owner, async ct =>
@@ -322,8 +324,11 @@ public sealed class AdminTvCollectionChannelPicker : IDisposable
             if (found.Matching > found.Ids.Count) return (found, through);
             foreach (var some in groups.Chunk(GroupReads))
                 foreach (var answer in await Task.WhenAll(some.Select(group =>
-                    _page.Api.IdsAsync(owner, asked.Of with { Filter = filter with { SourceId = group.SourceId, SourceGroup = group.Group } }, ct))))
+                    _page.Api.IdsAsync(owner, asked.Of with { Listed = true, Filter = filter with { SourceId = group.SourceId, SourceGroup = group.Group, Enabled = true } }, ct))))
+                {
+                    if (answer.Matching > answer.Ids.Count) return (found: answer, through);
                     through.UnionWith(answer.Ids);
+                }
             return (found, through);
         }, answer =>
         {

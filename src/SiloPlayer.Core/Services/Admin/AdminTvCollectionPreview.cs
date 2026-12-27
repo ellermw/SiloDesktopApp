@@ -15,10 +15,8 @@ public sealed class AdminTvCollectionPreview
     public const int Size = 12;
     private const int Read = AdminTvCollectionsApi.PageSize;
     private const int MaxIds = AdminTvCollectionsApi.IdsPerRead;
-    /// <summary>Own channels an unsaved preview reads, in as many reads as that takes.</summary>
-    private const int MaxOwn = 1000;
-    /// <summary>Groups an unsaved preview reads: the first of them fill it.</summary>
-    private const int MaxGroups = 12;
+    private const int ConcurrentGroups = 6;
+    private const int MaxGroupPages = 200;
     private const int Kept = 20;
 
     private readonly AdminTvCollectionsModel _page;
@@ -42,7 +40,7 @@ public sealed class AdminTvCollectionPreview
         else if (_key != null && _of.Id == id && ReferenceEquals(_of.Contents, contents) && _of.Order == order && _of.Saved == saved) return;
         _of = (id, contents, order, saved);
         var key = string.Join('\u0001', [id, saved ? "saved" : "edited", order,
-            .. contents.ChannelIds.Take(MaxOwn), "\u0002", .. contents.Groups.Take(MaxGroups).SelectMany(group => new[] { group.SourceId, group.Group }),
+            .. contents.ChannelIds, "\u0002", .. contents.Groups.SelectMany(group => new[] { group.SourceId, group.Group, group.State }),
             "\u0002", .. contents.LeftOut]);
         if (key == _key && !again) return;
         _key = key;
@@ -102,13 +100,15 @@ public sealed class AdminTvCollectionPreview
         async Task<IReadOnlyList<AdminTvListChannel>> SyncedAsync(AdminTvCollectionGroupKey group)
         {
             var rows = new List<AdminTvListChannel>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             string? cursor = null;
             do
             {
                 var page = await PageAsync(new() { SourceId = group.SourceId, SourceGroup = group.Group }, cursor == null ? Read : MaxIds, cursor);
                 rows.AddRange(page.Items.Where(channel => !passed.Contains(channel.Id)));
-                // A cursor that repeats would loop for ever.
-                cursor = page.NextCursor == cursor ? null : page.NextCursor;
+                cursor = page.NextCursor;
+                if (cursor != null && (!seen.Add(cursor) || seen.Count >= MaxGroupPages && rows.Count < Size))
+                    throw new InvalidDataException("Invalid preview continuation.");
             }
             while (cursor != null && rows.Count < Size);
             return rows;
@@ -118,7 +118,7 @@ public sealed class AdminTvCollectionPreview
         async Task<IReadOnlyList<AdminTvListChannel>> OwnAsync()
         {
             var rows = new List<AdminTvListChannel>();
-            foreach (var ids in contents.ChannelIds.Take(MaxOwn).Chunk(MaxIds))
+            foreach (var ids in contents.ChannelIds.Chunk(MaxIds))
             {
                 if (order == "manual" && rows.Count >= Size) break;
                 rows.AddRange(await api.ChannelsByIdAsync(owner, ids, shownOnly: true, sort, ct));
@@ -126,13 +126,18 @@ public sealed class AdminTvCollectionPreview
             return rows;
         }
 
-        async Task<IReadOnlyList<AdminTvListChannel>> HeldAsync() => (await PageAsync(new() { CollectionId = id })).Items;
-
-        var own = OwnAsync();
-        var lists = contents.Groups.Count == 0 ? [] : saved ? [HeldAsync()] : contents.Groups.Take(MaxGroups).Select(group => SyncedAsync(group.Key)).ToArray();
-        await Task.WhenAll(lists.Prepend(own));
-        var synced = lists.SelectMany(list => list.Result).Where(channel => !passed.Contains(channel.Id)).DistinctBy(channel => channel.Id);
-        return Order(await own, synced, contents.ChannelIds, order);
+        var own = await OwnAsync();
+        var synced = new List<AdminTvListChannel>();
+        if (contents.Groups.Count > 0 && (order != "manual" || own.Count < Size))
+        {
+            if (saved) synced.AddRange((await PageAsync(new() { CollectionId = id })).Items.Where(channel => !passed.Contains(channel.Id)));
+            else foreach (var batch in contents.Groups.Where(group => !group.IsMissing).Chunk(ConcurrentGroups))
+            {
+                ct.ThrowIfCancellationRequested();
+                foreach (var rows in await Task.WhenAll(batch.Select(group => SyncedAsync(group.Key)))) synced.AddRange(rows.Take(Size));
+            }
+        }
+        return Order(own, synced.DistinctBy(channel => channel.Id), contents.ChannelIds, order);
     }
 
     /// <summary>

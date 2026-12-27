@@ -71,7 +71,9 @@ public sealed class AdminTvCollectionKept<T>(AdminMonitorAuthority authority, Ti
     private bool _stale;
 
     private bool IsMine => _value != null && authority.IsAvailable && _epoch == authority.Epoch;
-    public T? Value => IsMine && time.GetUtcNow() - _readAt < KeepFor ? _value : null;
+    public T? Value => At(time.GetUtcNow());
+    // Retention limits reuse at entry, not the lifetime of an answer on a mounted page.
+    internal T? At(DateTimeOffset opened) => IsMine && opened - _readAt < KeepFor ? _value : null;
     public bool IsFresh => IsMine && !_stale && time.GetUtcNow() - _readAt < Fresh;
 
     internal void Set(T value)
@@ -85,7 +87,7 @@ public sealed class AdminTvCollectionKept<T>(AdminMonitorAuthority authority, Ti
     /// <summary>What a write made of it, until it is read again.</summary>
     internal void Change(Func<T, T> change)
     {
-        if (Value is { } value) _value = change(value);
+        if (IsMine && _value is { } value) _value = change(value);
         _stale = true;
     }
 
@@ -139,7 +141,7 @@ public abstract class AdminTvCollectionsModel : IDisposable
         private readonly AdminTvCollectionRead _read = new();
 
         /// <summary>The last answer. A read that fails keeps the one before it.</summary>
-        public T? Value => kept.Value;
+        public T? Value => page.Owner is { IsCurrent: true } ? kept.At(page._opened) : null;
         public Exception? Error { get; private set; }
         /// <summary>There is an answer, or the read failed.</summary>
         public bool Answered => Value != null || Error != null;
@@ -169,6 +171,7 @@ public abstract class AdminTvCollectionsModel : IDisposable
     private static readonly TimeSpan NewsWait = TimeSpan.FromSeconds(1);
     private readonly AdminAuthorityLifetime _lifetime;
     private readonly AdminTvCollectionRead _news = new();
+    private DateTimeOffset _opened;
     private SynchronizationContext? _context;
     private bool _newsPending;
     private bool _shown = true;
@@ -206,6 +209,7 @@ public abstract class AdminTvCollectionsModel : IDisposable
         _context = SynchronizationContext.Current;
         _lifetime.Resume();
         var owner = _lifetime.Open();
+        _opened = Time.GetUtcNow();
         Clear();
         return owner;
     }
@@ -301,11 +305,12 @@ public abstract class AdminTvCollectionsModel : IDisposable
     /// <summary>Everything read is out of date. What is shown stays until its answer is in.</summary>
     private protected void ReadEverythingAgain()
     {
+        var news = _newsPending;
         _newsPending = false;
-        ReadAgain();
+        ReadAgain(news);
     }
 
-    private protected abstract void ReadAgain();
+    private protected abstract void ReadAgain(bool news);
 
     public void Dispose()
     {

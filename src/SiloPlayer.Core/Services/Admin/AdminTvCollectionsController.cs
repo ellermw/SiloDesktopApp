@@ -61,7 +61,8 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
     public void Open()
     {
         OpenOwner();
-        _ = CollectionsRead.EnsureAsync();
+        // Channels can write collections while this page is away and not receiving news.
+        _ = CollectionsRead.ReadAgainAsync();
         _ = SourcesRead.EnsureAsync();
         Raise();
     }
@@ -103,7 +104,7 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
         base.SharedAnswered();
     }
 
-    private protected override void ReadAgain()
+    private protected override void ReadAgain(bool news)
     {
         _ = CollectionsRead.ReadAgainAsync();
         _ = SourcesRead.ReadAgainAsync();
@@ -225,15 +226,30 @@ public sealed class AdminTvNewCollection : IDisposable
 
     public void ShowMoreSources() => Set(() => _sourcesShown += SourcesShown);
 
-    public void PickSource(AdminTvListSource source)
+    public bool PickSource(AdminTvListSource source)
     {
-        if (Source?.Id != source.Id) Group = null;
-        Source = source;
-        Groups.SetSource(source.Id);
+        if (Step != AdminTvNewCollectionStep.PickGroup || SourceOptions.FirstOrDefault(row => row.Id == source.Id) is not { } current)
+        {
+            _page.Raise();
+            return false;
+        }
+        if (Source?.Id != current.Id) Group = null;
+        Source = current;
+        Groups.SetSource(current.Id);
         _page.Raise();
+        return true;
     }
 
-    public void PickGroup(AdminTvCollectionOffer group) => Set(() => Group = group);
+    public bool PickGroup(AdminTvCollectionOffer group)
+    {
+        if (Step != AdminTvNewCollectionStep.PickGroup || Groups.Rows?.FirstOrDefault(row => row.Key == group.Key) is not { } current)
+        {
+            _page.Raise();
+            return false;
+        }
+        Set(() => Group = current);
+        return true;
+    }
 
     /// <summary>Goes on with the group chosen: the collection is named after it.</summary>
     public void ContinueWithGroup()
@@ -246,7 +262,14 @@ public sealed class AdminTvNewCollection : IDisposable
 
     internal void SourcesAnswered()
     {
-        if (Step == AdminTvNewCollectionStep.PickGroup && OffersGroup == false) Step = AdminTvNewCollectionStep.Choose;
+        if (Step != AdminTvNewCollectionStep.PickGroup) return;
+        if (Source is { } chosen && _page.Sources is { } sources && sources.All(row => row.Id != chosen.Id))
+        {
+            Source = null;
+            Group = null;
+            Groups.SetSource(null);
+        }
+        if (OffersGroup == false) Step = AdminTvNewCollectionStep.Choose;
     }
 
     // ------------------------------------------------------------------------------------

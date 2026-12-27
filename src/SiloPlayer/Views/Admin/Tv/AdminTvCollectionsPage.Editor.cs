@@ -341,7 +341,7 @@ public sealed partial class AdminTvCollectionsPage
     private void DrawNotices(AdminTvCollectionEditorController editor)
     {
         Kit.Show(_conflict, editor.HasConflict);
-        _reload.IsEnabled = !editor.IsBusy;
+        _reload.IsEnabled = editor.CanReload;
 
         var reloaded = editor.HasConflict ? null : editor.Reloaded;
         Kit.Show(_reloaded, reloaded != null);

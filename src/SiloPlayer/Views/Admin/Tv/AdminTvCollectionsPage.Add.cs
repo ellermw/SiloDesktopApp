@@ -52,11 +52,17 @@ public sealed partial class AdminTvCollectionsPage
             {
                 Kit.Show(tabs.Root, add.HasGroups);
                 if (!add.HasGroups) tabs.Choose(0);
+                done.IsEnabled = !add.IsAdding;
                 AdminSettingsUi.UpdateLiveText(added, add.Added);
                 channels.Draw();
                 groups.Draw();
             },
-            Refuse = () => { _editor?.CloseAdd(); return true; },
+            Refuse = () =>
+            {
+                if (add.IsAdding) return false;
+                _editor?.CloseAdd();
+                return true;
+            },
         };
 
         // The bar of a pane that scrolls stands beside what it holds.

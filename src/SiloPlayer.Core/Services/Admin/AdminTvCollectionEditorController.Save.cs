@@ -44,7 +44,7 @@ public sealed partial class AdminTvCollectionEditorController
     public bool RequiresLeaveConfirmation => IsDirty || _shelved != null && !IsDeleted;
 
     public string SaveLabel => Text.T(IsBusy ? "web.ui.saving" : Error.Length > 0 ? "common.tryAgain" : "common.save");
-    public bool CanSave => IsDirty && CanEdit && !HasConflict && !TooManyProfiles && Missing.Count == 0;
+    public bool CanSave => IsDirty && CanEdit && !HasConflict && !EditingContents && !TooManyProfiles && Missing.Count == 0;
     /// <summary>What is unsaved, or what keeps it from being saved.</summary>
     public string SaveMessage => HasConflict ? Text.T("builder.save.afterReload")
         : TooManyProfiles ? Text.T("collections.profileLimit", ("limit", Text.Number(AdminTvCollectionsApi.ProfileLimit)))
@@ -110,7 +110,13 @@ public sealed partial class AdminTvCollectionEditorController
                     var now = Mine(await Api.ProfilesAsync(owner, start.Id));
                     var wanted = grants.Merge(now).Select(profile => profile.Key).ToHashSet();
                     var kept = now.Where(profile => wanted.Contains(profile.Key)).ToArray();
-                    if (kept.Length < now.Count) _storedGrants = Mine(await Api.ReplaceProfilesAsync(owner, start.Id, kept));
+                    if (kept.Length < now.Count)
+                    {
+                        var stored = Mine(await Api.ReplaceProfilesAsync(owner, start.Id, kept));
+                        _storedGrants = stored;
+                        var remaining = new AdminTvCollectionGrants(stored, grants.Merge(stored));
+                        grants = _grants = remaining.IsDirty ? remaining : null;
+                    }
                 }
                 if (detailsDirty)
                 {
@@ -122,7 +128,6 @@ public sealed partial class AdminTvCollectionEditorController
                     current = Mine(await Api.ReplaceContentsAsync(owner, current, contents));
                     Record = current;
                     SetContents(AdminTvCollectionContents.Of(current));
-                    _shelved = null;
                 }
                 // Other grants may have landed during the writes before this one.
                 if (profiles != null && !ReferenceEquals(current, start)) profiles = await MergedAsync();
@@ -165,6 +170,8 @@ public sealed partial class AdminTvCollectionEditorController
     {
         var owner = Owner;
         IsBusy = true;
+        _loading.Stop();
+        _readingGrants.Stop();
         EndDraft();
         ClearError();
         Raise();
@@ -210,7 +217,6 @@ public sealed partial class AdminTvCollectionEditorController
         _nameError = "";
         ClearError();
         Details = AdminTvCollectionDetails.Of(record);
-        _shelved = null;
         _grants = null;
         ReplaceContents(AdminTvCollectionContents.Of(record));
         Raise();
@@ -219,16 +225,20 @@ public sealed partial class AdminTvCollectionEditorController
 
     // --- After a conflict --------------------------------------------------------------------
 
+    // A second conflict must not replace an earlier list that is still awaiting a decision.
+    public bool CanReload => CanEdit && !EditingContents && !(HasShelved && ContentsDirty);
+
     /// <summary>
     /// Reads the latest version. The details are carried over field by field. What it holds is one value, so two edits to it are not merged: when both sides
     /// changed it, the other administrator's is shown and this one's is set aside, to put back on purpose.
     /// </summary>
     public async Task ReloadAsync()
     {
-        if (IsBusy || Record is not { } previous || Owner is not { } owner) return;
+        if (!CanReload || Record is not { } previous || Owner is not { } owner) return;
         AdminTvCollectionRecord? latest = null;
         Exception? failure = null;
         IsBusy = true;
+        _loading.Stop();
         EndDraft();
         Raise();
         try { latest = await Api.GetAsync(owner, _id); }
@@ -260,7 +270,7 @@ public sealed partial class AdminTvCollectionEditorController
             return get(draft);
         }
 
-        Details = new(Rebased("collections.field.name", form => form.Name), Rebased("collections.field.defaultVisible", form => form.DefaultVisible),
+        Details = new(Rebased("collections.field.name", form => form.Name.Trim()), Rebased("collections.field.defaultVisible", form => form.DefaultVisible),
             Rebased("collections.field.order", form => form.Order));
         var (mine, before, theirs) = (Contents, AdminTvCollectionContents.Of(previous), AdminTvCollectionContents.Of(latest));
         var list = Text.T("collections.contents.title");

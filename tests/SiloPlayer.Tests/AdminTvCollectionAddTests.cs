@@ -69,6 +69,46 @@ public sealed class AdminTvCollectionAddTests
     });
 
     [Fact]
+    public void OnlyEnabledListedChannelsAreSuppliedByAGroup() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Lineup[0] = bench.Server.Lineup[0] with { Enabled = false };
+        bench.Server.Lineup[1] = bench.Server.Lineup[1] with { Listed = false };
+        var channels = (await OpenAsync(bench)).Channels;
+        Assert.Equal([AdminTvCollectionChannelState.Off, AdminTvCollectionChannelState.On], channels.Rows!.Take(2).Select(row => row.State));
+        channels.SetState(AdminTvChannelState.Off);
+        await Until(() => channels.Settled, "disabled channels");
+        await channels.AddAllAsync();
+        Assert.Equal("1", Own(bench));
+        channels.SetState(AdminTvChannelState.All);
+        await Until(() => channels.Settled, "all channels");
+        await channels.AddAllAsync();
+        Assert.Equal("1 2 7 8 9", Own(bench));
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DoneWaitsForBulkAdditions(bool group) => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.The.Groups.Clear();
+        var add = await OpenAsync(bench);
+        await Until(() => add.Groups.Rows != null, "the source groups");
+        add.Groups.Tick(add.Groups.Rows![0].Offer, true);
+        add.Groups.SetKeepsInSync(false);
+        var gate = new TaskCompletionSource();
+        bench.Server.Hold = asked => asked.Op == Server.Ids ? gate.Task : null;
+        var adding = group ? add.Groups.AddAsync() : add.Channels.AddAllAsync();
+        Assert.True(add.IsAdding);
+        bench.Page.CloseAdd();
+        Assert.Same(add, bench.Page.Add);
+        gate.SetResult();
+        await adding;
+        bench.Page.CloseAdd();
+        Assert.Null(bench.Page.Add);
+        Assert.Equal(group ? "1 2" : "1 2 7 8 9", Own(bench));
+    });
+
+    [Fact]
     public void AnAnswerOfIdsIsDroppedOnceAnotherSearchIsTyped() => AdminTvCollectionBench.Run(Server.WithOwn(1, 5), async bench =>
     {
         var add = await OpenAsync(bench);
@@ -225,6 +265,30 @@ public sealed class AdminTvCollectionAddTests
     });
 
     [Fact]
+    public void SyncWaitsForTheChildWarning() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.The.Groups.Clear();
+        bench.Server.The.Profiles.Add(("5", "p2"));
+        var gate = new TaskCompletionSource();
+        bench.Server.Hold = asked => asked.Op == Server.GetProfiles ? gate.Task : null;
+        bench.Page.Open("3");
+        await Until(() => bench.Page.CanEdit, "the collection");
+        bench.Page.OpenAdd();
+        var groups = bench.Page.Add!.Groups;
+        await Until(() => groups.Rows != null, "the groups");
+        groups.Tick(groups.Rows![0].Offer, true);
+        Assert.False(groups.CanAdd);
+        await groups.AddAsync();
+        Assert.Empty(bench.Page.Groups);
+        groups.SetKeepsInSync(false);
+        Assert.True(groups.CanAdd);
+        groups.SetKeepsInSync(true);
+        gate.SetResult();
+        await Until(() => groups.CanAdd, "profile permissions");
+        Assert.Contains("1 child profile", groups.Warning);
+    });
+
+    [Fact]
     public void GrantsThatCouldNotBeReadAreAWarningToo() => AdminTvCollectionBench.Run(Server.WithOwn(1), async bench =>
     {
         bench.Server.The.Profiles = [("5", "p2")];
@@ -272,6 +336,44 @@ public sealed class AdminTvCollectionAddTests
         Assert.Equal("2 synced groups", rows[3].Sync);
         Assert.Equal("/admin/tv/collections/3", rows[0].Href);
         Assert.Same(rows, bench.List.Rows);
+    });
+
+    [Fact]
+    public void AnOpenListKeepsItsRowsAndRenderedOptionsAreCheckedByIdentity() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Lineup.Add(new("6", "Match", "6", "src-1", "Sports"));
+        bench.List.Open();
+        await Until(() => bench.List.Rows != null && bench.List.Sources != null, "the list");
+        var rows = bench.List.Rows;
+        bench.List.StartCreating();
+        var creating = bench.List.Creating!;
+        creating.ChooseGroup();
+        var source = Assert.Single(creating.SourceOptions);
+        bench.Time.Advance(TimeSpan.FromMinutes(6));
+        Assert.True(creating.PickSource(source));
+        Assert.Same(rows, bench.List.Rows);
+        await Until(() => creating.Groups.Rows?.Count == 2, "both groups");
+        var news = creating.Groups.Rows![0];
+        creating.Groups.SetTyped("Sports");
+        bench.Time.Advance(TimeSpan.FromMilliseconds(250));
+        await Until(() => creating.Groups.Rows?.Count == 1, "the narrowed list");
+        Assert.False(creating.PickGroup(news));
+        Assert.Null(creating.Group);
+        creating.SetSourceTyped("another source");
+        Assert.False(creating.PickSource(source));
+    });
+
+    [Fact]
+    public void ReturningFromChannelsRevalidatesEvenAFreshList() => AdminTvCollectionBench.Run(Server.WithOwn(1), async bench =>
+    {
+        bench.List.Open();
+        await Until(() => bench.List.Rows != null, "the list");
+        bench.List.Suspend();
+        bench.Server.Collections.Add(new() { Id = "4", Name = "From Channels" });
+        bench.List.Open();
+        Assert.False(bench.List.IsLoading);
+        await Until(() => bench.List.Rows?.Count == 2, "the collection created on Channels");
+        Assert.Equal("From Channels", bench.List.Rows![1].Name);
     });
 
     [Fact]

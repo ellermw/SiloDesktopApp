@@ -166,6 +166,7 @@ public static class AdminTvCollectionsText
         ["collections.contents.own"] = "Added by you",
         ["collections.contents.ownSorted"] = "sorted by the order above",
         ["collections.contents.part"] = "channels",
+        ["collections.contents.pendingCounts"] = "Counts update after saving.",
         ["collections.contents.putBack"] = "Put back",
         ["collections.contents.putBackNamed"] = "Put back {name}",
         ["collections.contents.removeGroup"] = "Remove group",

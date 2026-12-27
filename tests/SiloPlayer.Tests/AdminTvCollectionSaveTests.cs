@@ -65,6 +65,59 @@ public sealed class AdminTvCollectionSaveTests
     });
 
     [Fact]
+    public void ARevokedProfileCanBeGrantedAgainAfterTheContentsFail() => AdminTvCollectionBench.Run(Granted(Server.WithOwn(2)), async bench =>
+    {
+        await bench.OpenAsync();
+        var page = bench.Page;
+        page.Grant([Kid], false);
+        page.RemoveChannel("c1");
+        bench.Server.Intercept = asked => asked.Op == Server.Put ? AdminTvServer.Problem(500, "internal_error", "No.") : null;
+        await bench.SaveAsync();
+        Assert.Empty(bench.Server.The.Profiles);
+        Assert.Equal("Unsaved: channels", page.SaveMessage);
+        page.Grant([Kid], true);
+        bench.Server.Intercept = _ => null;
+        await bench.SaveAsync();
+        Assert.Equal([Server.PutProfiles, Server.Put, Server.Put, Server.PutProfiles], bench.Server.Writes);
+        Assert.Equal([("5", "p2")], bench.Server.The.Profiles);
+        Assert.True(page.IsGranted(Kid));
+        Assert.False(page.IsDirty);
+    });
+
+    [Fact]
+    public void UndoingGrantEditsFollowsLaterReads() => AdminTvCollectionBench.Run(Server.WithOwn(1), async bench =>
+    {
+        await bench.OpenAsync();
+        bench.Page.Grant([Ana], true);
+        bench.Page.Grant([Ana], false);
+        Assert.False(bench.Page.IsDirty);
+        bench.Server.The.Profiles.Add(("5", "p2"));
+        await bench.Page.RetryGrantsAsync();
+        Assert.True(bench.Page.IsGranted(Kid));
+        Assert.Equal(1, bench.Page.ChildProfiles);
+    });
+
+    [Fact]
+    public void SaveWaitsForAGroupEdit() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        await bench.OpenAsync();
+        var gate = new TaskCompletionSource();
+        bench.Server.Hold = asked => asked.Op == Server.Ids ? gate.Task : null;
+        bench.Page.SetName("Desk");
+        var ending = bench.Page.Groups[0].StopSyncingAsync();
+        Assert.False(bench.Page.CanSave);
+        await bench.Page.SaveAsync();
+        Assert.Empty(bench.Server.Writes);
+        gate.SetResult();
+        await ending;
+        Assert.True(bench.Page.CanSave);
+        await bench.SaveAsync();
+        Assert.Equal([Server.Patch, Server.Put], bench.Server.Writes);
+        Assert.Empty(bench.Server.The.Groups);
+        Assert.Equal(["1", "2"], bench.Server.The.Channels);
+    });
+
+    [Fact]
     public void WhatLandedStaysSavedWhenALaterWriteIsRefused() => AdminTvCollectionBench.Run(Server.WithOwn(2), async bench =>
     {
         await bench.OpenAsync();
@@ -199,6 +252,47 @@ public sealed class AdminTvCollectionSaveTests
         bench.Page.DiscardShelved();
         Assert.False(bench.Page.RequiresLeaveConfirmation);
         Assert.Equal(["c3"], bench.Page.Contents.ChannelIds);
+    });
+
+    [Fact]
+    public void SavingAnotherListAndReloadingCannotLoseTheShelf() => AdminTvCollectionBench.Run(Server.WithOwn(3), async bench =>
+    {
+        await bench.OpenAsync();
+        var page = bench.Page;
+        page.MoveChannel(0, 2);
+        bench.Server.The.Channels = ["c1", "c2"];
+        bench.Server.The.Revision++;
+        await bench.SaveAsync();
+        await page.ReloadAsync();
+        page.RemoveChannel("c2");
+        await bench.SaveAsync();
+        Assert.Equal(["c1"], bench.Server.The.Channels);
+        Assert.True(page.HasShelved && page.RequiresLeaveConfirmation);
+        page.RemoveChannel("c1");
+        bench.Server.The.Channels = ["c3"];
+        bench.Server.The.Revision++;
+        await bench.SaveAsync();
+        await page.ReloadAsync();
+        Assert.True(page.HasConflict);
+        Assert.Empty(page.Contents.ChannelIds);
+        page.UseShelved();
+        Assert.Equal(["c2", "c3", "c1"], page.Contents.ChannelIds);
+    });
+
+    [Fact]
+    public void WhitespaceDoesNotOverwriteAConcurrentRename() => AdminTvCollectionBench.Run(Server.WithOwn(1), async bench =>
+    {
+        await bench.OpenAsync();
+        bench.Page.SetName(" Kids ");
+        bench.Page.SetOrder("name");
+        bench.Server.The.Name = "Family";
+        bench.Server.The.Revision++;
+        await bench.SaveAsync();
+        await bench.Page.ReloadAsync();
+        Assert.Equal("Family", bench.Page.Details.Name);
+        await bench.SaveAsync();
+        Is("""{"channel_order":"name"}""", bench.Server.Of(Server.Patch).Last().Body);
+        Assert.Equal("Family", bench.Server.The.Name);
     });
 
     [Fact]

@@ -141,9 +141,9 @@ public sealed partial class AdminTvCollectionsPage
     private OpenDialog PickGroupDialog(AdminTvNewCollection creating)
     {
         var source = new AdminTvCollectionPicker("TvCollectionsPickSource", Text.T("access.card.source"), Text.T("access.card.pickSource"), _touch, creating.SetSourceTyped,
-            at => creating.PickSource(creating.SourceOptions[at]), creating.ShowMoreSources, () => _ = _list?.RetryAsync());
+            creating.ShowMoreSources, () => _ = _list?.RetryAsync());
         var group = new AdminTvCollectionPicker("TvCollectionsPickGroup", Text.T("access.card.group"), Text.T("access.card.pickGroup"), _touch, creating.Groups.SetTyped,
-            at => { if (creating.Groups.Rows is { } rows) creating.PickGroup(rows[at]); }, () => _ = creating.Groups.ReadMoreAsync(), () => _ = creating.Groups.RetryAsync());
+            () => _ = creating.Groups.ReadMoreAsync(), () => _ = creating.Groups.RetryAsync());
         var go = _touch.Add(Kit.Action(Text.T("setup.fromGroup"), "TvCollectionsPickContinue", style: "AccentButtonStyle", height: 36));
         go.Click += (_, _) => creating.ContinueWithGroup();
         var cancel = CancelButton("TvCollectionsPickCancel", () => _list?.CloseCreating());
@@ -154,10 +154,10 @@ public sealed partial class AdminTvCollectionsPage
             Question = Question.PickGroup, Dialog = dialog,
             Follow = () =>
             {
-                source.Show(creating.Source?.Name, creating.Source?.Id, [.. creating.SourceOptions.Select(row => (row.Id, row.Name))], false, false, creating.HasMoreSources, false, false, true);
+                source.Show(creating.Source?.Name, creating.Source?.Id, [.. creating.SourceOptions.Select(row => (row.Id, row.Name, (Func<bool>)(() => creating.PickSource(row))))], false, false, creating.HasMoreSources, false, false, true);
                 var groups = creating.Groups;
                 // It has its place before there is a source to choose from.
-                group.Show(creating.Group?.Name, creating.Group?.Name, groups.Rows == null ? null : [.. groups.Rows.Select(row => (row.Name, row.Name))],
+                group.Show(creating.Group?.Name, creating.Group?.Name, groups.Rows == null ? null : [.. groups.Rows.Select(row => (row.Name, row.Name, (Func<bool>)(() => creating.PickGroup(row))))],
                     groups.IsSearching, groups.Failed, groups.HasMore, groups.IsReadingMore, groups.MoreFailed, creating.Source != null);
                 go.IsEnabled = creating.Group != null;
             },
@@ -186,7 +186,7 @@ internal sealed class AdminTvCollectionPicker
     internal StackPanel Root { get; }
     internal Button Box { get; }
 
-    internal AdminTvCollectionPicker(string id, string label, string placeholder, AdminTvCollectionTouch touch, Action<string> typed, Action<int> pick, Action more, Action retry)
+    internal AdminTvCollectionPicker(string id, string label, string placeholder, AdminTvCollectionTouch touch, Action<string> typed, Action more, Action retry)
     {
         (_placeholder, _typed) = (placeholder, typed);
         var row = new Grid { ColumnSpacing = 8 };
@@ -213,7 +213,7 @@ internal sealed class AdminTvCollectionPicker
         _search.BorderBrush = Ui.Brush("InputBorderBrush");
         AutomationProperties.SetName(_search, Text.T("access.picker.searchLabel", ("label", label)));
         _search.TextChanging += (_, args) => { if (args.IsContentChanging) typed(_search.Text); };
-        _options = new(() => new AdminTvCollectionOption(at => { pick(at); _flyout!.Hide(); }));
+        _options = new(() => new AdminTvCollectionOption(() => _flyout!.Hide()));
         _scroll = Kit.Named(TvUi.ListScroll(_options.Root, 288), id + "List", label);
         _state.TextAlignment = TextAlignment.Center;
         _state.Margin = new(8, 12, 8, 12);
@@ -232,7 +232,7 @@ internal sealed class AdminTvCollectionPicker
     }
 
     /// <param name="options">The choices with their ids, or null before they are read.</param>
-    internal void Show(string? value, string? chosen, IReadOnlyList<(string Id, string Label)>? options, bool loading, bool failed, bool hasMore, bool readingMore, bool moreFailed, bool enabled)
+    internal void Show(string? value, string? chosen, IReadOnlyList<(string Id, string Label, Func<bool> Pick)>? options, bool loading, bool failed, bool hasMore, bool readingMore, bool moreFailed, bool enabled)
     {
         Kit.SetText(_value, value ?? _placeholder);
         Kit.SetTip(_value, value);
@@ -243,7 +243,7 @@ internal sealed class AdminTvCollectionPicker
         var none = !loading && !failed && options is { Count: 0 };
         TvUi.Say(_state, failed ? null : options == null ? Text.T("access.picker.loading") : none ? Text.T("access.picker.none") : null);
         Kit.Show(_scroll, !failed && options is { Count: > 0 });
-        if (options != null) _options.Show([.. options.Select(option => option.Id)], (view, at) => view.Show(at, options[at].Label, options[at].Id == chosen));
+        if (options != null) _options.Show([.. options.Select(option => option.Id)], (view, at) => view.Show(options[at].Pick, options[at].Label, options[at].Id == chosen));
         TvUi.Say(_moreFailed, moreFailed ? Text.T("access.picker.moreFailed") : null);
         Kit.Show(_more, hasMore || moreFailed);
         Kit.Relabel(_more, Text.T(moreFailed ? "common.tryAgain" : "access.picker.more"));
@@ -256,9 +256,9 @@ internal sealed class AdminTvCollectionOption : Button
 {
     private readonly TextBlock _label = TvUi.FromContent(Kit.Text(""));
     private readonly Viewbox _tick = Kit.Icon("check", 16);
-    private int _at;
+    private Func<bool>? _pick;
 
-    internal AdminTvCollectionOption(Action<int> pick)
+    internal AdminTvCollectionOption(Action close)
     {
         var row = new Grid { ColumnSpacing = 8 };
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -268,12 +268,12 @@ internal sealed class AdminTvCollectionOption : Button
         row.Children.Add(_label);
         Content = row;
         TvUi.AsRow(this, new(8, 6, 8, 6), Kit.RadiusLg);
-        Click += (_, _) => pick(_at);
+        Click += (_, _) => { if (_pick?.Invoke() == true) close(); };
     }
 
-    internal void Show(int at, string label, bool chosen)
+    internal void Show(Func<bool> pick, string label, bool chosen)
     {
-        _at = at;
+        _pick = pick;
         Kit.SetText(_label, label);
         _tick.Opacity = chosen ? 1 : 0;
         AutomationProperties.SetName(this, label);

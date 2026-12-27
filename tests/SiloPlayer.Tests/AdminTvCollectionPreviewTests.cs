@@ -109,6 +109,53 @@ public sealed class AdminTvCollectionPreviewTests
     });
 
     [Fact]
+    public void ManualPreviewReadsPastAThousandDisabledChannels() => AdminTvCollectionBench.Run(Server.WithOwn(1002), async bench =>
+    {
+        for (var i = 0; i < 1000; i++) bench.Server.Lineup[i] = bench.Server.Lineup[i] with { Enabled = false };
+        await bench.OpenAsync();
+        Assert.Equal("c1001 c1002", Shown(bench));
+        bench.Page.RemoveChannel("c1001");
+        await bench.SettleAsync();
+        Assert.Equal("c1002", Shown(bench));
+        bench.Page.RemoveChannel("c1002");
+        await bench.SettleAsync();
+        Assert.Equal("", Shown(bench));
+    });
+
+    [Fact]
+    public void AThirteenthGroupCanSupplyTheFirstChannel() => AdminTvCollectionBench.Run(Server.WithOwn(0), async bench =>
+    {
+        bench.Server.The.Order = "number";
+        for (var i = 1; i <= 13; i++) bench.Server.Lineup.Add(new($"c{i}", $"Channel {i}", (14 - i).ToString(CultureInfo.InvariantCulture), "src-1", $"Group {i}"));
+        await bench.OpenAsync();
+        bench.Page.Edit(now => now.WithGroups(Enumerable.Range(1, 12).Select(i => new AdminTvCollectionGroup { SourceId = "src-1", Group = $"Group {i}", ChannelCount = 1 })));
+        await bench.SettleAsync();
+        Assert.StartsWith("c12 ", Shown(bench));
+        bench.Page.Edit(now => now.WithGroups([new() { SourceId = "src-1", Group = "Group 13", ChannelCount = 1 }]));
+        await bench.SettleAsync();
+        Assert.StartsWith("c13 c12 ", Shown(bench));
+    });
+
+    [Fact]
+    public void ACyclicGroupCursorFailsAndCanBeRetried() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        await bench.OpenAsync();
+        var reads = 0;
+        bench.Server.Intercept = asked => asked.One("source_group") != "News" ? null : AdminTvServer.Json(new()
+        {
+            ["items"] = new System.Text.Json.Nodes.JsonArray(), ["counts"] = new System.Text.Json.Nodes.JsonObject(),
+            ["page"] = new System.Text.Json.Nodes.JsonObject { ["has_more"] = ++reads < 5, ["next_cursor"] = asked.One("cursor") == "A" ? "B" : "A" },
+        });
+        bench.Page.Groups[0].LeaveOut("1", true);
+        await bench.SettleAsync();
+        Assert.True(bench.Page.Preview.Failed);
+        Assert.Equal(3, reads);
+        bench.Server.Intercept = _ => null;
+        await bench.Page.Preview.RetryAsync();
+        Assert.Equal("2", Shown(bench));
+    });
+
+    [Fact]
     public void NumbersAreOrderedAsNumbersAndNoneIsLast()
     {
         static AdminTvListChannel Channel(string name, string? number) => new() { Id = name, Name = name, Number = number };
