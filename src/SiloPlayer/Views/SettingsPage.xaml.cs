@@ -636,6 +636,8 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_settingsVisit;
+        if (App.Services.GetService<NavigationService>() is { IsRefreshingCurrentEntry: false } navigation)
+            ++navigation.SettingsProfileUseRevision;
         _deviceApproval = null;
         ViewModel.CancelLibraryCardRead();
         _watchProviderRead?.Cancel();
@@ -6626,15 +6628,13 @@ _webhookPlexAuthCts?.Cancel();
         return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests") }.Where(value => value != null));
     }
 
-    private int _profileUseRevision;
-
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
     {
-        var visit = _settingsVisit;
-        var chosen = ++_profileUseRevision;
+        var navigation = App.Services.GetRequiredService<NavigationService>();
+        var chosen = ++navigation.SettingsProfileUseRevision;
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var current = client.CaptureIdentityContext();
-        bool StillChosen() => visit == _settingsVisit && chosen == _profileUseRevision;
+        bool StillChosen() => chosen == navigation.SettingsProfileUseRevision;
         string? profileToken = null;
         if (profile.HasPin)
         {
@@ -6733,7 +6733,7 @@ _webhookPlexAuthCts?.Cancel();
         settings.LastProfileId = profile.Id;
         settingsService.Save(settings);
         var selected = client.CaptureIdentityContext();
-        await LoadProfilesAsync();
+        if (navigation.Frame?.Content is SettingsPage settingsPage) await settingsPage.LoadProfilesAsync();
         if (!StillChosen() || !client.IsCurrentIdentityContext(selected)) return;
         App.MainWindowInstance?.NavigateToHome();
     }

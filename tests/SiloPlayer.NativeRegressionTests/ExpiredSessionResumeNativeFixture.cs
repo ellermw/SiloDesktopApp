@@ -1503,8 +1503,16 @@ internal static class ExpiredSessionResumeNativeFixture
             static void Choose(ProfileSelectPage page, string id)
             {
                 var card = Cards(page).Single(button => ((SiloPlayer.Core.Models.Auth.Profile)button.Tag).Id == id);
-                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(card)
+                InvokeButton(card);
+            }
+            static void InvokeButton(Button button) =>
+                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)
                     .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+            void RefreshSettings()
+            {
+                var previous = navigation.Frame!.Content;
+                Check(navigation.RefreshCurrentEntry() && navigation.Frame.Content is SettingsPage && !ReferenceEquals(previous, navigation.Frame.Content),
+                    "The automatic refresh did not remount Settings.");
             }
             async Task HomeAsync(string id) => await Until(() => auth.SelectedProfileId == id && navigation.Frame?.Content is HomePage { IsLoaded: true } && nav.IsPaneVisible,
                 15, $"Choosing {id} did not open its Home.");
@@ -1619,6 +1627,7 @@ internal static class ExpiredSessionResumeNativeFixture
             {
                 abandoned = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })!;
                 await Until(() => service.State == PlayerState.Idle && wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "Settings did not start the final save.");
+                RefreshSettings();
                 picker = await OpenPickerAsync();
                 Check(!abandoned.IsCompleted, "The Settings choice didn't wait for the save.");
             }
@@ -1627,6 +1636,44 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(auth.SelectedProfileId == "fixture" && ReferenceEquals(navigation.Frame!.Content, picker), "A departed Settings page selected a profile or redirected to Home.");
             Choose(picker, "fixture");
             await HomeAsync("fixture");
+
+            // A remount alone must not abandon the choice while the last position is in flight.
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            navigation.Navigate<SettingsPage>("Profiles");
+            await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not open for the save refresh.");
+            sent = wire.Writes.Count;
+            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => release.Task.WaitAsync(ct);
+            Task saving;
+            try
+            {
+                saving = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })!;
+                await Until(() => service.State == PlayerState.Idle && wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "The final save did not start.");
+                RefreshSettings();
+                Check(!saving.IsCompleted && auth.SelectedProfileId == "fixture", "The refresh bypassed the final save.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); }
+            await saving.WaitAsync(TimeSpan.FromSeconds(10));
+            await HomeAsync("second");
+
+            wire.FixtureHasPin = true;
+            navigation.Navigate<SettingsPage>("Profiles");
+            await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not open for the PIN refresh.");
+            var locked = new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Fixture", IsPrimary = true, HasPin = true };
+            var verifying = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", locked)!;
+            ContentDialog? PinDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)
+                .SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault(d => NativeDialogs.IsRealized(d));
+            await Until(() => PinDialog() != null, 5, "The Settings PIN dialog did not open.");
+            var dialog = PinDialog()!;
+            Descendants(dialog).OfType<PasswordBox>().Single().Password = "1234";
+            RefreshSettings();
+            var confirm = Descendants(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton");
+            await Until(() => confirm.IsEnabled, 5, "The PIN could not be confirmed after refresh.");
+            InvokeButton(confirm);
+            await verifying.WaitAsync(TimeSpan.FromSeconds(10));
+            await HomeAsync("fixture");
+            Check(api.ProfileToken == "fixture-proof", "The remounted Settings lost the accepted PIN proof.");
 
             await BeginBookAsync();
             service.SetState(PlayerState.Minimized);
@@ -1806,6 +1853,7 @@ internal static class ExpiredSessionResumeNativeFixture
         internal ConcurrentQueue<long> BookPositions { get; } = new();
         internal ConcurrentQueue<string> SyncBodies { get; } = new();
         internal bool Household;
+        internal bool FixtureHasPin;
         /// <summary>Every playback write with the profile it was sent as.</summary>
         internal ConcurrentQueue<(string Kind, string Profile)> Writes { get; } = new();
         internal Func<CancellationToken, Task>? BeforeSync;
@@ -1839,7 +1887,13 @@ internal static class ExpiredSessionResumeNativeFixture
                 path.EndsWith("/sync/progress") ? "book" : path.EndsWith("/progress") ? "progress" : null;
             if (kind != null) Writes.Enqueue((kind, request.Headers.TryGetValues("X-Profile-Id", out var profile) ? profile.Single() : ""));
             if (Household && path == "/api/v2/profiles")
-                return Json(new { items = new[] { new { id = "fixture", name = "Fixture", is_primary = true, has_pin = false }, new { id = "second", name = "Second", is_primary = false, has_pin = false } } });
+                return Json(new { items = new[] { new { id = "fixture", name = "Fixture", is_primary = true, has_pin = FixtureHasPin }, new { id = "second", name = "Second", is_primary = false, has_pin = false } } });
+            if (Household && request.Method == HttpMethod.Post && path == "/api/v2/profiles/fixture/verify-pin")
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Check(body.RootElement.GetProperty("pin").GetString() == "1234", "The PIN changed during refresh.");
+                return Json(new { valid = true, profile_token = "fixture-proof", expires_at = (string?)null });
+            }
             if (Household && path == "/api/v2/auth/me") return Json(new { id = "fixture", username = "Fixture", role = "user" });
             if (request.Method == HttpMethod.Get && path == "/api/v2/watch/fixture-book")
                 return Json(new { content_id = "fixture-book", type = "audiobook", versions = new[] {
