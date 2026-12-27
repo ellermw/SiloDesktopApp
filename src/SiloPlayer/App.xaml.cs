@@ -423,6 +423,7 @@ public partial class App : Application
         services.AddAdminInsights();
         services.AddSingleton(new SiloPlayer.Core.Services.Admin.AdminInsightsProblemsPreferences(Path.Combine(appDataDir, "monitor-ui")));
         services.AddAdminSubtitleFiles();
+        services.AddAdminLiveViewers();
         services.AddAdminUsers();
         services.AddAdminLibraries();
         services.AddAdminPlugins();

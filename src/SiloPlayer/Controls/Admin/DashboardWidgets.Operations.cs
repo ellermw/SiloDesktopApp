@@ -40,22 +40,14 @@ internal static class DashboardSessionBadges
     /// <summary>Method, JF, client, route and profile badges in the WebUI's order.</summary>
     public static IEnumerable<FrameworkElement> For(DashboardSession session)
     {
-        var (label, tone) = DashboardPresentation.MethodMeta(DashboardPresentation.ClassifyMethod(session));
-        var (bg, fg, border) = Tone(tone);
-        yield return Tag(Pill(label, bg, fg, border));
+        yield return MethodPill(DashboardPresentation.ClassifyMethod(session));
         if (session.IsJellyfinClient == true)
         {
             var jf = Tag(Pill(DashboardText.T("web.player.jellyfinSession.label"), Alpha(Jellyfin, 0.15), Jellyfin, Alpha(Jellyfin, 0.3)));
             ToolTipService.SetToolTip(jf, DashboardText.T("web.player.jellyfinSession.title"));
             yield return jf;
         }
-        if (AdminActivityPresentation.IsTvOrigin(session.Origin))
-        {
-            var live = Tag(Pill(AdminActivityPresentation.TvOriginLabel, Res("SecondaryBackgroundColor", "#232328"), Res("SecondaryForegroundColor", "#D0D0D6"), BorderColor));
-            ToolTipService.SetToolTip(live, AdminActivityPresentation.TvOriginTitle);
-            AutomationProperties.SetAutomationId(live, "TvOriginPill");
-            yield return live;
-        }
+        if (AdminActivityPresentation.IsTvOrigin(session.Origin)) yield return LivePill();
         // Ahead of the client, so a narrow card's one line keeps it; the network badge below is then left out.
         var direct = AdminActivityPresentation.IsSiloDirect(session.MediaTransport);
         if (direct)
@@ -66,13 +58,7 @@ internal static class DashboardSessionBadges
             yield return silo;
         }
         var client = DashboardPresentation.ClientLabel(session);
-        if (client != "")
-        {
-            var pill = Tag(Pill(client, Alpha(Muted, 0.3), MutedForeground, Alpha(BorderColor, 0.6)));
-            pill.MaxWidth = 144;
-            ToolTipService.SetToolTip(pill, !string.IsNullOrEmpty(session.ClientUserAgent) ? session.ClientUserAgent : client);
-            yield return pill;
-        }
+        if (client != "") yield return ClientPill(client, !string.IsNullOrEmpty(session.ClientUserAgent) ? session.ClientUserAgent : client);
         if (!string.IsNullOrEmpty(session.StreamLocation))
         {
             var location = Tag(Pill(session.StreamLocation == "local" ? DashboardText.T("web.player.routeBadge.local") : DashboardText.T("web.player.routeBadge.remote"),
@@ -108,6 +94,38 @@ internal static class DashboardSessionBadges
         }
         var profile = !string.IsNullOrEmpty(session.ProfileName) ? session.ProfileName : session.ProfileId;
         if (!string.IsNullOrEmpty(profile)) yield return ProfilePill(profile);
+    }
+
+    /// <summary>Method, Live, client and profile of somebody watching a live channel (WebUI <c>LiveStreamCard</c>).</summary>
+    public static IEnumerable<FrameworkElement> For(AdminLiveEntry entry)
+    {
+        yield return MethodPill(entry.Method);
+        yield return LivePill();
+        if (AdminLiveActivityPresentation.Client(entry.Viewer) is { Length: > 0 } client) yield return ClientPill(client, client);
+        if (!string.IsNullOrEmpty(entry.Viewer.ProfileName)) yield return ProfilePill(entry.Viewer.ProfileName);
+    }
+
+    private static Border MethodPill(string method)
+    {
+        var (label, tone) = DashboardPresentation.MethodMeta(method);
+        var (bg, fg, border) = Tone(tone);
+        return Tag(Pill(label, bg, fg, border));
+    }
+
+    private static Border LivePill()
+    {
+        var live = Tag(Pill(AdminActivityPresentation.TvOriginLabel, Res("SecondaryBackgroundColor", "#232328"), Res("SecondaryForegroundColor", "#D0D0D6"), BorderColor));
+        ToolTipService.SetToolTip(live, AdminActivityPresentation.TvOriginTitle);
+        AutomationProperties.SetAutomationId(live, "TvOriginPill");
+        return live;
+    }
+
+    private static Border ClientPill(string label, string tip)
+    {
+        var pill = Tag(Pill(label, Alpha(Muted, 0.3), MutedForeground, Alpha(BorderColor, 0.6)));
+        pill.MaxWidth = 144;
+        ToolTipService.SetToolTip(pill, tip);
+        return pill;
     }
 
     private static Border RoutePill(string label, string name, Color background, Color foreground, Color border)
@@ -200,16 +218,20 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
     private const int MaxRenderedStreams = 40;
     private const int StackedStreamLimit = 4;
     private readonly Dictionary<string, StreamCardView> _streamCards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DashboardLiveStreamCard> _liveCards = new(StringComparer.Ordinal);
+    /// <summary>Every card in the order shown: library sessions, then people watching live channels.</summary>
+    private readonly List<(FrameworkElement Element, Action<bool> SetShown)> _shownCards = [];
     private readonly List<Action<DateTimeOffset>> _livePositions = [];
     private readonly DispatcherTimer _positionTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private Grid? _liveRoot;
     private Grid? _liveHeader;
+    private TextBlock? _liveUnread;
     private Grid? _cards;
     private Grid? _viewport;
     private int _visible = int.MaxValue;
     private int _headerCount;
     private bool _fitQueued;
-    /// <summary>Sessions in the last read; the header's "View all" is the only count of them.</summary>
+    /// <summary>Library sessions and live viewers in the last reads; the header's "View all" is the only count of them.</summary>
     public int SessionCount { get; private set; }
     private double _contentWidth;
     private bool _widthRenderQueued;
@@ -275,29 +297,37 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
     }
 
     protected override IEnumerable<string> Keys => [DashboardDataStore.Sessions];
+    protected override bool ShowsLive => true;
 
     protected override void UpdateClock()
     {
         var now = Now;
         foreach (var card in _streamCards.Values) card.UpdateElapsed(now);
+        foreach (var card in _liveCards.Values) card.UpdateElapsed(now);
     }
 
     protected override FrameworkElement Render()
     {
         var state = Store.Get(DashboardDataStore.Sessions);
         var sessions = state.As<IReadOnlyList<DashboardSession>>() ?? [];
-        SessionCount = sessions.Count;
+        var live = Live;
+        var count = SessionCount = sessions.Count + live.Entries.Count;
+        // Library streams show as soon as they are read, whatever the live list does.
+        var loading = state.IsLoading || live.Pending && count == 0 && state.Error == null;
         // Width, not grid mode, picks the columns of cards and skeleton alike;
         // the fixed-rows rule below still follows the viewport (min-width 1024px).
         Columns = ColumnsFor(_contentWidth > 0 ? _contentWidth : ActualWidth);
         // Only a successful, genuinely empty read earns the strip; loading and errors keep full height.
-        var idle = !state.IsLoading && state.Error == null && sessions.Count == 0;
+        var idle = !loading && state.Error == null && !live.Failed && count == 0;
         C.SetCollapsed(idle);
         var activity = C.Navigate(DashboardDestination.Activity);
         _livePositions.Clear();
-        if (sessions.Count > 0 && state.Error == null) return RenderStreams(sessions, activity);
+        if (count > 0 && !loading && state.Error == null) return RenderStreams(sessions, live, activity);
         _positionTimer.Stop();
         _streamCards.Clear();
+        _liveCards.Clear();
+        _shownCards.Clear();
+        _liveUnread = null;
         _liveRoot = _liveHeader = _cards = _viewport = null;
         if (idle)
         {
@@ -318,14 +348,16 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         }
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = Fixed ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
         head.Children.Add(Text(T("web.admin.dashboard.widgets.nowPlaying.title"), 16, Bold));
-        if (sessions.Count > 0) AddViewAll(head, sessions.Count, activity);
+        if (count > 0) AddViewAll(head, count, activity);
         root.Children.Add(head);
+        if (live.Failed) root.Children.Add(LiveUnread());
         var columns = Columns;
         FrameworkElement body;
-        if (state.IsLoading)
+        if (loading)
         {
             var skeletons = new Grid { ColumnSpacing = 14 };
             for (var i = 0; i < columns; i++) skeletons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -337,8 +369,10 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
             }
             body = columns == 2 ? skeletons : Column(14, Skeleton(120, 20), Skeleton(120, 20));
         }
+        // Nobody plays from the library, and the live list could not be read: the line above says so.
+        else if (state.Error == null) return root;
         else body = SectionError(T("web.admin.dashboard.widgets.nowPlaying.loadFailed"));
-        Grid.SetRow(body, 1);
+        Grid.SetRow(body, 2);
         root.Children.Add(body);
         return root;
     }
@@ -351,37 +385,62 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         header.Children.Add(all);
     }
 
-    private FrameworkElement RenderStreams(IReadOnlyList<DashboardSession> sessions, Action? activity)
+    /// <summary>The line that says the live viewers could not be read (WebUI <c>mb-2 text-xs</c>, a status).</summary>
+    private static TextBlock LiveUnread()
     {
+        var line = Text(AdminLiveActivityText.T("web.admin.dashboard.widgets.liveUnread"), 12, color: MutedForeground, wrap: true);
+        line.Margin = new Thickness(0, 0, 0, 8);
+        AutomationProperties.SetAutomationId(line, "DashboardLiveUnread");
+        AutomationProperties.SetLiveSetting(line, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        Grid.SetRow(line, 1);
+        return line;
+    }
+
+    private FrameworkElement RenderStreams(IReadOnlyList<DashboardSession> sessions, AdminLiveViewersSnapshot live, Action? activity)
+    {
+        var count = sessions.Count + live.Entries.Count;
         if (_liveRoot == null)
         {
             _liveRoot = new Grid();
+            _liveRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             _liveRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             _liveRoot.RowDefinitions.Add(new RowDefinition());
             _liveHeader = new Grid { Margin = new Thickness(0, 0, 0, 12) };
             _liveHeader.Children.Add(Text(T("web.admin.dashboard.widgets.nowPlaying.title"), 16, Bold));
             _liveRoot.Children.Add(_liveHeader);
+            _liveUnread = LiveUnread();
+            _liveRoot.Children.Add(_liveUnread);
             _headerCount = 0;
             _cards = new Grid { ColumnSpacing = 14, RowSpacing = 14, VerticalAlignment = VerticalAlignment.Top };
             _viewport = new Grid { Children = { _cards } };
-            Grid.SetRow(_viewport, 1);
+            Grid.SetRow(_viewport, 2);
             _liveRoot.Children.Add(_viewport);
             _viewport.SizeChanged += (_, _) => Fit();
             _cards.SizeChanged += (_, _) => Fit();
         }
         var grid = _cards!;
         var header = _liveHeader!;
-        _liveRoot.RowDefinitions[1].Height = Fixed ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        if (_headerCount != sessions.Count)
+        _liveUnread!.Visibility = live.Failed ? Visibility.Visible : Visibility.Collapsed;
+        _liveRoot.RowDefinitions[2].Height = Fixed ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        if (_headerCount != count)
         {
             if (header.Children.Count > 1) header.Children.RemoveAt(1);
-            AddViewAll(header, sessions.Count, activity);
-            _headerCount = sessions.Count;
+            AddViewAll(header, count, activity);
+            _headerCount = count;
         }
 
-        var rendered = sessions.DistinctBy(session => session.SessionId).Take(Fixed ? MaxRenderedStreams : StackedStreamLimit).ToArray();
+        var limit = Fixed ? MaxRenderedStreams : StackedStreamLimit;
+        var rendered = sessions.DistinctBy(session => session.SessionId).Take(limit).ToArray();
+        var watching = live.Entries.Take(limit - rendered.Length).ToArray();
         var visibleIds = rendered.Select(session => session.SessionId).ToHashSet(StringComparer.Ordinal);
-        var layoutChanged = grid.ColumnDefinitions.Count != Columns || _streamCards.Count != rendered.Length;
+        var watchingIds = watching.Select(entry => entry.SessionId).ToHashSet(StringComparer.Ordinal);
+        var layoutChanged = grid.ColumnDefinitions.Count != Columns || _streamCards.Count != rendered.Length || _liveCards.Count != watching.Length;
+        foreach (var id in _liveCards.Keys.Where(id => !watchingIds.Contains(id)).ToArray())
+        {
+            grid.Children.Remove(_liveCards[id].Element);
+            _liveCards.Remove(id);
+            layoutChanged = true;
+        }
         foreach (var id in _streamCards.Keys.Where(id => !visibleIds.Contains(id)).ToArray())
         {
             grid.Children.Remove(_streamCards[id].Element);
@@ -390,10 +449,20 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         }
         while (grid.ColumnDefinitions.Count > Columns) grid.ColumnDefinitions.RemoveAt(grid.ColumnDefinitions.Count - 1);
         while (grid.ColumnDefinitions.Count < Columns) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var rows = (rendered.Length + Columns - 1) / Columns;
+        var rows = (rendered.Length + watching.Length + Columns - 1) / Columns;
         while (grid.RowDefinitions.Count > rows) grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1);
         while (grid.RowDefinitions.Count < rows) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var now = Now;
+        _shownCards.Clear();
+        void Place(FrameworkElement element, Action<bool> setShown)
+        {
+            var i = _shownCards.Count;
+            _shownCards.Add((element, setShown));
+            if (Grid.GetColumn(element) == i % Columns && Grid.GetRow(element) == i / Columns) return;
+            Grid.SetColumn(element, i % Columns);
+            Grid.SetRow(element, i / Columns);
+            layoutChanged = true;
+        }
         for (var i = 0; i < rendered.Length; i++)
         {
             var session = rendered[i];
@@ -408,12 +477,19 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
             card.UpdatePosition(now);
             if (AdminActivityPresentation.GetLivePositionObservation(session.IsPaused, session.PositionUpdatedAt) != null)
                 _livePositions.Add(card.UpdatePosition);
-            if (Grid.GetColumn(card.Element) != i % Columns || Grid.GetRow(card.Element) != i / Columns)
+            Place(card.Element, card.SetShown);
+        }
+        foreach (var entry in watching)
+        {
+            if (!_liveCards.TryGetValue(entry.SessionId, out var card))
             {
-                Grid.SetColumn(card.Element, i % Columns);
-                Grid.SetRow(card.Element, i / Columns);
+                _liveCards[entry.SessionId] = card = new DashboardLiveStreamCard(C);
+                grid.Children.Add(card.Element);
                 layoutChanged = true;
             }
+            card.Update(entry);
+            card.UpdateElapsed(now);
+            Place(card.Element, card.SetShown);
         }
         SyncPositionTimer();
         if (layoutChanged) _visible = int.MaxValue;
@@ -436,7 +512,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
     {
         if (_cards == null || _viewport == null) return;
         var height = _viewport.ActualHeight;
-        var cards = _streamCards.Values.OrderBy(card => Grid.GetRow(card.Element)).ThenBy(card => Grid.GetColumn(card.Element)).ToList();
+        var cards = _shownCards;
         if (cards.Count == 0 || height <= 0) return;
         double Bottom(FrameworkElement card)
         {
@@ -616,31 +692,29 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
 
             if (previous == null || previous.UserId != session.UserId || previous.Username != session.Username)
             {
-                var user = DashboardPresentation.SessionUser(session, "nowPlaying");
-                var avatar = Avatar(user, 22, 9);
-                var name = Text(user, 12, Medium, trim: true);
-                name.VerticalAlignment = VerticalAlignment.Center;
-                FrameworkElement avatarView = avatar;
-                FrameworkElement nameView = name;
-                if (!string.IsNullOrEmpty(session.UserId) && C.OpenHref?.Invoke("/admin/users/" + Uri.EscapeDataString(session.UserId)) is { } openUser)
-                {
-                    var avatarLink = SiloPlayer.Controls.AdminMonitorUi.Plain(avatar, user);
-                    avatarLink.Width = avatarLink.Height = 22;
-                    avatarLink.CornerRadius = new CornerRadius(11);
-                    avatarLink.Click += (_, _) => openUser();
-                    avatarView = avatarLink;
-                    var nameLink = SiloPlayer.Controls.AdminMonitorUi.LinkButton(name, user, Foreground);
-                    nameLink.Click += (_, _) => openUser();
-                    nameView = nameLink;
-                }
-                avatarSlot.Child = avatarView;
-                userSlot.Child = nameView;
+                (avatarSlot.Child, userSlot.Child) = UserViews(C, session.UserId, DashboardPresentation.SessionUser(session, "nowPlaying"));
             }
             SetLinkFocus();
             previous = session;
         }
 
         return new StreamCardView(card, Update, SetPoster, UpdateElapsed, UpdatePosition, SetShown);
+    }
+
+    /// <summary>The account's initial and name, each a link to the account when that page can open.</summary>
+    internal static (FrameworkElement Avatar, FrameworkElement Name) UserViews(DashboardWidgetContext context, string? userId, string user)
+    {
+        var avatar = Avatar(user, 22, 9);
+        var name = Text(user, 12, Medium, trim: true);
+        name.VerticalAlignment = VerticalAlignment.Center;
+        if (string.IsNullOrEmpty(userId) || context.OpenHref?.Invoke("/admin/users/" + Uri.EscapeDataString(userId)) is not { } openUser) return (avatar, name);
+        var avatarLink = SiloPlayer.Controls.AdminMonitorUi.Plain(avatar, user);
+        avatarLink.Width = avatarLink.Height = 22;
+        avatarLink.CornerRadius = new CornerRadius(11);
+        avatarLink.Click += (_, _) => openUser();
+        var nameLink = SiloPlayer.Controls.AdminMonitorUi.LinkButton(name, user, Foreground);
+        nameLink.Click += (_, _) => openUser();
+        return (avatarLink, nameLink);
     }
 
     private static bool SameBadges(DashboardSession before, DashboardSession after)

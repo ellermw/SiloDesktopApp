@@ -39,46 +39,17 @@ public sealed partial class AdminActivityPage
         if (reasons.Children.Count > 0) Fact(facts, "web.admin.activity.panel.reasons", reasons);
         decision.Children.Add(facts);
 
-        var stream = new Grid { ColumnSpacing = 12, RowSpacing = 4 };
-        // The official table: th/td cells with py-0.5 and pe-3, a header row of muted font-normal labels (pb-1), the decision chip beside the row label and the
-        // tags as inline px-1 text-[10px] leading-4 bordered chips after the delivered text.
-        // The label column is the table's auto-sized first column (sm:w-36 as its minimum): it grows to its widest "Video [Direct]" label, as an HTML table's would.
-        stream.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MinWidth = compact ? 78 : 144 });
-        stream.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        stream.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        void StreamRow(string? key, string? source, string? delivered, string? streamDecision = null, bool header = false, params string?[] tags)
-        {
-            var row = stream.RowDefinitions.Count; stream.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            void Cell(FrameworkElement element, int column) { Grid.SetColumn(element, column); Grid.SetRow(element, row); stream.Children.Add(element); }
-            var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
-            if (key != null) label.Children.Add(A.Text(AdminText.T(key), 12, A.Foreground, trim: false));
-            if (!string.IsNullOrEmpty(streamDecision))
-            {
-                var tone = P.DecisionTone(streamDecision);
-                var chip = A.Badge(P.FormatDecisionLabel(streamDecision), A.ToneColor(tone), fontSize: 10, foreground: A.LabelColor(tone));
-                chip.Padding = new Thickness(4, 2, 4, 2); label.Children.Add(chip);
-            }
-            Cell(label, 0);
-            Cell(A.Text(source ?? "", 12, A.Muted, trim: false), 1);
-            var output = new LogsWrapPanel { Spacing = 6, RowSpacing = 2, VerticalAlignment = VerticalAlignment.Top };
-            output.Children.Add(A.Text(delivered ?? "", 12, header ? A.Muted : A.Foreground, trim: false));
-            foreach (var tag in tags.Where(t => !string.IsNullOrEmpty(t)))
-                output.Children.Add(new Border
-                {
-                    BorderBrush = A.Solid(A.Border), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(4, 0, 4, 0), MinHeight = 16,
-                    Child = new TextBlock { Text = tag!, FontSize = 10, Foreground = A.Solid(A.Muted), VerticalAlignment = VerticalAlignment.Center },
-                });
-            Cell(output, 2);
-        }
-        StreamRow(null, AdminText.T("web.admin.activity.detail.source"), AdminText.T("web.admin.activity.detail.delivered"), header: true);
+        var stream = StreamTable(compact);
+        void StreamRow(string key, string? source, string? delivered, string? streamDecision = null, params string?[] tags) =>
+            StreamDetail(stream, AdminText.T(key), source, delivered, streamDecision, tags: tags);
         var video = P.VideoDecision(s); var audio = P.AudioDecision(s); var mode = P.FormatTranscodeModeSummary(s);
-        StreamRow("web.admin.activity.row.video", P.FormatVideoSummary(s), P.FormatDeliveredVideoSummary(s), video, false,
+        StreamRow("web.admin.activity.row.video", P.FormatVideoSummary(s), P.FormatDeliveredVideoSummary(s), video,
             video == "transcode" ? mode : null, video == "transcode" ? P.FormatToneMapSummary(s)?.Badge : null, P.FormatRequestedSourceSwitch(s));
-        StreamRow("web.admin.activity.row.audio", P.FormatAudioSummary(s), P.FormatDeliveredAudioSummary(s), audio, false, audio == "transcode" && video != "transcode" ? mode : null);
+        StreamRow("web.admin.activity.row.audio", P.FormatAudioSummary(s), P.FormatDeliveredAudioSummary(s), audio, audio == "transcode" && video != "transcode" ? mode : null);
         StreamRow("web.admin.activity.row.container", P.FormatSourceContainerSummary(s), P.FormatDeliveredContainerSummary(s), P.NormalizeContainerDecision(s.PlayMethod));
         var bitrate = P.GetSessionBitrate(s);
         if (bitrate.Live != null || bitrate.Source != null)
-            StreamRow("web.admin.activity.column.bitrate", bitrate.Source, bitrate.Live, null, false, bitrate.Limit != null ? AdminText.T("web.admin.activity.bitrate.limit", new { rate = bitrate.Limit }) : null);
+            StreamRow("web.admin.activity.column.bitrate", bitrate.Source, bitrate.Live, null, bitrate.Limit != null ? AdminText.T("web.admin.activity.bitrate.limit", new { rate = bitrate.Limit }) : null);
         decision.Children.Add(stream);
 
         var client = new StackPanel { Spacing = 6 };
@@ -119,6 +90,52 @@ public sealed partial class AdminActivityPage
         return panel;
     }
 
+    /// <summary>
+    /// The official table of a stream's source and delivered values, for a library session and a live one: th/td cells with py-0.5 and pe-3, a header row
+    /// of muted font-normal labels (pb-1), the decision chip beside the row label and the tags as inline px-1 text-[10px] leading-4 bordered chips after
+    /// the delivered text. The label column is the table's auto-sized first column (sm:w-36 as its minimum): it grows to its widest "Video [Direct]"
+    /// label, as an HTML table's would.
+    /// </summary>
+    private static Grid StreamTable(bool compact)
+    {
+        var stream = new Grid { ColumnSpacing = 12, RowSpacing = 4 };
+        stream.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MinWidth = compact ? 78 : 144 });
+        stream.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        stream.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        StreamDetail(stream, null, AdminText.T("web.admin.activity.detail.source"), AdminText.T("web.admin.activity.detail.delivered"), header: true);
+        return stream;
+    }
+
+    /// <returns>The source and delivered labels, for a row whose values change while it is shown.</returns>
+    private static (TextBlock Source, TextBlock Delivered) StreamDetail(Grid stream, string? label, string? source, string? delivered, string? decision = null,
+        bool header = false, IEnumerable<string?>? tags = null)
+    {
+        var row = stream.RowDefinitions.Count; stream.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        void Cell(FrameworkElement element, int column) { Grid.SetColumn(element, column); Grid.SetRow(element, row); stream.Children.Add(element); }
+        var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
+        if (label != null) heading.Children.Add(A.Text(label, 12, A.Foreground, trim: false));
+        if (!string.IsNullOrEmpty(decision))
+        {
+            var tone = P.DecisionTone(decision);
+            var chip = A.Badge(P.FormatDecisionLabel(decision), A.ToneColor(tone), fontSize: 10, foreground: A.LabelColor(tone));
+            chip.Padding = new Thickness(4, 2, 4, 2); heading.Children.Add(chip);
+        }
+        Cell(heading, 0);
+        var from = A.Text(source ?? "", 12, A.Muted, trim: false);
+        Cell(from, 1);
+        var output = new LogsWrapPanel { Spacing = 6, RowSpacing = 2, VerticalAlignment = VerticalAlignment.Top };
+        var to = A.Text(delivered ?? "", 12, header ? A.Muted : A.Foreground, trim: false);
+        output.Children.Add(to);
+        foreach (var tag in (tags ?? []).Where(t => !string.IsNullOrEmpty(t)))
+            output.Children.Add(new Border
+            {
+                BorderBrush = A.Solid(A.Border), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(4, 0, 4, 0), MinHeight = 16,
+                Child = new TextBlock { Text = tag!, FontSize = 10, Foreground = A.Solid(A.Muted), VerticalAlignment = VerticalAlignment.Center },
+            });
+        Cell(output, 2);
+        return (from, to);
+    }
+
     private static Grid FactList(bool wide = false, bool compact = false)
     {
         var list = new Grid { RowSpacing = 4, ColumnSpacing = 12 };
@@ -129,10 +146,12 @@ public sealed partial class AdminActivityPage
 
     private static void Fact(Grid list, string key, string value, bool muted = false) => Fact(list, key, A.Text(value, 12, muted ? A.Muted : A.Foreground, trim: false));
 
-    private static void Fact(Grid list, string key, FrameworkElement value)
+    private static void Fact(Grid list, string key, FrameworkElement value) => LabelledFact(list, AdminText.T(key), value);
+
+    private static void LabelledFact(Grid list, string name, FrameworkElement value)
     {
         var row = list.RowDefinitions.Count; list.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        var label = A.Text(AdminText.T(key), 12, A.Muted, trim: false); label.VerticalAlignment = VerticalAlignment.Top;
+        var label = A.Text(name, 12, A.Muted, trim: false); label.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetRow(label, row); list.Children.Add(label); Grid.SetRow(value, row); Grid.SetColumn(value, 1); list.Children.Add(value);
     }
 

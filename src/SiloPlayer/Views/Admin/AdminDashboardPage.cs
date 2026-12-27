@@ -38,6 +38,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private readonly AdminInsightsRefreshGate? _refreshGate;
     private readonly DashboardLayoutWrites? _writes = WritesFromServices();
     private readonly ToastService? _toast;
+    private readonly AdminLiveViewersStore? _liveViewers = LiveViewersFromServices();
     private readonly IDashboardLayoutCache _cache;
     private readonly TimeProvider _time;
     private readonly Grid _root = new();
@@ -93,6 +94,13 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private static DashboardLayoutWrites? WritesFromServices()
     {
         try { return App.Services.GetService<DashboardLayoutWrites>(); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>The people watching live channels. The shell asks for them while Admin is shown; without a shell nobody does.</summary>
+    private static AdminLiveViewersStore? LiveViewersFromServices()
+    {
+        try { return App.Services.GetService<AdminLiveViewersStore>(); }
         catch (InvalidOperationException) { return null; }
     }
 
@@ -291,6 +299,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
             _pageMounts.Add(_store.Mount(key));
         _pageMounts.AddRange(_store.MountAttention());
         _ = LoadLayoutAsync(_sync, _store);
+        _ = _liveViewers?.EnsureAsync();
         RenderAll();
     }
 
@@ -642,6 +651,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
                 var context = new DashboardWidgetContext
                 {
                     Store = store,
+                    Live = _liveViewers,
                     Id = entry.Id,
                     Range = DashboardLayoutDocument.EffectiveRange(entry),
                     SetRange = range => _sync?.SetWidgetRange(entry.Id, range),
