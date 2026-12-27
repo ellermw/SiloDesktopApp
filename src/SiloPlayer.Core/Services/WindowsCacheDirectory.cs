@@ -165,14 +165,6 @@ internal sealed class WindowsCacheDirectory : IDisposable
 
     internal static bool IsUnavailable(Exception error) => error is IOException or UnauthorizedAccessException or SecurityException;
 
-    // Pin the leaf against writes and replacement for the entire snapshot.
-    internal SafeFileHandle? OpenForRead(string name)
-    {
-        const uint readData = 1;
-        try { return OpenChild(Handle, name, readData | ReadAttributes, ShareRead, OpenExisting, NonDirectoryFile); }
-        catch (IOException error) when ((error.HResult & 0xffff) is 2 or 3) { return null; }
-    }
-
     internal SafeFileHandle OpenForDeletion(string name) =>
         OpenChild(Handle, name, DeleteAccess | ReadAttributes, ShareRead, OpenExisting, 0);
 
@@ -273,7 +265,7 @@ internal sealed class WindowsCacheDirectory : IDisposable
             DateTime.FromFileTimeUtc(((long)info.WriteHigh << 32) | info.WriteLow).Ticks);
     }
 
-    internal static FileIdentity ReadIdentity(SafeFileHandle handle)
+    private static FileIdentity ReadIdentity(SafeFileHandle handle)
     {
         if (!TryReadIdentity(handle, out var identity))
             throw IoError(Marshal.GetLastWin32Error());

@@ -59,59 +59,20 @@ public sealed class MediaItemCollectionReconcilerTests
     [Fact]
     public void KeepUnchangedPutsHeldItemsBackByIdAndLeavesChangedAndNewRows()
     {
-        var first = Item("movie-1", "Movie 1"); first.PosterUrl = "/api/v2/artwork/one.jpg?exp=1&sig=old";
+        var first = Item("movie-1", "Movie 1"); first.PosterUrl = "https://fixture.invalid/one.jpg?st=old";
         var second = Item("movie-2", "Movie 2");
         var held = new Dictionary<string, MediaItem> { ["movie-1"] = first, ["movie-2"] = second };
         var resigned = 0;
         first.ArtworkUrlsChanged += (_, _) => resigned++;
-        var moved = Item("movie-1", "Movie 1"); moved.PosterUrl = "/api/v2/artwork/one.jpg?exp=2&sig=new";
+        var moved = Item("movie-1", "Movie 1"); moved.PosterUrl = "https://fixture.invalid/one.jpg?st=new";
         var renamed = Item("movie-2", "Movie 2, renamed"); var added = Item("movie-3", "Movie 3");
         List<MediaItem> fetched = [added, renamed, moved];
         MediaItemCollectionReconciler.KeepUnchanged(held, fetched);
         Assert.Same(added, fetched[0]);
         Assert.Same(renamed, fetched[1]);
         Assert.Same(first, fetched[2]);
-        Assert.Equal("/api/v2/artwork/one.jpg?exp=2&sig=new", first.PosterUrl);
+        Assert.Equal("https://fixture.invalid/one.jpg?st=new", first.PosterUrl);
         Assert.Equal(1, resigned);
-    }
-
-    [Theory]
-    [InlineData("sig")]
-    [InlineData("token")]
-    [InlineData("se")]
-    [InlineData("sp")]
-    [InlineData("spr")]
-    [InlineData("sr")]
-    [InlineData("sv")]
-    [InlineData("Signature")]
-    [InlineData("Expires")]
-    [InlineData("X-Amz-Signature")]
-    [InlineData("X-Goog-Signature")]
-    public void UnknownArtworkQueryFieldsCanSelectDifferentPictures(string field)
-    {
-        var url = "https://cdn.example.test/poster.jpg?" + field + "=";
-        LibraryArtworkUsesTheSameIdentityAsTheBitmap(url + "small", url + "large", false);
-    }
-
-    [Theory]
-    [InlineData("https://fixture.invalid/one.jpg?st=old", "https://fixture.invalid/one.jpg?st=new", false)]
-    [InlineData("https://cdn.example.test/api/v2/artwork/a?exp=1&sig=a", "https://cdn.example.test/api/v2/artwork/a?exp=2&sig=b", false)]
-    [InlineData("/api/v2/artwork/a?st=1&exp=1&sig=a", "/api/v2/artwork/a?st=2&exp=2&sig=b", false)]
-    [InlineData("/api/v2/artwork/a?exp=1", "/api/v2/artwork/a?exp=2", false)]
-    [InlineData("https://cdn.example.test/movie.jpg?v=1", "https://cdn.example.test/movie.jpg?v=2", false)]
-    [InlineData("https://cdn.example.test/movie.jpg?sig=a&width=300", "https://cdn.example.test/movie.jpg?width=600&sig=b", false)]
-    [InlineData("https://cdn.example.test/movie.jpg?v=1&X-Amz-Signature=a", "https://cdn.example.test/movie.jpg?X-Amz-Signature=b&v=1", false)]
-    [InlineData("https://fixture.s3.amazonaws.com/movie.jpg?v=1&X-Amz-Signature=a", "https://fixture.s3.amazonaws.com/movie.jpg?X-Amz-Signature=b&v=1", true)]
-    [InlineData("/api/v2/artwork/movie.jpg?exp=1&sig=a", "/api/v2/artwork/movie.jpg?exp=2&sig=b", true)]
-    public void LibraryArtworkUsesTheSameIdentityAsTheBitmap(string previous, string next, bool retained)
-    {
-        var mounted = Item("movie", "Movie"); mounted.PosterUrl = previous;
-        var incoming = Item("movie", "Movie"); incoming.PosterUrl = next;
-        List<MediaItem> fetched = [incoming];
-        MediaItemCollectionReconciler.KeepUnchanged(new Dictionary<string, MediaItem> { ["movie"] = mounted }, fetched);
-        Assert.Same(retained ? mounted : incoming, fetched[0]);
-        Assert.Equal(next, fetched[0].PosterUrl);
-        Assert.Equal(!retained, LibraryPosterBinding.RequiresReload(mounted, fetched[0]));
     }
 
     [Theory]

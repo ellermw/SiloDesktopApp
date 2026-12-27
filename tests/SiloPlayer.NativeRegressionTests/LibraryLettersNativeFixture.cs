@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
@@ -47,7 +46,7 @@ internal static class LibraryLettersNativeFixture
         try
         {
             var runs = verifyScanRefresh
-                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "terminal"), ("movie", 1280, 1000, "terminal-overflow"), ("movie", 1280, 1000, "terminal-return"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
+                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
                 : verifySecondBoundary
                 ? new[] { ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "query"), ("movie", 1280, 1000, "manual"), ("movie", 1280, 1000, "visit") }
                 : verifyCursorRecovery ? new[] { ("movie", 1280, 1000, "success"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "manual") }
@@ -58,7 +57,6 @@ internal static class LibraryLettersNativeFixture
             foreach (var (type, width, height, dispatchCase) in runs)
             {
                 wire.ItemType = type;
-                wire.BookIndex = dispatchCase == "boundary" ? 99 : null;
                 wire.ScopeVersion = 0; wire.MPosition = 600; wire.RejectFresh = false;
                 wire.InvalidCursors = wire.ExpectedRetiredCursors = 0;
                 wire.CurrentType = type; wire.CurrentLibraryId = wire.LibraryId;
@@ -547,113 +545,6 @@ internal static class LibraryLettersNativeFixture
                 : "PASS: a later content event populates an empty catalog after a failed reload and its bounded retry.");
             return;
         }
-        if (scenario is "terminal" or "terminal-overflow" or "terminal-return")
-        {
-            var size = scenario == "terminal" ? 3 : 99;
-            var inserted = size == 3 ? 1 : 2;
-            var canvas = (Canvas)page.FindName("VirtualGridCanvas");
-            LibraryGridCard? LastCard() => canvas.Children.OfType<LibraryGridCard>().FirstOrDefault(c =>
-                c.Visibility == Visibility.Visible && c.MediaItem?.ContentId == "item-" + (size - 1));
-            wire.CatalogSize = size;
-            page.ViewModel.SelectedSort = "added_at";
-            await page.ViewModel.LoadCommand.ExecuteAsync(null);
-            await Until(() => page.ViewModel.TotalCount == size && !page.ViewModel.IsExactCountLoading);
-            page.UpdateLayout();
-            if (size == 99) ManualScroll(page, scroll, scroll.ScrollableHeight);
-            await Until(() => Equals(LastCard()?.Tag, size - 1)
-                && ReferenceEquals(LastCard()?.MediaItem, page.ViewModel.GetRenderableWindowItem(size - 1)));
-            var last = LastCard()!;
-            var original = last.MediaItem;
-            var action = (Button)typeof(LibraryGridCard).GetField("_moreButton", Private)!.GetValue(last)!;
-            Check(action.Focus(FocusState.Keyboard), "the final card could not take focus");
-            wire.CountGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            wire.CatalogSize = size + inserted;
-            wire.CatalogIndexShift -= inserted;
-            try
-            {
-                Task<LibraryViewModel.CatalogRefreshResult> Read(int start, int count) =>
-                    page.ViewModel.RefreshInPlaceAsync(start, count, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
-                if (scenario == "terminal-return")
-                {
-                    var tail = wire.HoldNextWindow();
-                    var distant = wire.HoldNextWindow();
-                    try
-                    {
-                        var tailRefresh = Read(50, size - 50);
-                        await tail.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        var away = Read(0, 10);
-                        var back = Read(50, size - 50);
-                        tail.Release.TrySetResult();
-                        await distant.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        Call("RenderVirtualGrid", true);
-                        await Until(() => Equals(LastCard()?.Tag, size + inserted - 1));
-                        Check(page.ViewModel.TotalCount == size + inserted && ReferenceEquals(last, LastCard())
-                            && ReferenceEquals(last.MediaItem, original) && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action),
-                            "returning to the tail lost the focused survivor before the held merge");
-                        distant.Release.TrySetResult();
-                        Check((await Task.WhenAll(tailRefresh, away, back)).All(result => result == LibraryViewModel.CatalogRefreshResult.Completed),
-                            "joined terminal insertion failed");
-                    }
-                    finally { tail.Release.TrySetResult(); distant.Release.TrySetResult(); }
-                }
-                else Check(await Read(0, size) == LibraryViewModel.CatalogRefreshResult.Completed, "terminal insertion failed");
-                Call("RenderVirtualGrid", true);
-                await Until(() => Equals(LastCard()?.Tag, size + inserted - 1));
-                Check(page.ViewModel.IsExactCountLoading && ReferenceEquals(last, LastCard()) && ReferenceEquals(original, last.MediaItem)
-                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action), "terminal insertion recycled the focused action");
-            }
-            finally
-            {
-                wire.CatalogIndexShift += inserted;
-                wire.CountGate.TrySetResult();
-                wire.CountGate = null;
-            }
-            return;
-        }
-        if (scenario == "boundary")
-        {
-            var canvas = (Canvas)page.FindName("VirtualGridCanvas");
-            var grid = typeof(LibraryPage).GetMethod("GetGridLayout", Private)!.Invoke(page, null)!;
-            var columns = (int)grid.GetType().GetProperty("Columns")!.GetValue(grid)!;
-            var rowHeight = (double)grid.GetType().GetProperty("RowHeight")!.GetValue(grid)!;
-            ManualScroll(page, scroll, (99 / columns) * rowHeight);
-            LibraryGridCard? At(int i) => canvas.Children.OfType<LibraryGridCard>().FirstOrDefault(c => Equals(c.Tag, i) && c.MediaItem != null);
-            Button More(LibraryGridCard c) => (Button)typeof(LibraryGridCard).GetField("_moreButton", Private)!.GetValue(c)!;
-            await Until(() => At(99)?.MediaItem?.Type == "audiobook" && At(100) != null && !page.ViewModel.IsLoading);
-            await Task.Delay(400);
-            var bookCard = At(99)!;
-            var bookItem = bookCard.MediaItem;
-            var cover = (Image)typeof(LibraryGridCard).GetField("_posterImage", Private)!.GetValue(bookCard)!;
-            var action = More(bookCard);
-            Check(action.Focus(FocusState.Keyboard), "the boundary action could not take focus");
-            var firstPage = wire.HoldNextWindow();
-            var secondPage = wire.HoldNextWindow();
-            wire.CatalogIndexShift--;
-            try
-            {
-                var read = page.ViewModel.RefreshInPlaceAsync(0, 200, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
-                firstPage.Release.TrySetResult();
-                await secondPage.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                Check(firstPage.Offset == 0 && secondPage.Offset == 100, "wrong delayed page");
-                Call("RenderVirtualGrid", true);
-                Check(ReferenceEquals(At(99), bookCard) && ReferenceEquals(bookCard.MediaItem, bookItem)
-                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action), "partial refresh recycled the boundary action");
-                secondPage.Release.TrySetResult();
-                Check(await read == LibraryViewModel.CatalogRefreshResult.Completed, "insertion refresh failed");
-                await Until(() => ReferenceEquals(At(100), bookCard) && ((System.Collections.ICollection)Field("_pendingCardBinds")!).Count == 0);
-                Check(ReferenceEquals(bookCard.MediaItem, bookItem) && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action),
-                    "insertion rebound the boundary survivor or lost focus");
-                Check(cover.Height == cover.Width && bookCard.Height == At(99)!.Height, "shifted book lost its square cover or row height");
-                var front = canvas.Children.OfType<LibraryGridCard>().Where(c => c.MediaItem != null).OrderBy(c => (int)c.Tag).Take(2).ToArray();
-                var options = new FindNextElementOptions { SearchRoot = canvas };
-                Check(More(front[0]).Focus(FocusState.Keyboard) && FocusManager.TryMoveFocus(FocusNavigationDirection.Next, options)
-                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), More(front[1])), "Tab skipped the next visual card");
-                Check(FocusManager.TryMoveFocus(FocusNavigationDirection.Previous, options)
-                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), More(front[0])), "Shift+Tab skipped the inserted card");
-            }
-            finally { wire.CatalogIndexShift++; firstPage.Release.TrySetResult(); secondPage.Release.TrySetResult(); }
-            return;
-        }
         if (scenario == "unchanged")
         {
             // Official #6957: a live refresh binds only the cards that changed, and "Added ... ago" keeps counting.
@@ -698,28 +589,8 @@ internal static class LibraryLettersNativeFixture
             Check(shownCards.Keys.All(card => ReferenceEquals(card, renamed) || Text(card, "_titleText") == "unbound"), "the clock bound cards");
             foreach (var (card, value) in shownCards) if (!ReferenceEquals(card, renamed)) SetTitle(card, value.Title);
             await MediaParityNativeFixture.CaptureAsync(page, page.ActualWidth < 1000 ? narrow : wide);
-
-            // A removal before the viewport moves each survivor one slot toward the start.
-            var survivors = Cards().OrderBy(card => (int)card.Tag).Skip(1)
-                .Select(card => (Card: card, Item: card.MediaItem!, Index: (int)card.Tag)).ToArray();
-            foreach (var entry in survivors) SetTitle(entry.Card, "unbound");
-            var beforeShift = ScanEpoch();
-            wire.CatalogIndexShift++;
-            try
-            {
-                Storm();
-                await Until(() => ScanEpoch() == beforeShift + 1 && ScanOwner() == 0 && Settled()
-                    && survivors.All(entry => entry.Card.Tag is int index && index == entry.Index - 1));
-                Check(survivors.All(entry => ReferenceEquals(entry.Card.MediaItem, entry.Item) && Text(entry.Card, "_titleText") == "unbound"),
-                    "a shifted survivor was rebound");
-                Check(renamed.MediaItem?.ContentId == wire.RenamedItem && ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
-                    "a removal retargeted the focused action");
-                await VerifyPosterRenewalAsync(page, renamed, wire);
-            }
-            finally { wire.CatalogIndexShift--; }
             frame.Navigate(typeof(Page));
             await Until(() => !page.IsLoaded && !Counting());
-            await VerifyCardSubtitlesAsync((Page)frame.Content, Counting);
             wire.AddedAt = null; wire.RenamedItem = null;
             Program.Log($"PASS: at {(int)page.ActualWidth} px a live refresh binds the one changed card of {shownCards.Count}, keeps scroll and focus, and Added lines count on while the page is shown.");
             return;
@@ -1616,176 +1487,13 @@ internal static class LibraryLettersNativeFixture
     private static async Task Until(Func<bool> ready, int attempts = 300)
     { for (var i = 0; i < attempts; i++) { if (ready()) return; await Task.Delay(20); } throw new TimeoutException("Library letter native state did not settle."); }
     private sealed class Services(IServiceProvider fallback, Dictionary<Type, object> values, Func<LibraryViewModel> model) : IServiceProvider
-    {
-        public object? GetService(Type type) => type == typeof(LibraryViewModel) ? model() : values.TryGetValue(type, out var value) ? value : fallback.GetService(type);
-        internal ImageService Images { get => (ImageService)values[typeof(ImageService)]; set => values[typeof(ImageService)] = value; }
-    }
-    private static async Task VerifyPosterRenewalAsync(LibraryPage page, LibraryGridCard card, Wire wire)
-    {
-        const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
-        var poster = (Image)typeof(LibraryGridCard).GetField("_posterImage", fields)!.GetValue(card)!;
-        var title = (TextBlock)typeof(LibraryGridCard).GetField("_titleText", fields)!.GetValue(card)!;
-        var url = $"https://fixture.s3.amazonaws.com/scan-poster/{Guid.NewGuid():N}.png";
-        var old = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        wire.PosterRead = query =>
-        {
-            requests.Enqueue(query);
-            if (query == "?v=1&X-Amz-Signature=old") return old.Task;
-            if (query.EndsWith("=broken", StringComparison.Ordinal)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3, 4]) });
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-            });
-        };
-        async Task Refresh(string query)
-        {
-            wire.PosterUrl = url + query;
-            if (await page.ViewModel.RefreshInPlaceAsync((int)card.Tag, 1, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged)
-                != LibraryViewModel.CatalogRefreshResult.Completed) throw new InvalidOperationException("Poster refresh failed");
-            await Until(() => card.MediaItem?.PosterUrl == wire.PosterUrl);
-        }
-        try
-        {
-            await Refresh("?v=1&X-Amz-Signature=old");
-            await Until(() => requests.Contains("?v=1&X-Amz-Signature=old") && typeof(LibraryGridCard).GetField("_posterLoadCts", fields)!.GetValue(card) != null);
-            title.Text = "unbound";
-            await Refresh("?v=1&X-Amz-Signature=new");
-            old.TrySetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-            await Until(() => requests.Contains("?v=1&X-Amz-Signature=new") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
-            var decoded = poster.Source;
-            await Refresh("?v=1&X-Amz-Signature=latest");
-            if (title.Text != "unbound" || !ReferenceEquals(decoded, poster.Source)) throw new InvalidOperationException("Signature renewal rebound the card");
-            await Refresh("?v=2&X-Amz-Signature=latest");
-            await Until(() => requests.Contains("?v=2&X-Amz-Signature=latest") && poster.Source != null && !ReferenceEquals(decoded, poster.Source));
-            // A 200 response can pass the download checks but fail later, when WinUI opens the file.
-            var callback = poster.RegisterPropertyChangedCallback(Image.SourceProperty, (_, _) =>
-            {
-                if (poster.Source == null || card.MediaItem is not { } current || current.PosterUrl != url + "?v=3&X-Amz-Signature=broken") return;
-                title.Text = "unbound";
-                var renewed = JsonSerializer.Deserialize<SiloPlayer.Core.Models.Home.MediaItem>(JsonSerializer.Serialize(current))!;
-                renewed.PosterUrl = wire.PosterUrl = url + "?v=3&X-Amz-Signature=recovered";
-                MediaItemCollectionReconciler.KeepUnchanged(new Dictionary<string, SiloPlayer.Core.Models.Home.MediaItem> { [current.ContentId] = current }, [renewed]);
-            });
-            try
-            {
-                await Refresh("?v=3&X-Amz-Signature=broken");
-                await Until(() => requests.Contains("?v=3&X-Amz-Signature=recovered") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
-            }
-            finally { poster.UnregisterPropertyChangedCallback(Image.SourceProperty, callback); }
-            if (title.Text != "unbound" || requests.Count(query => query == "?v=3&X-Amz-Signature=recovered") != 1)
-                throw new InvalidOperationException("A failed native decode did not retry the renewed address exactly once in place");
-
-            var services = (Services)SiloPlayer.App.Services;
-            var images = services.Images;
-            var http = (HttpClient)services.GetService(typeof(HttpClient))!;
-            if (await images.GetImageDiskPathAsync(card.MediaItem!.ContentId, "poster", url + "?v=4&X-Amz-Signature=broken", http) == null)
-                throw new InvalidOperationException("Read-ahead did not cache the broken poster");
-            await Refresh("?v=4&X-Amz-Signature=renewed");
-            await Until(() => requests.Contains("?v=4&X-Amz-Signature=renewed") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
-            if (requests.Count(query => query == "?v=4&X-Amz-Signature=renewed") != 1)
-                throw new InvalidOperationException("A read-ahead failure did not fetch the mounted address exactly once");
-
-            var blocked = Path.Combine(Program.ResultDirectory, Guid.NewGuid().ToString("N"));
-            File.WriteAllText(blocked, "not a directory");
-            try
-            {
-                using var memory = new ImageService(blocked);
-                services.Images = memory;
-                await Refresh("?v=5&X-Amz-Signature=broken");
-                await Until(() => requests.Contains("?v=5&X-Amz-Signature=broken") && poster.Source == null &&
-                    typeof(LibraryGridCard).GetField("_posterLoadCts", fields)!.GetValue(card) == null);
-                title.Text = "unbound";
-                await Refresh("?v=5&X-Amz-Signature=renewed");
-                await Until(() => requests.Contains("?v=5&X-Amz-Signature=renewed") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
-                if (title.Text != "unbound" || requests.Count(query => query == "?v=5&X-Amz-Signature=broken") != 1)
-                    throw new InvalidOperationException("A stream decode failure retried the original download or rebound the card");
-            }
-            finally { services.Images = images; File.Delete(blocked); }
-
-            const string server = "https://library-letters.invalid";
-            var logo = server + "/api/v2/tv/channel-logos/scan-poster/" + Guid.NewGuid().ToString("N");
-            if (await images.GetImageDiskPathAsync("live-tv", "tv-logo", logo + "?exp=1&sig=broken", http, serverBaseUrl: server) == null)
-                throw new InvalidOperationException("The broken TV logo was not cached");
-            var logos = typeof(LibraryGridCard).Assembly.GetType("SiloPlayer.Controls.Live.LiveLogos", true)!;
-            var loadLogo = (Task)logos.GetMethod("GetAsync", BindingFlags.Static | BindingFlags.NonPublic)!
-                .Invoke(null, [logo, logo + "?exp=2&sig=logo"])!;
-            await loadLogo.WaitAsync(TimeSpan.FromSeconds(5));
-            if (loadLogo.GetType().GetProperty("Result")!.GetValue(loadLogo) == null || requests.Count(q => q == "?exp=2&sig=logo") != 1)
-                throw new InvalidOperationException("TV logo did not recover from a cached decode failure using the renewed address");
-
-            var admin = typeof(LibraryGridCard).Assembly.GetType("SiloPlayer.Helpers.AdminPosterArtwork", true)!;
-            Microsoft.UI.Xaml.Media.ImageSource? shown = null;
-            Action<Microsoft.UI.Xaml.Media.ImageSource?> show = value => shown = value;
-            var loader = admin.GetConstructors(fields).Single(c => c.GetParameters().Length == 7)
-                .Invoke([card, "dashboard-test", (Func<bool>)(() => true), CancellationToken.None, 120, show, null]);
-            var relative = "/api/v2/artwork/scan-poster/" + Guid.NewGuid().ToString("N");
-            void SetSession(string query) => admin.GetMethod("SetSessionUrl", fields)!.Invoke(loader, [server + relative + query, relative + query]);
-            SetSession("?exp=1&sig=dashboard");
-            await Until(() => shown is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
-            var retained = shown;
-            SetSession("?exp=2&sig=dashboard");
-            if (!ReferenceEquals(retained, shown) || admin.GetField("_pending", fields)!.GetValue(loader) != null ||
-                requests.Count(q => q.EndsWith("=dashboard", StringComparison.Ordinal)) != 1)
-                throw new InvalidOperationException("Dashboard signature renewal cleared or reloaded a decoded poster");
-
-            await Refresh("?v=6&sig=small");
-            await Until(() => requests.Contains("?v=6&sig=small") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
-            var small = poster.Source;
-            await Refresh("?v=6&sig=large");
-            await Until(() => requests.Contains("?v=6&sig=large") && !ReferenceEquals(small, poster.Source) &&
-                poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
-        }
-        finally
-        {
-            if (!old.Task.IsCompleted) old.TrySetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-            wire.PosterUrl = null;
-            wire.PosterRead = null;
-        }
-    }
-
-    private static async Task VerifyCardSubtitlesAsync(Page host, Func<bool> counting)
-    {
-        var episode = new SiloPlayer.Core.Models.Home.MediaItem
-        {
-            Type = "episode", ContentId = "episode", Title = "Episode", Year = 2026, SeasonNumber = 1, EpisodeNumber = 2,
-            AirDate = "2026-01-02", AddedAt = DateTimeOffset.UtcNow.AddDays(-32).ToString("O")
-        };
-        var grid = new LibraryGridCard();
-        var line = (TextBlock)typeof(LibraryGridCard).GetField("_subtitleText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(grid)!;
-        grid.Bind(episode, "added_at");
-        if (line.Text != "2026") throw new InvalidOperationException("Expired Added showed the episode number");
-        episode.EpisodeLabels = "air_date";
-        grid.Bind(episode, "recently_added");
-        if (line.Text != "2026") throw new InvalidOperationException("Expired Added showed the episode air date");
-        grid.Reset();
-
-        var movie = new SiloPlayer.Core.Models.Home.MediaItem { ContentId = "movie", Type = "movie", Title = "Movie", Year = 2026, AddedAt = DateTimeOffset.UtcNow.ToString("O") };
-        var home = new PosterCard { MediaItem = movie };
-        var sorted = new PosterCard { MediaItem = movie, CurrentSortKey = "added_at" };
-        host.Content = sorted;
-        await Until(() => sorted.IsLoaded && counting() && ((TextBlock)sorted.FindName("SubtitleText")).Text == "Added just now");
-        var book = new SiloPlayer.Core.Models.Home.MediaItem { ContentId = "book", Type = "audiobook", Title = "Book", Year = 2026,
-            AddedAt = episode.AddedAt, PositionSeconds = 600, DurationSeconds = 3600 };
-        grid.Bind(book, "title");
-        sorted.MediaItem = book;
-        if (line.Text == "2026" || ((TextBlock)sorted.FindName("SubtitleText")).Text != line.Text)
-            throw new InvalidOperationException("Expired Added lost the audiobook listening time");
-        grid.Reset();
-        host.Content = home;
-        await Until(() => home.IsLoaded && !counting());
-        if (((TextBlock)home.FindName("SubtitleText")).Text != "2026") throw new InvalidOperationException("Home inherited a different card's sort");
-        host.Content = null;
-    }
-
+    { public object? GetService(Type type) => type == typeof(LibraryViewModel) ? model() : values.TryGetValue(type, out var value) ? value : fallback.GetService(type); }
     private sealed class Wire : HttpMessageHandler
     {
         internal int InvalidCursors, ExpectedRetiredCursors, LibraryId = 11;
         internal bool RejectNextCursor;
         internal int CurrentLibraryId;
         internal int CatalogIndexShift;
-        internal int CatalogSize = 1000;
-        internal int? BookIndex;
         internal string CurrentType = "movie";
         internal string? LastOrder, LastGenre;
         internal bool FailIndex, OmitWindowTotals, FailLibraries, EmptyCatalog;
@@ -1794,8 +1502,6 @@ internal static class LibraryLettersNativeFixture
         internal bool RejectFresh;
         internal DateTimeOffset? AddedAt;
         internal string? RenamedItem;
-        internal string? PosterUrl;
-        internal Func<string, Task<HttpResponseMessage>>? PosterRead;
         internal string ItemType = "movie";
         internal TaskCompletionSource? LetterIndexGate, CatalogWindowGate, CountGate, CatalogWindowStarted, RecommendedLayoutGate;
         private readonly System.Collections.Concurrent.ConcurrentQueue<WindowReadGate> heldReads = new();
@@ -1829,7 +1535,7 @@ internal static class LibraryLettersNativeFixture
             foreach (var gate in scanGates) gate.Release.TrySetResult();
             scanGates.Clear();
             ReadScanOwner = null;
-            EmptyCatalog = false; CatalogSize = 1000; AddedAt = null; RenamedItem = null;
+            EmptyCatalog = false; AddedAt = null; RenamedItem = null;
         }
         internal List<int> Seeks { get; } = [];
         internal List<int> WindowSeeks { get; } = [];
@@ -1839,7 +1545,6 @@ internal static class LibraryLettersNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path.Contains("/scan-poster/", StringComparison.Ordinal) && PosterRead is { } read) return read(request.RequestUri.Query);
             if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (SavedSearch != null && path == "/api/v2/settings/values/effective")
@@ -1892,7 +1597,7 @@ internal static class LibraryLettersNativeFixture
                     if (!query.ContainsKey("seek")) offset = int.Parse(scope[2]);
                 }
                 else if (RejectFresh) return Reply(new { detail = "Synthetic failed fresh scope" }, HttpStatusCode.ServiceUnavailable);
-                var total = EmptyCatalog ? 0 : CatalogSize;
+                var total = EmptyCatalog ? 0 : 1000;
                 var count = Math.Max(0, Math.Min(limit, total - offset));
                 var skipTotal = query.ContainsKey("skip_total");
                 WindowReadGate? held = null;
@@ -1908,7 +1613,7 @@ internal static class LibraryLettersNativeFixture
                     if (held is not null) { held.Offset = offset; held.Fresh = fresh; held.ScanOwner = scanOwner; }
                 }
                 var cursorScope = query.GetValueOrDefault("group", "") + ":" + ScopeVersion;
-                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = index == BookIndex ? "audiobook" : ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O"), poster_url = "item-" + index == RenamedItem ? PosterUrl : null }),
+                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O") }),
                     total = OmitWindowTotals && skipTotal ? 0 : total, total_exact = !skipTotal || EmptyCatalog, window_cursor = query["library_id"] + ":" + limit + ":0:" + cursorScope,
                     page = new { has_more = offset + count < total, next_cursor = query["library_id"] + ":" + limit + ":" + (offset + count) + ":" + cursorScope } });
                 return CompleteCatalogAsync(held is null ? reply : CompleteCatalogWindowAsync(reply, ct, held), skipTotal, ct);

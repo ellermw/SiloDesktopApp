@@ -16,43 +16,12 @@ public class ImageService : IDisposable
     private readonly long _maxImageBytes;
     private readonly TimeSpan _downloadTimeout;
     private readonly object _memoryGate = new();
-    private readonly Dictionary<string, LinkedListNode<(string Key, byte[] Bytes, object? Revision)>> _memoryCache = new();
-    private readonly LinkedList<(string Key, byte[] Bytes, object? Revision)> _evictionOrder = new();
+    private readonly Dictionary<string, LinkedListNode<(string Key, byte[] Bytes)>> _memoryCache = new();
+    private readonly LinkedList<(string Key, byte[] Bytes)> _evictionOrder = new();
     private bool _memoryDisposed;
     private long _currentMemoryBytes;
     private readonly SemaphoreSlim _downloadLock = new(16);
     private readonly ConcurrentDictionary<string, InflightDownload> _inflightDownloads = new();
-    // Different signatures can transfer concurrently. Keep ordering state only while
-    // lookups or transfers for the same positive cache key overlap.
-    private sealed class Publication
-    {
-        internal int Active;
-        internal long Started, Published;
-        internal ArtworkSource Winner;
-    }
-    private readonly Dictionary<string, Publication> _publications = new();
-
-    private sealed record ArtworkRequest(ImageService Owner, string Key, Publication Publication, long Generation) : IDisposable
-    {
-        public void Dispose() => Owner.ReleasePublication(Key, Publication);
-    }
-
-    private ArtworkRequest BeginRequest(string key)
-    {
-        lock (_publications)
-        {
-            if (!_publications.TryGetValue(key, out var publication)) _publications[key] = publication = new();
-            publication.Active++;
-            return new(this, key, publication, ++publication.Started);
-        }
-    }
-
-    private void ReleasePublication(string key, Publication publication)
-    {
-        lock (_publications)
-            if (--publication.Active == 0) _publications.Remove(key);
-    }
-
     private readonly ConcurrentDictionary<string, long> _negativeCache = new();
     private readonly HashSet<string> _missingImages = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<string> _negativeEvictionOrder = new();
@@ -86,50 +55,6 @@ public class ImageService : IDisposable
 
     internal ArtworkDiskCache DiskCache => _diskCache;
 
-    public readonly record struct ArtworkSource(string? Path, byte[]? Bytes, bool FromCache = false)
-    {
-        internal object? DiskRevision { get; init; }
-        internal string? MemoryKey { get; init; }
-    }
-
-    /// <summary>Reject only the revision handed to the decoder, never a later replacement.</summary>
-    public void RejectImageDecode(ArtworkSource source)
-    {
-        if (source.MemoryKey is not { } key) return;
-        if (source.DiskRevision is { } revision)
-            _diskCache.RejectDecode(GetDiskFileName(key), revision);
-        else if (source.Bytes != null)
-        {
-            Publication? publication;
-            lock (_publications) _publications.TryGetValue(key, out publication);
-            if (publication != null)
-                lock (publication)
-                    if (ReferenceEquals(publication.Winner.Bytes, source.Bytes)) publication.Winner = default;
-        }
-        lock (_memoryGate)
-        {
-            if (!_memoryCache.TryGetValue(key, out var entry)) return;
-            if (source.DiskRevision != null ? entry.Value.Revision == source.DiskRevision : ReferenceEquals(entry.Value.Bytes, source.Bytes))
-                RemoveMemoryImage(key);
-        }
-    }
-
-    /// <summary>Resolve the bytes and revision together, even if a viewport wait outlived the original file.</summary>
-    public Task<ArtworkSource> ReadForDecodeAsync(ArtworkSource source, CancellationToken ct)
-    {
-        if (source.Bytes != null || source.Path == null || source.MemoryKey is not { } key) return Task.FromResult(source);
-        return Task.Run(async () =>
-        {
-            var name = GetDiskFileName(key);
-            using var use = _diskCache.BeginUse(name);
-            await use.Ready.WaitAsync(ct).ConfigureAwait(false);
-            using var directory = _diskCache.OpenDirectory();
-            if (directory == null || _diskCache.ReadBytes(directory, name, out var revision) is not { } bytes)
-                return default(ArtworkSource);
-            return source with { Bytes = bytes, DiskRevision = revision, FromCache = source.FromCache || revision != source.DiskRevision };
-        }, ct);
-    }
-
     /// <summary>Estimates readable, cache-shaped files outside the active linked cache. Does not verify ownership or change files.</summary>
     internal Task<(string TargetPath, string? ActiveDirectoryName, long CandidateBytes)?> ReviewLegacyArtworkStorageAsync()
         => Task.Run(_diskCache.ReviewLegacyStorage);
@@ -153,10 +78,10 @@ public class ImageService : IDisposable
 
         // 1. Memory cache hit — synchronous fast path. No I/O, safe to run
         //    from any thread including the UI thread.
-        if (TryGetMemoryImage(cacheKey, fileName, out var cached))
+        if (TryGetMemoryImage(cacheKey, out var cached))
         {
             _diskCache.Touch(fileName);
-            return Task.FromResult(cached.Bytes);
+            return Task.FromResult<byte[]?>(cached);
         }
 
         // 2/3. Disk or network path — ALL sync I/O (File.Exists, disk reads,
@@ -164,19 +89,18 @@ public class ImageService : IDisposable
         //      blocks on the filesystem. Under contention (many downloads
         //      completing concurrently), File.Exists alone can take 50-100ms
         //      per call; times N visible cards that's a multi-second freeze.
-        var request = BeginRequest(cacheKey);
         var use = _diskCache.BeginUse(fileName);
         return Task.Run(async () =>
         {
-            using (request)
             using (use)
             {
                 ct.ThrowIfCancellationRequested();
                 using (var directory = _diskCache.OpenDirectory())
                 {
-                    if (directory != null && use.Ready.IsCompleted && _diskCache.ReadBytes(directory, fileName, out var revision) is { } diskBytes)
+                    if (directory != null && use.Ready.IsCompleted && _diskCache.TryUseFile(directory, fileName))
                     {
-                        AddToMemoryCache(cacheKey, diskBytes, revision);
+                        var diskBytes = await File.ReadAllBytesAsync(Path.Combine(directory.Path, fileName), ct).ConfigureAwait(false);
+                        AddToMemoryCache(cacheKey, diskBytes);
                         return (byte[]?)diskBytes;
                     }
                 }
@@ -185,13 +109,17 @@ public class ImageService : IDisposable
                 if (IsNegativeCacheHit(negativeCacheKey))
                     return null;
 
-                var source = await GetOrStartDownloadAsync(negativeCacheKey, request, fileName, url, http, ct,
+                var (downloadedPath, downloadedBytes) = await GetOrStartDownloadAsync(negativeCacheKey, fileName, url, http, ct,
                     serverBaseUrl: serverBaseUrl, onPresetRejected: onPresetRejected)
                     .ConfigureAwait(false);
-                if (source.Bytes != null) return source.Bytes;
-                source = await ReadForDecodeAsync(source, ct).ConfigureAwait(false);
-                if (source.Bytes != null) AddToMemoryCache(cacheKey, source.Bytes, source.DiskRevision);
-                return source.Bytes;
+                if (downloadedBytes == null)
+                {
+                    if (downloadedPath == null || !File.Exists(downloadedPath)) return null;
+                    downloadedBytes = await File.ReadAllBytesAsync(downloadedPath, ct).ConfigureAwait(false);
+                }
+
+                AddToMemoryCache(cacheKey, downloadedBytes);
+                return downloadedBytes;
             }
         });
     }
@@ -223,39 +151,30 @@ public class ImageService : IDisposable
     /// cancellation prevents starting a download but does not abandon an existing
     /// shared download's completion, allowing warmup callers to retain their throttle slot.
     /// </summary>
-    public async Task<string?> GetImageDiskPathAsync(string contentId, string imageType, string url, HttpClient http, CancellationToken ct = default, bool waitForSharedDownload = false, string? serverBaseUrl = null)
+    public async Task<string?> GetImageDiskPathAsync(string contentId, string imageType, string url, HttpClient http, CancellationToken ct = default, bool waitForSharedDownload = false)
     {
-        var result = await GetImageSourceAsync(contentId, imageType, url, http, ct, waitForSharedDownload, allowMemory: false, serverBaseUrl)
+        var result = await GetImageSourceAsync(contentId, imageType, url, http, ct, waitForSharedDownload, allowMemory: false)
             .ConfigureAwait(false);
         return result.Path;
     }
 
     /// <summary>Prefers a local file for display, or returns artwork bytes when the disk cache is unavailable.</summary>
-    public async Task<(string? Path, byte[]? Bytes)> GetImageDiskPathOrBytesAsync(string contentId, string imageType, string url,
-        HttpClient http, CancellationToken ct = default, bool waitForSharedDownload = false, string? serverBaseUrl = null)
-    {
-        var source = await GetImageForDecodeAsync(contentId, imageType, url, http, ct, waitForSharedDownload, serverBaseUrl).ConfigureAwait(false);
-        return (source.Path, source.Bytes);
-    }
+    public Task<(string? Path, byte[]? Bytes)> GetImageDiskPathOrBytesAsync(string contentId, string imageType, string url,
+        HttpClient http, CancellationToken ct = default, bool waitForSharedDownload = false)
+        => GetImageSourceAsync(contentId, imageType, url, http, ct, waitForSharedDownload, allowMemory: true);
 
-    public Task<ArtworkSource> GetImageForDecodeAsync(string contentId, string imageType, string url,
-        HttpClient http, CancellationToken ct = default, bool waitForSharedDownload = false, string? serverBaseUrl = null)
-        => GetImageSourceAsync(contentId, imageType, url, http, ct, waitForSharedDownload, allowMemory: true, serverBaseUrl);
-
-    private Task<ArtworkSource> GetImageSourceAsync(string contentId, string imageType, string url,
-        HttpClient http, CancellationToken ct, bool waitForSharedDownload, bool allowMemory, string? serverBaseUrl)
+    private Task<(string? Path, byte[]? Bytes)> GetImageSourceAsync(string contentId, string imageType, string url,
+        HttpClient http, CancellationToken ct, bool waitForSharedDownload, bool allowMemory)
     {
-        if (NativeApiRetirement.IsRetiredResource(url)) return Task.FromResult(default(ArtworkSource));
-        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url, serverBaseUrl);
+        if (NativeApiRetirement.IsRetiredResource(url)) return Task.FromResult<(string?, byte[]?)>(default);
+        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url);
 
         // All sync I/O (File.Exists) goes on the thread pool so the UI thread
         // never blocks on disk ops. Fast-path: if download is already inflight,
         // reuse its Task.
-        var request = BeginRequest(cacheKey);
         var use = _diskCache.BeginUse(fileName);
-        return Task.Run<ArtworkSource>(async () =>
+        return Task.Run<(string? Path, byte[]? Bytes)>(async () =>
         {
-            using (request)
             using (use)
             {
                 ct.ThrowIfCancellationRequested();
@@ -264,10 +183,10 @@ public class ImageService : IDisposable
                     if (directory == null)
                     {
                         if (!allowMemory) return default;
-                        if (TryGetMemoryImage(cacheKey, fileName, out var cached)) return cached;
+                        if (TryGetMemoryImage(cacheKey, out var cached)) return (null, cached);
                     }
-                    else if (use.Ready.IsCompleted && _diskCache.TryUseFile(directory, fileName, out var revision))
-                        return new ArtworkSource(Path.Combine(directory.Path, fileName), null, FromCache: true) { DiskRevision = revision, MemoryKey = cacheKey };
+                    else if (use.Ready.IsCompleted && _diskCache.TryUseFile(directory, fileName))
+                        return (Path.Combine(directory.Path, fileName), null);
                 }
 
                 var negativeCacheKey = BuildNegativeCacheKey(cacheKey, url);
@@ -275,8 +194,11 @@ public class ImageService : IDisposable
                     return default;
 
                 ct.ThrowIfCancellationRequested();
-                return await GetOrStartDownloadAsync(negativeCacheKey, request, fileName, url, http, ct, waitForSharedDownload, serverBaseUrl)
+                var result = await GetOrStartDownloadAsync(negativeCacheKey, fileName, url, http, ct, waitForSharedDownload)
                     .ConfigureAwait(false);
+                if (!allowMemory) return (result.Path, null);
+                if (result.Bytes != null) AddToMemoryCache(cacheKey, result.Bytes);
+                return result;
             }
         });
     }
@@ -289,7 +211,7 @@ public class ImageService : IDisposable
     {
         public readonly string Key = key;
         public bool PresetRejected;
-        public Task<ArtworkSource>? Completion;
+        public Task<(string? Path, byte[]? Bytes)>? Completion;
         public CancellationTokenSource? SlotWait;
         public int Waiters;
         public bool SlotHeld;
@@ -297,9 +219,8 @@ public class ImageService : IDisposable
         public bool Closed;
     }
 
-    private async Task<ArtworkSource> GetOrStartDownloadAsync(
+    private async Task<(string? Path, byte[]? Bytes)> GetOrStartDownloadAsync(
         string negativeCacheKey,
-        ArtworkRequest request,
         string fileName,
         string url,
         HttpClient http,
@@ -308,7 +229,7 @@ public class ImageService : IDisposable
         string? serverBaseUrl = null,
         Action? onPresetRejected = null)
     {
-        var download = JoinInflightDownload(negativeCacheKey, request, fileName, url, http, serverBaseUrl);
+        var download = JoinInflightDownload(negativeCacheKey, fileName, url, http, serverBaseUrl);
         try
         {
             var result = await (waitForSharedDownload ? download.Completion! : download.Completion!.WaitAsync(ct)).ConfigureAwait(false);
@@ -323,7 +244,6 @@ public class ImageService : IDisposable
 
     private InflightDownload JoinInflightDownload(
         string negativeCacheKey,
-        ArtworkRequest request,
         string fileName,
         string url,
         HttpClient http,
@@ -332,14 +252,15 @@ public class ImageService : IDisposable
         // The disk identity intentionally ignores expiring signatures, but an
         // in-flight request may already be using a signature that the CDN has
         // rejected. Share only callers using the exact same URL. A refreshed
-        // signature can recover independently; only publication is ordered.
+        // signature then waits on the common disk lock and either reuses the
+        // old request's successful file or performs its own recovery request.
         var inflightKey = negativeCacheKey;
         while (true)
         {
             var download = _inflightDownloads.GetOrAdd(inflightKey, static key => new InflightDownload(key));
             lock (download)
             {
-                if (!download.Closed && download.Completion?.IsCompleted != true)
+                if (!download.Closed)
                 {
                     download.Waiters++;
                     if (download.Completion == null)
@@ -348,7 +269,6 @@ public class ImageService : IDisposable
                         download.Completion = DownloadArtworkAsync(
                             download,
                             download.SlotWait.Token,
-                            request,
                             fileName,
                             url,
                             http,
@@ -408,29 +328,14 @@ public class ImageService : IDisposable
             .Remove(new KeyValuePair<string, InflightDownload>(download.Key, download));
     }
 
-    private async Task<ArtworkSource> DownloadArtworkAsync(
+    private async Task<(string? Path, byte[]? Bytes)> DownloadArtworkAsync(
         InflightDownload download,
         CancellationToken slotWait,
-        ArtworkRequest request,
         string fileName,
         string url,
         HttpClient http,
         string negativeCacheKey,
         string? serverBaseUrl)
-    {
-        // A slot-owning transfer can outlive even its last cancelled waiter.
-        lock (_publications) request.Publication.Active++;
-        try
-        {
-            return await TransferAsync(download, slotWait, request.Key, fileName, url, http, negativeCacheKey, serverBaseUrl,
-                request.Publication, request.Generation).ConfigureAwait(false);
-        }
-        finally { ReleasePublication(request.Key, request.Publication); }
-    }
-
-    private async Task<ArtworkSource> TransferAsync(InflightDownload download, CancellationToken slotWait,
-        string cacheKey, string fileName, string url, HttpClient http, string negativeCacheKey, string? serverBaseUrl,
-        Publication publication, long generation)
     {
         // The slot wait has no deadline: a download queued behind a full poster grid or a slow server must still run while a
         // caller waits for it, so the deadline bounds only the transfer and starts once the slot is held. The wait ends early
@@ -459,27 +364,9 @@ public class ImageService : IDisposable
 
             using var directory = _diskCache.OpenDirectory();
             var diskPath = directory == null ? null : Path.Combine(directory.Path, fileName);
-            ArtworkSource CachedSource()
-            {
-                if (directory != null && diskUse.Ready.IsCompleted && _diskCache.TryUseFile(directory, fileName, out var revision))
-                    return new ArtworkSource(diskPath, null, FromCache: true) { DiskRevision = revision, MemoryKey = cacheKey };
-                if (directory == null && TryGetMemoryImage(cacheKey, fileName, out var cached)) return cached;
-                return default;
-            }
-            ArtworkSource Winner()
-            {
-                var winner = publication.Winner;
-                // A rejected memory winner may still be leaving the LRU. Never reacquire it.
-                if (winner is { Bytes: null, Path: null }) return default;
-                if (winner.Bytes != null || winner.DiskRevision is { } revision && _diskCache.IsCurrent(fileName, revision))
-                    return winner with { FromCache = true };
-                return CachedSource();
-            }
-            // Double-check after acquiring a slot; another request may have published the image.
-            lock (publication)
-                if (generation < publication.Published) return Winner();
-            var hit = CachedSource();
-            if (hit.FromCache) return hit;
+            // Double-check after acquiring a slot; another request may have published the file.
+            if (directory != null && diskUse.Ready.IsCompleted && _diskCache.TryUseFile(directory, fileName))
+                return (diskPath, null);
 
             using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
@@ -535,30 +422,12 @@ public class ImageService : IDisposable
                     return default;
                 }
 
-                if (staged != null) await diskUse.Ready.WaitAsync(ct).ConfigureAwait(false);
-                lock (publication)
-                {
-                    if (generation < publication.Published) return Winner();
-                    ArtworkSource result;
-                    if (staged == null)
-                    {
-                        var bytes = memory!.ToArray();
-                        AddToMemoryCache(cacheKey, bytes, null);
-                        result = new ArtworkSource(null, bytes) { MemoryKey = cacheKey };
-                    }
-                    else
-                    {
-                        var revision = _diskCache.PublishDownload(fileName, staged);
-                        lock (_memoryGate)
-                            if (_memoryCache.TryGetValue(cacheKey, out var old) && old.Value.Revision != revision)
-                                RemoveMemoryImage(cacheKey);
-                        result = new ArtworkSource(diskPath, null) { DiskRevision = revision, MemoryKey = cacheKey };
-                    }
-                    publication.Published = generation;
-                    publication.Winner = result;
-                    return result;
-                }
+                if (staged == null) return (null, memory!.ToArray());
+                await diskUse.Ready.WaitAsync(ct).ConfigureAwait(false);
+                staged.Publish(fileName);
             }
+            _diskCache.RecordDownload(fileName);
+            return (diskPath, null);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
@@ -611,37 +480,29 @@ public class ImageService : IDisposable
             || prefix.StartsWith("<html", StringComparison.Ordinal);
     }
 
-    private bool TryGetMemoryImage(string key, string fileName, out ArtworkSource source)
+    private bool TryGetMemoryImage(string key, out byte[]? bytes)
     {
         lock (_memoryGate)
         {
-            if (_memoryCache.TryGetValue(key, out var entry) &&
-                (entry.Value.Revision == null || _diskCache.IsCurrent(fileName, entry.Value.Revision)))
+            if (_memoryCache.TryGetValue(key, out var entry))
             {
                 _evictionOrder.Remove(entry);
                 _evictionOrder.AddLast(entry);
-                source = new ArtworkSource(null, entry.Value.Bytes, FromCache: true) { MemoryKey = key, DiskRevision = entry.Value.Revision };
+                bytes = entry.Value.Bytes;
                 return true;
             }
-            source = default;
+            bytes = null;
             return false;
         }
     }
 
-    private void RemoveMemoryImage(string key)
+    private void AddToMemoryCache(string key, byte[] data)
     {
-        if (!_memoryCache.Remove(key, out var entry)) return;
-        _evictionOrder.Remove(entry);
-        _currentMemoryBytes -= entry.Value.Bytes.Length;
-    }
+        if (data.Length > _maxMemoryBytes) return;
 
-    private void AddToMemoryCache(string key, byte[] data, object? revision)
-    {
         lock (_memoryGate)
         {
-            if (_memoryDisposed || revision != null && !_diskCache.IsCurrent(GetDiskFileName(key), revision)) return;
-            RemoveMemoryImage(key);
-            if (data.Length > _maxMemoryBytes) return;
+            if (_memoryDisposed || _memoryCache.ContainsKey(key)) return;
             while (_currentMemoryBytes + data.Length > _maxMemoryBytes && _evictionOrder.First is { } oldest)
             {
                 _evictionOrder.RemoveFirst();
@@ -649,7 +510,7 @@ public class ImageService : IDisposable
                 _currentMemoryBytes -= oldest.Value.Bytes.Length;
             }
 
-            _memoryCache.Add(key, _evictionOrder.AddLast((key, data, revision)));
+            _memoryCache.Add(key, _evictionOrder.AddLast((key, data)));
             _currentMemoryBytes += data.Length;
         }
     }
@@ -758,20 +619,6 @@ public class ImageService : IDisposable
 
     internal static string NormalizeImageUrlForCache(string url, string? serverBaseUrl = null)
     {
-        // Only a server-relative catalog reference establishes the Silo route here.
-        // An absolute URL on another origin can use the same path for a different protocol.
-        if (url.StartsWith("/api/v2/artwork/", StringComparison.Ordinal))
-        {
-            var path = url.Split('#', 2)[0].Split('?', 2);
-            if (path.Length == 1) return path[0];
-            var fields = path[1].Split('&');
-            if (!fields.Any(pair => pair.StartsWith("exp=", StringComparison.Ordinal) && long.TryParse(pair.AsSpan(4), out _)) ||
-                !fields.Any(pair => pair.StartsWith("sig=", StringComparison.Ordinal) && pair.Length > 4))
-                return path[0] + "?" + path[1];
-            var query = string.Join('&', fields.Where(pair => !pair.StartsWith("exp=", StringComparison.Ordinal)
-                && !pair.StartsWith("sig=", StringComparison.Ordinal)));
-            return query.Length == 0 ? path[0] : path[0] + "?" + query;
-        }
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return url.Trim();
 
@@ -781,7 +628,8 @@ public class ImageService : IDisposable
             // The path of a signed preset picture, and of a live channel's logo or a program's image, names its
             // content, so its expiry (and signature) are only the permission to read it: a renewed link is the same
             // picture. TV links are signed again with every read of the channels.
-            Query = BuildStableQuery(uri, serverBaseUrl)
+            Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri, serverBaseUrl) is null
+                && !Tv.TvImages.IsServed(uri.AbsolutePath) ? null : "exp")
         };
 
         return builder.Uri.GetComponents(
@@ -789,51 +637,18 @@ public class ImageService : IDisposable
             UriFormat.UriEscaped);
     }
 
-    private static string BuildStableQuery(Uri uri, string? serverBaseUrl)
+    private static string BuildStableQuery(string query, string? alsoVolatile = null)
     {
-        var query = uri.Query;
         if (string.IsNullOrWhiteSpace(query))
             return "";
 
-        // Generic names (sig, token, sv, etc.) can select the picture itself. Only
-        // discard them where both the origin and the signing protocol are known.
-        var fields = query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries);
-        bool Has(string name) => fields.Any(pair => pair.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase)
-            && pair.Length > name.Length + 1);
-        var host = uri.IdnHost;
-        var storageOrigin = uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort;
-        var amz = storageOrigin && Has("X-Amz-Signature") && (host == "s3.amazonaws.com"
-            || host.EndsWith(".s3.amazonaws.com", StringComparison.OrdinalIgnoreCase)
-            || host.Split('.') is [.., "s3", var region, "amazonaws", "com"] && region.Contains('-') && char.IsAsciiDigit(region[^1]));
-        var goog = storageOrigin && Has("X-Goog-Signature") && (host == "storage.googleapis.com"
-            || host.EndsWith(".storage.googleapis.com", StringComparison.OrdinalIgnoreCase));
-        var azure = uri.IdnHost.EndsWith(".blob.core.windows.net", StringComparison.OrdinalIgnoreCase)
-            && Has("sig") && Has("sv") && Has("se") && Has("sp") && Has("sr");
-        var cloudFront = uri.IdnHost.EndsWith(".cloudfront.net", StringComparison.OrdinalIgnoreCase)
-            && Has("Signature") && Has("Key-Pair-Id") && (Has("Expires") || Has("Policy"));
-        var tv = Uri.TryCreate(serverBaseUrl, UriKind.Absolute, out var server)
-            && uri.Scheme == server.Scheme && uri.IdnHost == server.IdnHost && uri.Port == server.Port
-            && (uri.AbsolutePath.StartsWith(server.AbsolutePath.TrimEnd('/') + Tv.TvImages.LogoPath, StringComparison.Ordinal)
-                || uri.AbsolutePath.StartsWith(server.AbsolutePath.TrimEnd('/') + Tv.TvImages.ProgramPath, StringComparison.Ordinal));
-        var silo = (tv || FarmAvatars.SignedPresetId(uri, serverBaseUrl) != null)
-            && fields.Any(pair => pair.StartsWith("exp=", StringComparison.Ordinal) && long.TryParse(pair.AsSpan(4), out _))
-            && fields.Any(pair => pair.StartsWith("sig=", StringComparison.Ordinal) && pair.Length > 4);
-        if (!amz && !goog && !azure && !cloudFront && !silo) return query[1..];
-
         var stablePairs = new List<(string Name, string Pair)>();
-        foreach (var pair in fields)
+        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             var separatorIndex = pair.IndexOf('=');
             var rawName = separatorIndex >= 0 ? pair[..separatorIndex] : pair;
             var name = Uri.UnescapeDataString(rawName.Replace("+", " "));
-            var lower = name.ToLowerInvariant();
-            if ((silo && name is "exp" or "sig") ||
-                (azure && name is "sig" or "sv" or "se" or "sp" or "sr" or "spr" or "st") ||
-                (cloudFront && name is "Signature" or "Key-Pair-Id" or "Expires" or "Policy") ||
-                (amz && lower is "x-amz-signature" or "x-amz-date" or "x-amz-expires" or "x-amz-credential"
-                    or "x-amz-algorithm" or "x-amz-signedheaders" or "x-amz-security-token") ||
-                (goog && lower is "x-goog-signature" or "x-goog-date" or "x-goog-expires" or "x-goog-credential"
-                    or "x-goog-algorithm" or "x-goog-signedheaders"))
+            if (IsVolatileImageQueryParameter(name) || string.Equals(name, alsoVolatile, StringComparison.Ordinal))
                 continue;
 
             stablePairs.Add((name, pair));
@@ -848,6 +663,30 @@ public class ImageService : IDisposable
         });
 
         return string.Join('&', stablePairs.Select(pair => pair.Pair));
+    }
+
+    private static bool IsVolatileImageQueryParameter(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return true;
+
+        return name.StartsWith("X-Amz-", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("X-Goog-", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Signature", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Expires", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("AWSAccessKeyId", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Key-Pair-Id", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Policy", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("token", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("access_token", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("authorization", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("jwt", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("sig", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("se", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("sp", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("spr", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("sr", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("sv", StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()

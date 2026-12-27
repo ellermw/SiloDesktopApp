@@ -12,7 +12,7 @@ public sealed class CodeRabbitPr5RegressionTests
         var guard = source.IndexOf("lock (download)", publish + 1, StringComparison.Ordinal);
         var start = source.IndexOf("download.Completion = DownloadArtworkAsync(", StringComparison.Ordinal);
         Assert.True(publish >= 0 && guard > publish && start > guard);
-        Assert.Equal(1, Count(source, "DownloadArtworkAsync(") - Count(source, "Task<ArtworkSource> DownloadArtworkAsync("));
+        Assert.Equal(1, Count(source, "DownloadArtworkAsync(") - Count(source, "Task<(string? Path, byte[]? Bytes)> DownloadArtworkAsync("));
         Assert.Contains(".Remove(new KeyValuePair<string, InflightDownload>(download.Key, download))", source);
     }
 

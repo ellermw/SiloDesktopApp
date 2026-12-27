@@ -42,221 +42,6 @@ public sealed class ImageServiceTests
     }
 
     [Fact]
-    public async Task TvDisplayReusesOnlyRenewalsFromTheConfiguredServer()
-    {
-        var cacheDir = CreateTempCacheDir();
-        try
-        {
-            const string server = "https://silo.invalid/base";
-            const string logo = "/api/v2/tv/channel-logos/c/ab?";
-            var requests = 0;
-            using var service = new ImageService(cacheDir);
-            using var http = new HttpClient(new DelegateHandler((request, _) =>
-            {
-                Interlocked.Increment(ref requests);
-                return Task.FromResult(request.RequestUri!.Query.Contains("missing")
-                    ? new HttpResponseMessage(HttpStatusCode.NotFound) : ImageResponse());
-            }));
-            async Task<string?> Display(string url) => (await service.GetImageDiskPathOrBytesAsync(
-                "live-tv", "tv-logo", url, http, serverBaseUrl: server)).Path;
-            var path = await Display(server + logo + "exp=1&sig=a&w=128");
-            Assert.NotNull(path);
-            Assert.Equal(path, await Display(server + logo + "w=128&exp=2&sig=b"));
-            Assert.Equal(1, requests);
-            Assert.NotEqual(path, await Display(server + logo + "exp=2&sig=b&w=256"));
-            var external = "https://other.invalid/base" + logo;
-            Assert.NotEqual(await Display(external + "exp=1&sig=a&w=128"), await Display(external + "exp=2&sig=b&w=128"));
-            Assert.Equal(4, requests);
-            var missing = server + logo + "exp=3&sig=missing&w=512";
-            Assert.Null(await Display(missing));
-            Assert.True(service.IsKnownUnavailable("live-tv", "tv-logo", missing, server));
-            Assert.False(service.IsKnownUnavailable("live-tv", "tv-logo", missing + "2", server));
-        }
-        finally { DeleteTempCacheDir(cacheDir); }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LateOldTransferCannotOverwriteTheRenewedImage(bool memoryOnly)
-    {
-        var cacheDir = CreateTempCacheDir();
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        try
-        {
-            var directory = memoryOnly ? Path.Combine(cacheDir, "not-a-directory") : cacheDir;
-            if (memoryOnly) File.WriteAllText(directory, "occupied");
-            using var service = new ImageService(directory, TimeProvider.System, automaticMaintenance: false);
-            var requests = 0;
-            using var http = new HttpClient(new DelegateHandler(async (request, ct) =>
-            {
-                Interlocked.Increment(ref requests);
-                if (!request.RequestUri!.Query.EndsWith("old", StringComparison.Ordinal)) return ImageResponse();
-                started.TrySetResult();
-                await release.Task.WaitAsync(ct);
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([9]) };
-            }));
-            const string url = "https://fixture.s3.amazonaws.com/poster?X-Amz-Signature=";
-            var old = service.GetImageForDecodeAsync("movie", "poster", url + "old", http);
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var fresh = await service.GetImageForDecodeAsync("movie", "poster", url + "new", http).WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(fresh.FromCache);
-            release.TrySetResult();
-            Assert.True((await old).FromCache);
-            var opened = await service.ReadForDecodeAsync(fresh, default);
-            Assert.Equal(new byte[] { 1, 2, 3, 4 }, opened.Bytes);
-            Assert.Equal(opened.Bytes, await service.GetImageAsync("movie", "poster", url + "new", http));
-            Assert.Equal(2, requests);
-        }
-        finally { release.TrySetResult(); DeleteTempCacheDir(cacheDir); }
-    }
-
-    [Fact]
-    public async Task ATemporaryDiskOutageDoesNotLoseTheRejectedRevision()
-    {
-        var cacheDir = CreateTempCacheDir();
-        var offline = cacheDir + "-offline";
-        try
-        {
-            using var service = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false);
-            const string url = "https://fixture.s3.amazonaws.com/image?X-Amz-Signature=";
-            var requests = 0;
-            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
-            })));
-            var first = await service.GetImageAsync("movie", "poster", url + "old", http);
-            Directory.Move(cacheDir, offline);
-            var hit = await service.GetImageForDecodeAsync("movie", "poster", url + "new", http);
-            Assert.True(hit.FromCache);
-            Assert.Same(first, hit.Bytes);
-            service.RejectImageDecode(hit);
-            Directory.Move(offline, cacheDir);
-            var retry = await service.GetImageForDecodeAsync("movie", "poster", url + "new", http);
-            Assert.False(retry.FromCache);
-            Assert.Equal(new byte[] { 2 }, (await service.ReadForDecodeAsync(retry, default)).Bytes);
-        }
-        finally { DeleteTempCacheDir(offline); DeleteTempCacheDir(cacheDir); }
-    }
-
-    [Fact]
-    public async Task SnapshotChecksTheOpenedFileEvenWhenSizeAndWriteTimeMatch()
-    {
-        var cacheDir = CreateTempCacheDir();
-        try
-        {
-            using var service = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false, maxImageBytes: 4);
-            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(ImageResponse())));
-            var first = await service.GetImageForDecodeAsync("movie", "poster", "https://fixture.invalid/image", http);
-            var path = first.Path!;
-            var written = File.GetLastWriteTimeUtc(path);
-            File.Move(path, path + ".old");
-            File.WriteAllBytes(path, [4, 3, 2, 1]);
-            File.SetLastWriteTimeUtc(path, written);
-            var replacement = await service.ReadForDecodeAsync(first, default);
-            Assert.NotSame(first.DiskRevision, replacement.DiskRevision);
-            Assert.Equal(new byte[] { 4, 3, 2, 1 }, replacement.Bytes);
-            File.WriteAllBytes(path, [1, 2, 3, 4, 5]);
-            Assert.Null((await service.ReadForDecodeAsync(first, default)).Bytes);
-        }
-        finally { DeleteTempCacheDir(cacheDir); }
-    }
-
-    // When the directory is unavailable OpenDirectory checks the retry clock on the lookup worker.
-    private sealed class LookupClock : TimeProvider
-    {
-        internal int HoldNext;
-        internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override DateTimeOffset GetUtcNow()
-        {
-            if (Interlocked.Exchange(ref HoldNext, 0) == 1)
-            {
-                Started.TrySetResult();
-                Release.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-            }
-            return DateTimeOffset.UnixEpoch;
-        }
-    }
-
-    [Theory]
-    [InlineData(64, false)]
-    [InlineData(1, false)]
-    [InlineData(1, true)]
-    public async Task RequestOrderSurvivesDelayedLookupAndAnUncacheableWinner(int budget, bool reject)
-    {
-        var cacheDir = CreateTempCacheDir();
-        var clock = new LookupClock();
-        var freshStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseOld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        try
-        {
-            var blocked = Path.Combine(cacheDir, "blocked");
-            File.WriteAllText(blocked, "occupied");
-            using var service = new ImageService(blocked, clock, automaticMaintenance: false, maxMemoryCacheBytes: budget);
-            using var http = new HttpClient(new DelegateHandler(async (request, ct) =>
-            {
-                var isNew = request.RequestUri!.Query.EndsWith("new", StringComparison.Ordinal);
-                (isNew ? freshStarted : oldStarted).TrySetResult();
-                await (isNew ? releaseFresh : releaseOld).Task.WaitAsync(ct);
-                return isNew ? ImageResponse() : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([9]) };
-            }));
-            const string url = "https://fixture.s3.amazonaws.com/image?X-Amz-Signature=";
-            clock.HoldNext = 1;
-            var old = service.GetImageAsync("movie", "poster", url + "old", http);
-            await clock.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var fresh = service.GetImageForDecodeAsync("movie", "poster", url + "new", http);
-            await freshStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            clock.Release.TrySetResult();
-            await oldStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            releaseFresh.TrySetResult();
-            var winner = await fresh;
-            Assert.Equal(new byte[] { 1, 2, 3, 4 }, winner.Bytes);
-            if (reject) service.RejectImageDecode(winner);
-            releaseOld.TrySetResult();
-            Assert.Same(reject ? null : winner.Bytes, await old);
-        }
-        finally
-        {
-            clock.Release.TrySetResult(); releaseFresh.TrySetResult(); releaseOld.TrySetResult();
-            DeleteTempCacheDir(cacheDir);
-        }
-    }
-
-    [Fact]
-    public async Task DelayedDecoderRejectsTheRevisionItActuallyOpened()
-    {
-        var cacheDir = CreateTempCacheDir();
-        try
-        {
-            using var service = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false);
-            var requests = 0;
-            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
-            })));
-            const string url = "https://fixture.s3.amazonaws.com/poster?X-Amz-Signature=";
-            Task<ImageService.ArtworkSource> Read(string signature) => service.GetImageForDecodeAsync("movie", "poster", url + signature, http);
-            var lookup = await Read("old");
-            var opened = await service.ReadForDecodeAsync(lookup, default);
-            service.RejectImageDecode(opened);
-            var replacement = await Read("new");
-            Assert.Equal(new byte[] { 1 }, opened.Bytes);
-            var delayed = await service.ReadForDecodeAsync(lookup, default);
-            Assert.Equal(new byte[] { 2 }, delayed.Bytes);
-            Assert.Same(replacement.DiskRevision, delayed.DiskRevision);
-            Assert.True(delayed.FromCache);
-            service.RejectImageDecode(delayed);
-            Assert.False((await Read("new")).FromCache);
-            Assert.Equal(3, requests);
-        }
-        finally { DeleteTempCacheDir(cacheDir); }
-    }
-
-    [Fact]
     public async Task GetImageDiskPathAsync_DoesNotReuseACompletedDownloadAfterItsFileIsRemoved()
     {
         var cacheDir = CreateTempCacheDir();
@@ -288,108 +73,6 @@ public sealed class ImageServiceTests
     }
 
     [Fact]
-    public async Task RejectedNativeDecodeDoesNotMaskARenewedDownload()
-    {
-        var cacheDir = CreateTempCacheDir();
-        try
-        {
-            using var service = new ImageService(cacheDir);
-            var requests = 0;
-            using var http = new HttpClient(new DelegateHandler((_, _) =>
-                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
-                })));
-            const string old = "https://fixture.s3.amazonaws.com/p.jpg?X-Amz-Signature=old";
-            const string fresh = "https://fixture.s3.amazonaws.com/p.jpg?X-Amz-Signature=new";
-            var path = await service.GetImageDiskPathAsync("movie", "poster", old, http);
-            Assert.NotNull(path);
-            Assert.Equal(new byte[] { 1 }, await service.GetImageAsync("movie", "poster", old, http));
-            var cached = await service.GetImageForDecodeAsync("movie", "poster", fresh, http);
-            Assert.True(cached.FromCache);
-            Assert.Equal(path, cached.Path);
-            Assert.Equal(1, requests);
-            service.RejectImageDecode(cached);
-            Assert.Equal(path, await service.GetImageDiskPathAsync("movie", "poster", fresh, http));
-            Assert.Equal(new byte[] { 2 }, await File.ReadAllBytesAsync(path));
-            Assert.Equal(new byte[] { 2 }, await service.GetImageAsync("movie", "poster", fresh, http));
-            service.RejectImageDecode(cached);
-            Assert.Equal(new byte[] { 2 }, await service.GetImageAsync("movie", "poster", old, http));
-            Assert.Equal(path, await service.GetImageDiskPathAsync("movie", "poster", fresh, http));
-            Assert.Equal(2, requests);
-        }
-        finally { DeleteTempCacheDir(cacheDir); }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LateDecodeFailureDoesNotRejectAReplacement(bool memoryOnly)
-    {
-        var cacheDir = CreateTempCacheDir();
-        try
-        {
-            var directory = memoryOnly ? Path.Combine(cacheDir, "not-a-directory") : cacheDir;
-            if (memoryOnly) File.WriteAllText(directory, "occupied");
-            using var service = new ImageService(directory, TimeProvider.System, automaticMaintenance: false);
-            var requests = 0;
-            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
-            })));
-            Task<ImageService.ArtworkSource> Read(string signature) => service.GetImageForDecodeAsync("movie", "poster",
-                "https://fixture.s3.amazonaws.com/movie.jpg?X-Amz-Signature=" + signature, http);
-            var first = await Read("old");
-            var late = await Read("old");
-            Assert.False(first.FromCache);
-            Assert.True(late.FromCache);
-            Assert.Equal(memoryOnly, first.Bytes != null);
-            service.RejectImageDecode(first);
-            var replacement = await Read("new");
-            Assert.False(replacement.FromCache);
-            service.RejectImageDecode(late);
-            if (!memoryOnly) await service.DiskCache.MaintainAsync();
-            var current = await Read("new");
-            Assert.True(current.FromCache);
-            Assert.Equal(new byte[] { 2 }, current.Bytes ?? await File.ReadAllBytesAsync(current.Path!));
-            Assert.Equal(2, requests);
-        }
-        finally { DeleteTempCacheDir(cacheDir); }
-    }
-
-    [Fact]
-    public async Task ReopenedRejectedFileIsACacheHitNotADownloadOfTheRenewedAddress()
-    {
-        var cacheDir = CreateTempCacheDir();
-        try
-        {
-            const string url = "https://fixture.s3.amazonaws.com/movie.jpg?X-Amz-Signature=";
-            var requests = 0;
-            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
-            })));
-            using (var original = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false))
-            {
-                var first = await original.GetImageForDecodeAsync("movie", "poster", url + "old", http);
-                await original.DiskCache.MaintainAsync();
-                original.RejectImageDecode(first);
-            }
-            using var reopened = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false);
-            await reopened.DiskCache.MaintainAsync();
-            var stale = await reopened.GetImageForDecodeAsync("movie", "poster", url + "new", http);
-            Assert.True(stale.FromCache);
-            Assert.Equal(1, requests);
-            reopened.RejectImageDecode(stale);
-            var fresh = await reopened.GetImageForDecodeAsync("movie", "poster", url + "new", http);
-            Assert.False(fresh.FromCache);
-            Assert.Equal(new byte[] { 2 }, await File.ReadAllBytesAsync(fresh.Path!));
-            Assert.Equal(2, requests);
-        }
-        finally { DeleteTempCacheDir(cacheDir); }
-    }
-
-    [Fact]
     public async Task GetImageDiskPathAsync_ReusesPoster_WhenOnlySignedQueryChanges()
     {
         var cacheDir = CreateTempCacheDir();
@@ -406,13 +89,13 @@ public sealed class ImageServiceTests
             var firstPath = await service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?X-Amz-Date=20260430T000000Z&X-Amz-Expires=900&X-Amz-Signature=aaa",
+                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Date=20260430T000000Z&X-Amz-Expires=900&X-Amz-Signature=aaa",
                 http);
 
             var secondPath = await service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?X-Amz-Date=20260430T001500Z&X-Amz-Expires=900&X-Amz-Signature=bbb",
+                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Date=20260430T001500Z&X-Amz-Expires=900&X-Amz-Signature=bbb",
                 http);
 
             Assert.Equal(firstPath, secondPath);
@@ -441,13 +124,13 @@ public sealed class ImageServiceTests
             var firstPath = await service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?v=1&X-Amz-Signature=aaa",
+                "https://cdn.example.test/posters/movie-1.jpg?v=1&X-Amz-Signature=aaa",
                 http);
 
             var secondPath = await service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?v=2&X-Amz-Signature=bbb",
+                "https://cdn.example.test/posters/movie-1.jpg?v=2&X-Amz-Signature=bbb",
                 http);
 
             Assert.NotEqual(firstPath, secondPath);
@@ -769,12 +452,12 @@ public sealed class ImageServiceTests
             var firstPath = await service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?X-Amz-Signature=expired",
+                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Signature=expired",
                 http);
             var secondPath = await service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?X-Amz-Signature=fresh",
+                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Signature=fresh",
                 http);
 
             Assert.Null(firstPath);
@@ -813,14 +496,14 @@ public sealed class ImageServiceTests
             var expired = service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?X-Amz-Signature=expired",
+                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Signature=expired",
                 http);
             await expiredRequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             var fresh = service.GetImageDiskPathAsync(
                 "movie-1",
                 "poster",
-                "https://fixture.s3.amazonaws.com/posters/movie-1.jpg?X-Amz-Signature=fresh",
+                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Signature=fresh",
                 http);
             releaseExpiredRequest.SetResult();
 

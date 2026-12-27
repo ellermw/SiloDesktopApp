@@ -40,7 +40,7 @@ public sealed partial class LibraryGridCard
         && double.IsFinite(item.PositionSeconds.Value) && double.IsFinite(item.DurationSeconds.Value)
             ? Math.Clamp(item.PositionSeconds.Value / item.DurationSeconds.Value, 0, 1) : null;
 
-    internal static string? ListeningSubtitle(MediaItem item)
+    private static string? ListeningSubtitle(MediaItem item)
     {
         if (item.Type != "audiobook") return null;
         if (ListeningRatio(item) != null)

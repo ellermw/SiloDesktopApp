@@ -546,7 +546,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         void SetPoster(string? source)
         {
             var url = SiloPlayer.Helpers.AdminPosterArtwork.WebUrl(C.ResolveImage(source));
-            artwork.SetSessionUrl(url, source);
+            artwork.SetUrl(url);
             image.Visibility = url == null ? Visibility.Collapsed : Visibility.Visible;
             play.Visibility = url == null ? Visibility.Visible : Visibility.Collapsed;
         }

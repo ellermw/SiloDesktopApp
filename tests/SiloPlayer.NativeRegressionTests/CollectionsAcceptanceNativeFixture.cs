@@ -186,7 +186,6 @@ internal static class CollectionsAcceptanceNativeFixture
                 Program.Log("PASS: COLLECTION_LOOK_COMPLETED collapsed artwork spacing and saved list order.");
                 return;
             }
-            await Case("retained collection rating fallback", () => RetainedSortAsync(frame));
             await Case("current chooser rendered contract", () => TemplateAsync(frame, window));
             await Case("current chooser capability states", () => ChooserStatesAsync(frame, window, wire));
             await Case("MDBList actual debounce/clear supersession", () => DiscoveryAsync(frame, window, wire));
@@ -211,30 +210,6 @@ internal static class CollectionsAcceptanceNativeFixture
     }
     private static async Task Case(string name, Func<Task> action)
     { var previousFailures = Failures.Count; try { await action(); Program.Log((Failures.Count == previousFailures ? "PASS case " : "FAIL checks ") + name); } catch (Exception ex) { Failures.Add(name + ": " + ex.Message); Program.Log("FAIL case " + name + ": " + ex); } }
-    private static async Task RetainedSortAsync(Frame frame)
-    {
-        var page = new CollectionBrowsePage();
-        frame.Content = page;
-        try
-        {
-            Set(page, "_isNavigated", true);
-            Set(page, "_currentArgs", new CollectionBrowsePage.NavArgs { CollectionId = "retained-sort", IsUserCollection = true });
-            Set(page, "_sort", "rating_rt_critic");
-            await (Task)Call(page, "LoadFirstPageAsync", false)!;
-            var repeater = (ItemsRepeater)page.FindName("PosterRepeater");
-            await Until(() => repeater.TryGetElement(0) is SiloPlayer.Controls.PosterCard { MediaItem: not null });
-            var card = (SiloPlayer.Controls.PosterCard)repeater.TryGetElement(0);
-            var item = card.MediaItem;
-            var subtitle = (TextBlock)card.FindName("SubtitleText");
-            Check(subtitle.Text.Contains("92"), "the initial rating sort was not displayed");
-            Call(page, "UseSupportedSort");
-            await (Task)Call(page, "LoadFirstPageAsync", true)!;
-            Check(ReferenceEquals(card, repeater.TryGetElement(0)) && ReferenceEquals(item, card.MediaItem)
-                && card.CurrentSortKey == "title" && subtitle.Text == "2026", "a retained card kept the rejected rating sort");
-        }
-        finally { Set(page, "_isNavigated", false); frame.Content = null; }
-    }
-
     private static async Task TemplateAsync(Frame frame, Window window)
     {
         var navigation = SiloPlayer.App.Services.GetRequiredService<NavigationService>();
@@ -1480,8 +1455,6 @@ internal static class CollectionsAcceptanceNativeFixture
             }
             if (path == "/api/v2/catalog")
             {
-                if (request.RequestUri.Query.Contains("collection_id=retained-sort"))
-                    return Reply(new { items = new[] { new { content_id = "one", type = "movie", title = "One", year = 2026, rating_rt_critic = 92 } }, page = new { has_more = false } });
                 if (TitleSearchGate != null) return await TitleSearchGate.Task.WaitAsync(ct);
                 if (RejectTitleSearch) return Reply(new { message = "Fixture title search rejected" }, HttpStatusCode.ServiceUnavailable);
                 var titles = new List<object>();

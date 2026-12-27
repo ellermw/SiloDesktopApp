@@ -287,10 +287,6 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
             _nextOffset = response.Items.Count;
             ApplyServerEffectiveSort(response);
             MediaItemCollectionReconciler.Apply(_items, response.Items);
-            // An unchanged retained row won't raise ElementPrepared again.
-            if (retainWindow)
-                for (var index = 0; index < _items.Count; index++)
-                    if (PosterRepeater.TryGetElement(index) is PosterCard card) card.CurrentSortKey = _sort;
             _total = response.Total > 0 ? response.Total : _items.Count;
             _hasMore = response.Page != null ? response.HasMore : _items.Count < _total;
             _countKnown = true; UpdateCountDisplay();
@@ -705,10 +701,7 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private void PosterRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
     {
         if (args.Element is SiloPlayer.Controls.PosterCard card)
-        {
-            card.CurrentSortKey = _sort;
             card.SetCatalogGridLayout(_catalogCardWidth);
-        }
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)

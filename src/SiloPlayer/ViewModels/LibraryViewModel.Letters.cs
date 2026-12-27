@@ -394,7 +394,6 @@ public partial class LibraryViewModel
     {
         // Catalog counts are authoritative even if an older index or estimate
         // was larger (for example after items are removed during a scan).
-        _extentBeforeRefreshGrowth = null;
         _estimatedTotalItems = Math.Max(0, total);
         _hasExactTotal = true;
         TotalCount = DisplayTotalCount = _estimatedTotalItems;

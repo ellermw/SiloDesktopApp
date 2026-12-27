@@ -176,19 +176,13 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         }
     }
 
-    /// <summary>The owning surface's sort. Unsorted rows such as Home leave it unset.</summary>
-    public string? CurrentSortKey
-    {
-        get => _sortKey;
-        set
-        {
-            if (_sortKey == value) return;
-            _sortKey = value;
-            // A repeater can prepare a recycled element after x:Bind has supplied its item.
-            if (MediaItem is { Type: not "box_set" } item) BindSubtitle(item);
-        }
-    }
-    private string? _sortKey;
+    /// <summary>
+    /// App-wide sort context consulted by PosterCard to choose its meta line.
+    /// LibraryPage sets this before reloading cards so each card can render a
+    /// sort-appropriate secondary line (e.g. IMDb rating when sorted by
+    /// rating_imdb instead of "Year · SERIES"). Null / empty = default.
+    /// </summary>
+    public static string? CurrentSortKey { get; set; }
 
     public bool DeferImageLoading { get; set; }
     public bool DeferOverlayLoading { get; set; }
@@ -360,16 +354,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         }
     }
 
-    private void BindSubtitle(MediaItem item)
-    {
-        MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcoming
-            ? MediaItemCardActions.UpcomingSchedule(upcoming)
-            : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);
-        SubtitleText.Visibility = string.IsNullOrWhiteSpace(SubtitleText.Text) ? Visibility.Collapsed : Visibility.Visible;
-        FollowAddedAgo();
-    }
-
-    private bool ShowsAddedAgo => MediaItem is { UpcomingEvent: null, Type: not "box_set" } item && MediaItemCardActions.ShowsAddedAgo(item, CurrentSortKey);
+    private bool ShowsAddedAgo => MediaItem is { UpcomingEvent: null } item && MediaItemCardActions.ShowsAddedAgo(item, CurrentSortKey);
 
     private void FollowAddedAgo() => AddedAgoClock.Follow(this, IsLoaded && ShowsAddedAgo, RefreshAddedAgo);
 
@@ -464,7 +449,6 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         if (_aggregateUnavailable) { _aggregateUnavailable = false; Visibility = Visibility.Visible; }
         if (item.Type == "box_set")
         {
-            FollowAddedAgo();
             _loadCts?.Cancel(); _loadCts?.Dispose(); _loadCts = null;
             CancelPlaybackPrefetch();
             if (item.BoxSet is not {} summary || string.IsNullOrWhiteSpace(summary.Id) || string.IsNullOrWhiteSpace(summary.LibraryId))
@@ -498,7 +482,10 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         // Build subtitle line — sort-driven. When the hosting surface (Library,
         // Search, etc.) has sorted by a specific key, surface that key's value
         // so the meta line matches what the user is looking at.
-        BindSubtitle(item);
+        SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcomingSchedule
+            ? MediaItemCardActions.UpcomingSchedule(upcomingSchedule)
+            : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);
+        FollowAddedAgo();
         // Retire the old bitmap before ApplyCardPresentation can try to grow it using this bind's token.
         string? imageUrl = !string.IsNullOrEmpty(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
         if (!_preserveArtworkOnUpdate)
@@ -586,7 +573,10 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         if (MediaItem is not { } item) return;
         WatchStatus.Update(item.UserState, _overlayGeometry,
             showUnstarted: App.Services.GetRequiredService<CardOverlayService>().ShowUnstartedCountsFor(item));
-        BindSubtitle(item);
+        SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcoming
+            ? MediaItemCardActions.UpcomingSchedule(upcoming)
+            : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);
+        FollowAddedAgo();
         if (!DeferOverlayLoading)
             UpdateBadges(item);
     }

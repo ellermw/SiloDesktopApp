@@ -65,7 +65,6 @@ internal sealed class ProgramArtworkView : Grid
         var url = LiveImages.Resolve(backdrop ?? summary?.PosterUrl);
         var hash = backdrop == null ? summary?.PosterThumbhash : backdrop == summary?.BackdropUrl ? summary?.BackdropThumbhash : null;
         var identity = url == null ? "" : TvImages.Identity(url);
-        var renewed = _url != url;
         _url = url;
         if (identity != _identity)
         {
@@ -81,7 +80,6 @@ internal sealed class ProgramArtworkView : Grid
             ShowBlur(hash);
             Start();
         }
-        else if (renewed) Start();
         // The plate shows until the picture covers it.
         if (_under.Visibility == Visibility.Visible) ShowPlate();
     }
@@ -104,11 +102,11 @@ internal sealed class ProgramArtworkView : Grid
 
     private static string? First(string? a, string? b) => !string.IsNullOrEmpty(a) ? a : !string.IsNullOrEmpty(b) ? b : null;
 
-    private void Start(bool canRetry = true)
+    private void Start()
     {
         if (!_active || _load != null || _url == null || _image.Source != null || !IsLoaded) return;
         _load = new();
-        _ = LoadAsync(_identity, _served ? TvImages.Program(_url, _width * (XamlRoot?.RasterizationScale ?? 1)) : _url, _load, canRetry);
+        _ = LoadAsync(_identity, _served ? TvImages.Program(_url, _width * (XamlRoot?.RasterizationScale ?? 1)) : _url, _load);
     }
 
     private void Stop()
@@ -117,10 +115,9 @@ internal sealed class ProgramArtworkView : Grid
         _load = null;
     }
 
-    private async Task LoadAsync(string identity, string url, CancellationTokenSource load, bool canRetry)
+    private async Task LoadAsync(string identity, string url, CancellationTokenSource load)
     {
         var ct = load.Token;
-        var retry = false;
         _reveal.Begin();
         try
         {
@@ -138,26 +135,27 @@ internal sealed class ProgramArtworkView : Grid
             // A card that only passes by reads nothing.
             await Task.Delay(ArtworkViewport.IsDeferred(this) ? 300 : 25, ct);
             var found = await LiveImages.GetAsync(images, _wide ? "tv-backdrop" : "tv-poster", url, ct);
-            if (found is { Path: null, Bytes: null } || !DecodedArtworkCache.IsCurrent(key)) return;
+            if (found is (null, null) || !DecodedArtworkCache.IsCurrent(key)) return;
             await ArtworkViewport.EnterDecodeAsync(this, ArtworkDecodeGate.BitmapCreateLock, ct);
             try
             {
                 ct.ThrowIfCancellationRequested();
-                found = await images.ReadForDecodeAsync(found, ct);
-                if (found.Bytes is not { } bytes || !DecodedArtworkCache.IsCurrent(key)) return;
                 var bitmap = new BitmapImage { DecodePixelWidth = width, DecodePixelType = DecodePixelType.Logical };
-                try { await EpisodeSpoilerArtwork.SetSourceAsync(bitmap, bytes, ct); }
-                catch (Exception error) when (!ct.IsCancellationRequested && error is not OperationCanceledException)
+                if (found.Path is { } path) bitmap.UriSource = new Uri(path);
+                else
                 {
-                    images.RejectImageDecode(found);
-                    retry = canRetry;
-                    throw;
+                    using var stream = new MemoryStream(found.Bytes!);
+                    await bitmap.SetSourceAsync(System.IO.WindowsRuntimeStreamExtensions.AsRandomAccessStream(stream));
+                    ct.ThrowIfCancellationRequested();
                 }
-                if (ct.IsCancellationRequested || !DecodedArtworkCache.IsCurrent(key)) return;
                 _key = key;
                 _image.Source = bitmap;
-                _reveal.Opened();
-                DecodedArtworkCache.Remember(key, bitmap, this);
+                if (found.Path == null)
+                {
+                    // Decoded before it was set: the box is not told that it opened.
+                    _reveal.Opened();
+                    DecodedArtworkCache.Remember(key, bitmap, this);
+                }
                 _reveal.Reveal();
             }
             finally { ArtworkDecodeGate.BitmapCreateLock.Release(); }
@@ -170,11 +168,7 @@ internal sealed class ProgramArtworkView : Grid
         }
         finally
         {
-            if (ReferenceEquals(_load, load))
-            {
-                _load = null;
-                if (retry) Start(canRetry: false);
-            }
+            if (ReferenceEquals(_load, load)) _load = null;
             load.Dispose();
         }
     }

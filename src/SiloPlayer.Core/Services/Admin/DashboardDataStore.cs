@@ -727,20 +727,10 @@ public sealed class DashboardDataStore : IDisposable
                 (pair.First with { PosterUrl = null }) == (pair.Second with { PosterUrl = null }) &&
                 StablePoster(pair.First.PosterUrl) == StablePoster(pair.Second.PosterUrl)));
 
-    internal static string? StablePoster(string? url)
-    {
-        // Resolving against a placeholder host loses the trusted server-relative route.
-        // A session-only signature change also goes through SessionPosterUrlsChanged.
-        if (url?.StartsWith("/api/v2/artwork/", StringComparison.Ordinal) == true)
-        {
-            var parts = ImageService.NormalizeImageUrlForCache(url).Split('?', 2);
-            return parts.Length == 2 && parts[1].StartsWith("sig=", StringComparison.Ordinal) && !parts[1].Contains('&')
-                ? parts[0] : string.Join('?', parts);
-        }
-        return Uri.TryCreate(RelativeArtworkBase, url, out var resolved)
+    private static string? StablePoster(string? url)
+        => Uri.TryCreate(RelativeArtworkBase, url, out var resolved)
             ? ImageService.NormalizeImageUrlForCache(resolved.AbsoluteUri)
             : url;
-    }
 
     private static (string, bool, string?, string) StatsSession(DashboardSession session)
         => (session.SessionId, session.IsPaused, session.EffectivePlayMethod, session.ProfileId);

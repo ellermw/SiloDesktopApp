@@ -103,7 +103,7 @@ public sealed class ArtworkDiskCacheTests : IDisposable
         var kept = new List<string>();
         foreach (var id in new[] { "continue", "next", "other-next" })
         {
-            cache.ProtectProgressArtwork(id, "poster", Url(id) + "?X-Amz-Signature=home");
+            cache.ProtectProgressArtwork(id, "poster", Url(id) + "?signature=home");
             kept.Add(await Download(cache, id));
             _clock.Advance(TimeSpan.FromMinutes(1));
         }
@@ -866,7 +866,7 @@ public sealed class ArtworkDiskCacheTests : IDisposable
         return path;
     }
 
-    private static string Url(string id) => $"https://fixture.s3.amazonaws.com/{id}.png";
+    private static string Url(string id) => $"https://fixture.invalid/{id}.png";
 
     public void Dispose()
     {

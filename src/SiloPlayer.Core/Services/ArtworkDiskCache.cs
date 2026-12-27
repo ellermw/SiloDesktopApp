@@ -50,16 +50,7 @@ internal sealed class ArtworkDiskCache : IDisposable
     private int _queued;
 
     private sealed record VerifiedDirectory(string Path, WindowsCacheDirectory.FileIdentity Identity, bool IsPrivate);
-    private sealed record Entry(long Size, long Written, long Used, bool DecodeFailed = false)
-    {
-        // Touching an entry keeps its token; every publication gets a new one, even on coarse clocks.
-        internal object Revision { get; } = new();
-        internal WindowsCacheDirectory.FileIdentity? Identity { get; init; }
-    }
-
-    // Serialize lookup and publication for the same name without holding the ledger lock over file I/O.
-    private readonly object[] _fileGates = Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
-    private object FileGate(string name) => _fileGates[StringComparer.OrdinalIgnoreCase.GetHashCode(name) & 63];
+    private sealed record Entry(long Size, long Written, long Used);
     private sealed record Protection(string Name, long Seen);
     private readonly record struct DiskFile(string Name, long Size, long Written, long Accessed, FileAttributes Attributes)
     {
@@ -251,67 +242,22 @@ internal sealed class ArtworkDiskCache : IDisposable
         return directory != null && TryUseFile(directory, Path.GetFileName(path));
     }
 
-    internal bool TryUseFile(WindowsCacheDirectory directory, string name) => TryUseFile(directory, name, out _);
-
-    internal bool TryUseFile(WindowsCacheDirectory directory, string name, out object? revision)
-    {
-        lock (FileGate(name))
-        {
-            revision = UseFile(directory, name);
-            return revision != null;
-        }
-    }
-
-    // Snapshot the bytes under the same per-file gate as the rename. The decoder can
-    // then wait arbitrarily long without reopening a different revision by path.
-    internal byte[]? ReadBytes(WindowsCacheDirectory directory, string name, out object? revision)
-    {
-        lock (FileGate(name))
-        {
-            revision = null;
-            try
-            {
-                using var handle = directory.OpenForRead(name) ?? (TryAdoptLegacy(directory, name) ? directory.OpenForRead(name) : null);
-                if (handle == null) { Forget(name); return null; }
-                var (attributes, size, written) = WindowsCacheDirectory.Metadata(handle);
-                var file = new DiskFile(name, size, written, 0, attributes);
-                if (file.IsRegular && size > 0 && size <= _maxImageBytes && size <= Array.MaxLength)
-                {
-                    var identity = WindowsCacheDirectory.ReadIdentity(handle);
-                    using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1);
-                    var bytes = new byte[(int)size];
-                    stream.ReadExactly(bytes);
-                    using var snapshot = new MemoryStream(bytes, writable: false);
-                    if (!ImageService.LooksLikeDocument(snapshot))
-                    {
-                        revision = Record(file, used: true, identity: identity);
-                        return revision == null ? null : bytes;
-                    }
-                }
-            }
-            catch (IOException error) when (IsSharingViolation(error)) { return null; }
-            catch (Exception error) when (IsFileError(error)) { }
-            QueueChange(name);
-            return null;
-        }
-    }
-
-    internal bool IsCurrent(string name, object revision) => _entries.TryGetValue(name, out var entry)
-        && entry.Revision == revision && !entry.DecodeFailed;
-
-    private object? UseFile(WindowsCacheDirectory directory, string name)
+    internal bool TryUseFile(WindowsCacheDirectory directory, string name)
     {
         var file = ReadFile(name);
         if (!file.HasValue && TryAdoptLegacy(directory, name)) file = ReadFile(name);
         try
         {
             if (file is { } candidate && IsUsable(candidate, Path.Combine(directory.Path, name)))
-                return Record(candidate, used: true);
+            {
+                Record(candidate, used: true);
+                return true;
+            }
         }
-        catch (IOException error) when (IsSharingViolation(error)) { return null; }
+        catch (IOException error) when (IsSharingViolation(error)) { return false; }
         if (file.HasValue) QueueChange(name);
         else Forget(name);
-        return null;
+        return false;
     }
 
     // Before the private directory existed, a linked cache kept its artwork directly in
@@ -324,58 +270,30 @@ internal sealed class ArtworkDiskCache : IDisposable
             && string.Equals(directory.Path, expected.Path, StringComparison.OrdinalIgnoreCase)
             && directory.TryAdoptFromParent(name, _maxImageBytes);
 
-    // Bypass the failed revision immediately, including the download's second cache check.
-    // Maintenance owns deletion; a successful replacement records a fresh entry.
-    internal void RejectDecode(string name, object revision)
+    internal void RecordDownload(string path)
     {
-        lock (_gate)
-        {
-            if (!_entries.TryGetValue(name, out var entry) || entry.Revision != revision || entry.DecodeFailed) return;
-            _entries[name] = entry with { DecodeFailed = true };
-            QueueChange(name);
-        }
+        if (ReadFile(Path.GetFileName(path)) is { } file)
+            Record(file, used: true);
     }
 
-    internal object? PublishDownload(string name, WindowsCacheDirectory.StagedFile staged)
-    {
-        lock (FileGate(name))
-        {
-            staged.Publish(name);
-            var identity = WindowsCacheDirectory.ReadIdentity(staged.Stream.SafeFileHandle);
-            staged.Stream.Dispose(); // Close the exclusive handle before inspecting the final write time.
-            return ReadFile(name) is { } file ? Record(file, used: true, published: true, identity: identity) : null;
-        }
-    }
-
-    internal object? RecordDownload(string path) => ReadFile(Path.GetFileName(path)) is { } file
-        ? Record(file, used: true, published: true) : null;
-
-    private object? Record(DiskFile file, bool used, bool published = false, WindowsCacheDirectory.FileIdentity? identity = null)
+    private void Record(DiskFile file, bool used)
     {
         bool pressure;
-        Entry updated;
         lock (_gate)
         {
             var now = Now;
             _entries.TryGetValue(file.Name, out var previous);
-            if (!published && previous != null && previous.Written == file.Written && previous.Size == file.Size &&
-                (identity == null || previous.Identity == null || previous.Identity == identity))
-            {
-                // A rejection may have arrived between validation and this lock.
-                if (previous.DecodeFailed) return null;
-                if (identity != null && previous.Identity == null) _entries[file.Name] = previous with { Identity = identity };
-                if (used) TouchLocked(file.Name);
-                return previous.Revision;
-            }
-            var seen = used ? now : Math.Min(now, Math.Max(file.Written, file.Accessed));
-            updated = new Entry(file.Size, file.Written, seen) { Identity = identity };
+            // Use legacy access times only when there is no matching app record.
+            var seen = used ? now : previous is not null && previous.Written == file.Written && previous.Size == file.Size
+                ? previous.Used : Math.Min(now, Math.Max(file.Written, file.Accessed));
+            var updated = new Entry(file.Size, file.Written, seen);
+            if (updated == previous) return;
             _entries[file.Name] = updated;
             _bytes += file.Size - (previous?.Size ?? 0);
             _revision++;
             pressure = _cap > 0 && _bytes > _cap && now >= _nextPressure;
         }
         if (pressure) Schedule();
-        return updated.Revision;
     }
 
     private void Forget(string name)
@@ -393,7 +311,6 @@ internal sealed class ArtworkDiskCache : IDisposable
         if (!file.IsRegular || file.Size <= 0 || file.Size > _maxImageBytes) return false;
         var validated = _entries.TryGetValue(file.Name, out var known)
             && known.Size == file.Size && known.Written == file.Written;
-        if (validated && known!.DecodeFailed) return false;
         if (validated && !verifyAccess) return true;
         try
         {
@@ -724,7 +641,7 @@ internal sealed class ArtworkDiskCache : IDisposable
                 }
                 return;
             }
-            Delete(directory, name, expected: null, removed, file, reviewedEntry: observed);
+            Delete(directory, name, expected: null, removed, file);
         }
         catch (IOException error) when (IsSharingViolation(error)) { QueueChange(name); }
     }
@@ -762,14 +679,13 @@ internal sealed class ArtworkDiskCache : IDisposable
     }
 
     private void Delete(WindowsCacheDirectory directory, string name, Entry? expected, Removals removed,
-        DiskFile? stray = null, bool respectProtection = false, Entry? reviewedEntry = null)
+        DiskFile? stray = null, bool respectProtection = false)
     {
         _stopping.ThrowIfCancellationRequested();
         TaskCompletionSource completion;
         lock (_gate)
         {
             _entries.TryGetValue(name, out var current);
-            if (stray != null && current?.Revision != reviewedEntry?.Revision) { QueueChange(name); return; }
             if (_active.ContainsKey(name) || (respectProtection && _protected.ContainsKey(name))
                 || (expected != null && (!ReferenceEquals(current, expected) || current.Used > Now - RequestGrace.Ticks)))
                 return;

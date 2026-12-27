@@ -23,7 +23,6 @@ internal sealed class HomeOnNowPicture(Image image, ArtworkReveal reveal, int de
     // A picture that would not load is not asked for again by any card for ten minutes (official channelLogo.ts).
     private static readonly Dictionary<string, DateTime> Broken = new(StringComparer.Ordinal);
     private string? _identity;
-    private string? _url;
     private CancellationTokenSource? _cancellation;
 
     /// <summary>The picture is on screen or opening.</summary>
@@ -46,15 +45,10 @@ internal sealed class HomeOnNowPicture(Image image, ArtworkReveal reveal, int de
     /// <summary>Shows the picture at <paramref name="source"/>. <paramref name="loaded"/> is told its palette when asked.</summary>
     internal void Show((string Url, string Identity)? source, string imageType, Action<HomeOnNowLogoPalette>? loaded = null)
     {
-        if (source?.Identity == _identity && (_identity == null || HasPicture || _cancellation != null))
-        {
-            _url = source?.Url;
-            return;
-        }
+        if (source?.Identity == _identity && (_identity == null || HasPicture || _cancellation != null)) return;
         Clear();
         if (source is not { } wanted) return;
         _identity = wanted.Identity;
-        _url = wanted.Url;
         if (Broken.TryGetValue(wanted.Identity, out var until) && until > DateTime.UtcNow) return;
         _cancellation = new CancellationTokenSource();
         reveal.Begin();
@@ -66,7 +60,6 @@ internal sealed class HomeOnNowPicture(Image image, ArtworkReveal reveal, int de
         _cancellation?.Cancel();
         _cancellation = null;
         _identity = null;
-        _url = null;
         image.Source = null;
         reveal.Hide();
     }
@@ -78,36 +71,23 @@ internal sealed class HomeOnNowPicture(Image image, ArtworkReveal reveal, int de
         {
             var images = App.Services.GetRequiredService<ImageService>();
             var http = App.Services.GetRequiredService<HttpClient>();
-            var server = App.Services.GetRequiredService<SiloApiClient>().CaptureContext().BaseUrl;
             var retries = url.Contains("/api/v2/tv/", StringComparison.Ordinal);
             var content = "tv-" + identity[(identity.LastIndexOf('/') + 1)..];
-            var retriedDecode = false;
             for (var attempt = 0; attempt < (retries ? RetryAfter.Length : 1); attempt++)
             {
                 if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(RetryAfter[attempt]), ct);
-                url = _url ?? url;
                 // A failure is remembered by its exact address, so each try asks under its own.
                 var address = attempt == 0 ? url : url + (url.Contains('?') ? "&" : "?") + "retry=" + attempt;
-                var artwork = await images.GetImageForDecodeAsync(content, imageType, address, http, ct, serverBaseUrl: server);
+                var artwork = await images.GetImageDiskPathOrBytesAsync(content, imageType, address, http, ct);
                 if (ct.IsCancellationRequested) return;
-                artwork = await images.ReadForDecodeAsync(artwork, ct);
-                if (ct.IsCancellationRequested) return;
-                if (artwork.Bytes is not { } bytes)
+                if (artwork is (null, null))
                 {
-                    if (images.IsKnownUnavailable(content, imageType, address, server)) break;
+                    if (images.IsKnownUnavailable(content, imageType, address)) break;
                     continue;
                 }
+                var bytes = artwork.Bytes ?? await File.ReadAllBytesAsync(artwork.Path!, ct);
                 var bitmap = new BitmapImage { DecodePixelWidth = decodeWidth, DecodePixelType = DecodePixelType.Logical };
-                try { await EpisodeSpoilerArtwork.SetSourceAsync(bitmap, bytes, ct); }
-                catch (Exception error) when (!ct.IsCancellationRequested && error is not OperationCanceledException)
-                {
-                    images.RejectImageDecode(artwork);
-                    if (retriedDecode) throw;
-                    retriedDecode = true;
-                    attempt = -1; // Retry the current signed URL, not a synthetic transport retry key.
-                    continue;
-                }
-                if (ct.IsCancellationRequested) return;
+                await EpisodeSpoilerArtwork.SetSourceAsync(bitmap, bytes, ct);
                 image.Source = bitmap;
                 // Decoded already: over what stood in the box it fades in, unless it came at once.
                 reveal.Opened();
