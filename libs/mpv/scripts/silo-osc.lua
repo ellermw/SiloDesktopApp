@@ -9173,8 +9173,9 @@ function state.define_live_tv()
         -- screen of 32 columns is in the middle.
         else origin = W / 2 - 16 * look.column end
         origin = clamp(origin, W * 0.05 + look.pad - left, W * 0.95 - look.pad - right)
-        -- Keep room for an empty roll-up row at the foot, not for a block moving within the picture.
-        local below = goes_on and captions.foot == 15 and foot == 14 and 1 or 0
+        -- Away from row 15, a full roll-up window keeps its first row; a moving block does not.
+        local below = goes_on and captions.foot - foot == 1
+            and (captions.foot == 15 or (before[1] and rows[1].row == before[1].row)) and 1 or 0
         slots = slots + below
         group.last, group.after = foot + below, slots
         -- Give up the picture inset before shrinking text in a shallow picture.
@@ -9203,10 +9204,10 @@ function state.define_live_tv()
                     end
                     preferred = at_foot
                 else
-                    -- Keep the first five grid anchors when they fit, then distribute the
-                    -- remaining travel over the rows this packed block can move through.
+                    -- Keep every grid anchor where the block fits, then distribute the
+                    -- remaining travel over the rows that would otherwise hit the bottom.
                     local travel = picture_bottom - top - (block.after - block.slot) * look.step
-                    local fixed = travel > 4 * pitch and math.min(4, above) or 0
+                    local fixed = pitch > 0 and math.max(0, math.min(above, math.floor(travel / pitch + 1e-6))) or 0
                     local fraction = (above - fixed) / (above - fixed + 15 - block.last)
                     local shift = fixed * pitch + fraction * (travel - fixed * pitch)
                     preferred = math.min(preferred, top + shift - block.slot * look.step, picture_bottom - in_picture)

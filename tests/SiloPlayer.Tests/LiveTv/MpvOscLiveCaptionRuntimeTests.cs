@@ -252,6 +252,51 @@ public sealed partial class MpvOscRuntimeTests
         end
         """));
 
+    [Fact]
+    public void AddingCaptionRowsBelowKeepsTheGridAnchorWhileTheyFit() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        says({12, 0, 'FIRST'}) hidden(1)
+        local first = drawn()[1].y
+        says({12, 0, 'FIRST'}, {13, 0, 'SECOND'}) hidden(0.2)
+        local pair = drawn()
+        assert(#pair == 2 and pair[1].y == first, 'row 13 moved row 12')
+        says({12, 0, 'FIRST'}, {13, 0, 'SECOND'}, {14, 0, 'TH'}) hidden(0.2)
+        local rows = drawn()
+        assert(#rows == 3 and rows[1].y == first and rows[2].y == pair[2].y, 'row 14 moved the earlier rows')
+        """, 1280, 720));
+
+    [Fact]
+    public void RollUpCaptionsAboveTheFootStayPutAsTheNextRowStarts() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        local function screen(...)
+            says(...) hidden(0.2)
+            return drawn()
+        end
+        local dims = letterbox(0, 0)
+        for _, margin in ipairs({0, 90}) do
+            dims.mt, dims.mb = margin, margin
+            screen({13, 0, 'FIRST LINE.'})
+            local up = screen({12, 0, 'FIRST LINE.'})
+            local typed = screen({12, 0, 'FIRST LINE.'}, {13, 0, 'TH'})
+            assert(#typed == 2 and typed[1].y == up[1].y, 'first roll moved as typing began')
+
+            for base = 13, 14 do
+                local full = screen({base-1, 0, 'FIRST LINE.'}, {base, 0, 'THE NEXT.'})
+                up = screen({base-1, 0, 'THE NEXT.'})
+                typed = screen({base-1, 0, 'THE NEXT.'}, {base, 0, 'MO'})
+                assert(#typed == 2 and full[1].y == up[1].y and typed[1].y == up[1].y, 'two-row roll at ' .. base)
+
+                full = screen({base-2, 0, 'FIRST LINE.'}, {base-1, 0, 'THE NEXT.'}, {base, 0, 'MORE.'})
+                up = screen({base-2, 0, 'THE NEXT.'}, {base-1, 0, 'MORE.'})
+                typed = screen({base-2, 0, 'THE NEXT.'}, {base-1, 0, 'MORE.'}, {base, 0, 'AN'})
+                assert(#typed == 3, 'missing incoming row')
+                for i = 1, 2 do
+                    assert(full[i].y == up[i].y and typed[i].y == up[i].y, 'three-row roll at ' .. base)
+                end
+            end
+        end
+        """, 1280, 720));
+
     [Theory]
     [InlineData(1440, 900)]
     [InlineData(620, 480)]
