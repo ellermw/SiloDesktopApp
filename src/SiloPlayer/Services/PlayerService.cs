@@ -2754,7 +2754,9 @@ public partial class PlayerService : IDisposable
         Interlocked.Exchange(ref _lastAudiobookProgressReportTicks, now);
         try
         {
-            await _catalogApi.SyncProgressAsync(AudiobookProgressSync.Create(
+            // The book belongs to the profile that started it. A report left over after a switch is dropped, not saved to the next one.
+            var owner = ProgressIdentityFor(_playbackManager) ?? _apiClient.CaptureIdentityContext();
+            await _catalogApi.SyncProgressAsync(owner, AudiobookProgressSync.Create(
                 ContentId, _completedAudiobook?.Position ?? position, _audiobookTotalDurationSeconds)).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -2807,6 +2809,7 @@ public partial class PlayerService : IDisposable
             }
             return;
         }
+        LiveDockChanging(newState);
         State = newState;
 
         // Fullscreen can be entered through the main Win32 window or through
@@ -2852,8 +2855,8 @@ public partial class PlayerService : IDisposable
 
     public void Minimize()
     {
-        // A channel has no minimized player to go to.
-        if (IsLiveTv) return;
+        // A channel is docked above the page instead of going to the mini player.
+        if (IsLiveTv) { DockLiveChannel(); return; }
         if (State == PlayerState.Expanded || State == PlayerState.Fullscreen)
         {
             if (State == PlayerState.Fullscreen)
@@ -7548,6 +7551,9 @@ public partial class PlayerService : IDisposable
             _loadedExternalSubtitleSids.Clear();
             _prefetchedSubtitleSids.Clear();
             _staleExternalSubtitleIndices.Clear();
+            // The session's attached fonts stay for its reloads; another session's folder is gone.
+            if (_attachedSubtitleFonts != null) _attachedSubtitleFonts.Load++;
+            _mpv.SetSubtitleFontsDirectory(_attachedSubtitleFonts is { Applied: true } fonts ? fonts.Folder.FolderPath : null);
             var preparedSubtitle = TakePreparedSubtitleReload();
             if (Volatile.Read(ref _loadedMediaInitCts) != null && _playbackManager?.CurrentSession is { } loadedSession)
             {
@@ -8352,7 +8358,57 @@ public partial class PlayerService : IDisposable
             }
             if (track != null)
             {
+                var nativeFile = Volatile.Read(ref _fileLoadGeneration);
+                var viewerChoice = Volatile.Read(ref _manualSubtitleChoiceVersion);
                 var readOutcome = await PrefetchSubtitleSidecarForSelectionAsync(track, CurrentSelection);
+                // A subtitle_ready replan during the font wait can remap the cached sidecar
+                // or discard it when its route changes. Retry only on an applied inventory.
+                var retries = SubtitleInventoryApplicationRetries;
+                var initialFontSelection = readCurrent == null && SubtitleFontBundle.IsOffered(track);
+                while (initialFontSelection && manager != null && session != null &&
+                    readOutcome is SubtitlePrefetchOutcome.Ready or SubtitlePrefetchOutcome.Retired &&
+                    !ReferenceEquals(session, manager.CurrentSession))
+                {
+                    if (!ReferenceEquals(manager.CurrentSession, _appliedSubtitleInventory) &&
+                        AwaitsSubtitleInventoryApplication(manager, session))
+                    {
+                        // Publication precedes cache remapping. Never wait under the player or inventory locks.
+                        try { await _subtitleReadyGuard.WaitAsync(ownerToken); }
+                        catch (OperationCanceledException) when (ownerToken.IsCancellationRequested) { return false; }
+                        _subtitleReadyGuard.Release();
+                    }
+                    lock (_subtitleTrackStateLock)
+                    lock (manager.SubtitleInventorySyncRoot)
+                    {
+                        if (ReferenceEquals(manager, _playbackManager) && manager.CurrentSession is { } applied &&
+                            ReferenceEquals(applied, _appliedSubtitleInventory) && !manager.CurrentSessionEnded &&
+                            applied.SessionId == session.SessionId && applied.MediaFileId == session.MediaFileId &&
+                            nativeFile == Volatile.Read(ref _fileLoadGeneration) && !applied.IsSubtitleBurnedIn &&
+                            viewerChoice == Volatile.Read(ref _manualSubtitleChoiceVersion) &&
+                            ResolveCurrentSubtitleChoice(track, session.MediaFileId) is { } rebound &&
+                            HasSameSubtitleReloadIdentity(track.TrackId, track.SyncKey, track.Id, rebound) &&
+                            rebound.Source == track.Source && rebound.Codec == track.Codec)
+                        {
+                            var carried = rebound.Url == track.Url && rebound.Delivery == track.Delivery &&
+                                _prefetchedSubtitleFiles.ContainsKey(rebound.Index);
+                            session = applied;
+                            track = rebound;
+                            if (!CurrentSelection()) break;
+                            if (carried)
+                            {
+                                readOutcome = SubtitlePrefetchOutcome.Ready;
+                                break;
+                            }
+                            if (retries-- == 0)
+                            {
+                                readOutcome = SubtitlePrefetchOutcome.Error;
+                                break;
+                            }
+                        }
+                        else break;
+                    }
+                    readOutcome = await PrefetchSubtitleSidecarForSelectionAsync(track, CurrentSelection);
+                }
                 if (!CurrentSelection())
                 {
                     // Timing invalidation retires the bytes, not this choice's
@@ -8881,7 +8937,7 @@ public partial class PlayerService : IDisposable
     private TimeProvider _subtitleUrlFallbackTimeProvider = TimeProvider.System;
 
     private Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForSelectionAsync(SubtitleTrackInfo track, Func<bool> current)
-        => PrefetchSubtitleSidecarForOwnerAsync(track, current);
+        => WithAttachedSubtitleFontsAsync(track, current, PrefetchSubtitleSidecarForOwnerAsync(track, current));
 
     private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForOwnerAsync(SubtitleTrackInfo track, Func<bool>? currentOwner)
     {
@@ -10231,6 +10287,8 @@ public partial class PlayerService : IDisposable
     private void HandleUnhandledPlaybackEscape()
     {
         if (BufferingQualityPill is "prompt" or "undo") { KeepBufferingQuality(); return; }
+        // A docked channel goes back to the player; only there does Escape leave it.
+        if (IsLiveDocked) { Expand(); return; }
         if (_videoWindow == null || State == PlayerState.Idle)
             return;
 
@@ -10417,6 +10475,7 @@ public partial class PlayerService : IDisposable
     {
         if (_videoWindow == null) return;
         if (IsAudiobook) { _videoWindow.Hide(); return; }
+        if (IsLiveTv) { PositionLiveDockPicture(); return; }
         var mw = App.MainWindowInstance;
         if (mw == null) { _videoWindow.Hide(); return; }
 
@@ -10596,8 +10655,7 @@ public partial class PlayerService : IDisposable
             if (ReferenceEquals(_playbackProgressOwner?.Manager, closingManager)) _playbackProgressOwner = null;
             _ = FinishClosingSessionAsync(closingManager, sessionStopTask);
         }
-        await audiobookProgressTask.ConfigureAwait(false);
-
+        // The book save is tracked with the session stop above. Neither should hold the local player open.
         ContentId = null;
         Title = "";
         Subtitle = null;

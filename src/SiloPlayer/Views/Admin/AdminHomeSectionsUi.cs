@@ -91,7 +91,7 @@ internal static class AdminHomeSectionsUi
         ["mood_collection"] = "smile", ["seasonal_themed"] = "calendar-days", ["editorial_spotlight"] = "clapperboard", ["format_showcase"] = "monitor-play",
         ["hidden_gems"] = "gem", ["critically_acclaimed"] = "award", ["forgotten_favorites"] = "archive", ["genre_roulette"] = "dices", ["random"] = "shuffle",
         ["short_watches"] = "timer", ["anniversaries"] = "cake", ["award_winners"] = "award", ["collection"] = "layers", ["collection_posters"] = "layout-grid",
-        ["custom_filter"] = "list-filter", ["genre"] = "list-filter",
+        ["custom_filter"] = "list-filter", ["genre"] = "list-filter", ["tv_on_now"] = "tv",
     };
     private static readonly Dictionary<string, string> GroupIcons = new(StringComparer.Ordinal)
     { ["keep"] = "play", ["new"] = "sparkles", ["popular"] = "flame", ["picked"] = "heart", ["moods"] = "palette", ["collections"] = "layers" };

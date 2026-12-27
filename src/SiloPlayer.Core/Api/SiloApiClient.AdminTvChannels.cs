@@ -74,6 +74,8 @@ public partial class SiloApiClient
         object? payload = null;
         if (body != null) { using var document = JsonDocument.Parse(body.ToJsonString()); payload = document.RootElement.Clone(); }
         using var request = CreateContextBoundRequest(lease.Context, method, path, payload);
+        if (method == HttpMethod.Post && path == "/api/v2/admin/tv/channels")
+            request.Options.Set(SiloHttpClientFactory.ReportConnectTimeout, true);
         if (ifMatch != null) request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
         var response = await SendWithRetryAsync(request, token, allowTokenRefresh: method == HttpMethod.Get || mayRefresh).ConfigureAwait(false);
         try

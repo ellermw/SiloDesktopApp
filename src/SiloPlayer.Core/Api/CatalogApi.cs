@@ -417,8 +417,9 @@ public partial class CatalogApi(SiloApiClient client)
 
     // ===== Sync =====
 
-    public Task SyncProgressAsync(object request, CancellationToken ct = default)
-        => client.PostNoContentAsync("/api/v2/sync/progress", request, ct);
+    /// <summary>Saves positions for the profile that was listening; refused once another identity is current.</summary>
+    public Task SyncProgressAsync(ApiIdentityContext owner, IDictionary<string, object?> request, CancellationToken ct = default)
+        => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Post, "/api/v2/sync/progress", request, ct);
 
     // ===== Calendar =====
 

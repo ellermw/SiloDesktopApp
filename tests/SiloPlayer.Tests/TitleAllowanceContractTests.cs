@@ -46,6 +46,7 @@ public sealed class TitleAllowanceContractTests
     [InlineData("allowed", true, true, true)]
     [InlineData("allowed_by_collection", true, false, true)]
     [InlineData("no_library_access", false, false, false)]
+    [InlineData("hidden_by_tag", false, false, false)]
     [InlineData("future_state", false, false, false)]
     public void ServerStandingDrivesRowsWithoutMaturityCalculation(string state, bool check, bool enabled, bool offer)
     {

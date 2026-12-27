@@ -23,8 +23,8 @@ internal sealed class LiveChannelCard : LiveChannelCell
 
     private Grid _picture = null!;
     private ProgramArtworkView _art = null!;
-    private Border _off = null!, _chip = null!, _play = null!, _match = null!;
-    private Button _watch = null!, _star = null!, _details = null!;
+    private Border _off = null!, _chip = null!, _play = null!;
+    private Button _watch = null!, _star = null!, _details = null!, _match = null!;
     private Canvas _starIcon = null!, _playIcon = null!;
     private LiveProgressBar _progress = null!;
     private ChannelTile _tile = null!;
@@ -178,7 +178,7 @@ internal sealed class LiveChannelCard : LiveChannelCell
         _progress.Show(Said.Progress, ChannelColors.Of(Item!.Channel.Color));
         var match = Context.Searching ? UpcomingMatch : null;
         _match.Show(match != null);
-        if (match is { } found) _matchText.Set(MatchText(found));
+        if (match is { } found) ShowMatch(_match, _matchText, found);
         if (match == null) _next.Show(Said, Item, Context.Time);
         else _next.Text.Show(false);
     }

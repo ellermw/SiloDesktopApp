@@ -59,6 +59,9 @@ public class AppSettings
     /// <summary>Per server, the artwork width parameters it takes (<see cref="Services.ArtworkWidths"/>), so the first screen of the next
     /// start is read at the widths it is drawn at.</summary>
     public Dictionary<string, Images.ArtworkLadders> ArtworkLadders { get; set; } = [];
+    /// <summary>How wide the guide's channel column was made on this PC, for every profile; null for the usual width
+    /// (<see cref="Services.Tv.GuideColumn"/>).</summary>
+    public int? LiveGuideColumnWidth { get; set; }
     /// <summary>The last explicit interface language a profile applied, used before a profile's settings load
     /// (launch, sign-in, profile picker). Cleared when a profile follows the device. Display only.</summary>
     public string? LastAppLanguageOverride { get; set; }

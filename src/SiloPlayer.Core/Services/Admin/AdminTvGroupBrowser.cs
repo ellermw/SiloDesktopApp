@@ -152,7 +152,7 @@ public sealed class AdminTvGroupBrowser : IDisposable
     }
 
     /// <summary>The search within the byte limit of the server, without splitting a character.</summary>
-    private static string Limit(string text)
+    internal static string Limit(string text)
     {
         var bytes = 0;
         var length = 0;

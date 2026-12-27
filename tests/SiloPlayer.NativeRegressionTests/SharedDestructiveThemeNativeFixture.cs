@@ -7,7 +7,6 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Downloads;
-using SiloPlayer.ViewModels;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
@@ -130,26 +129,26 @@ internal static class SharedDestructiveThemeNativeFixture
         toastHost.Show("Could not save the library.", ToastContainer.ToastKind.Error, 600000);
         var servicesField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var originalServices = servicesField.GetValue(null);
-        Border? failedBadge = null; Border? downloadRow = null; Border? subtitlePanel = null; SolidColorBrush? subtitleDialogSurface = null;
+        Border? failedBadge = null; SiloPlayer.Controls.DownloadRow? downloadRow = null; Border? subtitlePanel = null; SolidColorBrush? subtitleDialogSurface = null;
         try
         {
             using var http = new HttpClient();
             var client = new SiloApiClient(http);
             client.SetBaseUrl("https://destructive-theme.invalid");
             using var services = new ServiceCollection()
-                .AddSingleton(new DownloadsViewModel(new DownloadsApi(client)))
                 .AddSingleton(client).AddSingleton(new PlaybackApi(client)).BuildServiceProvider();
             servicesField.SetValue(null, services);
-            var downloads = new SiloPlayer.Views.DownloadsPage();
-            downloadRow = (Border)typeof(SiloPlayer.Views.DownloadsPage).GetMethod("CreateDownloadRow", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(downloads, [new Download { Id = "d1", ContentId = "c1", Status = "failed", EffectiveQuality = "original", DeliveryFormat = "original" }])!;
+            downloadRow = new SiloPlayer.Controls.DownloadRow();
+            downloadRow.Show("d1", "failed", false, DownloadPresentation.Row(new Download { Id = "d1", ContentId = "c1", Status = "failed", EffectiveQuality = "original", DeliveryFormat = "original" },
+                null, null, true, false, value => value));
             parent.Children.Add(downloadRow);
+            downloadRow.UpdateLayout();
             var dialog = new SubtitleSearchDialog(1, playerMode: false) { XamlRoot = parent.XamlRoot };
             subtitlePanel = (Border?)dialog.FindName("ErrorBorder");
             subtitleDialogSurface = dialog.Background as SolidColorBrush;
         }
         finally { servicesField.SetValue(null, originalServices); }
-        failedBadge = Descendants<Border>(downloadRow!).FirstOrDefault(border => border.Child is TextBlock { Text: "FAILED" });
+        failedBadge = Descendants<Border>(downloadRow!).FirstOrDefault(border => border.Child is TextBlock { Text: "Failed" });
 
         try
         {

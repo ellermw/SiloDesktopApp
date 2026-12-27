@@ -19,6 +19,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
     private bool? _spoilerArtworkHidden;
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _overlayLoadCts;
+    private Services.CardOverlayService? _observedOverlays;
     private CancellationTokenSource? _playbackPrefetchCts;
     private bool _isPointerOver;
     private bool _isKeyboardFocusWithin;
@@ -94,6 +95,11 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             if (_spoilerPreferences != null) { _spoilerPreferences.Changed -= SpoilersChanged; _spoilerPreferences.Changed += SpoilersChanged; }
 
             ObserveArtwork(MediaItem);
+            if (_observedOverlays is null)
+            {
+                _observedOverlays = App.Services.GetRequiredService<Services.CardOverlayService>();
+                _observedOverlays.Changed += OverlayPreferencesChanged;
+            }
             if (MediaItem is { } overlayItem)
                 RefreshOverlayPreferences(overlayItem);
             // HomePage is navigation-cached. Unloaded releases decoded artwork,
@@ -111,6 +117,11 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             // been reattached and received Loaded (detail-section reordering).
             // That stale event must not cancel the current artwork load.
             if (IsLoaded) return;
+            if (_observedOverlays is not null)
+            {
+                _observedOverlays.Changed -= OverlayPreferencesChanged;
+                _observedOverlays = null;
+            }
             CancelOverlayLoad();
             _artworkActivity?.Dispose(); _artworkActivity = null;
             SetArtworkActive(false);
@@ -349,6 +360,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
 
             UpdateProgressState(item);
             RemainingBadge.Visibility = Visibility.Collapsed;
+            // Each branch above wrote the three lines' design size and weight again, so a card bound to another item keeps the app's text size.
+            App.Services.GetService<Services.AccessibilityService>()?.ApplyToRewritten(TitleText, SubtitleText, TimeLeftText);
 
             SubtitleButton.Visibility = SubtitleText.Visibility;
             TimeLeftButton.Visibility = TimeLeftText.Visibility;
@@ -388,6 +401,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"]
             : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"];
         SubtitleText.Visibility = Visibility.Visible;
+        TimeLeftText.FontSize = 12;
+        TimeLeftText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         TimeLeftText.Text = item.Runtime > 0 ? MediaItemCardActions.Runtime(item.Runtime) : "";
         TimeLeftText.Visibility = item.Runtime > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -401,6 +416,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         SubtitleText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         SubtitleText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"];
         TimeLeftText.FontSize = 12;
+        TimeLeftText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         TimeLeftText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"];
     }
 
@@ -461,6 +477,13 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         _overlayLoadCts?.Dispose();
         _overlayLoadCts = null;
     }
+
+    private void OverlayPreferencesChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!IsLoaded || _artworkOwner?.IsCurrent == false || MediaItem is not { } item) return;
+        UpdateWatchStatus(item, refit: false);
+        RefreshOverlayPreferences(item);
+    });
 
     private void RefreshOverlayPreferences(MediaItem item)
     {

@@ -207,6 +207,32 @@ public sealed class AdminUsersWorkspace : IDisposable
             }
         }
     }
+    // A Live draft has its own validator and reconciliation, but shares admission with account writes.
+    // Do not queue a mutation behind a read or another writer: the page may have changed by then.
+    public IDisposable? TryEnterLiveWrite(long generation)
+    {
+        lock (_gate)
+        {
+            if (!IsCurrent(generation) || _needsReview || _readers != 0 || !_foreground.Wait(0)) return null;
+            _active++;
+            return new LiveWrite(this);
+        }
+    }
+
+    private sealed class LiveWrite(AdminUsersWorkspace workspace) : IDisposable
+    {
+        private int _released;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0) return;
+            lock (workspace._gate)
+            {
+                workspace._foreground.Release();
+                if (--workspace._active == 0 && workspace._disposed) workspace._foreground.Dispose();
+            }
+        }
+    }
+
     public async Task<AdminUsersDocument> WriteAsync(long generation, AdminUsersApi api, AdminUserReview review, AdminUsersWrite write)
     {
         var attempted = false;

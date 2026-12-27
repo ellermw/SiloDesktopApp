@@ -2,6 +2,7 @@ using System.Text.Json;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
+using LiveBrowse = SiloPlayer.Core.Services.Tv.LiveBrowse;
 using static SiloPlayer.Core.Services.LiveTv.LiveSessionRules;
 
 namespace SiloPlayer.Tests.LiveTv;
@@ -16,6 +17,11 @@ internal sealed class ChannelKit
         public string Url => $"http://127.0.0.1:1/live/{Number}/index.m3u8";
         public LiveWindow? Window { get; set; } = new(10, 34, 4, null, true);
         public bool Stopped { get; private set; }
+        public long PicturesSent { get; set; }
+        public double? SegmentDuration { get; set; }
+        private double Duration => SegmentDuration ?? Window?.Segment ?? 2;
+        public double PictureSecondsSent => PicturesSent * Duration;
+        public LivePictureDelivery PictureDelivery => new(0, PictureSecondsSent, Duration, false);
         public event Action<ILiveRelay, LiveRelayEvent>? Raised;
         public string Start() => Url;
         public void Stop() => Stopped = true;
@@ -34,6 +40,7 @@ internal sealed class ChannelKit
         public string? Current { get; private set; }
         public double Position { get; set; } = 22;
         public double LoadedAhead { get; set; }
+        public bool HasVideo { get; set; } = true;
         /// <summary>mpv takes a seek and has not named its second yet.</summary>
         public bool Lags { get; set; }
         public Func<Task> Hold { get; set; } = () => Task.CompletedTask;
@@ -63,12 +70,27 @@ internal sealed class ChannelKit
         public void Toast(string message, bool isError, int milliseconds) => Toasts.Add((message, isError, milliseconds));
         public void SetTitle(string title) => Title = title;
         public void SetRunning(bool running) => Running = running;
+        /// <summary>What the player measures of itself, and how often it was asked.</summary>
+        public LivePlayerReading Reading { get; set; } = new();
+        public int Measured { get; private set; }
+        public Task<LivePlayerReading>? PendingReading { get; set; }
+        public Task<LivePlayerReading> ReadPlayerAsync() { Measured++; return PendingReading ?? Task.FromResult(Reading); }
         public void Close() => Closed = true;
+        /// <summary>The on-screen logos asked for, and whether each could be had.</summary>
+        public List<ScreenLogoImage> Logos { get; } = [];
+        public Func<ScreenLogoImage, bool> HasLogo { get; set; } = _ => true;
+        public Func<ScreenLogoImage, Task<bool>>? PublishLogo { get; set; }
+        public Task<bool> PrepareScreenLogoAsync(ScreenLogoImage image)
+        {
+            Logos.Add(image);
+            return PublishLogo?.Invoke(image) ?? Task.FromResult(HasLogo(image));
+        }
     }
 
     public FakeLiveClock Clock { get; } = new();
     public Surface Screen { get; } = new();
     public List<Relay> Relays { get; } = [];
+    public Func<Uri, long, ILiveRelay>? CreateRelay { get; set; }
     public List<(string ChannelId, TvPlaySessionStart Body)> Starts { get; } = [];
     public List<string> Reads { get; } = [];
     public List<string> Stops { get; } = [];
@@ -94,8 +116,10 @@ internal sealed class ChannelKit
     public Action? Guide { get; init; }
     /// <summary>What plays scheduled channels; none unless the test has some.</summary>
     public IScheduledChannelPlayer? Scheduled { get; init; }
+    public Func<Task<bool>>? ScreenLogos { get; init; }
     public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
+    public ILiveCapabilityProvider Capabilities { get; init; } = H264LiveCapabilities.Instance;
     /// <summary>How far back a session may go; none unless the test says so.</summary>
     public double Rewind { get; set; }
     private readonly Dictionary<string, string> _channelOf = [];
@@ -140,12 +164,14 @@ internal sealed class ChannelKit
             },
             InstallationId = () => Task.FromResult("install-1"),
             Random = () => 0.5,
+            Capabilities = Capabilities,
             MaxTimeshiftSeconds = hooks.MaxTimeshiftSeconds,
             Hidden = hooks.Hidden, Offline = hooks.Offline, OnUnsupported = hooks.OnUnsupported, OnLineupChanged = hooks.OnLineupChanged,
         },
         Resolve = address => new Uri(new Uri("https://silo.example/"), address),
         Relay = (master, number) =>
         {
+            if (CreateRelay != null) return CreateRelay(master, number);
             var relay = new Relay(master, number);
             Relays.Add(relay);
             return relay;
@@ -157,6 +183,7 @@ internal sealed class ChannelKit
         ZoneLabel = _ => "UTC",
         OpenGuide = Guide,
         Scheduled = Scheduled,
+        ScreenLogos = ScreenLogos,
         ShowInGuide = ShowInGuide,
         Tray = Tray,
     });
@@ -176,6 +203,8 @@ internal sealed class ChannelKit
     public ChannelKit Show()
     {
         Clock.Flush();
+        if (Screen.HasVideo && Relays.LastOrDefault() is { PicturesSent: 0 } relay && relay.Url == Screen.Current)
+            relay.PicturesSent = 1;
         Player.OnFileLoaded();
         Player.OnPictureShown();
         Clock.Flush();
@@ -368,6 +397,31 @@ public sealed class LiveChannelPlaybackTests
         Assert.Equal(["a", "b"], kit.Started);
         kit.Clock.Advance(QuickPickMs);
         Assert.DoesNotContain("c", kit.Started);
+    }
+
+    [Fact]
+    public void ARefusedDockPickKeepsThePlayingChannelsCollection()
+    {
+        var kit = new ChannelKit();
+        var movies = LiveBrowse.Parse("collection=movies");
+        var news = LiveBrowse.Parse("collection=news");
+        kit.Player.Start("a", browse: movies);
+        kit.Show();
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? Task.FromException<TvPlaySession>(Problems.Limit("server")) : start(id, body);
+        kit.Player.Pick("b", news);
+        Assert.Equal(movies, kit.Player.Browse);
+        kit.Show();
+        Assert.Equal(["a", "b"], kit.Started);
+        Assert.Equal("a", kit.Player.ChannelId);
+        Assert.Equal(movies, kit.Player.Browse);
+
+        kit.OnStart = start;
+        kit.Player.Pick("b", news);
+        kit.Clock.Advance(QuickPickMs);
+        kit.Show();
+        Assert.Equal("b", kit.Player.ChannelId);
+        Assert.Equal(news, kit.Player.Browse);
     }
 
     [Fact]
@@ -599,17 +653,44 @@ public sealed class LiveChannelPlaybackTests
     {
         var kit = new ChannelKit().On("a");
         kit.Player.TogglePause();
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal(1, kit.Screen.Measured);
         kit.OnRead = _ => Task.FromResult(kit.Session("s1", "a", "ended", "expired"));
         kit.Player.SessionEnded("s1", "expired");
         kit.Last.Say(LiveRelayEvent.SessionGone);
+        kit.Clock.Flush();
+        Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+        kit.Player.SetInfoShown(true);
         kit.Clock.Advance(120_000);
+        Assert.Equal(1, kit.Screen.Measured);
         Assert.False(kit.Covered);
         Assert.Single(kit.Starts);
         Assert.False(kit.Relays[0].Stopped);
         kit.Player.TogglePause();
         kit.Show();
         Assert.Equal(2, kit.Starts.Count);
+        Assert.StartsWith("s2", kit.Hud.GetProperty("info").GetString());
         Assert.Equal("The channel's stream restarted, so it picks up at live.", Assert.Single(kit.Screen.Toasts).Text);
+        Assert.False(kit.Covered);
+    }
+
+    [Fact]
+    public void APausedInputFailureRetiresEvenAnOutstandingReading()
+    {
+        var kit = new ChannelKit().On("a");
+        kit.Player.TogglePause();
+        var pending = new TaskCompletionSource<LivePlayerReading>();
+        kit.Screen.PendingReading = pending.Task;
+        kit.Player.SetInfoShown(true);
+        kit.Player.OnInputFailed(kit.Last.Number);
+        kit.Clock.Flush();
+        Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+        pending.SetResult(new());
+        kit.Clock.Advance(3000);
+        Assert.Equal(1, kit.Screen.Measured);
+        Assert.DoesNotContain("osc-live-info", kit.Screen.Messages);
+        Assert.True(kit.Screen.Paused);
         Assert.False(kit.Covered);
     }
 
@@ -890,10 +971,10 @@ public sealed class LiveChannelPlaybackTests
         Assert.Empty(Buttons(kit));
         string? pressed = null;
         kit.Player.ExtraPressed += id => pressed = id;
-        kit.Player.SetExtraButtons([new("captions", "captions", On: true)]);
-        Assert.Equal("captions", Assert.Single(Buttons(kit)).GetProperty("id").GetString());
-        kit.Player.PressExtra("captions");
-        Assert.Equal("captions", pressed);
+        kit.Player.SetExtraButtons([new("info", "info")]);
+        Assert.Equal("info", Assert.Single(Buttons(kit)).GetProperty("id").GetString());
+        kit.Player.PressExtra("info");
+        Assert.Equal("info", pressed);
     }
 
     [Fact]

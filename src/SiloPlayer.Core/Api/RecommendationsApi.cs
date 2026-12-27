@@ -11,6 +11,9 @@ public class RecommendationsApi(SiloApiClient client)
     public ApiRequestContext CaptureContext() => client.CaptureContext();
     public ApiIdentityContext CaptureIdentityContext() => client.CaptureIdentityContext();
     public bool IsCurrentContext(ApiRequestContext context) => client.IsCurrentContext(context);
+    public long AccessGeneration => client.CaptureContext().AccessGeneration;
+    private Services.TasteSeedPages? _tasteSeedPages;
+    public Services.TasteSeedPages TasteSeedPages => LazyInitializer.EnsureInitialized(ref _tasteSeedPages, () => new Services.TasteSeedPages(this));
     public Task<RecommendationsResponse> GetForYouRowsAsync(CancellationToken ct = default)
         => GetForYouRowsAsync(CaptureContext(), ct);
 
@@ -39,24 +42,71 @@ public class RecommendationsApi(SiloApiClient client)
         return client.GetAsync<RecommendationSectionResponse>(client.Artwork.Append(path, ArtworkSurface.Grid), ct);
     }
 
-    public async Task<TasteSeedItemsPage> GetTasteSeedItemsAsync(int limit = 30, int offset = 0,
+    // "Pick what you love". Every read and write is bound to the profile that drew the picker (official #6451).
+
+    public bool IsCurrentIdentityContext(ApiIdentityContext owner) => client.IsCurrentIdentityContext(owner);
+
+    /// <summary>One page of the lineup, by the server's cursor.</summary>
+    public async Task<TasteSeedItemsPage> GetTasteSeedPageAsync(ApiIdentityContext owner, int limit, string? cursor,
         CancellationToken ct = default)
     {
-        var page = await BrowseV2.WindowAsync<MediaItem>(client, client.Artwork.Append("/api/v2/recommendations/taste-seed/items", ArtworkSurface.TasteSeed), Math.Clamp(limit, 1, 60), offset, ct);
-        return new() { Items = page.Items, NextOffset = page.Page?.HasMore == true ? Math.Max(0, offset) + page.Items.Count : null };
+        var path = $"/api/v2/recommendations/taste-seed/items?limit={Math.Clamp(limit, 1, 60)}";
+        if (!string.IsNullOrEmpty(cursor)) path += "&cursor=" + Uri.EscapeDataString(cursor);
+        var page = await client.SendIdentityBoundRequestAsync<TasteSeedLineup>(owner, HttpMethod.Get,
+            client.Artwork.Append(path, ArtworkSurface.TasteSeed), null, ct);
+        // Reject the whole page before the shared read can cache a partial or unusable lineup.
+        if (page.Items == null || page.Items.Any(item => string.IsNullOrWhiteSpace(item?.ContentId)))
+            throw new InvalidDataException("Invalid taste seed items");
+        var items = page.Items.DistinctBy(item => item.ContentId, StringComparer.Ordinal).ToList();
+        foreach (var item in items)
+        {
+            item.Genres ??= [];
+            item.Genres.RemoveAll(genre => genre == null);
+        }
+        return new() { Items = items, NextCursor = string.IsNullOrEmpty(page.Page?.NextCursor) ? null : page.Page.NextCursor };
     }
 
-    public Task<TasteSeedSubmitResponse> SubmitTasteSeedAsync(IEnumerable<string> itemIds,
+    public Task<TasteSeedSubmitResponse> SubmitTasteSeedAsync(ApiIdentityContext owner, IReadOnlyList<string> itemIds,
         CancellationToken ct = default)
-        => client.PostAsync<TasteSeedSubmitResponse>("/api/v2/recommendations/taste-seed",
-            new Dictionary<string, object?> { ["item_ids"] = itemIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray() },
-            ct);
+        => client.SendIdentityBoundRequestAsync<TasteSeedSubmitResponse>(owner, HttpMethod.Post,
+            "/api/v2/recommendations/taste-seed", new Dictionary<string, object?> { ["item_ids"] = itemIds.ToArray() }, ct);
+
+    public Task RemoveFavoriteAsync(ApiIdentityContext owner, string itemId, CancellationToken ct = default)
+        => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete,
+            $"/api/v2/favorites/{Uri.EscapeDataString(itemId)}", null, ct);
+
+    /// <summary>The newest favorites. Presence proves membership; absence from this one page proves nothing.</summary>
+    public async Task<List<string>> GetNewestFavoriteIdsAsync(ApiIdentityContext owner, int limit, CancellationToken ct = default)
+        => (await client.SendIdentityBoundRequestAsync<BrowseCollection<MediaItem>>(owner, HttpMethod.Get,
+            $"/api/v2/favorites?limit={limit}", null, ct)).Items.Select(item => item.ContentId).ToList();
+
+    public async Task<bool> SupportsFavoriteMembershipAsync(ApiIdentityContext owner, CancellationToken ct = default)
+        => (await client.SendIdentityBoundRequestAsync<TasteSeedListsCapability>(owner, HttpMethod.Get,
+            "/api/v2/capabilities/personal-lists", null, ct)).MembershipSupported;
+
+    /// <summary>Whether the title is a favorite, or null when the answer is for another title or carries no flag.</summary>
+    public async Task<bool?> ReadFavoriteMembershipAsync(ApiIdentityContext owner, string itemId, CancellationToken ct = default)
+    {
+        var answer = await client.SendIdentityBoundRequestAsync<TasteSeedMembership>(owner, HttpMethod.Get,
+            $"/api/v2/favorites/{Uri.EscapeDataString(itemId)}/membership", null, ct);
+        return answer.ItemId == itemId ? answer.IsMember : null;
+    }
+
+    // Unlike BrowseCollection, distinguish a missing items field from an empty lineup.
+    private sealed class TasteSeedLineup
+    {
+        public List<MediaItem>? Items { get; set; }
+        public BrowsePage? Page { get; set; }
+    }
+
+    private sealed class TasteSeedListsCapability { public bool MembershipSupported { get; set; } }
+    private sealed class TasteSeedMembership { public string? ItemId { get; set; } public bool? IsMember { get; set; } }
 }
 
 public sealed class TasteSeedItemsPage
 {
     public List<MediaItem> Items { get; set; } = [];
-    public int? NextOffset { get; set; }
+    public string? NextCursor { get; set; }
 }
 
 public sealed class TasteSeedSubmitResponse

@@ -46,7 +46,7 @@ internal static class LibraryLettersNativeFixture
         try
         {
             var runs = verifyScanRefresh
-                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter") }
+                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
                 : verifySecondBoundary
                 ? new[] { ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "query"), ("movie", 1280, 1000, "manual"), ("movie", 1280, 1000, "visit") }
                 : verifyCursorRecovery ? new[] { ("movie", 1280, 1000, "success"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "manual") }
@@ -543,6 +543,103 @@ internal static class LibraryLettersNativeFixture
             Program.Log(scenario == "empty"
                 ? "PASS: a content event populates an empty mounted catalog without navigation or reconnect."
                 : "PASS: a later content event populates an empty catalog after a failed reload and its bounded retry.");
+            return;
+        }
+        if (scenario == "unchanged")
+        {
+            // Official #6957: a live refresh binds only the cards that changed, and "Added ... ago" keeps counting.
+            const string narrow = "library-scan-refresh-narrow.png", wide = "library-scan-refresh.png";
+            var clock = typeof(LibraryGridCard).Assembly.GetType("SiloPlayer.Controls.AddedAgoClock")!;
+            bool Counting() => clock.GetField("_timer", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null) is DispatcherTimer { IsEnabled: true };
+            string Text(LibraryGridCard card, string name) => ((TextBlock)typeof(LibraryGridCard).GetField(name, Private)!.GetValue(card)!).Text;
+            void SetTitle(LibraryGridCard card, string text) => ((TextBlock)typeof(LibraryGridCard).GetField("_titleText", Private)!.GetValue(card)!).Text = text;
+            LibraryGridCard[] Cards() => ((Canvas)page.FindName("VirtualGridCanvas")).Children.OfType<LibraryGridCard>()
+                .Where(card => card.Visibility == Visibility.Visible && card.MediaItem != null).ToArray();
+            bool Settled() => !page.ViewModel.IsLoading && ((System.Collections.ICollection)Field("_pendingCardBinds")!).Count == 0;
+            Check(!Counting(), "the clock ran before a card counted the time since it was added");
+            wire.AddedAt = DateTimeOffset.UtcNow.AddSeconds(-225); // Three minutes, about to be four.
+            page.ViewModel.SelectedSort = "added_at";
+            await page.ViewModel.LoadCommand.ExecuteAsync(null);
+            await Until(() => Settled() && Cards() is { Length: > 6 } shown && shown.All(card => Text(card, "_subtitleText") == "Added 3 minutes ago"));
+            Check(Counting(), "no clock runs for the shown lines");
+            ManualScroll(page, scroll, 700);
+            await Until(() => Math.Abs(scroll.VerticalOffset - 700) < 2 && Settled());
+            await Task.Delay(400);
+            await Until(Settled);
+            var shownCards = Cards().ToDictionary(card => card, card => (Item: card.MediaItem!, Title: Text(card, "_titleText"), Left: Canvas.GetLeft(card), Top: Canvas.GetTop(card)));
+            var renamed = shownCards.OrderBy(pair => Math.Abs(pair.Value.Top - scroll.VerticalOffset - 300)).First().Key;
+            var focus = (Button)typeof(LibraryGridCard).GetField("_moreButton", Private)!.GetValue(renamed)!;
+            Check(focus.Focus(FocusState.Programmatic), "a card did not take the focus");
+            // A bind writes the title. A mark in its place shows which cards were bound.
+            foreach (var card in shownCards.Keys) SetTitle(card, "unbound");
+            wire.RenamedItem = renamed.MediaItem!.ContentId;
+            var epochBefore = ScanEpoch();
+            Storm();
+            await Until(() => ScanEpoch() == epochBefore + 1 && ScanOwner() == 0 && Settled());
+            await Until(() => Text(renamed, "_titleText") == "Renamed by the scan");
+            await Task.Delay(300);
+            var bound = shownCards.Keys.Where(card => !ReferenceEquals(card, renamed) && Text(card, "_titleText") != "unbound").ToArray();
+            Check(bound.Length == 0, bound.Length + " unchanged cards were bound again");
+            Check(shownCards.All(pair => ReferenceEquals(pair.Key, renamed) || ReferenceEquals(pair.Key.MediaItem, pair.Value.Item)), "an unchanged card got another item");
+            Check(shownCards.All(pair => Canvas.GetLeft(pair.Key) == pair.Value.Left && Canvas.GetTop(pair.Key) == pair.Value.Top), "a card moved");
+            Check(Math.Abs(scroll.VerticalOffset - 700) < 1, "the refresh moved the scroll position");
+            Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus), "the refresh took the focus");
+            // Nothing else is asked of the page: the clock alone moves the lines on.
+            await Until(() => Cards().All(card => Text(card, "_subtitleText") == "Added 4 minutes ago"), attempts: 1500);
+            Check(shownCards.Keys.All(card => ReferenceEquals(card, renamed) || Text(card, "_titleText") == "unbound"), "the clock bound cards");
+            foreach (var (card, value) in shownCards) if (!ReferenceEquals(card, renamed)) SetTitle(card, value.Title);
+            await MediaParityNativeFixture.CaptureAsync(page, page.ActualWidth < 1000 ? narrow : wide);
+
+            // Insert a title before the viewport, then remove it. Only the entering edge needs a new binding.
+            var focusedItem = renamed.MediaItem;
+            foreach (var shift in new[] { -1, 0 })
+            {
+                var beforeShift = Cards().ToDictionary(card => (int)card.Tag, card =>
+                    (Card: card, Item: card.MediaItem, Left: Canvas.GetLeft(card), Top: Canvas.GetTop(card)));
+                foreach (var entry in beforeShift.Values) SetTitle(entry.Card, "unbound");
+                wire.CatalogIndexShift = shift;
+                var previousEpoch = ScanEpoch();
+                Storm();
+                await Until(() => ScanEpoch() == previousEpoch + 1 && ScanOwner() == 0 && Settled() &&
+                    Cards().Length == beforeShift.Count && Cards().All(card => card.MediaItem!.ContentId == "item-" + ((int)card.Tag + shift)));
+                foreach (var (index, entry) in beforeShift)
+                {
+                    var destination = index + (shift == -1 ? 1 : -1);
+                    if (!beforeShift.TryGetValue(destination, out var position)) continue;
+                    Check((int)entry.Card.Tag == destination && Canvas.GetLeft(entry.Card) == position.Left &&
+                        Canvas.GetTop(entry.Card) == position.Top && ReferenceEquals(entry.Card.MediaItem, entry.Item) &&
+                        Text(entry.Card, "_titleText") == "unbound", "a surviving card was recycled or rebound during a shift");
+                }
+                Check(ReferenceEquals(renamed.MediaItem, focusedItem) &&
+                    ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
+                    "a shift retargeted keyboard focus");
+            }
+            // Insert again while changing the focused title back to its original name.
+            var titleIndex = (int)renamed.Tag;
+            wire.RenamedItem = null;
+            wire.CatalogIndexShift = -1;
+            var renameEpoch = ScanEpoch();
+            Storm();
+            await Until(() => ScanEpoch() == renameEpoch + 1 && ScanOwner() == 0 && Settled() &&
+                Cards().Any(card => (int)card.Tag == titleIndex + 1 && Text(card, "_titleText") == "Fixture " + titleIndex));
+            Check((int)renamed.Tag == titleIndex + 1 && renamed.MediaItem?.ContentId == focusedItem!.ContentId &&
+                Text(renamed, "_titleText") == "Fixture " + titleIndex &&
+                ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
+                "a shift with a rename lost the focused title or its action");
+
+            // Remove that title. Focus should stay at its position as the next title moves up.
+            wire.RemovedIndex = titleIndex;
+            var removalEpoch = ScanEpoch();
+            Storm();
+            await Until(() => ScanEpoch() == removalEpoch + 1 && ScanOwner() == 0 && Settled() &&
+                Cards().Any(card => (int)card.Tag == titleIndex + 1 && card.MediaItem!.ContentId == "item-" + (titleIndex + 1)));
+            Check((int)renamed.Tag == titleIndex + 1 && renamed.MediaItem?.ContentId == "item-" + (titleIndex + 1) &&
+                ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
+                "removing the focused title moved focus away from its position");
+            frame.Navigate(typeof(Page));
+            await Until(() => !page.IsLoaded && !Counting());
+            wire.AddedAt = null; wire.RenamedItem = null;
+            Program.Log($"PASS: at {(int)page.ActualWidth} px a live refresh binds the one changed card of {shownCards.Count}, keeps scroll and focus, and Added lines count on while the page is shown.");
             return;
         }
         if (scenario == "reconnect-handback")
@@ -1444,12 +1541,15 @@ internal static class LibraryLettersNativeFixture
         internal bool RejectNextCursor;
         internal int CurrentLibraryId;
         internal int CatalogIndexShift;
+        internal int? RemovedIndex;
         internal string CurrentType = "movie";
         internal string? LastOrder, LastGenre;
         internal bool FailIndex, OmitWindowTotals, FailLibraries, EmptyCatalog;
         internal int LibraryReads, RecommendedLayoutReads;
         internal int ScopeVersion, MPosition = 600;
         internal bool RejectFresh;
+        internal DateTimeOffset? AddedAt;
+        internal string? RenamedItem;
         internal string ItemType = "movie";
         internal TaskCompletionSource? LetterIndexGate, CatalogWindowGate, CountGate, CatalogWindowStarted, RecommendedLayoutGate;
         private readonly System.Collections.Concurrent.ConcurrentQueue<WindowReadGate> heldReads = new();
@@ -1483,7 +1583,7 @@ internal static class LibraryLettersNativeFixture
             foreach (var gate in scanGates) gate.Release.TrySetResult();
             scanGates.Clear();
             ReadScanOwner = null;
-            EmptyCatalog = false;
+            EmptyCatalog = false; AddedAt = null; RenamedItem = null; CatalogIndexShift = 0; RemovedIndex = null;
         }
         internal List<int> Seeks { get; } = [];
         internal List<int> WindowSeeks { get; } = [];
@@ -1561,7 +1661,9 @@ internal static class LibraryLettersNativeFixture
                     if (held is not null) { held.Offset = offset; held.Fresh = fresh; held.ScanOwner = scanOwner; }
                 }
                 var cursorScope = query.GetValueOrDefault("group", "") + ":" + ScopeVersion;
-                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType }),
+                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift)
+                    .Select(index => RemovedIndex is int removed && index >= removed ? index + 1 : index)
+                    .Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O") }),
                     total = OmitWindowTotals && skipTotal ? 0 : total, total_exact = !skipTotal || EmptyCatalog, window_cursor = query["library_id"] + ":" + limit + ":0:" + cursorScope,
                     page = new { has_more = offset + count < total, next_cursor = query["library_id"] + ":" + limit + ":" + (offset + count) + ":" + cursorScope } });
                 return CompleteCatalogAsync(held is null ? reply : CompleteCatalogWindowAsync(reply, ct, held), skipTotal, ct);

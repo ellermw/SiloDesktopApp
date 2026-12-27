@@ -318,7 +318,24 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
                 SplitLines(definition.Id, data)));
             counts[position] = counts.GetValueOrDefault(position) + 1;
         }
+        AddCustom(result, data, service, scale, document?.Preset ?? service.Preset, document is null ? service.Style : document.Style, counts);
         return result;
+    }
+
+    // The badges the server defines come after the built-in ones of their corner and share its limit (official
+    // orderedCustomOverlaysForPosition). Most titles carry none, and one that does costs a look through its own few entries.
+    private static void AddCustom(List<CardBadge> badges, OverlayData data, CardOverlayService service, double scale, string preset, OverlayStyle? style,
+        Dictionary<OverlayPosition, int> counts)
+    {
+        if (data.CustomOverlays is not { Count: > 0 } entries) return;
+        foreach (var custom in service.CustomBadges)
+        {
+            var shown = counts.GetValueOrDefault(custom.Position);
+            if (shown >= (custom.Position is OverlayPosition.LeftEdge or OverlayPosition.RightEdge ? 4 : 3)) continue;
+            if (custom.Match(entries) is not { } match) continue;
+            badges.Add(new(custom.Position, match.Text, custom.Id, match.Config, preset, scale, style, match.Key, service));
+            counts[custom.Position] = shown + 1;
+        }
     }
 
     /// <summary>
@@ -386,6 +403,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             badges.Add(new(position, value, definition.Id, config, service.Preset, scale, service.Style, OverlayRegistry.ValueKey(definition.Id, data), service, Lines: SplitLines(definition.Id, data)));
             cornerCounts[position] = cornerCounts.GetValueOrDefault(position) + 1;
         }
+        AddCustom(badges, data, service, scale, service.Preset, service.Style, cornerCounts);
         return badges;
     }
 }

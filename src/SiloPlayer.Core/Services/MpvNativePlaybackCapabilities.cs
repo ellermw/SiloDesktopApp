@@ -102,8 +102,9 @@ public static class MpvNativePlaybackCapabilities
             AssStyling = true,
             EmbeddedBitmap = true,
             SidecarBitmap = true,
-            // The app does not currently fetch the separate v3 font bundle.
-            FontAttachments = false,
+            // A converted stream has no attachments: the player loads the plan's
+            // font bundle beside the ASS sidecar (SubtitleFontBundle).
+            FontAttachments = true,
         };
 
         PlaybackDeliveryCapabilityV3 Delivery(

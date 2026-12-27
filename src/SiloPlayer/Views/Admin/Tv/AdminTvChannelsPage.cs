@@ -291,7 +291,10 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
 
     public void Open(string href)
     {
-        if (_active) AdminShellPage.TryOpenHref(href);
+        if (!_active) return;
+        // What the row knows of the channel gives its page placeholders of the right size.
+        if (_controller?.Rows.FirstOrDefault(row => AdminTvChannelRow.ChannelHref(row) == href) is { } channel) AdminTvChannelPage.Expect(channel, _controller.Collections);
+        AdminShellPage.TryOpenHref(href);
     }
 
     private void Say(AdminTvChannelsController from, AdminTvListToast toast)

@@ -100,6 +100,12 @@ public partial class PlayerService
         var api = authority.SettingsApi;
         var identity = api.CaptureSettingsIdentityContext();
         if (changedProfile is not null && identity.Identity.ProfileId != changedProfile) return;
+        // A channel draws its logo itself, so it applies the viewer's choice itself, at once.
+        if (key == SiloPlayer.Core.Services.LiveTv.LiveTvSettings.LogosKey)
+        {
+            _channel?.LogoSettingChanged();
+            return;
+        }
 
         if (key is "playback.audio_language" or "playback.subtitle_language" or "playback.subtitle_mode" or
             "playback.show_forced_subtitles")

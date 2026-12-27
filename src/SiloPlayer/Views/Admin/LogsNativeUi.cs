@@ -704,6 +704,8 @@ internal sealed class LogsDetailSheet : Grid
             }
         });
     }
+    /// <summary>Whether this is the content on show, so an owner that changed it in place need not set it again.</summary>
+    internal bool Shows(UIElement content) => Visibility == Visibility.Visible && ReferenceEquals(_scroll.Content, content);
     private void SetContent(string title, string description, UIElement? body, FrameworkElement? footer,
         FrameworkElement? lead, FrameworkElement? supplement, Action? titleAction = null, FrameworkElement? bar = null, bool titleLinkIcon = false)
     {

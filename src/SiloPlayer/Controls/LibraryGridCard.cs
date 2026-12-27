@@ -80,12 +80,31 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         get => _mediaItem;
         private set
         {
+            _boundArtworkUrl = value == null ? null : ArtworkUrl(value);
             if (ReferenceEquals(_mediaItem, value)) return;
+            if (_mediaItem != null) _mediaItem.ArtworkUrlsChanged -= OnArtworkUrlsChanged;
             _mediaItem = value;
+            if (value != null) value.ArtworkUrlsChanged += OnArtworkUrlsChanged;
             MediaItemChanged?.Invoke();
         }
     }
     public event Action? MediaItemChanged;
+    // The held item is updated in place before the notification. Keep the address we bound for comparison.
+    private string? _boundArtworkUrl;
+    private static string? ArtworkUrl(MediaItem item) => !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+
+    private void OnArtworkUrlsChanged(object? sender, EventArgs e)
+    {
+        if (MediaItem is not { } item || !ReferenceEquals(sender, item)) return;
+        var previous = _boundArtworkUrl;
+        _boundArtworkUrl = ArtworkUrl(item);
+        if (previous == _boundArtworkUrl) return;
+        // A decoded picture survives a new signature, but a pending request still uses the old address.
+        if (_posterImage.Source == null || !(LibraryPosterBinding.HasSameArtworkUrl(previous, _boundArtworkUrl)
+            || ArtworkRungs.AreSizesOfOneArtwork(previous, _boundArtworkUrl)))
+            CancelPosterLoad(clearImage: _posterImage.Source != null);
+        if (IsLoaded) RestartArtwork();
+    }
     public string? SortKey { get; private set; }
 
     public LibraryGridCard()
@@ -278,6 +297,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             overlays.Changed += OverlayPreferences_Changed;
             // A cached library can reuse its bound cards after a trip to Settings.
             RefreshOverlayPreferences();
+            RefreshAddedAgo();
+            FollowAddedAgo();
         };
         Unloaded += (_, _) =>
         {
@@ -285,6 +306,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             CancelPosterLoad(clearImage: false);
             CancelPlaybackPrefetch();
             App.Services.GetRequiredService<CardOverlayService>().Changed -= OverlayPreferences_Changed;
+            FollowAddedAgo();
         };
     }
 
@@ -333,12 +355,13 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _episodeTitleText.Text = episodeTitle ?? "";
         _episodeTitleText.Visibility = episodeTitle is null ? Visibility.Collapsed : Visibility.Visible;
         BindLibrarySubtitle(item);
+        FollowAddedAgo();
         SetTop(_subtitleText, _posterHeight + (episodeTitle is null ? 34 : 56));
         ApplyCardPresentation();
         UpdateOverlays(item);
         UpdateQuickActionState(item);
 
-        var imageUrl = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+        var imageUrl = _boundArtworkUrl;
         if (!_artworkSuspended && !preservePoster && !string.IsNullOrWhiteSpace(imageUrl))
         {
             _posterLoadCts = new CancellationTokenSource();
@@ -412,6 +435,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         CancelPlaybackPrefetch();
         MediaItem = null;
         SortKey = null;
+        FollowAddedAgo();
         IsHitTestVisible = false;
         Opacity = 0.55;
         _moreButton.Visibility = Visibility.Collapsed;
@@ -435,6 +459,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         CancelPlaybackPrefetch();
         MediaItem = null;
         SortKey = null;
+        FollowAddedAgo();
         IsHitTestVisible = false;
         Opacity = 1;
         _moreButton.Visibility = Visibility.Collapsed;
@@ -499,7 +524,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (_artworkOwner?.IsCurrent == false) { CancelPosterLoad(clearImage: true); return; }
         if (_posterImage.Source != null) { GrowArtwork(); return; }
         if (_artworkSuspended || MediaItem is not { } item || _posterLoadCts != null) return;
-        var url = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+        var url = ArtworkUrl(item);
         if (string.IsNullOrWhiteSpace(url)) { _ = _artworkFallback.ShowThumbhashAsync(); return; }
         // Unloading invalidates an unfinished blur; request it again for the current generation.
         _artworkFallback.ShowLoadingThumbhash();

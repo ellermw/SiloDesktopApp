@@ -51,7 +51,7 @@ public sealed class AdminInsightsDownloadsTests
         Assert.Equal(["activity", "playback", "titles", "library", "people", "devices", "bandwidth", "downloads", "ai"],
             AdminInsightsTabs.Shown(problems: false, downloads: true).Select(tab => tab.Wire()));
         Assert.DoesNotContain(AdminInsightsTab.Downloads, AdminInsightsTabs.Shown(problems: true));
-        Assert.Equal(AdminInsightsTabs.Ordered, AdminInsightsTabs.Shown(problems: true, downloads: true));
+        Assert.Equal(AdminInsightsTabs.Ordered, AdminInsightsTabs.Shown(problems: true, downloads: true, liveTv: true));
         Assert.Equal(AdminInsightsTab.Activity, AdminInsightsTabs.Effective(AdminInsightsTab.Downloads, problems: true));
         Assert.Equal(AdminInsightsTab.Downloads, AdminInsightsTabs.Effective(AdminInsightsTab.Downloads, problems: false, downloads: true));
         Assert.True(AdminInsightsTabs.TryParse("downloads", out var parsed) && parsed == AdminInsightsTab.Downloads);

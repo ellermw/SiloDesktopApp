@@ -17,6 +17,8 @@ public enum DashboardDestination { Activity, Logs }
 internal sealed class DashboardWidgetContext
 {
     public required DashboardDataStore Store { get; init; }
+    /// <summary>The people watching live channels, or null where nothing reads them.</summary>
+    public AdminLiveViewersStore? Live { get; init; }
     public required string Id { get; init; }
     public required DashboardWidgetRange Range { get; set; }
     public required Action<DashboardWidgetRange> SetRange { get; init; }
@@ -86,6 +88,10 @@ internal abstract class DashboardWidgetView : Grid
 
     protected abstract IEnumerable<string> Keys { get; }
     protected virtual IEnumerable<string> RenderTriggers => [];
+    /// <summary>Whether the widget counts or shows people watching live channels, and is drawn again when they change.</summary>
+    protected virtual bool ShowsLive => false;
+    /// <summary>The live viewers under this dashboard's own authority; nobody while live channels are off or not known.</summary>
+    protected AdminLiveViewersSnapshot Live => C.Live?.Current is { } live && live.Epoch == Store.Lease.Epoch ? live : AdminLiveViewersSnapshot.Empty;
     protected abstract FrameworkElement Render();
 
     /// <summary>
@@ -100,6 +106,7 @@ internal abstract class DashboardWidgetView : Grid
         if (_attached) return;
         _attached = true;
         Store.Changed += OnStoreChanged;
+        if (ShowsLive && C.Live != null) C.Live.Changed += OnLiveChanged;
         Remount();
         RenderNow();
     }
@@ -109,6 +116,7 @@ internal abstract class DashboardWidgetView : Grid
         if (!_attached) return;
         _attached = false;
         Store.Changed -= OnStoreChanged;
+        if (C.Live != null) C.Live.Changed -= OnLiveChanged;
         foreach (var mount in _mounts) mount.Dispose();
         _mounts.Clear();
         C.SetCollapsed(false);
@@ -193,7 +201,15 @@ internal abstract class DashboardWidgetView : Grid
     private void OnStoreChanged(string key)
     {
         if (!_attached || (!_keys.Contains(key) && !RenderTriggers.Contains(key))) return;
-        if (_keys.Contains(key)) _onlyTriggerChanges = false;
+        QueueRender(_keys.Contains(key));
+    }
+
+    // The live store reports from any thread.
+    private void OnLiveChanged() => DispatcherQueue.TryEnqueue(() => { if (_attached) QueueRender(ownData: true); });
+
+    private void QueueRender(bool ownData)
+    {
+        if (ownData) _onlyTriggerChanges = false;
         if (_renderQueued) return;
         _renderQueued = true;
         DispatcherQueue.TryEnqueue(() =>

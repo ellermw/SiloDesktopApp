@@ -177,6 +177,7 @@ public sealed partial class MainWindow : Window
         _navigationService.Navigated += OnNavigated_ConsumePendingActivation;
         _navigationService.Navigated += OnNavigated_ApplyAccessibility;
         _navigationService.Navigated += OnNavigated_SynchronizeShellChrome;
+        _navigationService.CurrentRouteRequested += LeaveLiveDockGuide;
         _navigationService.Navigated += OnNavigated_AnimatePageEntrance;
         if (AppWindow != null) AppWindow.Title = DocumentTitle.AppName;
 
@@ -714,6 +715,7 @@ public sealed partial class MainWindow : Window
         _navigationService.Navigated -= OnNavigated_ConsumePendingActivation;
         _navigationService.Navigated -= OnNavigated_ApplyAccessibility;
         _navigationService.Navigated -= OnNavigated_SynchronizeShellChrome;
+        _navigationService.CurrentRouteRequested -= LeaveLiveDockGuide;
         _navigationService.Navigated -= OnNavigated_AnimatePageEntrance;
         if (_paneOpenPropertyCallbackToken != 0)
         {
@@ -1479,6 +1481,7 @@ public sealed partial class MainWindow : Window
         {
             var dlg = new Controls.GlobalSearchDialog { XamlRoot = this.Content.XamlRoot, InitialQuery = initialQuery };
             _activeGlobalSearch = dlg;
+            PlaceLiveDockPicture();
             await dlg.ShowAsync();
         }
         catch (Exception ex)
@@ -1490,6 +1493,7 @@ public sealed partial class MainWindow : Window
             _globalSearchQuery = _globalSearchOwner == owner && CurrentSearchOwner == owner
                 ? _activeGlobalSearch?.ReopenQuery ?? "" : "";
             _activeGlobalSearch = null;
+            PlaceLiveDockPicture();
         }
     }
 
@@ -2054,7 +2058,7 @@ public sealed partial class MainWindow : Window
                 ApplyPendingAccessRefresh();
                 return;
             }
-            if (ContentFrame.Content is IssueDetailPage or LivePage)
+            if (ContentFrame.Content is IssueDetailPage or LivePage or TasteSeedPage)
             {
                 // Catch up in place to keep drafts, filters, scroll and dialogs mounted.
                 _pendingDetailCatchUp = true;
@@ -2088,6 +2092,7 @@ public sealed partial class MainWindow : Window
     private void CatchUpHome(HomePage home, ApiRequestContext context)
     {
         _ = RunShellWorkAsync("home_catchup_artwork_widths", () => LearnArtworkWidthsAsync(_shellHydrationCts?.Token ?? default));
+        CatchUpLiveDock();
         _ = home.CatchUpAfterReconnectAsync(context);
         if (_hydratedShellKey is { } shellKey &&
             _shellHydrationCts is { IsCancellationRequested: false } owner)
@@ -2164,13 +2169,17 @@ public sealed partial class MainWindow : Window
     private void ApplyPendingAccessRefresh(bool shellHydrationStarted = false)
     {
         ApplyPendingHomeCatchUp();
-        if ((!_pendingAccessRefresh && !_pendingDetailCatchUp) || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
+        if ((!_pendingAccessRefresh && !_pendingDetailCatchUp) || !CanExposeAuthenticatedNavigation ||
             _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
+        // Admin hides the shell pane, not the guide beside a docked channel.
+        CatchUpLiveDock();
+        if (!NavView.IsPaneVisible) return;
         using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
         // Access changes still remount the route. Reconnect alone preserves pages that refresh in place.
         var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
         var catchUpLive = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as LivePage : null;
         var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null || catchUpLive != null
+            || ContentFrame.Content is TasteSeedPage picker && picker.ViewModel.Session?.CanPreserveOnReconnect == true
             || (!_pendingDetailCatchUpRequiresRemount
                 && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
                     || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect)));
@@ -2182,7 +2191,7 @@ public sealed partial class MainWindow : Window
         _pendingDetailCatchUpRequiresRemount = false;
         if (catchUpIssue != null)
             _ = RunShellWorkAsync("issue_detail_catch_up", catchUpIssue.CatchUpAfterReconnectAsync);
-        if (catchUpLive != null)
+        if (_liveDockGuide == null && catchUpLive != null)
             _ = RunShellWorkAsync("live_catch_up", catchUpLive.CatchUpAfterReconnectAsync);
         if (shellHydrationStarted || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal))
         {
@@ -2601,6 +2610,13 @@ public sealed partial class MainWindow : Window
         if (_playerService.State is PlayerState.Expanded or PlayerState.Fullscreen)
             return false;
 
+        // Back from the guide beside a docked channel is back to the player.
+        if (_liveDockGuide != null)
+        {
+            _playerService.Expand();
+            return true;
+        }
+
         if (TryAdminShellBack())
             return true;
 
@@ -2885,18 +2901,28 @@ public sealed partial class MainWindow : Window
         _playerService.SaveVolumeState();
     }
 
+    private TextSizeWatch? _viewerTextSize;
+
     private void OnNavigated_ApplyAccessibility(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            () => App.Services.GetRequiredService<AccessibilityService>().ApplySaved(ContentFrame.Content as DependencyObject));
+        // The page being left stops reporting; the arriving one is walked once, then watched for what it loads later.
+        _viewerTextSize?.Stop();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            App.Services.GetRequiredService<AccessibilityService>().ApplySaved(ContentFrame.Content as DependencyObject);
+            (_viewerTextSize ??= new TextSizeWatch(DispatcherQueue))
+                .WatchViewerPage(App.Services.GetRequiredService<AccessibilityService>(), ContentFrame.Content);
+        });
     }
 
     private void OnNavigated_SynchronizeShellChrome(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
+        if (!_navigationService.IsRefreshingCurrentEntry) LeaveLiveDockGuide();
         _sidebarPresentation.Navigate(e.SourcePageType == typeof(ItemDetailPage)
             || e.SourcePageType == typeof(BoxSetPage)
             || e.SourcePageType == typeof(PersonDetailPage)
-            || e.SourcePageType == typeof(RequestDetailPage));
+            || e.SourcePageType == typeof(RequestDetailPage)
+            || e.Content is LivePage live && live.OpensOnGuide(e));
         _lastShellPageType = e.SourcePageType;
         _lastShellParameter = e.Parameter;
         UpdateLiveNavItem();
@@ -3235,6 +3261,7 @@ public sealed partial class MainWindow : Window
 
     public void HideMainNavigation()
     {
+        LeaveLiveDockGuide();
         ResetShellProfile(null);
         RestoreAppSidebar();
         ApplyMainNavigationHidden();
@@ -3497,6 +3524,9 @@ public sealed partial class MainWindow : Window
         NavView.Margin = new Thickness(0, 0, 0, isAudiobook ? 0 : 132);
     }
 
+    // The profile picker hides the shell while a profile is active. A player that ends or shrinks there must not bring it back.
+    private bool KeepsMainNavigationHidden => IsAdminShellActive || ContentFrame.Content is ProfileSelectPage;
+
     private void OnPlayerStateChanged(PlayerState state)
     {
         var threadId = Environment.CurrentManagedThreadId;
@@ -3528,7 +3558,7 @@ public sealed partial class MainWindow : Window
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.ResetSleepTimer();
-                if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
+                if (!KeepsMainNavigationHidden) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
                 NavView.Margin = new Thickness(0);
                 ApplyResponsiveShellLayout();
                 LogState($"  -> Idle: NavView.IsPaneVisible={NavView.IsPaneVisible} _navInitialized={_navInitialized}");
@@ -3558,7 +3588,7 @@ public sealed partial class MainWindow : Window
                 AudiobookNowListeningControl.Deactivate();
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
-                if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
+                if (!KeepsMainNavigationHidden) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
                 NavView.Margin = new Thickness(0);
                 ApplyResponsiveShellLayout();
                 break;
@@ -3566,13 +3596,24 @@ public sealed partial class MainWindow : Window
             case PlayerState.Minimized:
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
-                if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
-                SyncMiniPlayerDock();
-                MiniPlayerBarControl.Visibility = Visibility.Visible;
-                MiniPlayerBarControl.Activate();
+                if (!KeepsMainNavigationHidden) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
+                if (_playerService.IsLiveTv)
+                {
+                    // A docked channel has its own bar above the pages (MainWindow.LiveDock.cs).
+                    MiniPlayerBarControl.Deactivate();
+                    MiniPlayerBarControl.Visibility = Visibility.Collapsed;
+                    NavView.Margin = new Thickness(0);
+                }
+                else
+                {
+                    SyncMiniPlayerDock();
+                    MiniPlayerBarControl.Visibility = Visibility.Visible;
+                    MiniPlayerBarControl.Activate();
+                }
                 ApplyResponsiveShellLayout();
                 break;
         }
+        SyncLiveDock(state);
         // Every path above settles Now Listening's visibility; the covered shell
         // is inert exactly while it is shown (open, collapse, stop, PiP, video).
         SyncNowListeningFocusScope(state, nowListeningOpener);
@@ -3691,7 +3732,7 @@ public sealed partial class MainWindow : Window
                 // Discard's health render may still be queued when the Frame guard runs.
                 _adminNavigationApproved = true;
             }
-            if (!_navigationService.Navigate<HomePage>())
+            if (!_navigationService.Navigate<HomePage>() && !_navigationService.IsCurrentEntry(typeof(HomePage), null))
             {
                 var failure = new InvalidOperationException("The navigation frame rejected the Home page.");
                 LogNavigationFailure("navigate_home", failure);
@@ -4475,6 +4516,7 @@ public sealed partial class MainWindow : Window
             if (args.InvokedItemContainer is NavigationViewItem { Tag: SettingsSidebarTag settingsTag }
                 && ContentFrame.Content is SettingsPage settings)
             {
+                LeaveLiveDockGuide();
                 settings.SelectSettingsSection(settingsTag.Section);
                 SynchronizeSettingsSidebarSelection();
                 return;
@@ -4636,10 +4678,12 @@ public sealed partial class MainWindow : Window
 
     private async void Logout_Click(object sender, RoutedEventArgs e)
     {
+        LeaveLiveDockGuide();
         DismissProfileFlyout();
         try
         {
             await _playerService.CloseAsync();
+            await _playerService.DrainFinalPlaybackWritesAsync();
         }
         catch
         {
