@@ -199,6 +199,28 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public async Task OffRoutePageKeepsACollectionUnhiddenAndSelectedInTheDock()
+    {
+        using var p = new Page { Collections = Page.Collection("c1", "Kids") };
+        using var retained = p.Open();
+        retained.Deactivate();
+        using var dock = p.Open(docked: "ch-7");
+        p.Collections += "," + Page.Collection("c2", "News");
+        await dock.SetCollectionHiddenAsync("c2", false);
+        p.H.Pump();
+        dock.PickCollection("c2");
+        Assert.Equal("News", dock.PickName);
+        Assert.Single(retained.Collections!.Items);
+
+        dock.Deactivate();
+        retained.Open(dock.Browse, dock.Choices);
+        retained.Activate();
+        p.H.Pump();
+        Assert.Equal("News", retained.ActiveCollection?.Name);
+        Assert.Equal("c2", p.Kept.CollectionId);
+    }
+
+    [Fact]
     public void ACollectionThatIsNoLongerOfferedIsDroppedAndForgotten()
     {
         using var p = new Page();

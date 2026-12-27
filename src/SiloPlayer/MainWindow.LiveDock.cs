@@ -25,6 +25,7 @@ public sealed partial class MainWindow
     private ILiveDock? _liveDockGuide;
     private ApiIdentityContext _liveDockOwner;
     private long _liveDockNavigation;
+    private bool _stoppingLiveDockGuide;
     private KeyEventHandler? _liveDockKeys;
     private (Windows.Foundation.Rect Room, bool Covered)? _liveDockPlaced;
     // The pane lies over the page rather than beside it.
@@ -167,6 +168,7 @@ public sealed partial class MainWindow
 
     private void OpenLiveDockGuide(string browse)
     {
+        if (_liveTv?.Current is { IsAvailable: false }) return;
         if (App.Services.GetService<ILivePage>() is not { } page || _liveDockChannel?.ChannelId is not { } channelId) return;
         _liveDockNavigation++;
         _liveDockOwner = _apiClient.CaptureIdentityContext();
@@ -216,9 +218,12 @@ public sealed partial class MainWindow
 
     private async void StopLiveDock()
     {
+        if (_stoppingLiveDockGuide) return;
         var visit = _liveDockGuide?.CaptureVisit();
         var owner = _liveDockOwner;
         var navigation = _liveDockNavigation;
+        // Idle removes the guide before CloseAsync returns. Don't resume a covered Live page with its old choices.
+        _stoppingLiveDockGuide = visit != null;
         try
         {
             await _playerService.CloseAsync();
@@ -230,6 +235,11 @@ public sealed partial class MainWindow
         catch (Exception error)
         {
             LogNavigationFailure("live_dock_stop", error);
+        }
+        finally
+        {
+            _stoppingLiveDockGuide = false;
+            if (visit != null && !_windowClosed) SyncLiveActivity();
         }
     }
 

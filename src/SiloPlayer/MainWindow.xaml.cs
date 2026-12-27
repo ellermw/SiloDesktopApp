@@ -2165,8 +2165,11 @@ public sealed partial class MainWindow : Window
     private void ApplyPendingAccessRefresh(bool shellHydrationStarted = false)
     {
         ApplyPendingHomeCatchUp();
-        if ((!_pendingAccessRefresh && !_pendingDetailCatchUp) || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
+        if ((!_pendingAccessRefresh && !_pendingDetailCatchUp) || !CanExposeAuthenticatedNavigation ||
             _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
+        // Admin hides the shell pane, not the guide beside a docked channel.
+        CatchUpLiveDock();
+        if (!NavView.IsPaneVisible) return;
         using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
         // Access changes still remount the route. Reconnect alone preserves pages that refresh in place.
         var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
@@ -2183,8 +2186,7 @@ public sealed partial class MainWindow : Window
         _pendingDetailCatchUpRequiresRemount = false;
         if (catchUpIssue != null)
             _ = RunShellWorkAsync("issue_detail_catch_up", catchUpIssue.CatchUpAfterReconnectAsync);
-        if (_liveDockGuide != null) CatchUpLiveDock();
-        else if (catchUpLive != null)
+        if (_liveDockGuide == null && catchUpLive != null)
             _ = RunShellWorkAsync("live_catch_up", catchUpLive.CatchUpAfterReconnectAsync);
         if (shellHydrationStarted || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal))
         {
@@ -3711,7 +3713,7 @@ public sealed partial class MainWindow : Window
                 // Discard's health render may still be queued when the Frame guard runs.
                 _adminNavigationApproved = true;
             }
-            if (!_navigationService.Navigate<HomePage>())
+            if (!_navigationService.Navigate<HomePage>() && !_navigationService.IsCurrentEntry(typeof(HomePage), null))
             {
                 var failure = new InvalidOperationException("The navigation frame rejected the Home page.");
                 LogNavigationFailure("navigate_home", failure);

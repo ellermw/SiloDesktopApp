@@ -43,8 +43,8 @@ internal static partial class LiveTvPlaybackNativeFixture
 
         internal Task RunDockAsync() => StepsAsync(TheNKeyDocksThePlayingChannel, TheBarPausesAndTheAppIsBrowsed, TheBarFollowsTheWindow,
             EscapeAndAPressGoBackToThePlayer, TheBarSaysWhyThereIsNoPicture, OnNowStandsBesideThePicture, GoingElsewhereLeavesTheBar,
-            MobileDestinationsRevealTheCurrentRoute, StopLeavesForWhereTheGuideWas, ReconnectAndStopOverRetainedLive,
-            StopRespectsNewerNavigation, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+            ShellDestinationsRevealTheCurrentRoute, StopLeavesForWhereTheGuideWas, ReconnectAndStopOverRetainedLive,
+            StopRespectsNewerNavigation, RevokingLiveAccessClosesTheGuide, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         // ---- the bar ---------------------------------------------------------------------------------------------------
 
@@ -317,6 +317,15 @@ internal static partial class LiveTvPlaybackNativeFixture
             var bar = Bar;
             var guide = GuideHost.Child;
             var covered = Pages.Content;
+            // Reproduce Admin's hidden shell pane without loading the admin dashboard in the playback fixture.
+            nav.IsPaneVisible = false;
+            try
+            {
+                await ReconnectWithFailedGroups();
+                Require(!nav.IsPaneVisible && ReferenceEquals(covered, Pages.Content) && ReferenceEquals(guide, GuideHost.Child),
+                    "Dock recovery refreshed the covered route with the shell pane hidden.");
+            }
+            finally { nav.IsPaneVisible = true; }
             Reconnect();
             await Until(() => !ReferenceEquals(covered, Pages.Content), "The covered route did not refresh.");
             Require(ReferenceEquals(GuideHost.Child, guide) && Pages.Visibility == Visibility.Collapsed, "Reconnect dismissed the guide.");
@@ -336,25 +345,32 @@ internal static partial class LiveTvPlaybackNativeFixture
             Program.Log("PASS: going to another page puts the guide away and keeps the bar.");
         }
 
-        private async Task MobileDestinationsRevealTheCurrentRoute()
+        private async Task ShellDestinationsRevealTheCurrentRoute()
         {
             var navigation = provider.GetRequiredService<NavigationService>();
             var header = (FrameworkElement)Root.FindName("MobileShellHeader");
             var page = Pages.Content;
             var parameter = Get(navigation, "_currentParameter");
-            foreach (var (target, buttonName) in new[] { (typeof(HomePage), "Home"), (typeof(SearchPage), "Search"), (typeof(SettingsPage), "Playback settings") })
+            foreach (var (target, buttonName) in new[] { (typeof(HomePage), "Sidebar logo"), (typeof(HomePage), "Home"), (typeof(SearchPage), "Search"), (typeof(SettingsPage), "Playback settings") })
             {
                 await OnNowBesideAsync();
-                window.AppWindow.ResizeClient(new(620, 700));
-                await Until(() => Shown(header) && PictureInSlot(), "The mobile header did not appear.");
+                if (buttonName != "Sidebar logo")
+                {
+                    window.AppWindow.ResizeClient(new(620, 700));
+                    await Until(() => Shown(header) && PictureInSlot(), "The mobile header did not appear.");
+                }
                 // The playback fixture hosts a blank Page instead of loading the library. Give it the exact
                 // route key the header will request, so the real NavigationService takes its no-op path.
                 Set(navigation, "_currentPageType", target);
                 Set(navigation, "_currentParameter", null);
                 try
                 {
-                    Invoke(Descendants(header).OfType<Button>().Single(button => AutomationProperties.GetName(button) == buttonName));
+                    if (buttonName == "Sidebar logo") window.NavigateToHome();
+                    else Invoke(Descendants(header).OfType<Button>().Single(button => AutomationProperties.GetName(button) == buttonName));
                     await Until(() => GuideHost.Child == null && Pages.Visibility == Visibility.Visible, buttonName + " did not reveal the current page.");
+                    await Task.Yield(); // ShowPlaybackError posts its overlay.
+                    Require(((FrameworkElement)Root.FindName("LoadingOverlay")).Visibility != Visibility.Visible
+                        || ((FrameworkElement)Root.FindName("ErrorState")).Visibility != Visibility.Visible, buttonName + " reported a navigation failure.");
                     Require(ReferenceEquals(page, Pages.Content) && service.IsLiveDocked, buttonName + " remounted the page or closed the player.");
                 }
                 finally
@@ -405,6 +421,30 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(dock.Browse.Favorites && Get(cached, "_channels") == null, "The dock did not take over Live.");
             dock.ShowAll();
             dock.PickLayout(OnNowLayout.List);
+            await provider.GetRequiredService<TvReadCoordinator>().SetFavoriteAsync("b", true);
+            await Until(() => dock.FavoriteCount == 1 && cached.FavoriteCount == 0, "The favorite count did not change in the dock alone.");
+            await ReconnectWithFailedGroups();
+            Require(ReferenceEquals(Pages.Content, page) && Get(cached, "_channels") == null && ReferenceEquals(Get(browser, "_model"), dock), "Reconnect replaced a Live browser.");
+            Invoke(StopIt);
+            await Until(() => service.State == PlayerState.Idle && cached.Browse.ShowsAll && cached.Layout == OnNowLayout.List, "Stop restored stale filters or layout.");
+            Require(ReferenceEquals(page, Pages.Content) && Pages.Visibility == Visibility.Visible, "Stop did not return to the retained Live page.");
+
+            LiveViewModel Remount()
+            {
+                var previous = Pages.Content;
+                Require(provider.GetRequiredService<NavigationService>().RefreshCurrentEntry() && !ReferenceEquals(previous, Pages.Content), "Live did not remount.");
+                return (LiveViewModel)Get(Get(Pages.Content, "_browser")!, "_model")!;
+            }
+            var fresh = Remount();
+            Require(fresh.Browse.ShowsAll && fresh.Layout == OnNowLayout.List && fresh.FavoriteCount == 1, "Idle overwrote the dock's saved choices.");
+            fresh.PickFavorites();
+            fresh.PickLayout(OnNowLayout.Cards);
+            var refreshed = Remount();
+            Require(refreshed.Browse.Favorites && refreshed.Layout == OnNowLayout.Cards, "A refresh replayed the old Stop visit.");
+        }
+
+        private async Task ReconnectWithFailedGroups()
+        {
             var groups = provider.GetRequiredService<TvReadCoordinator>().Groups();
             Lists.GroupsOffline = true;
             try { await groups.RefreshAsync(); }
@@ -412,10 +452,6 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(groups.State.Error != null, "The group read did not fail.");
             Reconnect();
             await Until(() => groups.State.Error == null && !groups.State.IsFetching, "The dock did not retry the failed groups with an unchanged lineup.");
-            Require(ReferenceEquals(Pages.Content, page) && Get(cached, "_channels") == null && ReferenceEquals(Get(browser, "_model"), dock), "Reconnect replaced a Live browser.");
-            Invoke(StopIt);
-            await Until(() => service.State == PlayerState.Idle && cached.Browse.ShowsAll && cached.Layout == OnNowLayout.List, "Stop restored stale filters or layout.");
-            Require(ReferenceEquals(page, Pages.Content) && Pages.Visibility == Visibility.Visible, "Stop did not return to the retained Live page.");
         }
 
         private async Task StopRespectsNewerNavigation()
@@ -446,6 +482,26 @@ internal static partial class LiveTvPlaybackNativeFixture
                 Require(destination is Page and not LivePage && ReferenceEquals(destination, Pages.Content), "Stop replaced the newer destination with Live.");
             }
             finally { service.StateChanged -= DuringClose; }
+        }
+
+        private async Task RevokingLiveAccessClosesTheGuide()
+        {
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("a", auth.SelectedProfileId));
+            await Watching("a");
+            await OnNowBesideAsync();
+            var client = provider.GetRequiredService<SiloApiClient>();
+            var capability = provider.GetRequiredService<LiveTvCapabilityStore>();
+            var guide = GuideHost.Child;
+            using (Hold("/api/v2/tv/capabilities"))
+            {
+                server.TvAllowed = false;
+                Call(window, "OnAccessChanged", client.InvalidateAccessContext());
+                await Task.Yield();
+                Require(capability.Current == null && ReferenceEquals(guide, GuideHost.Child), "Unknown capability dismissed the dock.");
+            }
+            await Until(() => capability.Current is { IsAvailable: false } && GuideHost.Child == null && Pages.Visibility == Visibility.Visible,
+                "The same profile could still browse the dock after Live access was withdrawn.");
+            await service.CloseAsync();
         }
 
         // ---- the windows -----------------------------------------------------------------------------------------------

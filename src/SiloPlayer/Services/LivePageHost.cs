@@ -33,7 +33,7 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
 
     public void Open(string? browse, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(browse, profileId));
 
-    public void OpenFromDock(LiveDockVisit visit, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(visit.Browse, profileId) { Dock = visit });
+    public void OpenFromDock(LiveDockVisit visit, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(null, profileId) { Dock = visit });
 
     public ILiveDock CreateDock(string channelId, string? browse) => new Dock(channelId, browse);
 

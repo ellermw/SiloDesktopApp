@@ -155,7 +155,12 @@ public sealed class LiveViewModel : IDisposable
     public void Open(LiveBrowse address, LiveGuideChoices? dockChoices = null)
     {
         // A dock return is an explicit selection (including All), not a plain visit to a cached page.
-        if (dockChoices != null) Choices = dockChoices;
+        if (dockChoices != null)
+        {
+            Choices = dockChoices;
+            // A retained page may not have watched the dock unhide this collection.
+            Collections = _reads.Collections().State.Data;
+        }
         Browse = dockChoices != null ? address : address.Restore(Choices);
         DropGoneCollection();
         Changed?.Invoke();

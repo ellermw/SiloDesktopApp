@@ -47,6 +47,7 @@ public sealed partial class MainWindow
     private void UpdateLiveNavItem()
     {
         if (_liveTv == null) return;
+        if (_liveDockGuide != null && _liveTv.Current is { IsAvailable: false }) LeaveLiveDockGuide();
         var available = _liveTv.IsAvailable;
         LiveNavItem.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         MobileLiveButton.Visibility = available && ContentFrame.Content is not LivePage ? Visibility.Visible : Visibility.Collapsed;
@@ -71,7 +72,11 @@ public sealed partial class MainWindow
     private void CatchUpLiveDock()
     {
         if (_liveDockGuide is { } guide && _apiClient.IsCurrentIdentityContext(_liveDockOwner))
+        {
+            if (_liveTv is { Current: null } capability)
+                _ = RunShellWorkAsync("live_dock_capability", () => capability.GetAsync());
             _ = RunShellWorkAsync("live_dock_catch_up", guide.CatchUpAfterReconnectAsync);
+        }
     }
 
     /// <summary>Nothing is read for a window nobody sees, nor for the page while a picture covers it.</summary>
@@ -79,6 +84,6 @@ public sealed partial class MainWindow
     {
         if (_liveReads != null) _liveReads.WindowShown = IsShellWindowVisible;
         // Nor while the guide beside a docked channel stands in its place.
-        if (ContentFrame.Content is LivePage live) live.SetShown(_liveDockGuide == null && (IsHomeVisible || !IsShellWindowVisible));
+        if (ContentFrame.Content is LivePage live) live.SetShown(_liveDockGuide == null && !_stoppingLiveDockGuide && (IsHomeVisible || !IsShellWindowVisible));
     }
 }

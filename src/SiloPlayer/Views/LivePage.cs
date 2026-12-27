@@ -13,7 +13,7 @@ namespace SiloPlayer.Views;
 /// <param name="ProfileId">The profile the address was made for: another one starts from its own choices.</param>
 public sealed record LivePageArgs(string? Browse, string? ProfileId)
 {
-    internal LiveDockVisit? Dock { get; init; }
+    internal LiveDockVisit? Dock { get; set; }
 }
 
 /// <summary>
@@ -64,9 +64,12 @@ public sealed partial class LivePage : Page
         _navigated = true;
         _capability.Changed += OnCapability;
         var args = e.Parameter as LivePageArgs;
-        var owned = args?.Browse != null && (args.ProfileId == null || args.ProfileId == _client.CaptureIdentityContext().ProfileId);
-        var browse = owned ? LiveBrowse.Parse(args!.Browse) : LiveBrowse.Everything;
-        _openingChoices = owned ? args!.Dock?.Choices : null;
+        // The Frame reuses the parameter on refresh. Only the initial Stop owns the dock's address and choices.
+        var dock = args?.Dock;
+        if (dock != null) args!.Dock = null;
+        var owned = args?.ProfileId == null || args.ProfileId == _client.CaptureIdentityContext().ProfileId;
+        var browse = owned ? LiveBrowse.Parse(dock?.Browse ?? args?.Browse) : LiveBrowse.Everything;
+        _openingChoices = owned ? dock?.Choices : null;
         if (_browser != null)
         {
             // Back shows the page as it was left. A new visit, or a way back to another entry, goes where it says: a plain one
