@@ -21,7 +21,8 @@ internal sealed class AdminHomeOnNowSourcePicker : StackPanel
     private readonly List<(string Kind, Border Card, RadioButton Choice)> _cards = [];
     private readonly StackPanel _pick = new() { Spacing = 6 };
     private readonly TextBlock _label = U.Text("", 14);
-    private readonly Grid _search = new() { ColumnSpacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Grid _search = new() { Visibility = Visibility.Collapsed };
+    private readonly StackPanel _pager = new() { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(8, 0, 0, 0) };
     private readonly TextBox _typed;
     private readonly TextBlock _page = U.Text("", 14, true);
     private readonly Button _previous, _next;
@@ -50,6 +51,15 @@ internal sealed class AdminHomeOnNowSourcePicker : StackPanel
             Children.Add(off);
         }
 
+        // The foreground ring and 8px dot of the WebUI's radio, as Settings draws its own.
+        foreach (var state in new[] { "", "PointerOver", "Pressed" })
+        {
+            Resources["RadioButtonOuterEllipseCheckedStroke" + state] = U.Brush("PrimaryTextBrush");
+            Resources["RadioButtonOuterEllipseCheckedFill" + state] = U.Brush("AppBackgroundBrush");
+            Resources["RadioButtonCheckGlyphFill" + state] = U.Brush("PrimaryTextBrush");
+            Resources["RadioButtonCheckGlyphStroke" + state] = U.Brush("PrimaryTextBrush");
+        }
+        Resources["RadioButtonCheckGlyphSize"] = 8d;
         var group = "on-now-" + Guid.NewGuid().ToString("N");
         foreach (var kind in new[] { HomeOnNowSource.Favorites, HomeOnNowSource.Collection, HomeOnNowSource.GroupKind })
             Children.Add(Card(kind, group));
@@ -66,11 +76,12 @@ internal sealed class AdminHomeOnNowSourcePicker : StackPanel
         _previous.Click += (_, _) => _ = _lists.Groups?.PreviousAsync();
         _next.Click += (_, _) => _ = _lists.Groups?.NextAsync();
         _search.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        for (var column = 0; column < 3; column++) _search.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _search.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _page.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetLiveSetting(_page, AutomationLiveSetting.Polite);
-        Grid.SetColumn(_page, 1); Grid.SetColumn(_previous, 2); Grid.SetColumn(_next, 3);
-        _search.Children.Add(_typed); _search.Children.Add(_page); _search.Children.Add(_previous); _search.Children.Add(_next);
+        _pager.Children.Add(_page); _pager.Children.Add(_previous); _pager.Children.Add(_next);
+        Grid.SetColumn(_pager, 1);
+        _search.Children.Add(_typed); _search.Children.Add(_pager);
 
         AutomationProperties.SetAutomationId(_choices, "HomeSectionOnNowChoice");
         _choices.SelectionChanged += (_, _) =>
@@ -84,7 +95,9 @@ internal sealed class AdminHomeOnNowSourcePicker : StackPanel
 
         _retry = U.Action(T("common.retry"), "HomeSectionOnNowRetry");
         _retry.Click += (_, _) => _ = Source.Kind == HomeOnNowSource.Collection ? _lists.LoadCollectionsAsync() : _lists.LoadGroupsAsync();
-        var line = new Grid { ColumnSpacing = 8, MinHeight = 32 };
+        // The small size of the WebUI's button, so a failure never makes the line taller.
+        _retry.Height = _retry.MinHeight = 24; _retry.FontSize = 12; _retry.Padding = new(8, 0, 8, 0); _retry.CornerRadius = new(8);
+        var line = new Grid { ColumnSpacing = 8, MinHeight = 24 };
         line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _state.VerticalAlignment = VerticalAlignment.Center;
@@ -126,12 +139,13 @@ internal sealed class AdminHomeOnNowSourcePicker : StackPanel
                 Text = label, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
                 Foreground = U.Brush("PrimaryTextBrush"),
             },
-            GroupName = group, IsChecked = Source.Kind == kind, MinWidth = 0, MinHeight = 46, Padding = new(10, 12, 14, 12),
+            GroupName = group, IsChecked = Source.Kind == kind, MinWidth = 0, Padding = new(10, 0, 14, 0),
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetName(choice, label);
         AutomationProperties.SetAutomationId(choice, "HomeSectionOnNow_" + kind);
-        var card = new Border { Child = choice, CornerRadius = new(12), BorderThickness = new(1), Padding = new(14, 0, 0, 0) };
+        // The ring and the words centre in the radio's own 32px; the card pads it to the WebUI's height.
+        var card = new Border { Child = choice, CornerRadius = new(12), BorderThickness = new(1), Padding = new(14, 7, 0, 7) };
         card.Tapped += (_, _) => choice.IsChecked = true;
         card.PointerEntered += (_, _) => { if (choice.IsChecked != true) card.Background = Accent(.6); };
         card.PointerExited += (_, _) => Check();
@@ -186,8 +200,7 @@ internal sealed class AdminHomeOnNowSourcePicker : StackPanel
         {
             // A box being typed in is left alone: the search follows it, not the other way round.
             if (_typed.FocusState == FocusState.Unfocused && _typed.Text != groups.Typed) _typed.Text = groups.Typed;
-            var pages = groups.HasPages ? Visibility.Visible : Visibility.Collapsed;
-            _page.Visibility = _previous.Visibility = _next.Visibility = pages;
+            _pager.Visibility = groups.HasPages ? Visibility.Visible : Visibility.Collapsed;
             if (!groups.Loading)
                 _page.Text = T("web.ui.pagination.page", new { page = AdminText.FormatNumber(groups.Page) });
             _previous.IsEnabled = groups.HasPrevious;

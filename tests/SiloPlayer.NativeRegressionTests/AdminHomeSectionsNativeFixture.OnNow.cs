@@ -129,7 +129,7 @@ internal static partial class AdminHomeSectionsNativeFixture
             var pillsBefore = BoundsOf("HomeSectionsPageSelector");
             Check(!Texts(page!).Contains("Continue watching"), "no section is listed before the On Now rows are read");
             gate.SetResult();
-            await Until(() => page!.Controller!.CanWrite && Texts(page).Contains("News right now"), "merged rows");
+            await Until(() => page!.Controller?.CanWrite == true && Texts(page).Contains("News right now"), "merged rows");
             await Settled(window);
             Check(Shown().SequenceEqual(new[] { "News right now", "Continue watching", "Sport on now", "Recently added", "Hidden gems", "Favorite channels now" }), "each On Now row stands after its section, and at the top without one: " + string.Join(" | ", Shown()));
             var pillsAfter = BoundsOf("HomeSectionsPageSelector");
@@ -143,13 +143,13 @@ internal static partial class AdminHomeSectionsNativeFixture
 
             // ── Switch and move ──
             await Switch(page!, "News right now", server);
-            await Until(() => Writes().Count == 1 && page!.Controller!.CanWrite && Texts(page).Contains("6 rows · 4 on"), "an On Now row turned off");
+            await Until(() => Writes().Count == 1 && page!.Controller?.CanWrite == true && Texts(page).Contains("6 rows · 4 on"), "an On Now row turned off");
             Check(Writes()[0].Method == "PUT" && Writes()[0].Path == rowsPath && Writes()[0].Tag == "\"on-now-1\"" && LastRows().Count == 3 && Field(LastRows()[0], "enabled") == "false" && Field(LastRows()[0], "collection_id") == "tvc1", "a switch saves the whole list over the validator it was read with");
             await Menu(page!, "Sport on now", "Move to bottom");
             await Until(() => Writes().Count == 2 && Shown()[^1] == "Sport on now", "moved to the bottom");
             Check(Placed(LastRows()) == "news>null,mine>hg,sport>hg" && Writes()[1].Tag == "\"on-now-2\"", "a move of an On Now row saves only the rows: " + Placed(LastRows()));
             await Menu(page!, "Hidden gems", "Move to top");
-            await Until(() => Writes().Count == 4 && page!.Controller!.CanWrite && Shown()[0] == "Hidden gems", "a section moved over On Now rows");
+            await Until(() => Writes().Count == 4 && page!.Controller?.CanWrite == true && Shown()[0] == "Hidden gems", "a section moved over On Now rows");
             await Settled(window);
             Check(Writes()[2].Path == rowsPath && Writes()[3].Path.StartsWith("/api/v2/admin/sections/order", StringComparison.Ordinal), "a move that shifts both saves the On Now rows first, then the sections");
             Check(Shown().SequenceEqual(new[] { "Hidden gems", "News right now", "Continue watching", "Recently added", "Favorite channels now", "Sport on now" }), "the list keeps the order the move showed: " + string.Join(" | ", Shown()));
@@ -184,7 +184,7 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Resize(window, 1440); await Settled(window);
             var writes = Writes().Count;
             await Click(page!, "HomeSectionSave");
-            await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null && Shown().Contains("Live sport") && page!.Controller!.CanWrite, "the new row is listed");
+            await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null && Shown().Contains("Live sport") && page!.Controller?.CanWrite == true, "the new row is listed");
             var added = LastRows()[^1]!.AsObject();
             Check(Writes().Count == writes + 1 && !added.ContainsKey("id") && !added.ContainsKey("collection_id") && Field(added, "source") == "group" && Field(added, "group") == "Sport" && Field(added, "after") == "ra" && Field(added, "enabled") == "true" && Field(added, "item_limit") == "20", "a new row is written at the bottom with its group alone: " + added.ToJsonString());
 
@@ -194,7 +194,7 @@ internal static partial class AdminHomeSectionsNativeFixture
             Check(Find<Button>(page!, "HomeSectionChange") == null && Find<Button>(page!, "HomeSectionDelete") != null, "an On Now row cannot become another kind and can be deleted from its form");
             await Click(page!, "HomeSectionCancel"); await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null, "an untouched form closes");
             server.OnNow.First(row => row!["id"]!.ToString() == "news")!["collection_id"] = "gone";
-            await OpenAsync(); await Until(() => page!.Controller!.CanWrite && Texts(page).Contains("News right now"), "rows again");
+            await OpenAsync(); await Until(() => page!.Controller?.CanWrite == true && Texts(page).Contains("News right now"), "rows again");
             await Menu(page!, "News right now", "Edit row…");
             await Until(() => Find<ComboBox>(page!, "HomeSectionOnNowChoice") is { IsLoaded: true, SelectedItem: ComboBoxItem { Content: "No longer available" } }, "a collection that is gone says so");
             await Click(page!, "HomeSectionCancel"); await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null);
@@ -206,11 +206,11 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Until(() => Texts(page!).Contains("2 selected"));
             writes = Writes().Count;
             await Click(page!, "HomeSectionsSelectTurnOff");
-            await Until(() => Writes().Count == writes + 2 && page!.Controller!.CanWrite, "a section and an On Now row turned off together");
+            await Until(() => Writes().Count == writes + 2 && page!.Controller?.CanWrite == true, "a section and an On Now row turned off together");
             Check(Writes().Skip(writes).Any(item => item.Method == "PATCH" && item.Body == "{\"enabled\":false}") && Writes().Skip(writes).Any(item => item.Method == "PUT" && item.Path == rowsPath), "turning off writes the section and the On Now rows each through its own route");
             writes = Writes().Count;
             await Click(page!, "HomeSectionsSelectDelete"); await DialogTexts(window, "Delete 2 rows?"); await Press(window, "Delete 2 rows");
-            await Until(() => Writes().Count == writes + 2 && page!.Controller!.CanWrite && !Shown().Contains("Live sport") && !Shown().Contains("Recently added"), "both deleted");
+            await Until(() => Writes().Count == writes + 2 && page!.Controller?.CanWrite == true && !Shown().Contains("Live sport") && !Shown().Contains("Recently added"), "both deleted");
             Check(Writes()[writes].Path == rowsPath && Writes()[writes + 1].Method == "DELETE", "a bulk delete deletes the On Now rows first");
             await Click(page!, "HomeSectionsSelectDone"); await Until(() => Find<CheckBox>(page!, "HomeSectionsSelectAll") == null);
             writes = Writes().Count;
@@ -220,7 +220,7 @@ internal static partial class AdminHomeSectionsNativeFixture
 
             // ── Rows that cannot be read ──
             server.OnNowStatus = 500;
-            await OpenAsync(); await Until(() => page!.Controller!.CanWrite && Find<Button>(page, "HomeSectionsOnNowRetry") != null, "the warning");
+            await OpenAsync(); await Until(() => page!.Controller?.CanWrite == true && Find<Button>(page, "HomeSectionsOnNowRetry") != null, "the warning");
             await Until(() => Texts(page!).Contains("Continue watching"), "the sections stay usable");
             Check(Texts(page!).Contains("Could not load the current rows") && !Texts(page!).Contains("News right now"), "a failed read says so above the sections");
             await Settled(window); await Capture(window, "admin-home-on-now-failed.png");
@@ -229,13 +229,13 @@ internal static partial class AdminHomeSectionsNativeFixture
 
             // ── TV turned off, then a server without the rows ──
             server.TvEnabled = false;
-            await OpenAsync(); await Until(() => page!.Controller!.CanWrite && Texts(page).Contains("News right now"), "rows while TV is off");
+            await OpenAsync(); await Until(() => page!.Controller?.CanWrite == true && Texts(page).Contains("News right now"), "rows while TV is off");
             await Click(page!, "HomeSectionsAdd"); await Until(() => Find<Button>(page!, "HomeSectionKind_recently_added") != null);
             Check(Find<Button>(page!, "HomeSectionKind_tv_on_now") == null, "the new kind is not offered while TV is off, and the rows stay listed");
             await Click(page!, "HomeSectionClose"); await Until(() => Find<FrameworkElement>(page!, "HomeSectionEditor") == null);
             server.OnNowStatus = 404; server.TvEnabled = true;
             var tvReads = server.Requests.Count(item => item.Path.Contains("/tv/settings"));
-            await OpenAsync(); await Until(() => page!.Controller!.CanWrite && Texts(page).Contains("Continue watching"), "an older server");
+            await OpenAsync(); await Until(() => page!.Controller?.CanWrite == true && Texts(page).Contains("Continue watching"), "an older server");
             await Settled(window);
             Check(!Texts(page!).Contains("News right now") && Find<Button>(page!, "HomeSectionsOnNowRetry") == null && server.Requests.Count(item => item.Path.Contains("/tv/settings")) == tvReads, "a server without the rows leaves the page as before, without a warning or further TV reads");
         }
