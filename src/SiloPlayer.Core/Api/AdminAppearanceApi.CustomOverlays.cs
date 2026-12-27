@@ -5,21 +5,21 @@ using SiloPlayer.Core.Services.Admin;
 namespace SiloPlayer.Core.Api;
 
 /// <summary>One server-defined custom card overlay (official AdminCustomOverlay, #6447). Definitions are made over the API only.</summary>
-public sealed class AdminCustomOverlay
+public sealed record AdminCustomOverlay
 {
-    public string Slug { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string? Description { get; set; }
+    public string Slug { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string? Description { get; init; }
     /// <summary>"items" (an explicit title list) or "collection".</summary>
-    public string Source { get; set; } = "";
+    public string Source { get; init; } = "";
     /// <summary>The tool that keeps the title list in sync, when it named itself.</summary>
-    public string? ManagedBy { get; set; }
-    public long ItemCount { get; set; }
-    public bool DefaultEnabled { get; set; }
-    public string DefaultPosition { get; set; } = "";
+    public string? ManagedBy { get; init; }
+    public long ItemCount { get; init; }
+    public bool DefaultEnabled { get; init; }
+    public string DefaultPosition { get; init; } = "";
     /// <summary>Guards this row's next change or delete.</summary>
-    [JsonPropertyName("etag")] public string? ETag { get; set; }
-    public string? LastErrorCode { get; set; }
+    [JsonPropertyName("etag")] public string? ETag { get; init; }
+    public string? LastErrorCode { get; init; }
     public override string ToString() => nameof(AdminCustomOverlay);
 }
 

@@ -93,13 +93,13 @@ public sealed partial class AdminAppearanceSettingsController
 
     public Task UpdateCustomOverlayAsync(string slug, AdminCustomOverlayPatch patch) => WriteCustomOverlayAsync(slug, patch);
 
-    public Task DeleteCustomOverlayAsync(string slug) => WriteCustomOverlayAsync(slug, null);
+    public Task DeleteCustomOverlayAsync(AdminCustomOverlay confirmed) => WriteCustomOverlayAsync(confirmed.Slug, null, confirmed);
 
     /// <summary>
     /// One change or delete at a time, sent once under the row's entity tag: a second one sent meanwhile would carry a
     /// tag the first supersedes. Whatever the outcome, the list is read again.
     /// </summary>
-    private async Task WriteCustomOverlayAsync(string slug, AdminCustomOverlayPatch? patch)
+    private async Task WriteCustomOverlayAsync(string slug, AdminCustomOverlayPatch? patch, AdminCustomOverlay? confirmed = null)
     {
         MonitorAuthorityLease action;
         try { action = _lifetime.CaptureAction(); }
@@ -120,8 +120,16 @@ public sealed partial class AdminAppearanceSettingsController
             Changed?.Invoke();
             try
             {
-                var etag = row.ETag is { Length: > 0 } known ? known
-                    : (await _api.GetCustomOverlayAsync(action, slug, action.Token).ConfigureAwait(false)).ETag;
+                // A refresh during confirmation must not authorize deleting a different revision.
+                if (patch == null && row != confirmed) throw new InvalidOperationException("The confirmed overlay changed.");
+                var etag = row.ETag;
+                if (string.IsNullOrEmpty(etag))
+                {
+                    var detail = await _api.GetCustomOverlayAsync(action, slug, action.Token).ConfigureAwait(false);
+                    if (patch == null && (detail with { ETag = etag }) != confirmed)
+                        throw new InvalidOperationException("The confirmed overlay changed.");
+                    etag = detail.ETag;
+                }
                 AdminCustomOverlay? updated = null;
                 if (patch != null) updated = await _api.UpdateCustomOverlayAsync(action, slug, etag, patch, action.Token).ConfigureAwait(false);
                 else await _api.DeleteCustomOverlayAsync(action, slug, etag, action.Token).ConfigureAwait(false);

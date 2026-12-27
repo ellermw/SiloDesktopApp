@@ -21,8 +21,7 @@ public partial class SiloApiClient
         lease.ThrowIfRetired();
         var overlay = JsonSerializer.Deserialize<AdminCustomOverlay>(bytes, JsonOptions);
         if (overlay == null || overlay.Slug != slug) throw new InvalidDataException("The server did not answer with the custom overlay.");
-        if (string.IsNullOrEmpty(overlay.ETag)) overlay.ETag = response.Headers.ETag?.ToString();
-        return overlay;
+        return string.IsNullOrEmpty(overlay.ETag) ? overlay with { ETag = response.Headers.ETag?.ToString() } : overlay;
     });
 
     internal Task AdminCustomOverlayDeleteAsync(MonitorAuthorityLease lease, string path, string ifMatch, CancellationToken cancellation)

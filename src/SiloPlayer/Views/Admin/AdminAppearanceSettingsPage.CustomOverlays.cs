@@ -140,6 +140,7 @@ public sealed partial class AdminAppearanceSettingsPage
     private void UpdateCustomOverlayRow(CustomOverlayRow row, AdminCustomOverlay overlay, AdminCustomOverlaysState custom, bool editable)
     {
         row.Name.Text = overlay.Name;
+        row.Delete.Tag = overlay;
         row.Source.Text = overlay.Source == "items"
             ? string.IsNullOrEmpty(overlay.ManagedBy) ? T.T("web.admin.settings.appearance.customOverlays.source.apiItems")
                 : T.T("web.admin.settings.appearance.customOverlays.source.apiManaged", ("tool", overlay.ManagedBy))
@@ -230,7 +231,10 @@ public sealed partial class AdminAppearanceSettingsPage
             if (_syncing) return;
             if (CustomOverlay(slug) is { } overlay && overlay.DefaultEnabled != show.IsOn) _ = ChangeCustomOverlayAsync(slug, new(DefaultEnabled: show.IsOn));
         };
-        delete.Click += async (_, _) => await DeleteCustomOverlayAsync(slug);
+        delete.Click += async (_, _) =>
+        {
+            if (delete.Tag is AdminCustomOverlay overlay) await DeleteCustomOverlayAsync(overlay);
+        };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         actions.Children.Add(position);
         actions.Children.Add(show);
@@ -272,11 +276,10 @@ public sealed partial class AdminAppearanceSettingsPage
     }
 
     /// <summary>The official destructive confirmation; it stays open, with its button busy, until the server has answered.</summary>
-    private async Task DeleteCustomOverlayAsync(string slug)
+    private async Task DeleteCustomOverlayAsync(AdminCustomOverlay overlay)
     {
         var controller = _controller;
-        if (controller == null || _dialog != null || XamlRoot == null || controller.State.CustomOverlays.PendingSlug != null ||
-            CustomOverlay(slug) is not { } overlay) return;
+        if (controller == null || _dialog != null || XamlRoot == null || controller.State.CustomOverlays.PendingSlug != null) return;
         ContentDialog? dialog = null;
         try
         {
@@ -320,7 +323,7 @@ public sealed partial class AdminAppearanceSettingsPage
                 confirm.Content = busy;
                 confirm.IsEnabled = false;
                 _overlayConfigurationStale = true;
-                try { await controller.DeleteCustomOverlayAsync(slug); }
+                try { await controller.DeleteCustomOverlayAsync(overlay); }
                 catch (OperationCanceledException) { }
                 finally
                 {

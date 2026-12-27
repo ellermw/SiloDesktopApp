@@ -168,13 +168,61 @@ public sealed class AdminAppearanceCustomOverlayTests
             return Task.FromResult(response);
         };
         await page.OpenAsync();
-        await page.Controller.DeleteCustomOverlayAsync("top-250");
+        await page.Controller.DeleteCustomOverlayAsync(Assert.Single(page.Custom.Items!));
         await page.Controller.CustomOverlaysRead;
         Assert.Equal("\"from-header\"", tag);
         Assert.Empty(page.Custom.Items!);
         Assert.Equal(1, page.Written);
         Assert.Equal(["GET /api/v2/admin/overlays", "GET /api/v2/admin/overlays/top-250", "DELETE /api/v2/admin/overlays/top-250",
             "GET /api/v2/admin/overlays"], page.OverlayRequests);
+    }
+
+    [Fact]
+    public async Task ARefreshDuringConfirmationCannotDeleteASameSlugReplacement()
+    {
+        using var page = new Page();
+        await page.OpenAsync();
+        var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.Server.Intercept = request => request.RequestUri!.AbsolutePath == "/api/v2/admin/overlays" ? held.Task : null;
+        var reading = page.Controller.RetryCustomOverlaysAsync();
+        Assert.True(page.Custom.Reading);
+        var confirmed = page.Custom.Items![0];
+        Assert.Equal("\"t1\"", confirmed.ETag);
+
+        page.Server.Rows = "[" + Server.Row(confirmed.Slug, "\"t2\"") + "]";
+        held.SetResult(AdminMonitorKit.Json("{\"items\":" + page.Server.Rows + "}"));
+        await reading;
+        page.Server.Intercept = null;
+        Assert.Equal("\"t2\"", Assert.Single(page.Custom.Items!).ETag);
+        await page.Controller.DeleteCustomOverlayAsync(confirmed);
+        await page.Controller.CustomOverlaysRead;
+
+        Assert.DoesNotContain(page.OverlayRequests, request => request.StartsWith("DELETE", StringComparison.Ordinal));
+        Assert.Single(page.Failures);
+        Assert.Equal(0, page.Written);
+        Assert.Null(page.Custom.PendingSlug);
+        Assert.Equal("\"t2\"", Assert.Single(page.Custom.Items!).ETag);
+    }
+
+    [Fact]
+    public async Task ATaglessConfirmationCannotUseTheTagOfAChangedDefinition()
+    {
+        using var page = new Page();
+        page.Server.Rows = "[" + Server.Row("top-250", null) + "]";
+        await page.OpenAsync();
+        var confirmed = Assert.Single(page.Custom.Items!);
+        var changed = Server.Row(confirmed.Slug, "\"t2\"", "bottom-left");
+        page.Server.Rows = "[" + changed + "]";
+        page.Server.Intercept = request => request.RequestUri!.AbsolutePath == "/api/v2/admin/overlays/top-250"
+            ? Task.FromResult(AdminMonitorKit.Json(changed)) : null;
+        await page.Controller.DeleteCustomOverlayAsync(confirmed);
+        await page.Controller.CustomOverlaysRead;
+
+        Assert.Equal(["GET /api/v2/admin/overlays", "GET /api/v2/admin/overlays/top-250", "GET /api/v2/admin/overlays"], page.OverlayRequests);
+        Assert.Single(page.Failures);
+        Assert.Equal(0, page.Written);
+        Assert.Null(page.Custom.PendingSlug);
+        Assert.Equal("bottom-left", Assert.Single(page.Custom.Items!).DefaultPosition);
     }
 
     [Theory]
@@ -187,7 +235,7 @@ public sealed class AdminAppearanceCustomOverlayTests
             : Task.FromResult(Problem(HttpStatusCode.PreconditionFailed, "The overlay changed on the server."));
         await page.OpenAsync();
         page.Server.Rows = "[" + Server.Row("top-250", "\"t9\"", "bottom-left") + "]";
-        if (delete) await page.Controller.DeleteCustomOverlayAsync("top-250");
+        if (delete) await page.Controller.DeleteCustomOverlayAsync(page.Custom.Items![0]);
         else await page.Controller.UpdateCustomOverlayAsync("top-250", new(DefaultEnabled: false));
         await page.Controller.CustomOverlaysRead;
         Assert.Equal(["The overlay changed on the server."], page.Failures);
@@ -206,7 +254,7 @@ public sealed class AdminAppearanceCustomOverlayTests
         page.Server.Intercept = request => request.Method == HttpMethod.Get ? null
             : Task.FromException<HttpResponseMessage>(new HttpRequestException("synthetic"));
         await page.OpenAsync();
-        if (delete) await page.Controller.DeleteCustomOverlayAsync("top-250");
+        if (delete) await page.Controller.DeleteCustomOverlayAsync(page.Custom.Items![0]);
         else await page.Controller.UpdateCustomOverlayAsync("top-250", new(DefaultEnabled: false));
         await page.Controller.CustomOverlaysRead;
         Assert.Equal([sentence], page.Failures);
@@ -225,7 +273,7 @@ public sealed class AdminAppearanceCustomOverlayTests
         Assert.Equal("top-250", page.Custom.PendingSlug);
         Assert.False(page.Custom.PendingPatch!.DefaultEnabled);
         await page.Controller.UpdateCustomOverlayAsync("staff-picks", new(DefaultEnabled: false));
-        await page.Controller.DeleteCustomOverlayAsync("staff-picks");
+        await page.Controller.DeleteCustomOverlayAsync(page.Custom.Items![1]);
         held.SetResult(AdminMonitorKit.Json(Server.Row("top-250", "\"t2\"", enabled: false)));
         await first;
         await page.Controller.CustomOverlaysRead;
