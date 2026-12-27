@@ -112,7 +112,9 @@ internal static class DownloadsPageNativeFixture
 
             Invoke(Remove(Row("Arrival")));
             await Until(() => Rows().Count == 6);
-            Check(server.Deletes.SequenceEqual(["/api/v2/downloads/d-revoked"]) && !Text(page, "Arrival"), "Removing a revoked entry confirms it to the server.");
+            Check(server.Deletes.SequenceEqual(["/api/v2/downloads/d-revoked"]), "Removing a revoked entry confirms it to the server: " + string.Join(", ", server.Deletes));
+            // A recycled container may still hold the old words; the rows on screen are what counts.
+            Check(!Rows().Any(row => Text(row, "Arrival")), "The revoked row leaves.");
             Program.Log("PASS: a revoked entry is removed.");
 
             // The server cleaned up its prepared copy of a finished entry: Save asks for it again.
