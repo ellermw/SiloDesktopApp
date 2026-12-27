@@ -1553,6 +1553,9 @@ _webhookPlexAuthCts?.Cancel();
         else if (tag == "Personalize")
         {
             _ = LoadPersonalizeSummaryAsync();
+            // The WebUI reads the picker's first page from here (official #6451).
+            if (App.Services.GetService<SiloPlayer.Core.Api.RecommendationsApi>() is { } recommendations)
+                SiloPlayer.ViewModels.TasteSeedReads.Prefetch(recommendations);
         }
         else if (tag == "Requests") { _ = LoadRequestPreferenceAsync(); }
         else if (tag == "Devices")

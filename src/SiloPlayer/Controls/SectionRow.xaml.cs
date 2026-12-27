@@ -277,6 +277,19 @@ public sealed partial class SectionRow : UserControl
         UpdatePinLabel();
     }
 
+    // The heading's size follows the row's state, also after the row was shown: the app's text size stays on top of it.
+    private static void SizeHeading(TextBlock heading, bool compact)
+    {
+        var (size, line) = compact ? (14d, 20d) : (20d, 28d);
+        if (App.Services.GetService<AccessibilityService>() is { } accessibility)
+        {
+            accessibility.SetLayoutTextSize(heading, size, line);
+            return;
+        }
+        heading.FontSize = size;
+        heading.LineHeight = line;
+    }
+
     private void UpdateSection(HomeSectionWithItems section)
     {
         var previousOffset = CardsScrollViewer.HorizontalOffset;
@@ -336,10 +349,9 @@ public sealed partial class SectionRow : UserControl
         bool hasItems = section.Items != null && section.Items.Count > 0 || holdsCollections;
         // A loading Home row already has its real heading, so nothing moves when its cards arrive (official #6555).
         var compactStatusHeader = section.LoadFailed || (!IsHomeRow && !hasItems && !section.LoadCompleted);
-        SectionTitle.FontSize = compactStatusHeader ? 14 : 20;
-        TitleLinkTitle.FontSize = compactStatusHeader ? 14 : 20;
+        SizeHeading(SectionTitle, compactStatusHeader);
+        SizeHeading(TitleLinkTitle, compactStatusHeader);
         SectionHeader.MinHeight = compactStatusHeader ? 20 : 28;
-        SectionTitle.LineHeight = TitleLinkTitle.LineHeight = compactStatusHeader ? 20 : 28;
         SectionHeader.Margin = new Thickness(
             SectionHeader.Margin.Left,
             SectionHeader.Margin.Top,

@@ -184,6 +184,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await HeroTitleLogoNativeFixture.RunAsync(_window, parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "viewer-text-size")
+            {
+                await ViewerTextSizeNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "accent-marks")
             {
                 await AccentMarksNativeFixture.RunAsync(parent);
@@ -1006,6 +1011,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await SubtitleCueAuthorityNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-fonts")
+            {
+                await SubtitleFontsNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "burned-in-subtitle-switch")
             {
                 await BurnedInSubtitleSwitchNativeFixture.RunAsync(parent);
@@ -1105,6 +1115,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "activate-device")
             {
                 await ActivateDeviceNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "taste-picker")
+            {
+                await TastePickerNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "invite-link-entry")
@@ -2083,6 +2098,14 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             {
                 // The PIN key on Connect Apps and the audiobooks tour step, through the actual Settings page of the account-coverage host.
                 Environment.SetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE", "webui-icons");
+                await AccountCoverageNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "account-taste-picker")
+            {
+                // The picker opened from Settings, through the actual Settings page of the account-coverage host.
+                Environment.SetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE", "taste");
                 await AccountCoverageNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed.");
                 return;

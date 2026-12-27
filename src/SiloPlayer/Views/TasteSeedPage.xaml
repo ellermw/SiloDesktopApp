@@ -5,89 +5,128 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:loc="using:SiloPlayer.Services"
     xmlns:controls="using:SiloPlayer.Controls"
-    xmlns:converters="using:SiloPlayer.Converters"
-    xmlns:vm="using:SiloPlayer.ViewModels"
     Background="{StaticResource AppBackgroundBrush}">
     <Page.Resources>
-        <converters:BoolToVisibilityConverter x:Key="BoolToVis" />
-        <converters:BoolToVisibilityConverter x:Key="InverseBoolToVis" Invert="True" />
-        <converters:InverseBoolConverter x:Key="InverseBool" />
-        <converters:NullToVisibilityConverter x:Key="NullToVis" />
-        <converters:UrlToImageSourceConverter x:Key="UrlToImage" />
+        <!-- No hover, pressed or disabled chrome over the poster: the card draws its own states. -->
+        <Style x:Key="TasteSeedCardStyle" TargetType="controls:TasteSeedCard">
+            <Setter Property="UseSystemFocusVisuals" Value="True" />
+            <Setter Property="FocusVisualMargin" Value="-4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Top" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="controls:TasteSeedCard">
+                        <ContentPresenter Background="Transparent" Content="{TemplateBinding Content}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <DataTemplate x:Key="TasteCardTemplate">
+            <controls:TasteSeedCard Style="{StaticResource TasteSeedCardStyle}" />
+        </DataTemplate>
+        <DataTemplate x:Key="TasteSkeletonTemplate">
+            <Grid />
+        </DataTemplate>
     </Page.Resources>
     <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-        <Border x:Name="TasteHeaderBorder" Padding="24,16" Background="{StaticResource AppBackgroundBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
-            <Grid x:Name="TasteHeaderGrid" ColumnSpacing="12" MaxWidth="1104" HorizontalAlignment="Stretch">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                <StackPanel Spacing="2">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition x:Name="TasteMainRow" Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition x:Name="TasteFillerRow" Height="0" />
+        </Grid.RowDefinitions>
+        <Border x:Name="TasteHeaderBorder" Padding="24,20" Background="{StaticResource AppBackgroundBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+            <Grid x:Name="TasteHeaderGrid" ColumnSpacing="24" MaxWidth="1104">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <StackPanel x:Name="TasteHeading" Spacing="4" VerticalAlignment="Center">
                     <StackPanel x:Name="TasteTitleRow" Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE735;" FontSize="20" Foreground="{StaticResource AccentTextBrush}" />
-                        <TextBlock x:Name="TasteTitleText" Text="Pick what you love" FontSize="24" FontWeight="Bold" LineHeight="32" LineStackingStrategy="BlockLineHeight" CharacterSpacing="-25"  loc:Localized.Text="web.home.tasteSeed.title"/>
+                        <TextBlock x:Name="TasteTitleText" Text="Pick what you love" loc:Localized.Text="web.home.tasteSeed.title" FontSize="24" FontWeight="Bold" LineHeight="32" LineStackingStrategy="BlockLineHeight" CharacterSpacing="-25" VerticalAlignment="Center" />
                     </StackPanel>
-                    <TextBlock Text="{x:Bind ViewModel.SelectionSummary, Mode=OneWay}" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                    <TextBlock x:Name="TasteStatusText" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
-                <StackPanel x:Name="TasteHeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Button x:Name="SkipButton" Content="Skip" Style="{StaticResource GhostButtonStyle}" Padding="16,8" Height="36" FontSize="14" FontWeight="Medium" Click="Cancel_Click"
-                            IsEnabled="{x:Bind ViewModel.IsSaving, Mode=OneWay, Converter={StaticResource InverseBool}}" />
-                    <Button x:Name="DoneButton" Content="Done" Style="{StaticResource AccentButtonStyle}" Padding="16,8" Height="36" FontSize="14" FontWeight="Medium" IsEnabled="{x:Bind ViewModel.CanSubmit, Mode=OneWay}" Click="Done_Click" />
+                <StackPanel x:Name="TastePickRow" Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Left">
+                    <TextBlock x:Name="TasteFavoritesLabel" Text="Favorites" loc:Localized.Text="web.catalog.page.favorites" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" Foreground="{StaticResource SecondaryTextBrush}" />
+                    <StackPanel x:Name="TastePickSlots" Orientation="Horizontal" Spacing="6" />
+                </StackPanel>
+                <StackPanel x:Name="TasteHeaderActions" Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="SkipButton" Style="{StaticResource GhostButtonStyle}" Padding="12,8" Height="36" Click="Cancel_Click" />
+                    <Button x:Name="DoneButton" Style="{StaticResource AccentButtonStyle}" Padding="16,8" Height="36" MinWidth="80" Click="Done_Click" />
                 </StackPanel>
             </Grid>
         </Border>
-        <ScrollViewer x:Name="ItemsScrollViewer" Grid.Row="1" ViewChanged="ItemsScrollViewer_ViewChanged">
-            <StackPanel x:Name="TasteBodyPanel" Padding="24,32" Spacing="20" MaxWidth="1152" HorizontalAlignment="Stretch">
-                <ItemsRepeater x:Name="TasteSkeletonGrid" ElementPrepared="TasteCard_Prepared" ItemsSource="{x:Bind SkeletonItems}"
-                               Visibility="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource BoolToVis}}">
+        <Border x:Name="TasteSavePanel" Grid.Row="1" Padding="16,12" Background="{StaticResource ErrorTintBrush}" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive">
+            <ScrollViewer x:Name="TasteSaveScroller">
+                <StackPanel x:Name="TasteSaveContent" Spacing="8" MaxWidth="1152" />
+            </ScrollViewer>
+        </Border>
+        <ScrollViewer x:Name="ItemsScrollViewer" Grid.Row="2" ViewChanged="ItemsScrollViewer_ViewChanged" SizeChanged="ItemsScrollViewer_SizeChanged" UseSystemFocusVisuals="False">
+            <StackPanel x:Name="TasteBodyPanel" Padding="24,20" MaxWidth="1152" HorizontalAlignment="Stretch" SizeChanged="TasteBody_SizeChanged">
+                <Grid x:Name="TasteRoundHeader" Margin="0,0,0,16" ColumnSpacing="16" RowSpacing="8" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ContentControl x:Name="TasteRoundHeading" IsTabStop="False" UseSystemFocusVisuals="False" VerticalAlignment="Center">
+                        <TextBlock Text="More Like This" loc:Localized.Text="web.recommendations.moreLikeThis" FontSize="18" LineHeight="28" LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2" />
+                    </ContentControl>
+                    <controls:WrapPanel x:Name="TasteRoundGenres" Grid.Column="1" HorizontalSpacing="8" VerticalSpacing="8" VerticalAlignment="Center" />
+                    <StackPanel x:Name="TasteRoundSteps" Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" />
+                </Grid>
+                <ItemsRepeater x:Name="TasteItemsGrid" ItemTemplate="{StaticResource TasteCardTemplate}" ElementPrepared="TasteCard_Prepared" ElementClearing="TasteCard_Clearing">
                     <ItemsRepeater.Layout>
-                        <UniformGridLayout MinItemWidth="147" MaximumRowsOrColumns="7"
-                                           MinColumnSpacing="12" MinRowSpacing="12"
-                                           ItemsJustification="SpaceBetween" MinItemHeight="221" />
+                        <UniformGridLayout MaximumRowsOrColumns="7" MinColumnSpacing="16" MinRowSpacing="20" />
                     </ItemsRepeater.Layout>
-                    <ItemsRepeater.ItemTemplate>
-                        <DataTemplate>
-                            <controls:SkeletonPoster Width="147" Height="221" />
-                        </DataTemplate>
-                    </ItemsRepeater.ItemTemplate>
                 </ItemsRepeater>
-                <TextBlock Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}" Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" HorizontalAlignment="Center" Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}" />
-                <Border Padding="32" Background="{StaticResource SurfaceBrush}" CornerRadius="16" Visibility="{x:Bind ViewModel.ShowEmptyState, Mode=OneWay, Converter={StaticResource BoolToVis}}">
-                    <StackPanel Spacing="8" HorizontalAlignment="Center">
-                        <TextBlock Text="No items to show yet" FontSize="17" FontWeight="SemiBold"  loc:Localized.Text="web.home.tasteSeed.emptyTitle"/>
-                        <TextBlock Text="Once your library has matched content, you'll see popular titles here." Foreground="{StaticResource SecondaryTextBrush}"  loc:Localized.Text="web.home.tasteSeed.emptyBody"/>
-                        <Button Content="Continue" Style="{StaticResource GhostButtonStyle}" HorizontalAlignment="Center" Click="Cancel_Click" Margin="0,10,0,0"  loc:Localized.Content="web.home.tasteSeed.continue"/>
-                    </StackPanel>
-                </Border>
-                <ItemsRepeater x:Name="TasteItemsGrid" ElementPrepared="TasteCard_Prepared" ItemsSource="{x:Bind ViewModel.Items, Mode=OneWay}" Visibility="{x:Bind ViewModel.HasItems, Mode=OneWay, Converter={StaticResource BoolToVis}}">
+                <ItemsRepeater x:Name="TasteRoundGrid" ItemTemplate="{StaticResource TasteCardTemplate}" ElementPrepared="TasteCard_Prepared" ElementClearing="TasteCard_Clearing" Visibility="Collapsed">
                     <ItemsRepeater.Layout>
-                        <UniformGridLayout MinItemWidth="147" MaximumRowsOrColumns="7" MinColumnSpacing="12" MinRowSpacing="12" ItemsJustification="SpaceBetween" MinItemHeight="221" />
+                        <UniformGridLayout MaximumRowsOrColumns="6" MinColumnSpacing="16" MinRowSpacing="20" />
                     </ItemsRepeater.Layout>
-                    <ItemsRepeater.ItemTemplate>
-                        <DataTemplate x:DataType="vm:TasteSeedItemViewModel">
-                            <Button Tag="{x:Bind}" Click="Item_Click" Background="Transparent" BorderThickness="0" Padding="0" CornerRadius="12" HorizontalAlignment="Left"
-                                    AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
-                                <Grid Width="147" Height="221" CornerRadius="12" Background="Transparent">
-                                    <controls:DefaultArtwork MediaType="{x:Bind Item.Type}" Thumbhash="{x:Bind Item.PosterThumbhash}" />
-                                    <Image Source="{x:Bind Item.PosterUrl, Converter={StaticResource UrlToImage}}" Stretch="UniformToFill"
-                                           Loaded="TastePoster_Loaded" ImageOpened="TastePoster_ImageOpened" ImageFailed="TastePoster_ImageFailed"  FlowDirection="LeftToRight"/>
-                                    <Border Background="{StaticResource AccentBrush}" Opacity="0.2" Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource BoolToVis}}" CornerRadius="12" />
-                                    <Border Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,8,0" CornerRadius="14" BorderThickness="1" BorderBrush="#99FFFFFF" Background="#66000000" Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource InverseBoolToVis}}" />
-                                    <Border Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,8,0" CornerRadius="14" BorderThickness="1" BorderBrush="{StaticResource AccentBrush}" Background="{StaticResource AccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource BoolToVis}}">
-                                        <FontIcon Glyph="&#xE73E;" FontSize="16" Foreground="{StaticResource AccentForegroundBrush}" />
-                                    </Border>
-                                </Grid>
-                            </Button>
-                        </DataTemplate>
-                    </ItemsRepeater.ItemTemplate>
                 </ItemsRepeater>
-                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Visibility="{x:Bind ViewModel.IsLoadingMore, Mode=OneWay, Converter={StaticResource BoolToVis}}">
-                    <ProgressRing Width="18" Height="18" IsActive="{x:Bind ViewModel.IsLoadingMore, Mode=OneWay}" />
-                    <TextBlock Text="Loading more" Foreground="{StaticResource SecondaryTextBrush}" VerticalAlignment="Center"  loc:Localized.Text="web.home.tasteSeed.loadingMore"/>
+                <ItemsRepeater x:Name="TasteSkeletonGrid" ItemsSource="{x:Bind SkeletonItems}" ItemTemplate="{StaticResource TasteSkeletonTemplate}" ElementPrepared="TasteSkeleton_Prepared" AutomationProperties.AccessibilityView="Raw">
+                    <ItemsRepeater.Layout>
+                        <UniformGridLayout MaximumRowsOrColumns="7" MinColumnSpacing="16" MinRowSpacing="20" />
+                    </ItemsRepeater.Layout>
+                </ItemsRepeater>
+                <Border x:Name="TasteLoadNotice" Margin="0,20" Visibility="Collapsed" />
+                <StackPanel x:Name="TasteEmpty" Padding="0,96" Spacing="12" Visibility="Collapsed">
+                    <TextBlock Text="No items to show yet" loc:Localized.Text="web.home.tasteSeed.emptyTitle" FontSize="16" FontWeight="Medium" TextAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                    <TextBlock Text="Once your library has matched content, you'll see popular titles here." loc:Localized.Text="web.home.tasteSeed.emptyBody" FontSize="14" TextAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
+                    <Button x:Name="TasteContinueButton" Content="Continue" loc:Localized.Content="web.home.tasteSeed.continue" Style="{StaticResource GhostButtonStyle}" HorizontalAlignment="Center" Margin="0,16,0,0" Click="Cancel_Click" />
                 </StackPanel>
-                <TextBlock Text="That's everything popular on this server." HorizontalAlignment="Center"
-                           FontSize="12" Foreground="{StaticResource TertiaryTextBrush}"
-                           Visibility="{x:Bind ViewModel.HasReachedEnd, Mode=OneWay, Converter={StaticResource BoolToVis}}" loc:Localized.Text="web.home.tasteSeed.end"/>
+                <Grid x:Name="TasteBrowseEnd" MinHeight="60" Padding="0,20" Visibility="Collapsed">
+                    <StackPanel x:Name="TasteLoadingMore" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Visibility="Collapsed">
+                        <ProgressRing x:Name="TasteLoadingRing" Width="16" Height="16" MinWidth="16" MinHeight="16" IsActive="False" />
+                        <TextBlock Text="Loading more" loc:Localized.Text="web.home.tasteSeed.loadingMore" FontSize="14" VerticalAlignment="Center" Foreground="{StaticResource SecondaryTextBrush}" />
+                    </StackPanel>
+                    <TextBlock x:Name="TasteEndText" Text="That's everything popular on this server." loc:Localized.Text="web.home.tasteSeed.end" FontSize="14" TextAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" Visibility="Collapsed" />
+                </Grid>
             </StackPanel>
         </ScrollViewer>
+        <Border x:Name="TasteFooter" Grid.Row="3" Padding="16,12" BorderBrush="{StaticResource BorderBrush}" Visibility="Collapsed">
+            <StackPanel x:Name="TasteFooterRow" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                <Button x:Name="TasteBackButton" Style="{StaticResource GhostButtonStyle}" CornerRadius="20" Padding="16,8" Height="36" VerticalAlignment="Center" Click="Back_Click" />
+                <Button x:Name="TasteNextButton" Style="{StaticResource AccentButtonStyle}" CornerRadius="20" Padding="20,8" MinHeight="40" Click="Next_Click" />
+                <Button x:Name="FooterDoneButton" Style="{StaticResource AccentButtonStyle}" CornerRadius="20" Padding="20,8" MinHeight="40" Click="Done_Click" />
+                <Border x:Name="TasteRoundNotice" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Page>

@@ -115,6 +115,8 @@ public sealed class SlicedContent : Grid
         _placeholder = null;
         Children.Add(content);
         BuiltContent = content;
+        // Replacing the placeholder need not change the slot's reserved size.
+        Services.TextSizeWatch.Rebuilt(this, content);
         if (_whenBuilt is { } action)
             DispatcherQueue.TryEnqueue(() =>
             {

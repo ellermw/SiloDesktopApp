@@ -483,10 +483,11 @@ public sealed class SiloApiClientTests
         });
         var api = new RecommendationsApi(CreateClient(handler));
 
-        var page = await api.GetTasteSeedItemsAsync(2, 0);
-        var result = await api.SubmitTasteSeedAsync(["movie-1", "movie-2"]);
+        var owner = api.CaptureIdentityContext();
+        var page = await api.GetTasteSeedPageAsync(owner, 2, null);
+        var result = await api.SubmitTasteSeedAsync(owner, ["movie-1", "movie-2"]);
 
-        Assert.Equal(2, page.NextOffset);
+        Assert.Equal("next-page", page.NextCursor);
         Assert.Equal(2, result.Added);
         Assert.Equal("/api/v2/recommendations/taste-seed/items?limit=2", requests[0].Path);
         Assert.Equal("/api/v2/recommendations/taste-seed", requests[1].Path);
