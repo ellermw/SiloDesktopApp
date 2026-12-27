@@ -150,7 +150,8 @@ public sealed partial class MpvOscRuntimeTests
     public void AnOlderOpenScreenCannotReturnWhenItsReplacementEnds() => Assert.Equal("passed", LiveCaptions("""
         local number, property, at = mp.get_property_number, mp.get_property, 15
         local old = event('0:00:10.00', open, {15, 0, 'OLD'})
-        local snapshot = old .. '\n' .. event('0:00:14.00', '0:00:16.00', {15, 0, 'NEW'})
+        local both = old .. '\n' .. event('0:00:14.00', '0:00:16.00', {15, 0, 'NEW'})
+        local snapshot = both
         mp.get_property_number = function(name, default) if name == 'time-pos' then return at end return number(name, default) end
         mp.get_property = function(name, default) if name == 'sub-text/ass-full' then return snapshot end return property(name, default) end
         handlers['osc-live-captions']('true')
@@ -158,6 +159,12 @@ public sealed partial class MpvOscRuntimeTests
         hear('sub-text/ass-full', event('0:00:30.00', open, {15, 0, 'BEFORE SEEK'}))
         live.captions.restarted() hidden(1)
         assert(#drawn() == 1 and drawn()[1].text == 'NEW', 'wrong screen at the landing point')
+        at, snapshot = 17, old
+        live.captions.discontinuity() live.captions.restarted() hidden(1)
+        assert(#drawn() == 0, 'a forward seek revived a superseded screen')
+        at, snapshot = 15, both
+        live.captions.discontinuity() live.captions.restarted() hidden(1)
+        assert(#drawn() == 1 and drawn()[1].text == 'NEW', 'lost the replacement on seeking back')
         at, snapshot = 16, old
         live.captions.restarted() -- buffering, not another seek
         hear('sub-text/ass-full', snapshot) hidden(1)
@@ -165,6 +172,11 @@ public sealed partial class MpvOscRuntimeTests
         at = 11
         live.captions.discontinuity() live.captions.restarted() hidden(1)
         assert(#drawn() == 1 and drawn()[1].text == 'OLD', 'backward seek lost the earlier screen')
+        at = 14 hidden(1)
+        assert(#drawn() == 0, 'the earlier screen played past its replacement')
+        at = 17
+        live.captions.new_file() live.captions.restarted() hidden(1)
+        assert(#drawn() == 1 and drawn()[1].text == 'OLD', 'a previous file suppressed the new screen')
         """));
 
     [Fact]
@@ -225,6 +237,34 @@ public sealed partial class MpvOscRuntimeTests
         says({15, 12, 'SAME'}) hidden(1)
         local foot = drawn()[1].y
         assert(middle > 200 and middle < 360 and foot > 600, 'isolated rows lost their vertical positions')
+        """, 1280, 720));
+
+    [Fact]
+    public void LetterboxedUpperCaptionRowsKeepTheirAuthoredHeights() => Assert.Equal("passed", LiveCaptions("""
+        local native = mp.get_property_native
+        mp.get_property_native = function(name, fallback)
+            if name == 'osd-dimensions' then return {w=1280, h=720, mt=90, mb=90, ml=0, mr=0} end
+            return native(name, fallback)
+        end
+        handlers['osc-live-captions']('true')
+        local last = 0
+        for row = 1, 3 do
+            says({row, 12, 'SAME'}) hidden(1)
+            local y, half = drawn()[1].y, live.captions.look.step / 2
+            assert(y - half >= 90 and y + half <= 630, 'caption outside the picture')
+            assert(y > last, 'letterboxing collapsed distinct upper rows')
+            last = y
+        end
+        """, 1280, 720));
+
+    [Fact]
+    public void ADistantLowerCaptionDoesNotMoveTheMiddleRow() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        says({6, 12, 'MIDDLE'}) hidden(1)
+        local middle = drawn()[1].y
+        says({6, 12, 'MIDDLE'}, {15, 12, 'FOOT'}) hidden(1)
+        local rows = drawn()
+        assert(#rows == 2 and near(rows[1].y, middle) and rows[2].y > 600, 'a distant lower row moved the middle row')
         """, 1280, 720));
 
     [Fact]
