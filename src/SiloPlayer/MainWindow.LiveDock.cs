@@ -18,8 +18,6 @@ namespace SiloPlayer;
 // it. The player is minimized meanwhile (PlayerService.LiveTvDock.cs).
 public sealed partial class MainWindow
 {
-    private const double ServerActivityTop = 24;
-
     private LiveDockBar? _liveDockBar;
     private LiveChannelPlayback? _liveDockChannel;
     private ILiveDock? _liveDockGuide;
@@ -89,7 +87,7 @@ public sealed partial class MainWindow
         LiveDockRow.Visibility = Visibility.Collapsed;
         LiveDockRow.Child = null;
         LiveDockRow.Margin = new Thickness(0);
-        MainServerActivityButton.Margin = new Thickness(0, ServerActivityTop, 20, 0);
+        PlaceActivityButton();
     }
 
     private void OnLiveDockWindowSized(object sender, SizeChangedEventArgs e) => FitLiveDock();
@@ -99,8 +97,7 @@ public sealed partial class MainWindow
         if (_liveDockBar == null) return;
         var layout = LiveDockLayout.For(RootGrid.ActualWidth, RootGrid.ActualHeight);
         _liveDockBar.Fit(layout);
-        // Server Activity floats over the page's head, which is under the bar now.
-        MainServerActivityButton.Margin = new Thickness(0, ServerActivityTop + layout.Height, 20, 0);
+        PlaceActivityButton();
     }
 
     private void ShowLiveDock()

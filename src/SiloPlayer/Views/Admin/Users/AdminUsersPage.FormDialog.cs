@@ -26,10 +26,10 @@ public sealed partial class AdminUsersPage
         return true;
     }
 
-    private bool FormBlocked(AdminUsersOperation operation)
+    private bool FormBlocked(AdminUsersOperation operation, string? accountId = null)
     {
         if (_dialog != null || LiveFormBlocked()) return true;
-        var account = _location.Segment(0);
+        var account = accountId ?? _location.Segment(0);
         if (!_workspace.NeedsReviewFor(account, operation)) return false;
         RenderAt();
         _notice.Text = _workspace.ReceiptReview(account, operation) != null

@@ -23,18 +23,19 @@ public sealed partial class AdminUsersPage
 
     /// <summary>
     /// The one confirmation dialog of Admin › Users. The write is sent under the fresh account and the reads it names (an invitation or code row that changed since it was drawn is never
-    /// acted on), and an outcome nobody can confirm blocks a second send from the same window. The ViewAs caller adopts its own result; a deleted account returns to the list.
+    /// acted on), and an outcome nobody can confirm blocks a second send from the same window. View as hands its session to the window; a deleted account returns to the list.
     /// </summary>
     private Task<AdminUsersDocument?> ConfirmAsync(ConfirmText text, AdminUsersWrite write, bool sensitiveResult = false, long? expectedGeneration = null) =>
         ConfirmFreshAsync(_ => text, write, sensitiveResult, expectedGeneration);
 
     /// <summary>The same dialog, worded from the account as it is read when the window opens: a name to type is the name the account has now.</summary>
-    private async Task<AdminUsersDocument?> ConfirmFreshAsync(Func<JsonObject, ConfirmText> describe, AdminUsersWrite write, bool sensitiveResult = false, long? expectedGeneration = null)
+    private async Task<AdminUsersDocument?> ConfirmFreshAsync(Func<JsonObject, ConfirmText> describe, AdminUsersWrite write, bool sensitiveResult = false, long? expectedGeneration = null,
+        string? accountId = null)
     {
         var generation = expectedGeneration ?? _generation;
         RequireGeneration(generation);
-        if (FormBlocked(write.Operation)) return null;
-        var review = await FreshReviewAsync(generation);
+        if (FormBlocked(write.Operation, accountId)) return null;
+        var review = await FreshReviewAsync(generation, accountId);
         var text = describe(review.User);
         await CheckListCapabilityAsync(write.Operation, generation);
         write = await GuardedAsync(write, generation);

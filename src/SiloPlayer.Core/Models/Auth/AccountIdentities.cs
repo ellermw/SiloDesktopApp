@@ -30,4 +30,7 @@ public sealed class AccountImpersonation
 
     /// <summary>The administrator account acting as this account. Kept as sent (the API documents a string).</summary>
     public System.Text.Json.JsonElement? ImpersonatorUserId { get; set; }
+
+    /// <summary>The administrator's username; empty when that account no longer exists.</summary>
+    public string? ImpersonatorUsername { get; set; }
 }

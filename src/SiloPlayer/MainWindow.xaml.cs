@@ -140,6 +140,7 @@ public sealed partial class MainWindow : Window
         _themeService = App.Services.GetRequiredService<ThemeService>();
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         _uiCustomizationService.Changed += OnUICustomizationChanged;
+        _uiCustomizationService.ShortcutsChanged += OnShortcutPinsChanged;
 
         NavView.PaneOpening += NavView_PaneOpening;
         NavView.PaneOpened += NavView_PaneOpened;
@@ -195,6 +196,7 @@ public sealed partial class MainWindow : Window
         _playerService.StateChanged += OnPlayerStateChanged;
         _playerService.AudiobookPresentationChanged += OnMiniPlayerAudiobookPresentationChanged;
         _authService.LoggedOut += OnAuthLoggedOut;
+        InitializeViewAs();
         _authService.UserChanged += OnAccountAuthorityChanged;
         _authService.ProfileChanged += OnAccountAuthorityChanged;
         _authService.ProfileVerificationRequired += OnProfileVerificationRequired;
@@ -691,7 +693,9 @@ public sealed partial class MainWindow : Window
         _playerService.StateChanged -= OnPlayerStateChanged;
         _playerService.AudiobookPresentationChanged -= OnMiniPlayerAudiobookPresentationChanged;
         _uiCustomizationService.Changed -= OnUICustomizationChanged;
+        _uiCustomizationService.ShortcutsChanged -= OnShortcutPinsChanged;
         _authService.LoggedOut -= OnAuthLoggedOut;
+        _authService.ViewAsChanged -= OnViewAsChanged;
         _authService.UserChanged -= OnAccountAuthorityChanged;
         _authService.ProfileChanged -= OnAccountAuthorityChanged;
         _authService.ProfileVerificationRequired -= OnProfileVerificationRequired;
@@ -2108,6 +2112,9 @@ public sealed partial class MainWindow : Window
             if (!_sidebarPinsReady)
                 _ = RunShellWorkAsync("home_catchup_sidebar_pins",
                     () => RefreshSidebarPinsAsync(shellKey, owner.Token));
+            // Changes made elsewhere while the event channel was away.
+            else if (_uiCustomizationService.UsesShortcutPins)
+                _ = RunShellWorkAsync("home_catchup_sidebar_shortcuts", () => CatchUpShortcutPinsAsync(shellKey, owner.Token));
         }
     }
 
@@ -2133,6 +2140,7 @@ public sealed partial class MainWindow : Window
     {
         void Refresh()
         {
+            UpdateViewAsBanner();
             // A switch in place (Settings) has no navigation of its own to drop the last person's history.
             _navigationService.ReconcileHistory();
             if (ContentFrame.Content is Views.Admin.AdminShellPage admin) admin.ReconcileFrameOwner();
@@ -2435,6 +2443,7 @@ public sealed partial class MainWindow : Window
                 _catalogApi.InvalidateLibraryCache();
             App.Services.GetService<NotInterestedService>()?.ReceiveRealtime(channel, eventName, data);
             NotifyEpisodeSpoilerSettingFromRealtime(channel, eventName, data);
+            NotifyShortcutPinsFromRealtime(channel, eventName, data);
             NotifyInheritedPreferenceFromRealtime(channel, eventName, data);
             NotifyAppLanguageFromRealtime(channel, eventName, data);
             _playerService.ReceivePlaybackSettingChange(channel, eventName, data);
@@ -3947,7 +3956,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ===== Sidebar pins (webui parity: sidebar_pins user setting) =====
+    // ===== Sidebar pins (nav.shortcuts, see MainWindow.SidebarPins.cs; ui.sidebar_pins on older servers) =====
 
     private sealed class SidebarPinRow
     {
@@ -4210,6 +4219,21 @@ public sealed partial class MainWindow : Window
         var shellKey = _hydratedShellKey;
         var context = _apiClient.CaptureContext();
         if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+        var shortcuts = await RequireShortcutPinModeAsync();
+        if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+        if (shortcuts)
+        {
+            var settings = _settingsService.Load();
+            await _uiCustomizationService.EnsureLoadedForPinToggleAsync(settings, () => _settingsService.SaveInBackground(settings));
+            if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+            if (!_uiCustomizationService.UsesShortcutPins || _uiCustomizationService.IsUnavailable)
+                throw new InvalidOperationException("Silo could not load the shared sidebar pins.");
+            ApplyShortcutPins();
+            var present = !IsSidebarPin(libraryId, pinType, pinId);
+            await SetShortcutPinAsync(libraryId, pinType, pinId, label, present);
+            if (!IsCurrentSidebarMutationOwner(shellKey)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
+            return IsSidebarPin(libraryId, pinType, pinId);
+        }
         await _sidebarPinsMutationGate.WaitAsync();
         try
         {
@@ -4267,6 +4291,15 @@ public sealed partial class MainWindow : Window
         var shellKey = _hydratedShellKey;
         var context = _apiClient.CaptureContext();
         if (!IsCurrentSidebarMutation(shellKey, context)) return;
+        var shortcuts = await RequireShortcutPinModeAsync();
+        if (!IsCurrentSidebarMutation(shellKey, context)) return;
+        if (shortcuts)
+        {
+            // The destination names the entry; the label travels with it because the item schema asks for one.
+            var label = GetSidebarPins(libraryId, pinType).FirstOrDefault(pin => pin.Id == pinId).Label ?? "";
+            await SetShortcutPinAsync(libraryId, pinType, pinId, label, present: false);
+            return;
+        }
         await _sidebarPinsMutationGate.WaitAsync();
         try
         {
@@ -4329,6 +4362,17 @@ public sealed partial class MainWindow : Window
 
         // A successful pin mutation supersedes snapshots already in flight.
         var writeEpoch = Volatile.Read(ref _sidebarPinsWriteEpoch);
+        bool? shortcuts;
+        try { shortcuts = await _uiCustomizationService.ReadShortcutPinModeAsync(cancellationToken); }
+        catch (OperationCanceledException) { return; }
+        if (shellKey == null || !_apiClient.IsCurrentContext(context) || !IsCurrentShellHydration(shellKey, cancellationToken))
+            return;
+        if (shortcuts != false)
+        {
+            if (shortcuts == true) await LoadShortcutPinsAsync(shellKey, cancellationToken);
+            else _sidebarPinsReady = false;
+            return;
+        }
         try
         {
             var settingsApi = App.Services.GetRequiredService<SiloPlayer.Core.Api.SettingsApi>();
@@ -4696,6 +4740,7 @@ public sealed partial class MainWindow : Window
     private void OnAuthLoggedOut()
     {
         if (_savedRestoreInProgress) return; // Restore owns its retry/login route and preserves the selected server.
+        if (_authService.IsLoggedIn) return; // Starting or ending View as: another session is already in place (OnViewAsChanged).
         _pendingAccessRefresh = false;
         RetireAppLanguageOwner();
         DispatcherQueue.TryEnqueue(async () =>
@@ -4711,6 +4756,8 @@ public sealed partial class MainWindow : Window
                 // Auth loss is authoritative; close the UI even if playback cleanup fails.
             }
 
+            RestorePersonalChoices();
+            UpdateViewAsBanner();
             var settings = _settingsService.Load();
             if (!string.IsNullOrEmpty(settings.LastProfileId))
             {

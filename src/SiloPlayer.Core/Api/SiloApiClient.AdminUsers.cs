@@ -70,7 +70,6 @@ public partial class SiloApiClient
         var origin = context.BaseUrl;
         var result = new AdminUsersDocument(value, response.Headers.ETag?.ToString())
         {
-            ViewAsBaseUrl = viewAs ? origin : null,
             RevokeViewAs = viewAs ? access => RevokeAdminViewAsAsync(origin, access) : null
         };
         try { lease.ThrowIfRetired(); linked.Token.ThrowIfCancellationRequested(); }
@@ -82,12 +81,14 @@ public partial class SiloApiClient
         return result;
     }
 
+    internal static Models.Auth.LoginResponse? ReadViewAsSession(JsonObject body) => body.Deserialize<Models.Auth.LoginResponse>(JsonOptions);
+
     private async Task RevokeAdminViewAsAsync(string origin, string access)
     {
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            using var request = new HttpRequestMessage(HttpMethod.Post, AdminUserViewAs.ServerUri(origin, "/api/v2/auth/logout"));
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin.TrimEnd('/') + "/api/v2/auth/logout", UriKind.Absolute));
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", access);
             // No admin context, profile headers, token refresh or replay.
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);

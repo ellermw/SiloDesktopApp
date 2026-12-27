@@ -461,6 +461,10 @@ public partial class AuthApi(SiloApiClient client)
             new Dictionary<string, object?>(),
             ct);
 
+    /// <summary>Ends the administrator's viewing session this request is signed in with.</summary>
+    public Task EndViewAsAsync(CancellationToken ct = default)
+        => client.PostNoContentAsync("/api/v2/auth/impersonation/end", new Dictionary<string, object?>(), ct);
+
     public Task<UserInfo> GetMeAsync(CancellationToken ct = default)
         => client.GetAsync<UserInfo>("/api/v2/account/me", ct);
 

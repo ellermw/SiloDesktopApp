@@ -33,6 +33,14 @@ public class LiveGuideProfile
     public bool? ListByGroup { get; set; }
 }
 
+public sealed class SidebarPinImport
+{
+    public string Claim { get; set; } = Guid.NewGuid().ToString("N");
+    // Null until the first legacy read; after that, only unfinished destinations and their failure counts.
+    public Dictionary<string, int>? Pending { get; set; }
+    public HashSet<string> Excluded { get; set; } = [];
+}
+
 public class AppSettings
 {
     public string? AdminActivityLayout { get; set; }
@@ -101,6 +109,10 @@ public class AppSettings
     // Nothing reads or adds to them now; kept so an existing settings file loads and saves as before.
     public List<string> TasteSeedDismissedProfileIds { get; set; } = [];
     public List<string> TasteSeedBannerDismissedProfileIds { get; set; } = [];
+    /// <summary>Profiles ("server|profile") whose ui.sidebar_pins were looked at for the one move to nav.shortcuts:
+    /// false while an import is unfinished, true when there is nothing left to do.</summary>
+    public Dictionary<string, bool> SidebarPinImports { get; set; } = [];
+    public Dictionary<string, SidebarPinImport> SidebarPinImportProgress { get; set; } = [];
     public string UiDateFormat { get; set; } = "auto";
     public string UiTimeFormat { get; set; } = "auto";
     public string UiTextScale { get; set; } = "default";

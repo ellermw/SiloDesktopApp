@@ -324,6 +324,8 @@ public sealed partial class AdminUsersPage
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             var username = user.Text("username");
             buttons.Children.Add(Wire(IconAction("history", T("web.admin.users.list.historyAria", ("username", username)), 28, 12), () => { OpenHistory(user); return Task.CompletedTask; }));
+            if (CanViewAs(user))
+                buttons.Children.Add(Wire(IconAction("user-round", T("web.admin.users.list.viewAsAria", ("username", username)), 28, 12), () => BeginViewAsAsync(id), !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs)));
             if (RowManage(user))
                 buttons.Children.Add(Wire(IconAction("pencil", T("web.admin.users.list.editAria", ("username", username)), 28, 12), () => { Navigate(id, "access"); return Task.CompletedTask; }));
             Place(buttons, 7);
@@ -366,6 +368,8 @@ public sealed partial class AdminUsersPage
             Wire(link, () => { Navigate(id, "overview"); return Task.CompletedTask; });
             grid.Children.Add(link);
             var menuItems = new List<Button> { Wire(MenuButton(T("web.admin.users.list.historyAria", ("username", username))), () => { OpenHistory(user); return Task.CompletedTask; }) };
+            if (CanViewAs(user))
+                menuItems.Add(Wire(MenuButton(T("web.admin.users.list.viewAsAria", ("username", username))), () => BeginViewAsAsync(id), !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs)));
             if (RowManage(user)) menuItems.Add(Wire(MenuButton(T("web.admin.users.list.editAria", ("username", username))), () => { Navigate(id, "access"); return Task.CompletedTask; }));
             var menu = MenuTrigger(menuItems, T("web.admin.users.list.moreActions", ("username", username)), size: 40);
             menu.Margin = new(0, 2, 4, 0); menu.VerticalAlignment = VerticalAlignment.Top;
