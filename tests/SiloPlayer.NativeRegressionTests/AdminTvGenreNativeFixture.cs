@@ -219,6 +219,8 @@ internal static class AdminTvGenreNativeFixture
                 "duplicates, empty genres and counts are said");
             Check(Status() == "15 channels will be created" && Command("TvGenreCreate").Content as string == "Create 15 channels", "the footer says how many will be made: " + Status());
             string Status() => Part<TextBlock>("TvGenreStatus").Text;
+            bool OrderIsWhole() => Tree(Part<ComboBox>("TvGenreOrder")).OfType<TextBlock>().Where(text => text.Text.Length > 0).All(text => !text.IsTextTrimmed);
+            Check(OrderIsWhole(), "the chosen order is not cut");
             await CaptureAsync(Ground(), "admin-tv-genre-table-1440.png");
 
             // --- Ticking changes rows in place and keeps the scroll position ---------------------------------------------
@@ -274,6 +276,8 @@ internal static class AdminTvGenreNativeFixture
                     && all.Right <= ground.ActualWidth && start.Right <= ground.ActualWidth, $"everything is inside the dialog at {width} ({ground.ActualWidth} x {ground.ActualHeight})");
                 Check(!Overlap(Place("TvGenreCancel"), create) && !Overlap(Place("TvGenreStatus"), create) && !Overlap(start, all) && !Overlap(Place("TvGenreOrder"), start),
                     "nothing is stacked over its neighbour at " + width);
+                Check(Math.Abs(start.X - Place("TvGenreOrder").X) < 1 || start.X > Place("TvGenreOrder").Right, "the number box stands under its label at " + width);
+                Check(OrderIsWhole(), "the chosen order is not cut at " + width);
                 await CaptureAsync(ground, $"admin-tv-genre-table-{width}.png");
             }
             await SizeAsync(1440);

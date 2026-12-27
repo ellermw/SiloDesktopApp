@@ -37,6 +37,8 @@ internal sealed class AdminTvGenreChannelsView
     /// <summary>From this window width the dialog has the WebUI's centered shape.</summary>
     private const double CenteredFrom = 1024;
     private const int PlaceholderRows = 10;
+    /// <summary>Room for the longest order in the app's font; the WebUI's 288 would cut the one chosen to begin with.</summary>
+    private const double OrderWidth = 312;
 
     private readonly AdminTvGenreChannels _state;
     private readonly XamlRoot _root;
@@ -47,7 +49,7 @@ internal sealed class AdminTvGenreChannelsView
     private readonly ScrollViewer _scroll;
 
     private readonly Grid _controls = new() { ColumnSpacing = 12, RowSpacing = 12 };
-    private readonly AdminTvSelect _order = new("TvGenreOrder", Text.T("builder.bulk.order"), 288);
+    private readonly AdminTvSelect _order = new("TvGenreOrder", Text.T("builder.bulk.order"), OrderWidth);
     private readonly StackPanel _orderField;
     private readonly TextBox _start;
     private readonly StackPanel _startField;
@@ -102,6 +104,9 @@ internal sealed class AdminTvGenreChannelsView
         _orderField = Field(Text.T("builder.bulk.order"), _order.Box);
         _start = LogsNativeUi.Input("", "TvGenreStart", 112);
         _start.MaxLength = 9;
+        // Where the field has a line to itself, the box stays at its start, under its label.
+        _start.HorizontalAlignment = HorizontalAlignment.Left;
+        _start.Padding = new(12, 8, 12, 4);
         _start.BorderBrush = Ui.Brush("InputBorderBrush");
         AutomationProperties.SetName(_start, Text.T("builder.bulk.firstNumber"));
         _start.TextChanged += (_, _) =>
@@ -292,7 +297,7 @@ internal sealed class AdminTvGenreChannelsView
     /// <summary>Order, number and the two buttons on one line, as far as they fit, as the WebUI wraps them.</summary>
     private void LayOutControls(double width)
     {
-        var lines = width >= 620 ? 1 : width >= 412 ? 2 : 3;
+        var lines = width >= 644 ? 1 : width >= 436 ? 2 : 3;
         _controls.ColumnDefinitions.Clear();
         _controls.RowDefinitions.Clear();
         if (lines < 3)
@@ -302,7 +307,7 @@ internal sealed class AdminTvGenreChannelsView
         }
         _controls.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         for (var at = 0; at < lines; at++) _controls.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        _order.Box.Width = lines < 3 ? 288 : double.NaN;
+        _order.Box.Width = lines < 3 ? OrderWidth : double.NaN;
         _order.Box.HorizontalAlignment = lines < 3 ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         Place(_orderField, 0, 0, 1);
         Place(_startField, lines == 3 ? 1 : 0, lines == 3 ? 0 : 1, 1);
