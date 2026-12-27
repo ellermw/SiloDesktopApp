@@ -1328,6 +1328,14 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         return _stopping = WaitForRelease(Task.WhenAll(_stops));
     }
 
+    // Called after StopAsync. The short channel-change wait is not a retirement barrier:
+    // a late start adds its own stop, and a scheduled program may still be posting progress.
+    internal async Task DrainRetirementAsync()
+    {
+        await _controller.PendingStarts;
+        await Task.WhenAll(_stops);
+    }
+
     // --- what is said
 
     private TvPlayChannel? Known => (_lineup.View.Channel ?? _nowPlaying.View.Channel) is { } known && known.Id == _channelId ? known : null;

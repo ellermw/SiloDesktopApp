@@ -42,7 +42,8 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
-                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
+                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind,
+                    ProfileSwitchWaitsForScheduledStop);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
         }
@@ -351,6 +352,31 @@ internal static partial class LiveTvPlaybackNativeFixture
             }
             await provider.GetRequiredService<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer>().OpenAsync(new("m", auth.SelectedProfileId));
             await ProgramPlays("The Long Crossing");
+        }
+
+        private async Task ProfileSwitchWaitsForScheduledStop()
+        {
+            await provider.GetRequiredService<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer>().OpenAsync(new("m", auth.SelectedProfileId));
+            await ProgramPlays("The Long Crossing");
+            var guard = (SemaphoreSlim)Get(service.Manager!, "_progressGuard")!;
+            await guard.WaitAsync();
+            var posted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.BeforeReply = call => call.Method == "POST" && call.Path.EndsWith("/progress", StringComparison.Ordinal) && posted.TrySetResult()
+                ? release.Task : Task.CompletedTask;
+            try
+            {
+                var choosing = service.CloseBeforeProfileSwitchAsync("second");
+                await Task.Delay(750);
+                guard.Release();
+                await posted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                await Task.Delay(2600); // Past the channel-change timeout, still inside the final POST's budget.
+                Require(!choosing.IsCompleted && server.Playing == 1, "The channel-change timeout released the outgoing profile before DELETE.");
+                release.SetResult();
+                using (await choosing)
+                    Require(server.Playing == 0, "The scheduled program did not stop before the profile switch.");
+            }
+            finally { release.TrySetResult(); server.BeforeReply = null; }
         }
 
         private async Task ExitLeavesNothingBehind()

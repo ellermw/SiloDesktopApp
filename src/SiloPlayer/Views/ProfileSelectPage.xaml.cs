@@ -275,9 +275,17 @@ public sealed partial class ProfileSelectPage : Page
 
     private async void SignOutButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!IsEnabled) return;
+        IsEnabled = false;
         ViewModel.CancelProfileLoad(); _activePinDialog?.Hide();
-        var authService = App.Services.GetRequiredService<AuthService>();
-        await authService.LogoutAsync();
+        try
+        {
+            if (App.Services.GetService<PlayerService>() is { } player)
+                await player.LogoutAfterPlaybackAsync();
+            else
+                await App.Services.GetRequiredService<AuthService>().LogoutAsync();
+        }
+        finally { IsEnabled = true; }
     }
 
     private ContentDialog? _activePinDialog;

@@ -4639,16 +4639,7 @@ public sealed partial class MainWindow : Window
     private async void Logout_Click(object sender, RoutedEventArgs e)
     {
         DismissProfileFlyout();
-        try
-        {
-            await _playerService.CloseAsync();
-        }
-        catch
-        {
-            // Signing out must not be blocked by a failed final playback report.
-        }
-
-        await _authService.LogoutAsync();
+        await _playerService.LogoutAfterPlaybackAsync();
     }
 
     private void OnAuthLoggedOut()

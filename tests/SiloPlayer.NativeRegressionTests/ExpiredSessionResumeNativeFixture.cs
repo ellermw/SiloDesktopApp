@@ -1702,23 +1702,69 @@ internal static class ExpiredSessionResumeNativeFixture
             finally { wire.BeforeSync = null; final.TrySetResult(); }
 
             await BeginBookAsync();
-            var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            wire.BeforeSync = ct => last.Task.WaitAsync(ct);
+            service.SetPaused(true);
+            await Until(() => service.IsPaused, 3, "The book did not pause before the reanchor.");
+            var pausedBook = service.Manager!;
+            var originalPlan = pausedBook.CurrentSession!;
+            var reporting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeProgress = ct => { reporting.TrySetResult(); return answer.Task.WaitAsync(ct); };
+            var reanchoring = (Task)Call(service, "ReportSeekProgressAsync", 137d, true)!;
             try
             {
+                await reporting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                var newPlan = await pausedBook.ReplanSeekAsync(137);
+                Check(!reanchoring.IsCompleted && newPlan.SessionId == originalPlan.SessionId && !ReferenceEquals(originalPlan, newPlan),
+                    "The seek report did not overlap a same-session reanchor.");
+            }
+            finally { wire.BeforeProgress = null; answer.TrySetResult(); }
+            await reanchoring;
+            Check(wire.BookPositions.Contains(137000), "The reanchor lost the paused book's forced seek save.");
+
+            var earlier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => earlier.Task.WaitAsync(ct);
+            try
+            {
+                var seeking = (Task)Call(service, "ReportSeekProgressAsync", 138d, true)!;
+                await Until(() => wire.BookPositions.Contains(138000), 3, "The seek's catalog overwrite did not dispatch.");
+                var writes = wire.BookPositions.Count;
+                wire.BeforeSync = ct => last.Task.WaitAsync(ct);
                 var closing = service.CloseAsync();
                 await Until(() => service.State == PlayerState.Idle && !service.PendingProgressSave.IsCompleted, 4, "Close did not detach the book.");
                 starts = wire.Starts;
                 wire.NextPlan = new(Direct, origin, FileId: 41);
                 var replay = service.PlayAsync("fixture-book", fromStart: true);
                 await Until(() => Field(service, "_playRequestCts") != null || replay.IsCompleted, 3, "Replay never reached preparation.");
+                Check(!seeking.IsCompleted && !closing.IsCompleted && !replay.IsCompleted && wire.Starts == starts && wire.BookPositions.Count == writes,
+                    "Close or replay overtook an already-dispatched seek overwrite.");
+                earlier.SetResult();
+                await seeking;
+                await Until(() => wire.BookPositions.Count == writes + 1, 3, "The queued final overwrite did not dispatch.");
                 Check(!closing.IsCompleted && !replay.IsCompleted && wire.Starts == starts, "Replay overtook a pending final overwrite.");
                 last.SetResult();
                 await Task.WhenAll(closing, replay).WaitAsync(TimeSpan.FromSeconds(10));
                 Check(wire.Starts == starts + 1, "The saved book did not reopen.");
             }
-            finally { wire.BeforeSync = null; last.TrySetResult(); }
+            finally { wire.BeforeSync = null; earlier.TrySetResult(); last.TrySetResult(); }
             await service.CloseAsync();
+
+            wire.NextPlan = new(Direct, origin, SourceStart: 1);
+            await service.PlayAsync("fixture-book", startPositionOverride: 301);
+            await Until(() => service.ActiveMediaFileId == 42 && (bool)Field(service, "_transportHasFirstOutput")!, 10, "Part two did not play.");
+            var retiring = service.Manager!;
+            stops = wire.Stops;
+            wire.StartFailures.Enqueue(new PlaybackPlanTerminalException("stream_limit_reached", null, retryable: true));
+            wire.StartFailures.Enqueue(new InvalidOperationException("Synthetic replacement failure"));
+            await (Task)Call(service, "RecoverInterruptedStreamAsync", 900d, "progress-reporting-failed", null)!;
+            Check(wire.StartFailures.IsEmpty && wire.Stops == stops + 1 && retiring.CurrentSession == null &&
+                ReferenceEquals(service.Manager, retiring) && Field(service, "_playbackTerminalState") != null,
+                "The failed retry did not retain the book after retiring its transport.");
+            sent = wire.Writes.Count;
+            Choose(await OpenPickerAsync(), "fixture");
+            await HomeAsync("fixture");
+            Check(wire.Writes.Skip(sent).Contains(("book", "second")) && wire.BookPositions.Last() == 900000,
+                "Switching after a failed replacement lost the outgoing listener's whole-book position.");
         }
 
         private async Task EndAsync(Case run)
@@ -1880,6 +1926,7 @@ internal static class ExpiredSessionResumeNativeFixture
         internal int Starts => Volatile.Read(ref _starts);
         internal int Stops => Volatile.Read(ref _stops);
         internal ConcurrentQueue<string> StartBodies { get; } = new();
+        internal ConcurrentQueue<Exception> StartFailures { get; } = new();
         internal ConcurrentQueue<long> BookPositions { get; } = new();
         internal ConcurrentQueue<string> SyncBodies { get; } = new();
         internal bool Household;
@@ -1934,6 +1981,7 @@ internal static class ExpiredSessionResumeNativeFixture
             var id = parts.Length > 4 ? parts[4] : "";
             if (request.Method == HttpMethod.Post && path.EndsWith("/start"))
             {
+                if (StartFailures.TryDequeue(out var failure)) throw failure;
                 if (Interlocked.Exchange(ref _startHold, null) is { } hold) { StartHeld.TrySetResult(); await hold.Task.WaitAsync(ct); }
                 var text = await request.Content!.ReadAsStringAsync(ct);
                 using var body = JsonDocument.Parse(text);

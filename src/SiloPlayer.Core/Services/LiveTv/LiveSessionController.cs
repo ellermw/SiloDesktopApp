@@ -81,6 +81,9 @@ public sealed class LiveSessionController
     private string? _unfinishedId;
     /// <summary>The start on its way, for the channel the viewer is on.</summary>
     private Flight? _flight;
+    // Includes abandoned requests and earlier attempts still capable of returning a session.
+    private readonly HashSet<Task> _sentStarts = [];
+    public Task PendingStarts => Task.WhenAll(_sentStarts);
     /// <summary>The channel the viewer is on; null after <see cref="Leave"/>.</summary>
     private string? _target;
     /// <summary>Bumped by every change of target, so a poll or a retry of an earlier one is dropped.</summary>
@@ -388,12 +391,25 @@ public sealed class LiveSessionController
             flight.Hevc = ready.Capabilities.ContainsKey("video_codecs");
             var start = new TvPlaySessionStart(ready.Installation, _playerInstanceId, flight.AttemptId, ready.Capabilities,
                 flight.ReplaceSessionId, _deps.MaxTimeshiftSeconds);
+            var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _sentStarts.Add(settled.Task);
+            void Finish()
+            {
+                _sentStarts.Remove(settled.Task);
+                settled.TrySetResult();
+            }
             _clock.Observe(() => _deps.Start(flight.ChannelId, start, cancel.Token), session =>
             {
                 deadline.Dispose();
                 // Also one that comes after its deadline: every request of a start gets the same session.
-                Answered(flight, session);
-            }, Failure);
+                // Let Answered register any unheld-session DELETE before releasing the drain.
+                try { Answered(flight, session); }
+                finally { Finish(); }
+            }, error =>
+            {
+                try { Failure(error); }
+                finally { Finish(); }
+            });
         }, Failure);
     }
 

@@ -77,7 +77,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             .AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "live-images")))
-            .AddSingleton<ItemDetailPrefetchCache>().AddTransient<ProfileSelectViewModel>();
+            .AddSingleton<ItemDetailPrefetchCache>().AddTransient<ProfileSelectViewModel>().AddTransient<ServerSelectViewModel>();
         more?.Invoke(services);
         await using var provider = services.BuildServiceProvider();
         servicesField.SetValue(null, provider);
@@ -465,6 +465,38 @@ internal static partial class LiveTvPlaybackNativeFixture
             using (await choose("second"))
                 Require(!service.IsLiveTv && service.State == PlayerState.Idle && server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1,
                     "A different profile did not retire the channel exactly once.");
+
+            var player = provider.GetRequiredService<ILiveChannelPlayer>();
+            Task<IDisposable?>? switching = null;
+            await WithHeldReply("POST", "/api/v2/tv/channels/d/session", () => player.OpenAsync(new("d", auth.SelectedProfileId)), async _ =>
+            {
+                await page.ViewModel.SelectProfileCommand.ExecuteAsync(new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })
+                    .WaitAsync(TimeSpan.FromSeconds(8));
+                Require(auth.SelectedProfileId == "fixture" && page.ViewModel.CanUseProfileCards && page.ViewModel.ErrorMessage != null,
+                    "A timed-out start transferred the identity or prevented retry.");
+                switching = choose("second");
+                Require(!switching.IsCompleted && service.State == PlayerState.Idle && !service.IsLiveTv,
+                    "Retry forgot the pending start after Live detached.");
+            });
+            using (await switching!)
+                Require(server.Latest.ChannelId == "d" && server.Count("DELETE", "/api/v2/tv/sessions/" + server.Latest.Id) == 1,
+                    "The abandoned start was not stopped before the switch.");
+
+            await player.OpenAsync(new("c", auth.SelectedProfileId));
+            await Watching("c");
+            service.SetState(PlayerState.Minimized);
+            var stop = "/api/v2/tv/sessions/" + server.Latest.Id;
+            await WithHeldReply("DELETE", stop, () =>
+            {
+                Call(page, "SignOutButton_Click", page, new RoutedEventArgs());
+                return Task.CompletedTask;
+            }, async _ =>
+            {
+                await player.OpenAsync(new("d", auth.SelectedProfileId));
+                Require(!service.IsLiveTv && auth.SelectedProfileId == "fixture", "Sign-out retired the owner or admitted another start during DELETE.");
+            });
+            await Until(() => auth.SelectedProfileId == null, "The picker did not finish signing out.");
+            Require(server.Count("DELETE", stop) == 1, "Picker sign-out did not send exactly one live stop.");
         }
 
         private Task NothingOfTheLibraryWasAsked()
