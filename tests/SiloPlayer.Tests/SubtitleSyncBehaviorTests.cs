@@ -115,6 +115,80 @@ public class SubtitleSyncBehaviorTests
     }
 
     [Fact]
+    public void TwoFailedRestartConfirmationsKeepWatchedProgressAndFallbackPolling()
+    {
+        var entry = new SubtitleSyncObservation { WatchedJobId = "4" };
+        var poll = RunningState("matching", .9);
+        entry.Observe(poll);
+        var sent = entry.Revision;
+        Assert.Equal(SubtitleSyncUpdate.Confirm, entry.Observe(RunningState("analyzing", 0), realtime: true));
+        Assert.True(entry.TryBeginRead(confirming: true));
+        Assert.Equal(SubtitleSyncUpdate.Confirm, entry.Observe(RunningState("analyzing", .05), realtime: true));
+        Assert.False(entry.TryBeginRead(confirming: true));
+
+        Assert.False(entry.ShouldReportReadFailure(sent));
+        Assert.True(entry.FinishRead());
+        Assert.False(entry.ShouldReportReadFailure(sent));
+        Assert.False(entry.FinishRead());
+        Assert.Same(poll, entry.State);
+        Assert.Equal(90, new SubtitleSyncFeedback().Progress(entry)!.Value.Percent);
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(SubtitleSyncPolicy.ShouldPoll(entry.State.Sync, now, entry.LastPush, now.Add(SubtitleSyncPolicy.PollInterval)));
+    }
+
+    [Fact]
+    public void ConfirmationQueuedBehindSuccessfulPollStillFailsQuietly()
+    {
+        var entry = new SubtitleSyncObservation { WatchedJobId = "4" };
+        entry.Observe(RunningState("matching", .9));
+        Assert.True(entry.TryBeginRead());
+        Assert.False(entry.TryBeginRead(confirming: true));
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(RunningState("matching", .95), readRevision: entry.Revision));
+        Assert.True(entry.FinishRead());
+        Assert.False(entry.ShouldReportReadFailure(entry.Revision));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedRetryReportsOrdinaryFailureOnlyUntilANewerPushArrives(bool watch)
+    {
+        var entry = new SubtitleSyncObservation { WatchedJobId = "4" };
+        entry.Observe(RunningState("matching", .9));
+        Assert.True(entry.TryBeginRead(confirming: true));
+        Assert.False(entry.TryBeginRead(watch: watch));
+        Assert.False(entry.TryBeginRead(confirming: true));
+        Assert.True(entry.FinishRead());
+        var sent = entry.Revision;
+        Assert.True(entry.ShouldReportReadFailure(sent));
+        entry.Observe(RunningState("matching", .98), realtime: true);
+        Assert.False(entry.ShouldReportReadFailure(sent));
+        var result = new SubtitleSyncState { Key = "stored-4", Sync = new() { Id = "4", Status = "synced" } };
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(result, realtime: true));
+        Assert.False(entry.ShouldReportReadFailure(sent));
+        Assert.False(entry.FinishRead());
+        Assert.Same(result.Sync, entry.WatchedJob);
+    }
+
+    [Fact]
+    public void StaleWatchReadSharesAQueuedConfirmationWithoutLosingItsWatch()
+    {
+        var entry = new SubtitleSyncObservation();
+        entry.Observe(RunningState("matching", .9));
+        Assert.True(entry.TryBeginRead(watch: true));
+        var sent = entry.Revision;
+        Assert.False(entry.TryBeginRead(confirming: true));
+        entry.Observe(RunningState("matching", .98), realtime: true);
+        Assert.Equal(SubtitleSyncUpdate.Ignored, entry.Observe(RunningState("matching", .95), readRevision: sent));
+        Assert.True(entry.FinishRead());
+        Assert.True(entry.ShouldReportReadFailure(entry.Revision));
+        var restart = RunningState("analyzing", .1);
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(restart, readRevision: entry.Revision));
+        Assert.Same(restart.Sync, entry.WatchedJob);
+        Assert.False(entry.FinishRead());
+    }
+
+    [Fact]
     public void NewerPushInvalidatesAnInFlightRetryConfirmation()
     {
         var entry = new SubtitleSyncObservation();

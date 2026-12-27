@@ -10,26 +10,51 @@ internal class SubtitleSyncObservation
     public SubtitleSyncState State = new();
     public long Revision;
     public DateTimeOffset? LastPush;
-    public bool Reading, ReadAgain;
+    public bool Reading;
+    public bool ReadAgain => _pendingConfirmation.HasValue;
     public string? WatchedJobId, AnnouncedJobId;
-    private bool _watchOnRead;
+    private bool _watchOnRead, _confirming;
+    private bool? _pendingConfirmation;
     public SubtitleSyncJob? WatchedJob => State.Sync is { } job && job.Id == WatchedJobId ? job : null;
 
-    public bool TryBeginRead(bool watch = false)
+    // A shared retry is quiet only if every queued request is a confirmation.
+    private void QueueRead(bool confirming) => _pendingConfirmation = (_pendingConfirmation ?? true) && confirming;
+
+    public bool TryBeginRead(bool watch = false, bool confirming = false)
     {
         _watchOnRead |= watch;
-        if (Reading) { ReadAgain = true; return false; }
+        if (Reading) { QueueRead(confirming); return false; }
         Reading = true;
+        _confirming = confirming;
         return true;
     }
 
+    public bool FinishRead()
+    {
+        if (_pendingConfirmation is bool confirming)
+        {
+            _confirming = confirming;
+            _pendingConfirmation = null;
+            return true;
+        }
+        Reading = false;
+        return false;
+    }
+
+    public bool CanApplyRead(long sentRevision)
+    {
+        if (SubtitleSyncPolicy.CanApplyObservation(sentRevision, Revision)) return true;
+        QueueRead(_confirming);
+        return false;
+    }
+
+    public bool ShouldReportReadFailure(long sentRevision) => !_confirming &&
+        SubtitleSyncPolicy.CanApplyObservation(sentRevision, Revision) &&
+        (State.Sync == null || SubtitleSyncPolicy.InProgress(State.Sync));
+
     public SubtitleSyncUpdate Observe(SubtitleSyncState next, bool realtime = false, long? readRevision = null)
     {
-        if (readRevision is long sent && !SubtitleSyncPolicy.CanApplyObservation(sent, Revision))
-        {
-            ReadAgain = true;
-            return SubtitleSyncUpdate.Ignored;
-        }
+        if (readRevision is long sent && !CanApplyRead(sent)) return SubtitleSyncUpdate.Ignored;
         if (next.Sync != null && !SubtitleSyncPolicy.AcceptJob(State.Sync, next.Sync))
             return SubtitleSyncUpdate.Ignored;
         if (realtime)
