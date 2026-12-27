@@ -39,7 +39,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     private string _shownFilter = "";
     private bool _active, _disposed;
 
-    internal LiveBrowserView(LiveBrowse browse, string? dockedChannelId = null, LiveGuideChoices? choices = null)
+    internal LiveBrowserView(LiveBrowse browse, string? dockedChannelId = null, LiveDockEntry? entry = null)
     {
         _reads = App.Services.GetRequiredService<TvReadCoordinator>();
         _pageSettings = App.Services.GetRequiredService<LivePageSettings>();
@@ -61,7 +61,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         SmoothWheelScrolling.Attach(_page);
         ArtworkViewport.For(_page, ArtworkMotionPolicy.GridDeferSpeed);
         Content = new Grid { Children = { _page, _noticeHost } };
-        (_model, _view) = Make(browse, choices);
+        (_model, _view) = Make(browse, entry);
 
         _clock.Tick += (_, _) => Tick();
         SizeChanged += (_, args) => Fit(args.NewSize.Width);
@@ -76,20 +76,21 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>Where the page is, as an address the way back carries.</summary>
-    internal string Browse => _model.Browse.ToString();
+    internal LiveBrowse CurrentBrowse => _model.Browse;
+    internal string Browse => CurrentBrowse.ToString();
     internal LiveDockVisit CaptureVisit() => new(Browse, _model.Choices);
     internal string? ProfileId => _model.ProfileId;
     internal ScrollViewer PageScroller => _page;
 
     private void Post(Action action) => DispatcherQueue.TryEnqueue(() => action());
 
-    private (LiveViewModel, ILiveView) Make(LiveBrowse browse, LiveGuideChoices? choices = null)
+    private (LiveViewModel, ILiveView) Make(LiveBrowse browse, LiveDockEntry? entry = null)
     {
         var profile = _client.CaptureIdentityContext().ProfileId;
         _context.ProfileId = profile;
         _context.TextScale = App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
         var model = new LiveViewModel(_reads, _pageSettings, _settings, Post, _client.BaseUrl, profile, _host.KnownSettings, _dockedChannelId);
-        model.Open(browse, choices);
+        model.Open(browse, entry?.TakeChoices(model.Choices));
         ILiveView view = new OnNowView(_context, model, _reads, Post, OpenTitle);
         model.Changed += Draw;
         _viewHost.Child = view.Element;
@@ -118,7 +119,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>Goes to an address on this page.</summary>
-    internal void Open(LiveBrowse browse, LiveGuideChoices? choices = null) => _model.Open(browse, choices);
+    internal void Open(LiveBrowse browse, LiveDockEntry? entry = null) => _model.Open(browse, entry?.TakeChoices(_model.Choices));
 
     internal Task CatchUpAfterReconnectAsync() => _model.CatchUpAfterReconnectAsync();
 

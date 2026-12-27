@@ -13,7 +13,7 @@ namespace SiloPlayer.Views;
 /// <param name="ProfileId">The profile the address was made for: another one starts from its own choices.</param>
 public sealed record LivePageArgs(string? Browse, string? ProfileId)
 {
-    internal LiveDockVisit? Dock { get; set; }
+    internal LiveDockEntry? Dock { get; init; }
 }
 
 /// <summary>
@@ -30,7 +30,7 @@ public sealed partial class LivePage : Page
     private CancellationTokenSource? _asking;
     private LivePageArgs? _entry;
     private LiveBrowse _opening = LiveBrowse.Everything;
-    private LiveGuideChoices? _openingChoices;
+    private LiveDockEntry? _openingDock;
     private bool _navigated, _failed, _shown = true;
 
     public LivePage()
@@ -64,18 +64,15 @@ public sealed partial class LivePage : Page
         _navigated = true;
         _capability.Changed += OnCapability;
         var args = e.Parameter as LivePageArgs;
-        // The Frame reuses the parameter on refresh. Only the initial Stop owns the dock's address and choices.
-        var dock = args?.Dock;
-        if (dock != null) args!.Dock = null;
-        var owned = args?.ProfileId == null || args.ProfileId == _client.CaptureIdentityContext().ProfileId;
-        var browse = owned ? LiveBrowse.Parse(dock?.Browse ?? args?.Browse) : LiveBrowse.Everything;
-        _openingChoices = owned ? dock?.Choices : null;
+        var owned = args == null || (args.ProfileId == null && args.Dock == null) || args.ProfileId == _client.CaptureIdentityContext().ProfileId;
+        _openingDock = owned ? args?.Dock : null;
+        var browse = owned ? _openingDock?.CurrentBrowse ?? LiveBrowse.Parse(args?.Browse) : LiveBrowse.Everything;
         if (_browser != null)
         {
             // Back shows the page as it was left. A new visit, or a way back to another entry, goes where it says: a plain one
             // to what the profile left the page on, without the search and the type, which are passing choices.
             var back = e.NavigationMode is NavigationMode.Back or NavigationMode.Forward && Equals(args, _entry);
-            if (!back) _browser.Open(browse, _openingChoices);
+            if (!back) _browser.Open(browse, _openingDock);
         }
         _entry = args;
         _opening = browse;
@@ -85,6 +82,9 @@ public sealed partial class LivePage : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        // The Frame also reuses this entry when an automatic refresh replaces the page.
+        if (_openingDock != null && _browser != null && _browser.ProfileId == _entry?.ProfileId)
+            _openingDock.CurrentBrowse = _browser.CurrentBrowse;
         _navigated = false;
         _asking?.Cancel();
         _asking = null;
@@ -106,7 +106,7 @@ public sealed partial class LivePage : Page
         }
         if (_capability.IsAvailable)
         {
-            if (_browser == null) _browser = new LiveBrowserView(_opening, choices: _openingChoices);
+            if (_browser == null) _browser = new LiveBrowserView(_opening, entry: _openingDock);
             if (!_root.Children.Contains(_browser))
             {
                 _root.Children.Clear();

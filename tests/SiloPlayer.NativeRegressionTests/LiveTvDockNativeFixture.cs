@@ -43,7 +43,7 @@ internal static partial class LiveTvPlaybackNativeFixture
 
         internal Task RunDockAsync() => StepsAsync(TheNKeyDocksThePlayingChannel, TheBarPausesAndTheAppIsBrowsed, TheBarFollowsTheWindow,
             EscapeAndAPressGoBackToThePlayer, TheBarSaysWhyThereIsNoPicture, OnNowStandsBesideThePicture, GoingElsewhereLeavesTheBar,
-            ShellDestinationsRevealTheCurrentRoute, StopLeavesForWhereTheGuideWas, ReconnectAndStopOverRetainedLive,
+            ShellDestinationsRevealTheCurrentRoute, StopLeavesForWhereTheGuideWas, ReconnectAndStopOverRetainedLive, StopVisitsKeepTheirFilters,
             StopRespectsNewerNavigation, RevokingLiveAccessClosesTheGuide, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         // ---- the bar ---------------------------------------------------------------------------------------------------
@@ -429,18 +429,56 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Until(() => service.State == PlayerState.Idle && cached.Browse.ShowsAll && cached.Layout == OnNowLayout.List, "Stop restored stale filters or layout.");
             Require(ReferenceEquals(page, Pages.Content) && Pages.Visibility == Visibility.Visible, "Stop did not return to the retained Live page.");
 
-            LiveViewModel Remount()
-            {
-                var previous = Pages.Content;
-                Require(provider.GetRequiredService<NavigationService>().RefreshCurrentEntry() && !ReferenceEquals(previous, Pages.Content), "Live did not remount.");
-                return (LiveViewModel)Get(Get(Pages.Content, "_browser")!, "_model")!;
-            }
-            var fresh = Remount();
+            var fresh = RemountLive();
             Require(fresh.Browse.ShowsAll && fresh.Layout == OnNowLayout.List && fresh.FavoriteCount == 1, "Idle overwrote the dock's saved choices.");
             fresh.PickFavorites();
             fresh.PickLayout(OnNowLayout.Cards);
-            var refreshed = Remount();
+            var refreshed = RemountLive();
             Require(refreshed.Browse.Favorites && refreshed.Layout == OnNowLayout.Cards, "A refresh replayed the old Stop visit.");
+        }
+
+        private LiveViewModel LivePageModel => (LiveViewModel)Get(Get(Pages.Content, "_browser")!, "_model")!;
+
+        private LiveViewModel RemountLive()
+        {
+            var previous = Pages.Content;
+            Require(provider.GetRequiredService<NavigationService>().RefreshCurrentEntry() && !ReferenceEquals(previous, Pages.Content), "Live did not remount.");
+            return LivePageModel;
+        }
+
+        private async Task StopVisitsKeepTheirFilters()
+        {
+            async Task<LiveBrowse> StopAt(string channel, string search, string kind, bool favorites)
+            {
+                await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new(channel, auth.SelectedProfileId));
+                await Watching(channel);
+                await OnNowBesideAsync();
+                var browser = Descendants(GuideHost).Single(view => view.GetType().Name == "LiveBrowserView");
+                var dock = (LiveViewModel)Get(browser, "_model")!;
+                dock.ShowAll();
+                if (favorites) dock.PickFavorites();
+                dock.SetSearch(search);
+                dock.PickKind(kind);
+                var address = dock.Browse;
+                Invoke(StopIt);
+                await Until(() => service.State == PlayerState.Idle && LivePageModel.Browse == address, "Stop lost the guide's filters.");
+                return address;
+            }
+
+            var garden = await StopAt("a", "Garden", "series", favorites: false);
+            var news = await StopAt("b", "News", "news", favorites: true);
+            var navigation = provider.GetRequiredService<NavigationService>();
+            navigation.GoBackImmediately();
+            Require(LivePageModel.Browse == garden, "Back did not restore the first Stop visit.");
+            navigation.GoForwardImmediately();
+            Require(LivePageModel.Browse == news, "Forward did not restore the second Stop visit.");
+
+            var fresh = RemountLive();
+            Require(fresh.Browse == news, "A refresh lost the dock's search or program type.");
+            fresh.SetSearch("Harbour");
+            fresh.PickKind("movie");
+            var edited = fresh.Browse;
+            Require(RemountLive().Browse == edited, "A refresh lost the edited search or program type.");
         }
 
         private async Task ReconnectWithFailedGroups()

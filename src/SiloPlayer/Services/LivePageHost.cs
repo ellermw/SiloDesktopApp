@@ -33,7 +33,7 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
 
     public void Open(string? browse, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(browse, profileId));
 
-    public void OpenFromDock(LiveDockVisit visit, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(null, profileId) { Dock = visit });
+    public void OpenFromDock(LiveDockVisit visit, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(visit.Browse, profileId) { Dock = new(visit.Choices) });
 
     public ILiveDock CreateDock(string channelId, string? browse) => new Dock(channelId, browse);
 
@@ -80,5 +80,20 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
             _view.Dispose();
             _frame.Child = null;
         }
+    }
+}
+
+/// <summary>One identity per Stop, even when two visits start at the same address.</summary>
+internal sealed class LiveDockEntry(LiveGuideChoices? choices)
+{
+    internal LiveBrowse? CurrentBrowse { get; set; }
+
+    // Only the first opening takes the dock's preferences. Later openings still have an exact
+    // address (including All), but use the retained or newly loaded profile choices.
+    internal LiveGuideChoices TakeChoices(LiveGuideChoices current)
+    {
+        var opening = choices ?? current;
+        choices = null;
+        return opening;
     }
 }
