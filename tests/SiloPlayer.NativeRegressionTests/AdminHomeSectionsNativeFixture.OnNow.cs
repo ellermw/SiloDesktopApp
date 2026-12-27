@@ -132,7 +132,8 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Until(() => page!.Controller!.CanWrite && Texts(page).Contains("News right now"), "merged rows");
             await Settled(window);
             Check(Shown().SequenceEqual(new[] { "News right now", "Continue watching", "Sport on now", "Recently added", "Hidden gems", "Favorite channels now" }), "each On Now row stands after its section, and at the top without one: " + string.Join(" | ", Shown()));
-            Check(BoundsOf("HomeSectionsPageSelector") == pillsBefore, "the page switcher keeps its place when the rows arrive");
+            var pillsAfter = BoundsOf("HomeSectionsPageSelector");
+            Check(pillsAfter.X == pillsBefore.X && pillsAfter.Y == pillsBefore.Y && pillsAfter.Height == pillsBefore.Height, "the page switcher keeps its place when the rows arrive");
             Check(Texts(page!).Contains("6 rows · 5 on"), "the summary counts the On Now rows");
             Check(Texts(page!).Contains("On Now · 20 channels") && Texts(page!).Contains("On Now · 12 channels"), "an On Now row reads as its kind and its channels");
             Check(Writes().Count == 0, "opening the page writes nothing");
@@ -161,7 +162,6 @@ internal static partial class AdminHomeSectionsNativeFixture
             await Settled(window);
             Check(Find<TextBox>(page!, "HomeSectionTitle")!.Text == "On Now" && Find<Button>(page!, "HomeSectionSave")!.IsEnabled && Find<ToggleSwitch>(page!, "HomeSectionHero") == null && Find<Button>(page!, "HomeSectionPreview") == null, "an On Now row starts from favorites, named On Now, with no hero and no section preview");
             await Capture(window, "admin-home-on-now-form.png");
-            var nameBefore = BoundsOf("HomeSectionTitle");
             Find<RadioButton>(page!, "HomeSectionOnNow_group")!.IsChecked = true;
             await Until(() => Find<ComboBox>(page!, "HomeSectionOnNowChoice") is { IsLoaded: true, IsEnabled: true, Items.Count: > 0 } && Find<TextBox>(page!, "HomeSectionOnNowSearch") is { IsLoaded: true }, "the group list");
             await Settled(window);

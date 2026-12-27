@@ -184,7 +184,8 @@ internal sealed class AdminHomeOnNowSourcePicker : StackPanel
         _search.Visibility = paged ? Visibility.Visible : Visibility.Collapsed;
         if (groups != null)
         {
-            if (_typed.Text != groups.Typed) _typed.Text = groups.Typed;
+            // A box being typed in is left alone: the search follows it, not the other way round.
+            if (_typed.FocusState == FocusState.Unfocused && _typed.Text != groups.Typed) _typed.Text = groups.Typed;
             var pages = groups.HasPages ? Visibility.Visible : Visibility.Collapsed;
             _page.Visibility = _previous.Visibility = _next.Visibility = pages;
             if (!groups.Loading)
