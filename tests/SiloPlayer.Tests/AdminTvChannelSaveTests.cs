@@ -87,20 +87,52 @@ public sealed class AdminTvChannelSaveTests
     }
 
     [Fact]
-    public void SavesCollectionsAfterTheRuleWithNoValidatorOfTheirOwn()
+    public void SavesCollectionsAfterTheRuleUnderEachCollectionsOwnValidator()
     {
         var server = new Server(Server.Record("""{"collection_ids":["1","2"]}"""));
+        server.Collections.Add(Server.Collection("2", json: """{"channel_ids":["9","7","6"]}"""));
+        server.Collections.Add(Server.Collection("4", json: """{"channel_ids":["8","3"],"etag":"\"four\""}"""));
         Run(server, async (_, landed, save) =>
         {
             // Someone else put it in "5" and took it out of "1" since the page was read.
             server.Channel!["collection_ids"] = new JsonArray("2", "5");
             var saved = await save(new() { Rule = Rule, Collections = new(["4"], ["2"]) });
-            // The set is read again just before it is written.
-            Assert.Equal([Server.Rule + " \"c1\"", Server.Read + " -", Server.Memberships + " -"], Sent(server));
-            Assert.Equal("""{"collection_ids":["5","4"]}""", server.Calls.Last().Body!.ToJsonString());
-            Assert.Equal([AdminTvSaveStep.Rule, AdminTvSaveStep.Collections], landed.Select(step => step.Step));
+            Assert.Equal([Server.Rule + " \"c1\"", "GET collections/2 -", "PUT collections/2/channels \"k\"",
+                "GET collections/4 -", "PUT collections/4/channels \"four\"", Server.Read + " -"], Sent(server));
+            Assert.Equal("""{"channel_ids":["9","6"]}""", server.Of("PUT collections/2/channels").Single().Body!.ToJsonString());
+            Assert.Equal("""{"channel_ids":["8","3","7"]}""", server.Of("PUT collections/4/channels").Single().Body!.ToJsonString());
+            Assert.Equal([AdminTvSaveStep.Rule, AdminTvSaveStep.Collections, AdminTvSaveStep.Collections], landed.Select(step => step.Step));
+            Assert.Equal(["5"], landed[1].Channel.Value.CollectionIds!);
             Assert.Equal(["5", "4"], saved.Value.CollectionIds!);
             Assert.Equal("\"c2\"", saved.Etag);
+        });
+    }
+
+    [Fact]
+    public void AConcurrentCollectionEditIsRetriedInTheNewOrderWithoutReplacingOtherMemberships()
+    {
+        var server = new Server(Server.Record("""{"collection_ids":["1"]}"""));
+        var collection = Server.Collection("4", json: """{"channel_ids":["9","6"]}""");
+        server.Collections.Add(collection);
+        const string put = "PUT collections/4/channels";
+        var held = new TaskCompletionSource();
+        server.Held[put] = held.Task;
+        Run(server, async (_, _, save) =>
+        {
+            var saving = save(new() { Collections = new(["4"], []) });
+            await AdminTvChannelBench.UntilAsync(() => server.Of(put).Any(), "the guarded collection write");
+            collection["channel_ids"] = new JsonArray("6", "8");
+            collection["etag"] = "\"new\"";
+            server.Channel!["collection_ids"] = new JsonArray("5");
+            server.Channel["etag"] = "\"theirs\"";
+            held.SetResult();
+            var saved = await saving;
+            Assert.Equal([put, put], server.Writes);
+            Assert.Equal(["\"k\"", "\"new\""], server.Of(put).Select(call => call.IfMatch));
+            Assert.Equal("""["6","8","7"]""", collection["channel_ids"]!.ToJsonString());
+            Assert.Equal("""["5","4"]""", server.Channel["collection_ids"]!.ToJsonString());
+            Assert.Equal(["5", "4"], saved.Value.CollectionIds!);
+            Assert.Equal("\"c1\"", saved.Etag);
         });
     }
 

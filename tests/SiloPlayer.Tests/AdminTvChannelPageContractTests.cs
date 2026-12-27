@@ -83,6 +83,47 @@ public sealed class AdminTvChannelPageContractTests : IDisposable
     }
 
     [Fact]
+    public async Task NoAnswerCanRetargetTheChannelBeingEdited()
+    {
+        _answer = """{"id":"different","etag":"\"other\""}""";
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.ReadAsync(_lease, Held.Value.Id));
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.UpdateAsync(_lease, Held, new() { ["name"] = "Two" }));
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.PutCollectionsAsync(_lease, Held.Value.Id, []));
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.PutImageAsync(_lease, Held, AdminTvChannelImage.Logo, AdminTvChannelBench.Image()));
+        _answer = "{\"channel\":" + _answer + "}";
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.PutRuleAsync(_lease, Held, []));
+        var sent = _kit.Http.Requests.Count;
+        foreach (var id in new[] { ".", ".." })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => _api.ReadAsync(_lease, id));
+            await Assert.ThrowsAsync<ArgumentException>(() => _api.DeleteAsync(_lease, Held with { Value = Held.Value with { Id = id } }));
+        }
+        Assert.Equal(sent, _kit.Http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task UploadCanWaitForHeadersBeyondTheOrdinaryTransportTimeout()
+    {
+        var normal = new AdminMonitorHttp();
+        var uploads = new AdminMonitorHttp { Respond = async (_, ct) => { await Task.Delay(60, ct); return AdminMonitorKit.Json(Channel); } };
+        using var ordinary = new HttpClient(normal) { Timeout = TimeSpan.FromMilliseconds(10) };
+        using var longer = new HttpClient(uploads) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new SiloApiClient(ordinary, longer);
+        client.SetBaseUrl("https://silo.test");
+        using var auth = new AuthService(client, new AuthApi(client));
+        auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
+        auth.SetCurrentUser(new() { Id = "1", Username = "synthetic", Role = "admin" });
+        auth.SelectProfile("p1", null, new() { Id = "p1", Name = "Primary", IsPrimary = true });
+        using var authority = new AdminMonitorAuthority(client, auth);
+        using var lease = authority.Capture();
+        var bytes = new byte[AdminTvChannelPageApi.ImageMaxBytes];
+        var saved = await new AdminTvChannelPageApi(client).PutImageAsync(lease, Held, AdminTvChannelImage.Logo, new("logo.png", "image/png", bytes.Length, bytes));
+        Assert.Equal(Held.Value.Id, saved.Value.Id);
+        Assert.Empty(normal.Requests);
+        Assert.Single(uploads.Requests);
+    }
+
+    [Fact]
     public async Task WritesCarryTheValidatorHeldAndAnswerTheNext()
     {
         _answer = Channel[..^1] + ""","warnings":["schedule_capped"],"number_in_use":true,"number_used_by":[{"id":"2","name":"Noir"}]}""";

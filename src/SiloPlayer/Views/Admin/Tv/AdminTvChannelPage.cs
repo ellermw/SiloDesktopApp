@@ -66,7 +66,7 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     private AdminTvChannelPageState? _drawnState;
     private string? _title;
     private double _window;
-    private bool _navigated, _active, _queued, _waited, _started, _picking, _discarded;
+    private bool _navigated, _active, _queued, _waited, _started, _discarded;
 
     FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
     AdminTvLogos? IAdminTvChannelPageHost.Logos => _logos;
@@ -87,7 +87,11 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
         (_api, _authority, _schedules) = (api, authority, App.Services.GetService<IAdminTvScheduleSectionFactory>());
         NavigationCacheMode = NavigationCacheMode.Disabled;
         AutomationProperties.SetAutomationId(this, "AdminTvChannelPage");
-        _leave = new(() => _controller?.Owner, () => !_discarded && _controller?.IsDirty == true, () => _discarded = true);
+        _leave = new(() => _controller?.Owner, () => !_discarded && _controller?.IsDirty == true, () =>
+        {
+            _controller?.CancelImagePick();
+            _discarded = true;
+        });
         _reveal = DispatcherQueue.CreateTimer();
         _reveal.Interval = RevealAfter;
         _reveal.IsRepeating = false;
@@ -302,7 +306,8 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     /// <summary>The channel that was created here has an address of its own. The page goes on as it is.</summary>
     private void OnMoved(string id)
     {
-        _moved = new(AdminRoute.TvChannelEditor) { Segments = [id] };
+        _request = _moved = new(AdminRoute.TvChannelEditor) { Segments = [id] };
+        if (_controller is { } controller) KeepAddress(controller);
         Queue();
     }
 

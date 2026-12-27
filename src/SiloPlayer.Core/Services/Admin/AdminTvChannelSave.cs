@@ -15,10 +15,7 @@ public sealed record AdminTvSavePlan
     public JsonObject? Patch { get; init; }
     /// <summary>The rule to store, when what an existing channel plays changed.</summary>
     public JsonObject? Rule { get; init; }
-    /// <summary>
-    /// What this administrator changed of the collections an existing channel is in. The set is written whole and has no validator, so it is read again
-    /// first and only these changes are applied to it: a membership someone else added or took away meanwhile stays as they left it.
-    /// </summary>
+    /// <summary>Only the memberships changed here, each guarded by the affected collection's validator.</summary>
     public AdminTvSetChange? Collections { get; init; }
     public AdminTvLogoDraft Logo { get; init; } = AdminTvLogoDraft.Keep;
     public AdminTvLogoDraft ScreenLogo { get; init; } = AdminTvLogoDraft.Keep;
@@ -84,10 +81,25 @@ public static class AdminTvChannelSave
             await Run(AdminTvSaveStep.Collections, async () =>
             {
                 var before = current!;
-                var now = (await api.ReadAsync(lease, before.Value.Id, ct)).Value.CollectionIds ?? [];
-                var written = await api.PutCollectionsAsync(lease, before.Value.Id, change.ApplyTo(now), ct);
-                // Only the set is taken from the answer: the validator is still the one the page holds, so a change to the channel itself is still caught.
-                Land(before with { Value = before.Value with { CollectionIds = written.CollectionIds ?? [] } }, AdminTvSaveStep.Collections);
+                var ids = new List<string>(before.Value.CollectionIds ?? []);
+                void Confirm(IReadOnlyList<string> saved) =>
+                    Land(before with { Value = before.Value with { CollectionIds = saved } }, AdminTvSaveStep.Collections);
+
+                foreach (var id in change.Remove.Concat(change.Add))
+                {
+                    var add = change.Add.Contains(id);
+                    await api.SetMembershipAsync(lease, before.Value, id, add, ct);
+                    if (!add) ids.Remove(id);
+                    else if (!ids.Contains(id)) ids.Add(id);
+                    // A later failure must not leave this edit pending for the next save.
+                    Confirm([.. ids]);
+                }
+
+                // Refresh unrelated memberships only. Never advance the channel validator on a collection write.
+                IReadOnlyList<string> latest;
+                try { latest = (await api.ReadAsync(lease, before.Value.Id, ct)).Value.CollectionIds ?? []; }
+                catch (Exception) when (lease.IsCurrent && !ct.IsCancellationRequested) { return; }
+                if (!ids.SequenceEqual(latest)) Confirm(latest);
             });
 
         await WriteImage(plan.Logo, AdminTvChannelImage.Logo, AdminTvSaveStep.Logo);

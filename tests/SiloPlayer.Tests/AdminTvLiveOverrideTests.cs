@@ -59,6 +59,32 @@ public sealed class AdminTvLiveOverrideTests
         Assert.Equal(overrides, AdminTvChannelPageController.Overrides(typed, saved, source, stored));
 
     [Fact]
+    public void ExplicitResetsSendEvenOverridesWhoseTextAlreadyMatchesTheSource()
+    {
+        var server = Live("""{"name":"News","number":"7"}""");
+        AdminTvChannelBench.Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            Assert.False(page.IsDirty);
+            page.UseSourceName();
+            page.UseSourceNumber();
+            Assert.Equal((true, null, null), (page.IsDirty, page.NameNote, page.NumberNote));
+            page.Discard();
+            Assert.False(page.IsDirty);
+            Assert.NotNull(page.NameNote);
+            Assert.NotNull(page.NumberNote);
+            page.UseSourceName();
+            page.UseSourceNumber();
+            server.Channel!["live"]!["name_overridden"] = false;
+            server.Channel["live"]!["number_overridden"] = false;
+            await page.SaveAsync();
+            Assert.Equal(["""{"name":"News","number":"7"}"""], Patches(bench));
+            Assert.Equal((false, null, null), (page.IsDirty, page.NameNote, page.NumberNote));
+        });
+    }
+
+    [Fact]
     public void ANumberIsGivenBackToListOrderByClearingIt()
     {
         AdminTvChannelBench.Run(Live(live: """{"source":{"id":"src-1","name":"Made-up list","enabled":true,"number_mode":"list_order"}}"""), async bench =>
@@ -208,6 +234,33 @@ public sealed class AdminTvLiveOverrideTests
             await bench.Page.SaveAsync();
             Assert.Empty(off.Of(Server.Streams));
             Assert.Single(Patches(bench));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOldOffAnswerCannotBypassTheViewerCheck(bool refreshFails)
+    {
+        var server = Live();
+        server.LiveEnabled = false;
+        AdminTvChannelBench.Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            await AdminTvChannelBench.UntilAsync(() => bench.Page.LiveOn == false, "the old off setting");
+            server.LiveEnabled = true;
+            server.Viewers = 1;
+            if (refreshFails)
+            {
+                bench.Time.Advance(TimeSpan.FromMinutes(2));
+                server.Refuse(Server.Settings, 500, "internal_error", "Unavailable.");
+            }
+            bench.Page.SetEnabled(false);
+            await bench.Page.SaveAsync();
+            Assert.Equal(2, server.Of(Server.Settings).Count());
+            Assert.Single(server.Of(Server.Streams));
+            Assert.Equal((true, 1), (bench.Page.AskingOff, bench.Page.Watching));
+            Assert.Empty(server.Writes);
         });
     }
 

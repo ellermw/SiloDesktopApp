@@ -50,8 +50,8 @@ public sealed partial class AdminTvChannelPageController
     /// </summary>
     public int GuideMinShown { get; private set; }
 
-    public void SetName(string name) { _nameError = ""; Edit(Details with { Name = name }, "name"); }
-    public void SetNumber(string number) { _numberTouched |= number != Details.Number; Edit(Details with { Number = number }, "number"); }
+    public void SetName(string name) { _nameError = ""; if (CanEdit && name != Details.Name) _resetName = false; Edit(Details with { Name = name }, "name"); }
+    public void SetNumber(string number) { _numberTouched |= number != Details.Number; if (CanEdit && number != Details.Number) _resetNumber = false; Edit(Details with { Number = number }, "number"); }
     public void SetCallsign(string callsign) => Edit(Details with { Callsign = callsign }, "callsign");
     public void SetRating(string rating) => Edit(Details with { Rating = rating }, "content_rating");
     public void SetColor(string color) => Edit(Details with { Color = color }, "color");
@@ -71,6 +71,40 @@ public sealed partial class AdminTvChannelPageController
     }
 
     public bool CanEdit => State == AdminTvChannelPageState.Ready && !IsBusy && !IsDeleted;
+
+    private CancellationTokenSource? _picking;
+    public bool PickingImage => _picking != null;
+
+    public async Task PickImageAsync(AdminTvChannelImage which, Func<CancellationToken, Task<AdminTvImageFile?>> pick)
+    {
+        if (PickingImage || !CanEdit || AskingOff || AskingDelete || Owner is not { IsCurrent: true } owner) return;
+        using var picking = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
+        _picking = picking;
+        Raise();
+        try
+        {
+            var image = await pick(picking.Token);
+            if (image == null || !ReferenceEquals(_picking, picking) || !owner.IsCurrent) return;
+            if (which == AdminTvChannelImage.Logo) SetLogo(AdminTvLogoDraft.Upload(image));
+            else SetScreenImage(AdminTvLogoDraft.Upload(image));
+        }
+        catch (Exception) when (picking.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_picking, picking))
+            {
+                _picking = null;
+                Raise();
+            }
+        }
+    }
+
+    public void CancelImagePick()
+    {
+        if (!PickingImage) return;
+        Cancel(ref _picking);
+        Raise();
+    }
 
     public void SetLogo(AdminTvLogoDraft logo)
     {
@@ -93,27 +127,32 @@ public sealed partial class AdminTvChannelPageController
 
     public void SetMembership(string id, bool on)
     {
-        if (!CanEdit || _chosen.Contains(id) == on) return;
+        if (!CanEdit || _chosen.Contains(id) == on || !on && IsSynced(id)) return;
         if (on) _chosen.Add(id); else _chosen.Remove(id);
         if (!IsLive) _record!.ClearFieldErrors(key => key == "collection_ids");
         Raise();
     }
 
-    /// <summary>
-    /// Takes the server's set where this administrator has nothing unsaved in it. What was changed here is always the difference from the set the ticks
-    /// were made from, never from a newer read.
-    /// </summary>
+    private bool IsSynced(string id) => _collections.Value?.Any(row => row.Id == id && SyncedGroup(row) != null) == true;
+
+    /// <summary>Carry only outstanding ticks over each new baseline, including each individually confirmed membership.</summary>
     private void Follow(IReadOnlyList<string>? now, bool saved)
     {
-        if (!saved && !MembershipChange.IsEmpty) return;
-        _chosen = [.. now ?? []];
+        var pending = saved ? null : MembershipChange;
         _chosenFrom = [.. now ?? []];
+        _chosen = pending == null ? [.. _chosenFrom] : [.. pending.ApplyTo(_chosenFrom)];
+        if (pending != null)
+            foreach (var id in pending.Remove.Where(IsSynced)) _chosen.Add(id);
     }
 
     private AdminTvSetChange MembershipChange => AdminTvSetChange.Between(_chosenFrom, _chosen);
 
     private void ClearForm()
     {
+        _uncertainName = CreationCheck = null;
+        CreationChecked = false;
+        _resetName = _resetNumber = false;
+        Cancel(ref _picking);
         Details = new();
         Logo = ScreenImage = AdminTvLogoDraft.Keep;
         if (Schedule is { } schedule)
@@ -272,10 +311,21 @@ public sealed partial class AdminTvChannelPageController
 
     // --- What is unsaved -----------------------------------------------------------------------
 
-    private JsonObject Patch => Channel is { } channel ? AdminTvChannelDraft.Patch(Details, channel) : [];
+    private JsonObject Patch
+    {
+        get
+        {
+            if (Channel is not { } channel) return [];
+            var patch = AdminTvChannelDraft.Patch(Details, channel);
+            // A source that caught up with an override still needs the field sent explicitly.
+            if (_resetName) patch["name"] = Details.Name.Trim();
+            if (_resetNumber) patch["number"] = Details.Number.Trim();
+            return patch;
+        }
+    }
     // A duration the server would refuse is in no patch, and is still an edit.
     private bool DetailsDirty(JsonObject patch) => patch.Any(member => member.Key != "on_screen_logo")
-        || (!IsLive && Details.GuideMin != AdminTvChannelDraft.Of(Channel!).GuideMin);
+        || (!IsLive && AdminTvChannelDraft.ParseGuideMin(Details.GuideMin) == null);
 
     /// <summary>The parts of the page a save would write, as they are named in the save bar.</summary>
     private IReadOnlyList<string> Parts()
@@ -288,14 +338,14 @@ public sealed partial class AdminTvChannelPageController
             Add(Schedule?.Touched == true, "builder.save.partPlays");
             Add(Details != AdminTvChannelDraft.New(_suggested), "builder.save.partDetails");
             Add(_chosen.Count > 0, "builder.save.partGroups");
-            Add(Logo.IsStaged || ScreenImage.IsStaged, "builder.save.partLogo");
+            Add(PickingImage || Logo.IsStaged || ScreenImage.IsStaged, "builder.save.partLogo");
             return parts;
         }
         var patch = Patch;
         Add(Schedule?.Dirty == true, "builder.save.partPlays");
         Add(DetailsDirty(patch), "builder.save.partDetails");
         Add(!MembershipChange.IsEmpty, "builder.save.partGroups");
-        Add(Logo.IsStaged, "builder.save.partLogo");
+        Add(PickingImage || Logo.IsStaged, "builder.save.partLogo");
         Add(patch.ContainsKey("on_screen_logo") || ScreenImage.IsStaged, "channels.field.screenLogo");
         return parts;
     }
@@ -326,7 +376,44 @@ public sealed partial class AdminTvChannelPageController
     /// <summary>The mark of the bar is muted: nothing of a stored channel is at stake.</summary>
     public bool SaveBarIsIdle => IsNew;
     public string SaveBarLabel => Text.T(IsLive ? "channels.live.title" : "builder.save.label");
-    public bool CanSave => !IsBusy && !HasConflict && !IsDeleted;
+    private string? _uncertainName;
+    public bool CreationUncertain => _uncertainName != null;
+    public string? CreationCheck { get; private set; }
+    public bool CreationChecked { get; private set; }
+    public bool CanSave => !IsBusy && !HasConflict && !IsDeleted && !CreationUncertain && !PickingImage;
+
+    public async Task CheckCreationAsync()
+    {
+        if (!CanEdit || _uncertainName is not { } name || CreationCheck == "" || Owner is not { IsCurrent: true } owner) return;
+        CreationChecked = false;
+        CreationCheck = "";
+        Raise();
+        try
+        {
+            var page = await _api.FindCreatedAsync(owner, name);
+            if (!owner.IsCurrent || !ReferenceEquals(Owner, owner)) return;
+            var matches = page.Items.Select(item => $"{item.Name} ({item.Number ?? item.Id})");
+            CreationCheck = page.Items.Count == 0 ? Text.T("builder.save.noMatches")
+                : Text.T("builder.save.matches", ("channels", string.Join(", ", matches)));
+            CreationChecked = true;
+        }
+        catch (Exception error)
+        {
+            if (!owner.IsCurrent || !ReferenceEquals(Owner, owner)) return;
+            CreationCheck = Presentation.ErrorText(error);
+        }
+        Raise();
+    }
+
+    public void ConfirmChannelNotCreated()
+    {
+        if (!CanEdit || !IsNew || !CreationUncertain || !CreationChecked) return;
+        CreationChecked = false;
+        _uncertainName = CreationCheck = null;
+        _record!.ClearError();
+        Raise();
+    }
+
     public string SaveLabel => IsBusy ? Text.T("web.ui.saving") : IsNew ? Text.T("channels.create.submit") : Text.T(_record?.Error.Length > 0 ? "common.tryAgain" : "common.save");
     /// <summary>The second button: Cancel leaves the page of a channel that is not created, Discard takes an existing one back to what is saved.</summary>
     public string DiscardLabel => Text.T(IsNew ? "common.cancel" : "web.shell.unsavedChanges.discard");
@@ -347,6 +434,7 @@ public sealed partial class AdminTvChannelPageController
     {
         get
         {
+            if (CreationUncertain) return Text.T("builder.save.uncertain");
             if (IsLive || HasConflict) return "";
             if (!IsNew) return Blocked?.Text ?? "";
             var nothing = Schedule?.SelectsNothing != false;
@@ -409,6 +497,10 @@ public sealed partial class AdminTvChannelPageController
                 }
                 catch (AdminTvSaveException stopped)
                 {
+                    // A lost or malformed acknowledgement (including a server timeout) isn't proof the POST failed.
+                    if (stopped.Step == AdminTvSaveStep.Create && record.Record == null && ReferenceEquals(record, _record)
+                        && stopped.InnerException is not ApiException { StatusCode: >= 400 and < 500 and not 408 })
+                        _uncertainName = plan.Create!["name"]!.GetValue<string>();
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(stopped.InnerException!);
                     throw;
                 }
@@ -433,16 +525,21 @@ public sealed partial class AdminTvChannelPageController
         if (!ReferenceEquals(record, _record)) return;
         record.Adopt(held);
         var channel = held.Value;
-        if (!IsLive && step is AdminTvSaveStep.Create or AdminTvSaveStep.Details)
+        // Image removal reads the whole channel after DELETE. All detail and rule writes have already landed,
+        // so adopt the readback with its validator now, even if a second image later fails.
+        var removed = step == AdminTvSaveStep.Logo && Logo.Change == AdminTvLogoChange.Remove
+            || step == AdminTvSaveStep.ScreenLogo && ScreenImage.Change == AdminTvLogoChange.Remove;
+        if (removed || step is AdminTvSaveStep.Create or AdminTvSaveStep.Details)
         {
+            _resetName = _resetNumber = false;
             Details = AdminTvChannelDraft.Of(channel);
             GuideMinShown++;
         }
         // The details change what a rule with nothing unsaved goes on from: whether the channel is on, and its minimum guide duration.
-        if (step is AdminTvSaveStep.Create or AdminTvSaveStep.Rule || step == AdminTvSaveStep.Details && Schedule is { Dirty: false })
+        if (step is AdminTvSaveStep.Create or AdminTvSaveStep.Rule || (removed || step == AdminTvSaveStep.Details) && Schedule is { Dirty: false })
             Schedule?.Adopt(channel.Id, channel.ScheduleRule, IsAiring);
         // Every answer carries the channel's collections as they now are.
-        Follow(channel.CollectionIds, step is AdminTvSaveStep.Create or AdminTvSaveStep.Collections);
+        Follow(channel.CollectionIds, saved: step == AdminTvSaveStep.Create);
         if (step == AdminTvSaveStep.Logo) Logo = AdminTvLogoDraft.Keep;
         if (step == AdminTvSaveStep.ScreenLogo) ScreenImage = AdminTvLogoDraft.Keep;
         // The collections and the images do not touch the schedule: a save of those alone leaves what is said of it.
@@ -460,7 +557,7 @@ public sealed partial class AdminTvChannelPageController
     /// <summary>After a conflict: takes the latest channel, with the administrator's own edits kept.</summary>
     public async Task ReloadAsync()
     {
-        if (_record is not { } record || Owner is not { IsCurrent: true }) return;
+        if (PickingImage || _record is not { } record || Owner is not { IsCurrent: true }) return;
         (AdminTvHeldChannel Previous, AdminTvHeldChannel Latest)? moved = null;
         MonitorAuthorityLease? lease = null;
         try
@@ -488,7 +585,7 @@ public sealed partial class AdminTvChannelPageController
         new("rating", form => form.Rating, (form, from) => form with { Rating = from.Rating }),
         new("color", form => form.Color, (form, from) => form with { Color = from.Color }),
         new("enabled", form => form.Enabled, (form, from) => form with { Enabled = from.Enabled }),
-        new("guideMin", form => form.GuideMin, (form, from) => form with { GuideMin = from.GuideMin }),
+        new("guideMin", form => AdminTvChannelDraft.ParseGuideMin(form.GuideMin), (form, from) => form with { GuideMin = from.GuideMin }),
         new("programKind", form => form.ProgramKind, (form, from) => form with { ProgramKind = from.ProgramKind }),
         new("screenLogo", form => form.ScreenLogo, (form, from) => form with { ScreenLogo = from.ScreenLogo }),
     ];
@@ -498,6 +595,8 @@ public sealed partial class AdminTvChannelPageController
     {
         var details = AdminTvRebase.Of(Details, AdminTvChannelDraft.Of(previous), AdminTvChannelDraft.Of(latest), FormFields);
         Details = details.Next;
+        if (_resetName) _resetName = latest.Live is { NameOverridden: true } && latest.Live.SourceName == Details.Name;
+        if (_resetNumber) _resetNumber = latest.Live is { NumberOverridden: true } && latest.Live.SourceNumber == Details.Number;
         var rule = Schedule?.Rebase(latest.ScheduleRule, IsAiring);
         var logo = Logo.Rebase(previous.LogoUrl, latest.LogoUrl);
         Logo = logo.Next;
@@ -526,6 +625,7 @@ public sealed partial class AdminTvChannelPageController
 
     private void ResetTo(AdminTvChannelRecord channel)
     {
+        _resetName = _resetNumber = false;
         Details = AdminTvChannelDraft.Of(channel);
         Logo = ScreenImage = AdminTvLogoDraft.Keep;
         Follow(channel.CollectionIds, saved: true);
@@ -538,6 +638,7 @@ public sealed partial class AdminTvChannelPageController
     public void Discard()
     {
         if (!CanEdit || Channel is not { } channel) return;
+        Cancel(ref _picking);
         ResetTo(channel);
         Schedule?.Discard();
         _record!.ClearError();
@@ -550,7 +651,7 @@ public sealed partial class AdminTvChannelPageController
     /// <summary>A virtual channel that exists can be deleted. A live one would come back with the next refresh: it is turned off.</summary>
     public bool OffersDelete => Channel != null && !IsLive;
     /// <summary>A delete under a stale validator answers 412 and changes nothing.</summary>
-    public bool CanDelete => OffersDelete && !IsDeleted && !HasConflict && !IsBusy;
+    public bool CanDelete => OffersDelete && !IsDeleted && !HasConflict && !IsBusy && !PickingImage;
     public bool AskingDelete { get; private set; }
     public string DeleteTitle => Text.T("channels.deleteTitle", ("name", Channel?.Name ?? ""));
     /// <summary>Why the last try was refused, said in the question.</summary>
@@ -641,10 +742,10 @@ public sealed partial class AdminTvChannelPageController
         if (IsBusy != _busyShown) schedule.SetBusy(_busyShown = IsBusy);
     }
 
-    /// <summary>A channel created on this page takes its own address once nothing is left unsaved, so that the move never asks about unsaved changes.</summary>
+    /// <summary>Creation establishes the address independently of the dirty guard for pending uploads.</summary>
     private void MoveWhenSaved()
     {
-        if (_moved || _id != null || Channel is not { } channel || IsBusy || IsDirty) return;
+        if (_moved || _id != null || Channel is not { } channel) return;
         _moved = true;
         Moved?.Invoke(channel.Id);
     }

@@ -15,15 +15,11 @@ public sealed partial class AdminTvChannelPage
 {
     async void IAdminTvChannelPageHost.Choose(AdminTvChannelImage which)
     {
-        if (_picking || _controller is not { CanEdit: true, Owner: { IsCurrent: true } owner } controller) return;
-        _picking = true;
+        if (_controller is not { } controller) return;
         try
         {
-            if (await PickImage(which, owner.Token) is not { } picked) return;
-            var image = await ReadAsync(picked, owner.Token);
-            if (!_active || !ReferenceEquals(controller, _controller) || !owner.IsCurrent) return;
-            if (which == AdminTvChannelImage.Logo) controller.SetLogo(AdminTvLogoDraft.Upload(image));
-            else controller.SetScreenImage(AdminTvLogoDraft.Upload(image));
+            await controller.PickImageAsync(which, async token => await PickImage(which, token) is { } picked
+                ? await ReadAsync(picked, token) : null);
         }
         catch (OperationCanceledException) { }
         catch (Exception error)
@@ -31,7 +27,6 @@ public sealed partial class AdminTvChannelPage
             LocalLog.AppendException("admin_monitor.txt", error, "tv channel page image");
             if (_active && ReferenceEquals(controller, _controller)) Say(new(AdminTvToastKind.Error, Presentation.ErrorText(error)));
         }
-        finally { _picking = false; }
     }
 
     /// <summary>The image with its bytes, or without them when it is larger than the server takes: it is staged all the same, and the page says so.</summary>
@@ -42,6 +37,7 @@ public sealed partial class AdminTvChannelPage
         return await Task.Run(async () =>
         {
             await using var source = await picked.Open(ct);
+            ct.ThrowIfCancellationRequested();
             using var held = new MemoryStream((int)Math.Max(0, picked.Size));
             var buffer = new byte[81920];
             while (await source.ReadAsync(buffer, ct) is > 0 and var count)
@@ -64,6 +60,7 @@ public sealed partial class AdminTvChannelPage
         ct.ThrowIfCancellationRequested();
         var properties = await file.GetBasicPropertiesAsync();
         var type = file.FileType.ToLowerInvariant() switch { ".png" => "image/png", ".webp" => "image/webp", _ => "image/jpeg" };
-        return new(file.Name, type, (long)properties.Size, async token => await file.OpenStreamForReadAsync().WaitAsync(token));
+        // The open itself cannot be cancelled. ReadAsync takes ownership before checking cancellation.
+        return new(file.Name, type, (long)properties.Size, _ => file.OpenStreamForReadAsync());
     }
 }

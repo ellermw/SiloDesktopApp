@@ -224,6 +224,16 @@ internal static partial class AdminTvChannelPageNativeFixture
 
             string[] panels = ["TvChannelPageBack", "TvChannelPageHead", "TvChannelPageDetails", "TvChannelPageNameInput", "TvChannelPageNumberInput", "TvChannelPageCollectionsPanel", "TvChannelPageAppearancePanel"];
 
+            void CheckCovered()
+            {
+                Check(Get<Button>("TvChannelPageBack").IsEnabled, "Back remains available during loading");
+                foreach (var id in new[] { "TvChannelPageNameInput", "TvChannelPageNumberInput", "TvChannelPageEnabled", "TvChannelPageCollectionsHead", "TvChannelPageAppearanceHead" })
+                {
+                    var control = Get<Control>(id);
+                    Check(!control.IsEnabled && !control.Focus(FocusState.Keyboard), id + " cannot take the keyboard under the placeholders");
+                }
+            }
+
             // First, while no page was open yet: only the row says what the placeholders need room for.
             await Step("opened from the list, and back to it", () => WithAsync(listed, async () =>
             {
@@ -254,12 +264,25 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await OpenAsync("7", drawn: false);
                 await Task.Delay(200);
                 Check(!page.IsDrawn, "the placeholders are up until the channel is read");
+                CheckCovered();
                 var before = Places([.. panels, "TvChannelPageScreenLogoPanel"]);
                 before.Remove("TvChannelPageScreenLogoPanel", out var screen);
                 await CaptureAsync(root, "channel-page-placeholders-1440.png");
                 await LandsAsync(held, "virtual", before);
                 Check(Math.Abs(screen.Y - Bounds(Get<FrameworkElement>("TvChannelPageScreenLogoPanel"), Body()).Y) < 1.5, "the last panel starts where its placeholder did");
                 Check(Get<TextBox>("TvChannelPageNameInput").Text == "Midnight Movies" && !IsShown(Find<Border>(page, "TvChannelPageSaveBar")), "the form holds the channel, and nothing is unsaved");
+            });
+
+            await Step("the keyboard waits for the auxiliary reads too", async () =>
+            {
+                var held = server.Held["GET collections"] = new();
+                await OpenAsync("7", drawn: false);
+                await Until(() => Controller().State == AdminTvChannelPageState.Ready, "the channel before the collections");
+                CheckCovered();
+                held.SetResult();
+                server.Held.Clear();
+                await Until(() => page.IsDrawn, "the form to be revealed");
+                Check(Get<TextBox>("TvChannelPageNameInput").Focus(FocusState.Keyboard), "the name takes focus after reveal");
             });
 
             await Step("a virtual channel with everything open", async () =>
@@ -404,6 +427,37 @@ internal static partial class AdminTvChannelPageNativeFixture
                 server.Reset();
             });
 
+            await Step("an image that finishes opening after discard or departure is disposed", async () =>
+            {
+                var pick = typeof(AdminTvChannelPage).GetProperty("PickImage", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var usual = pick.GetValue(null);
+                try
+                {
+                    foreach (var leave in new[] { false, true })
+                    {
+                        await OpenAsync("8");
+                        var opened = new TaskCompletionSource<Stream>();
+                        var started = new TaskCompletionSource();
+                        SetPick(pick, "slow.png", [], 3, _ => { started.SetResult(); return opened.Task; });
+                        await TypeAsync("TvChannelPageNameInput", "Unsaved");
+                        await Click(Get<Button>("TvChannelPageAppearanceHead"));
+                        await Click(Get<Button>("TvChannelPageLogoChoose"));
+                        await Until(() => started.Task.IsCompleted && !Get<Button>("TvChannelPageSave").IsEnabled, "the pending open to block Save");
+                        var controller = Controller();
+                        var count = server.Writes.Count;
+                        await controller.SaveAsync();
+                        Check(page.RequiresLeaveConfirmation && server.Writes.Count == count, "the pending selection is guarded and not skipped");
+                        if (leave) page.SuspendAdminPage();
+                        else await Click(Get<Button>("TvChannelPageDiscard"), reveal: false);
+                        using var stream = new MemoryStream(new byte[3]);
+                        opened.SetResult(stream);
+                        await Until(() => !stream.CanRead, "late stream disposal");
+                        Check(!controller.IsDirty && !controller.Logo.IsStaged, "the old pick cannot edit a discarded draft");
+                    }
+                }
+                finally { pick.SetValue(null, usual); }
+            });
+
             await Step("an image of its own for the screen", async () =>
             {
                 await OpenAsync("7");
@@ -483,6 +537,27 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await Until(() => ((AdminRouteRequest)Field(shell, "_request")!).Segment(0) == "21", "its own address");
                 Check(ReferenceEquals(Inner().Content, page) && IsShown(Find<Button>(page, "TvChannelPageDelete")), "the page goes on in place, with what an existing channel has");
                 await CaptureAsync(root, "channel-page-created-1440.png");
+                server.Reset();
+            });
+
+            await Step("Back after a partial creation returns to the saved channel", async () =>
+            {
+                await OpenAsync("new");
+                await TypeAsync("TvChannelPageNameInput", "New station");
+                var bytes = server.Pictures["light"];
+                Controller().SetLogo(AdminTvLogoDraft.Upload(new("station.png", "image/png", bytes.Length, bytes)));
+                server.Refused["PUT channels/21/logo"] = (422, "Bad image.", "body.image");
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => Controller().Channel?.Id == "21" && !Controller().IsBusy, "creation followed by upload refusal");
+                Check(shell.CurrentRequest.Segment(0) == "21" && Controller().IsDirty && page.RequiresLeaveConfirmation, "the address changes without losing the pending logo");
+                await Click(Get<Button>("TvChannelPageBack"));
+                await Until(() => OpenDialog(root) is { IsLoaded: true }, "discard question");
+                await Task.Delay(300);
+                await Click(Tree(OpenDialog(root)!).OfType<Button>().Single(button => AutomationProperties.GetName(button) == AdminText.T("web.shell.unsavedChanges.discard")), reveal: false);
+                await Until(() => Inner().Content is not AdminTvChannelPage, "leaving the newly created channel");
+                Inner().GoBack();
+                await PageAsync("21");
+                Check(Controller().Channel?.Id == "21" && !Controller().IsDirty, "Back opens the channel rather than another creation form");
                 server.Reset();
             });
 
@@ -801,11 +876,11 @@ internal static partial class AdminTvChannelPageNativeFixture
     // --- Driving it --------------------------------------------------------------------------------------------------------------------------------
 
     /// <summary>Puts an image in place of the computer's picker; its types are the app's own.</summary>
-    private static void SetPick(PropertyInfo pick, string name, byte[] bytes, long? size)
+    private static void SetPick(PropertyInfo pick, string name, byte[] bytes, long? size, Func<CancellationToken, Task<Stream>>? open = null)
     {
         var app = typeof(AdminTvChannelPage).Assembly;
         var picked = Activator.CreateInstance(app.GetType("SiloPlayer.Views.Admin.Tv.AdminTvPickedImage", throwOnError: true)!,
-            name, "image/png", size ?? bytes.Length, (Func<CancellationToken, Task<Stream>>)(_ => Task.FromResult<Stream>(new MemoryStream(bytes))))!;
+            name, "image/png", size ?? bytes.Length, open ?? (_ => Task.FromResult<Stream>(new MemoryStream(bytes))))!;
         var made = typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(picked.GetType()).Invoke(null, [picked])!;
         var arguments = pick.PropertyType.GetGenericArguments();
         var parameters = new[] { System.Linq.Expressions.Expression.Parameter(arguments[0]), System.Linq.Expressions.Expression.Parameter(arguments[1]) };

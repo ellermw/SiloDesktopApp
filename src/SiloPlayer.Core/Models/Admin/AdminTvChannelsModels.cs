@@ -98,6 +98,7 @@ public sealed record AdminTvListCollection
     public string Etag { get; init; } = "";
     public string Name { get; init; } = "";
     public IReadOnlyList<string>? ChannelIds { get; init; }
+    public IReadOnlyList<AdminTvSyncedGroup>? Groups { get; init; }
 }
 
 public sealed record AdminTvListGroup

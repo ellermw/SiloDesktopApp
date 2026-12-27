@@ -62,13 +62,13 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         _enabled = new("TvChannelPageEnabled", Text.T("channels.field.enabled"), controller.SetEnabled);
         _name = new("TvChannelPageNameInput", Text.T("channels.field.name"), AdminTvChannelDraft.NameLength, controller.SetName);
         AutomationProperties.SetIsRequiredForForm(_name.Box, true);
-        _nameNote = Note("TvChannelPageNameNote", () => controller.NameNote, controller.SetName);
+        _nameNote = new("TvChannelPageNameNote", controller.UseSourceName, Touch);
         _nameField = new(Text.T("channels.field.name"), Cover.Over(Touch.Add(_name.Box), 36), _name.Box, null, _nameNote);
         if (expected.NameNote is { } named) _nameNote.Hold(named);
         _kind = new("TvChannelPageKind", Text.T("channels.field.programKind"), controller.SetProgramKind, host.Redraw, Touch);
         _kindField = KindField(Cover.Over(PageUi.UpTo(224, _kind.Box), 36), _kind);
         _number = new("TvChannelPageNumberInput", Text.T("channels.field.number"), AdminTvChannelDraft.NumberLength, controller.SetNumber, number: true);
-        _numberNote = Note("TvChannelPageNumberNote", () => controller.NumberNote, controller.SetNumber);
+        _numberNote = new("TvChannelPageNumberNote", controller.UseSourceNumber, Touch);
         if (expected.NumberNote is { } numbered) _numberNote.Hold(numbered);
         _numberField = new(Text.T("channels.field.number"), Cover.Over(PageUi.UpTo(160, Touch.Add(_number.Box)), 36), _number.Box, null, _numberNote);
         foreach (var field in new[] { _nameField, _kindField, _numberField }) _identity.Add(field);

@@ -15,8 +15,7 @@ public sealed partial class AdminTvChannelPageController
     private static readonly TimeSpan AskAfter = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WatchingAgain = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan WatchingAfterFailure = TimeSpan.FromSeconds(60);
-    /// <summary>"Live is off" is believed this long before it is asked again.</summary>
-    private static readonly TimeSpan SettingsFresh = TimeSpan.FromSeconds(60);
+    private bool _resetName, _resetNumber;
 
     private object? _deciding;
     private CancellationTokenSource? _watchingLoop;
@@ -38,7 +37,23 @@ public sealed partial class AdminTvChannelPageController
         return states;
     }
 
-    public AdminTvSourceNote? NameNote => Live is { SourceName: { Length: > 0 } source } live
+    public void UseSourceName()
+    {
+        if (!CanEdit || NameNote?.Value is not { } source) return;
+        SetName(source);
+        _resetName = Live!.NameOverridden && source == Channel!.Name;
+        Raise();
+    }
+
+    public void UseSourceNumber()
+    {
+        if (!CanEdit || NumberNote?.Value is not { } source) return;
+        SetNumber(source);
+        _resetNumber = source.Length > 0 && Live!.NumberOverridden && source == Channel!.Number;
+        Raise();
+    }
+
+    public AdminTvSourceNote? NameNote => !_resetName && Live is { SourceName: { Length: > 0 } source } live
         && Overrides(Details.Name.Trim(), Channel!.Name, source, live.NameOverridden)
             ? new(Text.T("channels.live.sourceName", ("name", source)), Text.T("channels.live.useSourceName"), source) : null;
 
@@ -50,7 +65,7 @@ public sealed partial class AdminTvChannelPageController
     {
         get
         {
-            if (Live is not { } live) return null;
+            if (_resetNumber || Live is not { } live) return null;
             var (typed, saved) = (Details.Number.Trim(), Channel!.Number ?? "");
             return live.Source.NumberMode switch
             {
@@ -154,9 +169,13 @@ public sealed partial class AdminTvChannelPageController
     /// <summary>What is being watched now. While live channels are off, and on a server that has none, nobody is watching.</summary>
     private async Task<AdminTvListStreams> WatchedNowAsync(MonitorAuthorityLease owner, CancellationToken ct)
     {
-        if (LiveOn == false && _time.GetUtcNow() - _settings.AnsweredAt >= SettingsFresh) await _settings.ReadAsync();
-        ct.ThrowIfCancellationRequested();
-        if (LiveOn == false) return new();
+        // A cached off result cannot authorize disconnecting viewers. A failed refresh retains its old value.
+        if (LiveOn == false)
+        {
+            await _settings.ReadAsync();
+            ct.ThrowIfCancellationRequested();
+            if (_settings.Error == null && LiveOn == false) return new();
+        }
         try { return await _api.StreamsAsync(owner, ct); }
         catch (Exception error) when (Presentation.IsNotInBuild(error)) { return new(); }
     }

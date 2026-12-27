@@ -53,7 +53,7 @@ public sealed partial class AdminTvChannelPageController : IDisposable
     public event Action? Changed;
     public event Action<AdminTvListToast>? Toast;
     public event Action<AdminTvChannelFocus>? FocusAsked;
-    /// <summary>The channel created on this page has an address of its own, and nothing is left unsaved: move there without opening the page anew.</summary>
+    /// <summary>The channel created on this page has an address of its own: move there without opening the page anew.</summary>
     public event Action<string>? Moved;
     /// <summary>The administrator's authority ended: everything read and typed is gone. Open again if it is available.</summary>
     public event Action? Retired;
@@ -288,7 +288,6 @@ public sealed partial class AdminTvChannelPageController : IDisposable
         public Exception? Error { get; private set; }
         /// <summary>A read has ended, one way or the other.</summary>
         public bool Answered { get; private set; }
-        public DateTimeOffset AnsweredAt { get; private set; }
 
         public async Task ReadAsync()
         {
@@ -302,6 +301,8 @@ public sealed partial class AdminTvChannelPageController : IDisposable
                 if (!ReferenceEquals(_running, running)) return;
                 Value = value;
                 Error = null;
+                if (ReferenceEquals(this, page._collections) && page.Channel is { Live: not null } channel)
+                    page.Follow(channel.CollectionIds, saved: false);
             }
             catch (Exception) when (running.IsCancellationRequested) { return; }
             catch (Exception error)
@@ -311,7 +312,6 @@ public sealed partial class AdminTvChannelPageController : IDisposable
             }
             finally { if (ReferenceEquals(_running, running)) _running = null; }
             Answered = true;
-            AnsweredAt = page._time.GetUtcNow();
             page.Raise();
         }
 

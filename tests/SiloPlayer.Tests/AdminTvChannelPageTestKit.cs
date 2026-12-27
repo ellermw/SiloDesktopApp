@@ -100,6 +100,25 @@ internal sealed class AdminTvChannelServer
         Calls.Enqueue(new(op, body, request.Headers.TryGetValues("If-Match", out var match) ? match.Single() : null, Uri.UnescapeDataString(request.RequestUri!.Query)));
         if (Held.TryGetValue(op, out var held)) await held.WaitAsync(ct);
         if (Answers.TryGetValue(op, out var answer) && answer() is { } given) return given;
+        if (op.StartsWith("GET collections/", StringComparison.Ordinal) || op.StartsWith("PUT collections/", StringComparison.Ordinal))
+        {
+            var id = op.Split('/')[1];
+            var collection = Collections.Single(item => item["id"]!.GetValue<string>() == id);
+            if (request.Method == HttpMethod.Get) return Answer(collection);
+            if (op != $"PUT collections/{id}/channels") return AdminTvServer.Problem(404, "not_found", "No such route: " + op);
+            if (match?.Single() != collection["etag"]!.GetValue<string>()) return AdminTvServer.Problem(412, "precondition_failed", "Changed.");
+            var ids = body!["channel_ids"]!.AsArray();
+            collection["channel_ids"] = ids.DeepClone();
+            collection["etag"] = $"\"k{Calls.Count}\"";
+            var memberships = Channel!["collection_ids"]!.AsArray();
+            var existing = memberships.FirstOrDefault(item => item!.GetValue<string>() == id);
+            if (ids.Any(item => item!.GetValue<string>() == Channel!["id"]!.GetValue<string>()))
+            {
+                if (existing == null) memberships.Add(id);
+            }
+            else if (existing != null) memberships.Remove(existing);
+            return Answer(collection);
+        }
         switch (op)
         {
             case Read: return Channel == null ? AdminTvServer.Problem(404, "not_found", "No such channel.") : Answer(Channel);

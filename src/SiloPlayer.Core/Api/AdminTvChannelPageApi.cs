@@ -25,37 +25,70 @@ public sealed class AdminTvChannelPageApi(SiloApiClient client)
     private (long Epoch, long At, IReadOnlyList<string> Ratings)? _ratings;
 
     public async Task<AdminTvHeldChannel> ReadAsync(MonitorAuthorityLease lease, string id, CancellationToken ct = default) =>
-        Held(await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Get, Channel(id), ct: ct).ConfigureAwait(false));
+        Held(id, await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Get, Channel(id), ct: ct).ConfigureAwait(false));
+
+    // Include disabled channels. A name is not an identity: show candidates, never adopt one automatically.
+    internal Task<AdminTvListPage> FindCreatedAsync(MonitorAuthorityLease lease, string name) =>
+        new AdminTvChannelsApi(client).ChannelsAsync(lease, new() { Q = name }, AdminTvChannelSort.Newest, 5, ct: lease.Token);
 
     /// <summary>Creates a channel. Its rule and its collections, when the body has them, are stored with it or not at all.</summary>
     public async Task<AdminTvWrittenChannel> CreateAsync(MonitorAuthorityLease lease, JsonObject body, CancellationToken ct = default)
     {
         // A channel created on with a rule is built before the answer.
         var (channel, _) = await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Post, Root + "/channels", body, seconds: 60, ct: ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(channel.Id) || channel.Id is "." or ".." or "new")
+            throw new InvalidDataException("The created channel came without a usable id.");
         return new(new(channel, Validator(channel.Etag)), channel.Warnings ?? []);
     }
 
     public async Task<AdminTvWrittenChannel> UpdateAsync(MonitorAuthorityLease lease, AdminTvHeldChannel channel, JsonObject patch, CancellationToken ct = default)
     {
         var (written, etag) = await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Patch, Channel(channel.Value.Id), patch, Validator(channel.Etag), ct: ct).ConfigureAwait(false);
-        return new(new(written, Validator(etag, written.Etag)), written.Warnings ?? []);
+        return new(Held(channel.Value.Id, new(written, etag)), written.Warnings ?? []);
     }
 
     public async Task<AdminTvWrittenChannel> PutRuleAsync(MonitorAuthorityLease lease, AdminTvHeldChannel channel, JsonObject rule, CancellationToken ct = default)
     {
         var (written, etag) = await client.AdminTvChannelPageSendAsync<RuleWritten>(lease, HttpMethod.Put, Channel(channel.Value.Id) + "/schedule-rule", rule, Validator(channel.Etag), ct: ct).ConfigureAwait(false);
         if (written.Channel is not { } record) throw new InvalidDataException("The schedule was answered without its channel.");
-        return new(new(record, Validator(etag, record.Etag)), written.Warnings ?? []);
+        return new(Held(channel.Value.Id, new(record, etag)), written.Warnings ?? []);
     }
 
     /// <summary>Replaces the set of collections that list the channel. It takes no validator: the channel's does not cover it.</summary>
     public async Task<AdminTvChannelRecord> PutCollectionsAsync(MonitorAuthorityLease lease, string id, IReadOnlyCollection<string> collectionIds, CancellationToken ct = default) =>
-        (await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Put, Channel(id) + "/collections",
-            new JsonObject { ["collection_ids"] = AdminTvChannelDraft.Ids(collectionIds) }, ct: ct).ConfigureAwait(false)).Body;
+        Checked(id, (await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Put, Channel(id) + "/collections",
+            new JsonObject { ["collection_ids"] = AdminTvChannelDraft.Ids(collectionIds) }, ct: ct).ConfigureAwait(false)).Body);
+
+    /// <summary>Change just this membership. On a stale collection, rebuild once from the latest order.</summary>
+    internal async Task SetMembershipAsync(MonitorAuthorityLease lease, AdminTvChannelRecord channel, string id, bool add, CancellationToken ct)
+    {
+        PathId(id);
+        var collections = new AdminTvChannelsApi(client);
+        for (var attempt = 0; ; attempt++)
+        {
+            var collection = await collections.CollectionAsync(lease, id, ct).ConfigureAwait(false);
+            if (collection.Id != id || collection.ChannelIds is not { } ids)
+                throw new InvalidDataException("The collection came without its full channel list.");
+            if (ids.Contains(channel.Id) == add) return;
+            if (!add && channel.Live is { SourceGroup: { } group } live &&
+                collection.Groups?.Any(item => item.SourceId == live.Source.Id && item.Group == group) == true)
+                throw new ApiException("precondition_failed", "The collection now follows the channel’s source group.", 412);
+            if (!System.Net.Http.Headers.EntityTagHeaderValue.TryParse(collection.Etag, out var tag) || tag.IsWeak || tag.Tag == "*")
+                throw new InvalidDataException("The collection came without a strong validator.");
+            var next = add ? ids.Append(channel.Id) : ids.Where(item => item != channel.Id);
+            try
+            {
+                var written = await collections.ReplaceCollectionChannelsAsync(lease, collection, next.ToArray(), ct).ConfigureAwait(false);
+                if (written.Id != id) throw new InvalidDataException("The server answered for a different collection.");
+                return;
+            }
+            catch (ApiException error) when (error.StatusCode == 412 && attempt == 0) { }
+        }
+    }
 
     /// <summary>Uploads an image, replacing the one the channel has. A file the server cannot read is refused at <c>body.image</c>.</summary>
     public async Task<AdminTvHeldChannel> PutImageAsync(MonitorAuthorityLease lease, AdminTvHeldChannel channel, AdminTvChannelImage which, AdminTvImageFile image, CancellationToken ct = default) =>
-        Held(await client.AdminTvChannelPageSendImageAsync<AdminTvChannelRecord>(lease, Image(channel.Value.Id, which), image, Validator(channel.Etag), ct).ConfigureAwait(false));
+        Held(channel.Value.Id, await client.AdminTvChannelPageSendImageAsync<AdminTvChannelRecord>(lease, Image(channel.Value.Id, which), image, Validator(channel.Etag), ct).ConfigureAwait(false));
 
     /// <summary>Removes an image. The answer has no validator, though the channel's moved: read the channel again before its next guarded write.</summary>
     public Task DeleteImageAsync(MonitorAuthorityLease lease, AdminTvHeldChannel channel, AdminTvChannelImage which, CancellationToken ct = default) =>
@@ -114,8 +147,11 @@ public sealed class AdminTvChannelPageApi(SiloApiClient client)
 
     private static string Channel(string id) => Root + "/channels/" + PathId(id);
     private static string Image(string id, AdminTvChannelImage which) => Channel(id) + (which == AdminTvChannelImage.Logo ? "/logo" : "/on-screen-logo");
-    private static string PathId(string id) => string.IsNullOrWhiteSpace(id) ? throw new ArgumentException("An id is required.", nameof(id)) : Uri.EscapeDataString(id);
-    private static AdminTvHeldChannel Held(ApiResponse<AdminTvChannelRecord> answer) => new(answer.Body, Validator(answer.ETag, answer.Body.Etag));
+    private static string PathId(string id) => string.IsNullOrWhiteSpace(id) || id is "." or ".." ? throw new ArgumentException("A valid id is required.", nameof(id)) : Uri.EscapeDataString(id);
+    private static AdminTvChannelRecord Checked(string id, AdminTvChannelRecord record) => record.Id == id ? record
+        : throw new InvalidDataException("The server answered for a different channel.");
+    private static AdminTvHeldChannel Held(string id, ApiResponse<AdminTvChannelRecord> answer) =>
+        new(Checked(id, answer.Body), Validator(answer.ETag, answer.Body.Etag));
 
     /// <summary>The strong validator of an answer: of its header, or of its body where something on the way weakened the header or left it out.</summary>
     private static string Validator(params ReadOnlySpan<string?> etags)

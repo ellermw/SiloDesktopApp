@@ -141,7 +141,7 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Fact]
-    public void ACreationWhoseLogoIsRefusedKeepsTheChannelAndMovesOnceTheLogoIsIn()
+    public void ACreationWhoseLogoIsRefusedAlreadyHasItsAddressAndKeepsThePendingImages()
     {
         var server = new Server();
         server.Refuse(Server.Logo, 422, "validation_failed", "Invalid image.", "body.image", "The file is not a supported image.");
@@ -156,7 +156,8 @@ public sealed class AdminTvChannelPageControllerTests
             Assert.Equal((false, "Unsaved: logo, On-screen logo", "Try again"), (page.IsNew, page.SaveMessage, page.SaveLabel));
             // Both uploads name a refused file "image": while the logo is staged it is the logo's, and it is said at the field alone.
             Assert.Equal(("The file is not a supported image.", null, null, true), (page.LogoProblem, page.ScreenImageProblem, page.WriteError, page.AppearanceRefused));
-            Assert.Empty(bench.Moves);
+            Assert.Equal(["9"], bench.Moves);
+            Assert.True(page.IsDirty);
             server.Answers.Clear();
             await page.SaveAsync();
             Assert.Equal([Server.Create, Server.Logo, Server.Logo, Server.ScreenLogo], server.Writes);
@@ -181,6 +182,96 @@ public sealed class AdminTvChannelPageControllerTests
             // Without the schedule section there is no field to say a rule's refusal at.
             Assert.Equal(field == null ? "" : "filter Not that rule.", string.Join(',', bench.Page.WriteError.Others.Select(other => other.Member + " " + other.Detail)));
             Assert.Equal((true, "Create channel"), (bench.Page.IsNew, bench.Page.SaveLabel));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALostCreationAcknowledgementCannotBeRetriedBlindly(bool missingValidator)
+    {
+        var server = new Server();
+        server.Answers[Server.Create] = () =>
+        {
+            server.Channel = Server.Record("""{"id":"9","name":"New channel"}""");
+            if (!missingValidator) throw new HttpRequestException("Connection closed.");
+            return AdminMonitorKit.Json("""{"id":"9","name":"New channel"}""", System.Net.HttpStatusCode.Created);
+        };
+        server.Answers["GET channels"] = () => AdminMonitorKit.Json("""{"items":[{"id":"9","name":"New channel"}],"counts":{"matching":1}}""");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetName("New channel");
+            await page.SaveAsync();
+            Assert.Equal((true, false, true, "New channel"), (page.CreationUncertain, page.CanSave, page.IsDirty, page.Details.Name));
+            Assert.Contains("Check All channels", page.SaveHint);
+            page.ConfirmChannelNotCreated();
+            await page.SaveAsync();
+            await page.CheckCreationAsync();
+            Assert.Contains("New channel (9)", page.CreationCheck);
+            Assert.False(page.CanSave);
+            Assert.Equal("New channel", page.Details.Name);
+            Assert.Equal([Server.Create], server.Writes);
+            Assert.NotNull(server.Channel);
+            page.Open("9");
+            await AdminTvChannelBench.UntilAsync(() => page.IsSettled, "the created channel");
+            Assert.Equal((false, false, "9"), (page.CreationUncertain, page.IsNew, page.Channel!.Id));
+        });
+    }
+
+    [Fact]
+    public void AFailedListCheckDoesNotClearCreationUncertainty()
+    {
+        var server = new Server();
+        server.Refuse(Server.Create, 504, "timeout", "Timed out.");
+        server.Refuse("GET channels", 503, "unavailable", "Offline.");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetName("New station");
+            await page.SaveAsync();
+            await page.CheckCreationAsync();
+            page.ConfirmChannelNotCreated();
+            Assert.False(page.CanSave);
+            server.Answers.Clear();
+            server.Answers["GET channels"] = () => AdminMonitorKit.Json("""{"items":[],"counts":{"matching":0}}""");
+            await page.CheckCreationAsync();
+            Assert.False(page.CanSave);
+            page.ConfirmChannelNotCreated();
+            Assert.True(page.CanSave);
+            Assert.Equal([Server.Create], server.Writes);
+            await page.SaveAsync();
+            Assert.Equal([Server.Create, Server.Create], server.Writes);
+            Assert.Equal("New station", page.Channel!.Name);
+        });
+    }
+
+    [Fact]
+    public void APendingImageBlocksSaveAndAnOldPickCannotLandAfterDiscard()
+    {
+        Run(Existing(), async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetName("Pending");
+            var first = new TaskCompletionSource();
+            var picking = page.PickImageAsync(AdminTvChannelImage.Logo, async _ => { await first.Task; return AdminTvChannelBench.Image(); });
+            Assert.False(page.CanSave);
+            await page.SaveAsync();
+            Assert.Empty(bench.Server.Writes);
+            page.Discard();
+            Assert.False(page.IsDirty);
+            var second = new TaskCompletionSource();
+            var next = page.PickImageAsync(AdminTvChannelImage.OnScreenLogo, async _ => { await second.Task; return AdminTvChannelBench.Image(); });
+            first.SetResult();
+            await picking;
+            Assert.Equal((true, false, false), (page.PickingImage, page.CanSave, page.Logo.IsStaged));
+            second.SetResult();
+            await next;
+            await page.SaveAsync();
+            Assert.Equal([Server.ScreenLogo], bench.Server.Writes);
         });
     }
 
@@ -343,7 +434,7 @@ public sealed class AdminTvChannelPageControllerTests
     public void AMembershipAnotherAdministratorChangedStaysAsTheyLeftIt()
     {
         var server = Existing("""{"collection_ids":["3"]}""");
-        server.Collections.AddRange([Server.Collection(), Server.Collection("4", "Late Night", """{"default_visible":true,"channel_count":1}""")]);
+        server.Collections.AddRange([Server.Collection(json: """{"channel_ids":["7","8"]}"""), Server.Collection("4", "Late Night", """{"default_visible":true,"channel_count":1}""")]);
         Run(server, async bench =>
         {
             await bench.OpenAsync();
@@ -355,8 +446,9 @@ public sealed class AdminTvChannelPageControllerTests
             page.SetMembership("3", false);
             Assert.Equal(("None", "Unsaved: channel collections"), (page.MembershipsSummary, page.SaveMessage));
             await page.SaveAsync();
-            Assert.Equal(["""{"collection_ids":["4","5"]}"""], Bodies(server, Server.Memberships));
-            Assert.Equal([Server.Memberships], server.Writes);
+            Assert.Equal(["""{"channel_ids":["8"]}"""], Bodies(server, "PUT collections/3/channels"));
+            Assert.Equal(["PUT collections/3/channels"], server.Writes);
+            Assert.Equal("""["4","5"]""", server.Channel!["collection_ids"]!.ToJsonString());
             Assert.Equal("Late Night, Channel collection 5", page.MembershipsSummary);
             Assert.Equal((3, "5", true, null), (page.Memberships.Count, page.Memberships[2].Id, page.Memberships[2].Ticked, page.Memberships[2].Channels));
             // A change made elsewhere is not taken for an edit of this page when something else is saved.
@@ -364,8 +456,102 @@ public sealed class AdminTvChannelPageControllerTests
             page.SetName("Renamed");
             await page.SaveAsync();
             Assert.Equal(("Kids", false), (page.MembershipsSummary, page.IsDirty));
-            Assert.Single(Bodies(server, Server.Memberships));
+            Assert.Equal(["PUT collections/3/channels", Server.Patch], server.Writes);
         });
+    }
+
+    [Fact]
+    public void ReloadCarriesOnlyThePendingTicksAndUndoRevealsTheNewBaseline()
+    {
+        var server = Existing("""{"collection_ids":["3"]}""");
+        server.Collections.AddRange([Server.Collection(), Server.Collection("4", "Late Night")]);
+        server.Refuse(Server.Patch, 412, "precondition_failed", "Changed.");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetGuideMin("0300");
+            Assert.False(page.IsDirty);
+            page.SetName("Mine");
+            page.SetMembership("4", true);
+            await page.SaveAsync();
+            Assert.Equal(["""{"name":"Mine"}"""], Bodies(server, Server.Patch));
+            server.Channel = Server.Record("""{"name":"Mine","collection_ids":["3","5"],"guide_min_duration_seconds":60}""");
+            await page.ReloadAsync();
+            Assert.Equal("60", page.Details.GuideMin);
+            Assert.Equal(["3", "4", "5"], page.Memberships.Where(row => row.Ticked).Select(row => row.Id));
+            page.SetMembership("4", false);
+            Assert.Equal((false, "Kids, Channel collection 5"), (page.IsDirty, page.MembershipsSummary));
+        });
+    }
+
+    [Fact]
+    public void ACollectionConflictLeavesOnlyTheUnfinishedMembershipToRetry()
+    {
+        var server = Existing("""{"collection_ids":["3"]}""");
+        server.Collections.Add(Server.Collection(json: """{"channel_ids":["7"]}"""));
+        server.Collections.Add(Server.Collection("4", "Late Night", """{"channel_ids":[]}"""));
+        const string add = "PUT collections/4/channels";
+        server.Refuse(add, 412, "precondition_failed", "Changed.");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetMembership("3", false);
+            page.SetMembership("4", true);
+            await page.SaveAsync();
+            Assert.Equal(["PUT collections/3/channels", add, add], server.Writes);
+            Assert.Empty(page.Channel!.CollectionIds!);
+            Assert.Equal((true, true, "Late Night"), (page.HasConflict, page.IsDirty, page.MembershipsSummary));
+            // A later re-addition to 3 is not this retry's to undo.
+            server.Channel!["collection_ids"] = new JsonArray("3");
+            server.Collections[0]["channel_ids"] = new JsonArray("7");
+            server.Answers.Clear();
+            await page.ReloadAsync();
+            await page.SaveAsync();
+            Assert.Equal(["PUT collections/3/channels", add, add, add], server.Writes);
+            Assert.Equal((false, false, "Kids, Late Night"), (page.HasConflict, page.IsDirty, page.MembershipsSummary));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ImageRemovalAdoptsConcurrentDetailsAndScheduleEvenIfTheNextImageFails(bool screen)
+    {
+        var server = Existing($$"""{"logo_url":"/logo","on_screen_logo_url":"/mark","schedule_rule":{{StoredRule}}}""");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            if (screen) page.UseLogoOnScreen();
+            else
+            {
+                page.SetLogo(AdminTvLogoDraft.Remove);
+                page.SetScreenImage(AdminTvLogoDraft.Upload(AdminTvChannelBench.Image()));
+                server.Refuse(Server.ScreenLogo, 422, "validation_failed", "Bad image.");
+            }
+            var held = new TaskCompletionSource();
+            server.Held[Server.Read] = held.Task;
+            var saving = page.SaveAsync();
+            await AdminTvChannelBench.UntilAsync(() => server.Of(Server.Read).Count() == 2, "the image removal readback");
+            Server.Merge(server.Channel!, new()
+            {
+                ["name"] = "Theirs", ["enabled"] = false, ["guide_min_duration_seconds"] = 60,
+                ["schedule_rule"] = JsonNode.Parse(OtherRule), ["etag"] = "\"theirs\"",
+            });
+            held.SetResult();
+            await saving;
+            Assert.Equal(("Theirs", false, "60", !screen), (page.Details.Name, page.Details.Enabled, page.Details.GuideMin, page.IsDirty));
+            Assert.Equal(OtherRule, bench.Schedule!.WriteBody()!.ToJsonString());
+            Assert.Equal(!screen, page.ScreenImage.IsStaged);
+            server.Answers.Clear();
+            page.SetCallsign("MN");
+            await page.SaveAsync();
+            Assert.Equal(["""{"callsign":"MN"}"""], Bodies(server, Server.Patch));
+            Assert.Equal("\"theirs\"", server.Of(Server.Patch).Single().IfMatch);
+            Assert.False(page.IsDirty);
+        }, withSchedule: true);
     }
 
     [Fact]

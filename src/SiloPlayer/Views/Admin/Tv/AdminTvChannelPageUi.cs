@@ -167,7 +167,8 @@ internal sealed class AdminTvChannelPageTouch
 /// </summary>
 internal sealed class AdminTvChannelPageCover
 {
-    private readonly List<(Grid Real, Border Skeleton)> _parts = [];
+    private readonly List<(ContentControl Real, Border Skeleton)> _parts = [];
+    private readonly List<Control> _disclosures = [];
 
     internal bool Covers { get; private set; } = true;
 
@@ -176,10 +177,22 @@ internal sealed class AdminTvChannelPageCover
         var skeleton = AdminSettingsUi.Skeleton(height, width);
         skeleton.CornerRadius = new(radius);
         skeleton.VerticalAlignment = VerticalAlignment.Center;
-        var holder = new Grid { Children = { real } };
+        var holder = new ContentControl
+        {
+            Content = real, IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+        };
+        AutomationProperties.SetAccessibilityView(holder, AccessibilityView.Raw);
         _parts.Add((holder, skeleton));
         Set(holder, skeleton, Covers);
         return new Grid { Children = { holder, skeleton }, VerticalAlignment = VerticalAlignment.Top };
+    }
+
+    internal void Hold(Control disclosure)
+    {
+        if (!Covers) return;
+        disclosure.IsEnabled = false;
+        _disclosures.Add(disclosure);
     }
 
     internal void Lift()
@@ -187,10 +200,12 @@ internal sealed class AdminTvChannelPageCover
         if (!Covers) return;
         Covers = false;
         foreach (var (real, skeleton) in _parts) Set(real, skeleton, false);
+        foreach (var disclosure in _disclosures) disclosure.IsEnabled = true;
     }
 
-    private static void Set(Grid real, Border skeleton, bool covered)
+    private static void Set(ContentControl real, Border skeleton, bool covered)
     {
+        real.IsEnabled = !covered;
         real.Opacity = covered ? 0 : 1;
         real.IsHitTestVisible = !covered;
         Kit.Show(skeleton, covered);
@@ -627,6 +642,7 @@ internal sealed class AdminTvChannelPageSection
             Children = { new StackPanel { Orientation = Orientation.Horizontal, Children = { mark, name } }, _factsPlace },
         };
         _head = Kit.Named(new AdminTvChannelPageDisclosure(this) { Content = line }, id + "Head", title);
+        cover.Hold(_head);
         _head.Click += (_, _) => Open(!IsOpen);
         Root.Children.Add(_head);
         Root.Children.Add(content);
@@ -715,8 +731,8 @@ internal sealed class AdminTvChannelPageDisclosure : Button
     private sealed partial class Peer(AdminTvChannelPageDisclosure owner) : ButtonAutomationPeer(owner), IExpandCollapseProvider
     {
         public ExpandCollapseState ExpandCollapseState => owner._section.IsOpen ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed;
-        public void Expand() => owner._section.Open(true);
-        public void Collapse() => owner._section.Open(false);
+        public void Expand() { if (owner.IsEnabled) owner._section.Open(true); }
+        public void Collapse() { if (owner.IsEnabled) owner._section.Open(false); }
         protected override object GetPatternCore(PatternInterface pattern) => pattern == PatternInterface.ExpandCollapse ? this : base.GetPatternCore(pattern);
     }
 }

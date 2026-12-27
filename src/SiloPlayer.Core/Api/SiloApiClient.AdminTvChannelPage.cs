@@ -31,7 +31,7 @@ public partial class SiloApiClient
         part.Headers.ContentType = new MediaTypeHeaderValue(image.MediaType);
         // The server goes by the bytes. The file's own name stays on this computer.
         request.Content = new MultipartFormDataContent { { part, "image", "channel-image" } };
-        using var response = await SendWithRetryAsync(request, token, allowTokenRefresh: false).ConfigureAwait(false);
+        using var response = await SendWithRetryAsync(request, token, allowTokenRefresh: false, transport: _backupsHttp).ConfigureAwait(false);
         lease.ThrowIfRetired();
         if (!response.IsSuccessStatusCode) await AdminLibraryThrowBoundedErrorAsync(response, request, lease, token).ConfigureAwait(false);
         return await AdminTvChannelPageReadAsync<T>(response, lease, token).ConfigureAwait(false);
