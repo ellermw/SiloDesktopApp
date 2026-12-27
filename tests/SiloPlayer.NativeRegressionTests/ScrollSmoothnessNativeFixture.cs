@@ -78,7 +78,7 @@ internal static class ScrollSmoothnessNativeFixture
             if (scenario is "plain" or "all") await PlainAsync(window);
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_WALKPROOF") == "1") { if (window.Content is not Panel { } plainRoot) { await PlainAsync(window); plainRoot = (Panel)window.Content; } await ScrollRenderWalkProof.RunAsync(plainRoot); }
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_OFFSCREEN") == "1") await ScrollOffscreenImages.RunAsync(window, ClientHeight);
-            if (scenario is "home" or "all") await HomeAsync(window);
+            if (scenario is "home" or "home-custom-badges" or "all") await HomeAsync(window, customBadges: scenario == "home-custom-badges");
             if (scenario is "dashboard" or "all") await AdminDashboardNativeFixture.ScrollSmoothnessAsync(window);
         }
         finally { window.Content = previousContent; }
@@ -118,9 +118,10 @@ internal static class ScrollSmoothnessNativeFixture
 
     // ---------------------------------------------------------------- Home
 
-    private static async Task HomeAsync(Window window)
+    /// <param name="customBadges">Every card also carries four badges the server defines, three of them with pictures.</param>
+    private static async Task HomeAsync(Window window, bool customBadges = false)
     {
-        var wire = new HomeWire();
+        var wire = new HomeWire { CustomBadges = customBadges };
         Program.Log("INFO: scroll home artwork " + await wire.PrepareArtworkAsync());
         LogMemory("before Home opens");
         await HandlesAfterFullGcAsync("before Home opens");
@@ -134,14 +135,21 @@ internal static class ScrollSmoothnessNativeFixture
         using var events = new EventChannelClient(client, auth);
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var previous = (IServiceProvider)field.GetValue(null)!;
-        field.SetValue(null, new Services(previous, new Dictionary<Type, object>
+        var overrides = new Dictionary<Type, object>
         {
             [typeof(SiloApiClient)] = client, [typeof(HomeApi)] = homeApi, [typeof(HomeViewModel)] = vm, [typeof(AuthService)] = auth,
             [typeof(CatalogApi)] = new CatalogApi(client), [typeof(LibraryViewModel)] = new LibraryViewModel(new CatalogApi(client)),
             [typeof(SettingsApi)] = new SettingsApi(client), [typeof(EventChannelClient)] = events, [typeof(HttpClient)] = http,
             [typeof(ImageService)] = new ImageService(Path.Combine(Program.ResultDirectory, "scroll-home-images")),
             [typeof(NavigationService)] = new NavigationService { Frame = new Frame(), NavigationRequestHandler = (_, _) => true },
-        }));
+        };
+        if (customBadges)
+        {
+            var badgeSettings = new CardOverlayService(new SettingsApi(client));
+            await badgeSettings.EnsureLoadedAsync();
+            overrides[typeof(CardOverlayService)] = badgeSettings;
+        }
+        field.SetValue(null, new Services(previous, overrides));
         if (Environment.GetEnvironmentVariable("SILO_SCROLL_NOBADGES") == "1")
         {
             // Measurement only: Home without card badges, to see what badges cost a full collection.
@@ -197,6 +205,12 @@ internal static class ScrollSmoothnessNativeFixture
             Program.Log($"INFO: scroll home time to first content: first row cards {firstCards} ms, all in-window artwork shown {inViewArtwork} ms");
             LogMemory("at first Home content");
             Check(InViewShown(), "Home shows the artwork of every card inside the window");
+            if (customBadges)
+            {
+                bool Shown() => ScrollArtworkCensus.Descendants(root).OfType<Border>().Count(border => border.Tag is "custom:award" && border.Child is Image { Source: not null }) > 10;
+                await Until(Shown, 5000, 50);
+                Check(Shown(), "the server's badges and their pictures are on Home's cards");
+            }
             // After first content: how long until every row has the cards it shows built, and what the frames cost meanwhile.
             var gcBefore = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), GC.GetTotalPauseDuration());
             long allRows;
@@ -472,6 +486,7 @@ internal static class ScrollSmoothnessNativeFixture
         private int _artworkReads, _sectionReads, _featuredReads;
         private long _artworkBytes;
         public int Generation;
+        internal bool CustomBadges;
         public int ArtworkReads => Volatile.Read(ref _artworkReads);
         public int SectionReads => Volatile.Read(ref _sectionReads);
         public int FeaturedReads => Volatile.Read(ref _featuredReads);
@@ -509,6 +524,7 @@ internal static class ScrollSmoothnessNativeFixture
                 return art;
             }
             if (request.Method != HttpMethod.Get) return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (CustomBadges && CustomCardOverlaysNativeFixture.Answer(path) is { } badges) return badges;
             if (path == "/api/v2/home/capabilities") return Json("{\"row_item_limit_max\":100,\"section_item_limit_max\":100}");
             if (path == "/api/v2/home/layout")
                 return Json(JsonSerializer.Serialize(new
@@ -545,6 +561,7 @@ internal static class ScrollSmoothnessNativeFixture
                         progress_updated_at = type == "continue_watching" ? "2026-11-01T00:00:00Z" : null,
                         // Real library items carry these, so the default card badges (resolution, HDR, audio) show.
                         overlay_summary = new { resolution = i % 3 == 0 ? "2160p" : "1080p", hdr = i % 4 == 0 ? "DV HDR10" : "", audio = i % 2 == 0 ? "TrueHD Atmos" : "EAC3" },
+                        custom_overlays = !CustomBadges ? null : new object[] { new { id = "custom:award" }, new { id = "custom:festival", value = "Palme d'Or" }, new { id = "custom:chart", rank = 1 + i % 2 }, new { id = "custom:staff-pick" } },
                     }),
                 }));
             }
@@ -689,12 +706,14 @@ internal static class ScrollSmoothnessNativeFixture
     }
 
     internal sealed record Segment(string Name, int Notches, int Frames, double Average, double P95, double Worst, int Over16, int Over33,
-        int Moved, int MotionFrames, double MotionMs, double LargestStep, double Travel, int Layouts, double Judder, double LargestJump, int MostCardsInAFrame);
+        int Moved, int MotionFrames, double MotionMs, double LargestStep, double Travel, int Layouts, double Judder, double LargestJump, int MostCardsInAFrame,
+        double WorkP95, double WorkWorst);
 
     internal sealed class FrameRecorder : IDisposable
     {
         private readonly ScrollViewer _scroller;
         private readonly FrameworkElement _root;
+        private readonly Func<double> _offset;
         // Allocated once, before anything is measured: recording a frame allocates nothing.
         private readonly List<(long Ticks, double Offset, int Layouts, int Prepared, long LayoutEnd, int Art, double GcMs, long Alloc, long Ws, long Priv)> _frames = new(65536);
         private readonly List<(string Name, int Notches, int Start, int End, string Load, DateTime From, DateTime To)> _recorded = new(32);
@@ -707,9 +726,10 @@ internal static class ScrollSmoothnessNativeFixture
         public readonly List<string> Summary = [];
         public List<double> LastIntervals { get; private set; } = [];
 
-        public FrameRecorder(ScrollViewer scroller, FrameworkElement root)
+        /// <param name="offset">What is followed when the page does not only move down: the guide moves in time too.</param>
+        public FrameRecorder(ScrollViewer scroller, FrameworkElement root, Func<double>? offset = null)
         {
-            _scroller = scroller; _root = root;
+            _scroller = scroller; _root = root; _offset = offset ?? (() => _scroller.VerticalOffset);
             CompositionTarget.Rendering += OnRendering;
             // LayoutUpdated is raised once per layout pass anywhere in the tree.
             _root.LayoutUpdated += OnLayout;
@@ -731,7 +751,7 @@ internal static class ScrollSmoothnessNativeFixture
         private void OnRendering(object? sender, object e)
         {
             var (ws, priv) = ScrollProcessMemory.Read();
-            _frames.Add((Stopwatch.GetTimestamp(), _scroller.VerticalOffset, _layouts, _prepared, _layoutEnd, _art, GC.GetTotalPauseDuration().TotalMilliseconds, GC.GetAllocatedBytesForCurrentThread(), ws, priv));
+            _frames.Add((Stopwatch.GetTimestamp(), _offset(), _layouts, _prepared, _layoutEnd, _art, GC.GetTotalPauseDuration().TotalMilliseconds, GC.GetAllocatedBytesForCurrentThread(), ws, priv));
         }
 
         public void Dispose()
@@ -759,11 +779,11 @@ internal static class ScrollSmoothnessNativeFixture
             _load.Begin();
             await input();
             var settleStart = Stopwatch.GetTimestamp();
-            var lastOffset = _scroller.VerticalOffset; var lastChange = Stopwatch.GetTimestamp();
+            var lastOffset = _offset(); var lastChange = Stopwatch.GetTimestamp();
             while (Stopwatch.GetElapsedTime(settleStart).TotalMilliseconds < 4000)
             {
                 await Task.Delay(16);
-                if (Math.Abs(_scroller.VerticalOffset - lastOffset) > 0.01) { lastOffset = _scroller.VerticalOffset; lastChange = Stopwatch.GetTimestamp(); }
+                if (_offset() is var offset && Math.Abs(offset - lastOffset) > 0.01) { lastOffset = offset; lastChange = Stopwatch.GetTimestamp(); }
                 else if (Stopwatch.GetElapsedTime(lastChange).TotalMilliseconds >= 400) break;
             }
             var fullBlocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
@@ -816,6 +836,8 @@ internal static class ScrollSmoothnessNativeFixture
             var sorted = timed.OrderBy(v => v).ToList();
             double P(double q) => sorted.Count == 0 ? 0 : sorted[Math.Min(sorted.Count - 1, (int)Math.Ceiling(q * sorted.Count) - 1)];
             var layouts = frames.Count < 2 ? 0 : frames[^1].Layouts - frames[0].Layouts;
+            // What the page itself took of each frame: from its Rendering callback to the end of its last layout pass.
+            var work = Enumerable.Range(1, Math.Max(0, frames.Count - 1)).Select(LayoutMs).Order().ToList();
             // Motion quality inside the motion window: how much the per-frame step changes from one frame to
             // the next (px). A continuous scroll changes speed gradually; a lurching one stops and jumps.
             var signed = frames.Zip(frames.Skip(1), (a, b) => b.Offset - a.Offset).ToList();
@@ -824,7 +846,8 @@ internal static class ScrollSmoothnessNativeFixture
             var segment = new Segment(name, notches, frames.Count, sorted.Count == 0 ? 0 : sorted.Average(), P(0.95), sorted.LastOrDefault(),
                 sorted.Count(v => v > 16.7), sorted.Count(v => v > 33.3), moved, motionFrames, motionMs, steps.DefaultIfEmpty(0).Max(),
                 frames.Count == 0 ? 0 : Math.Abs(frames[^1].Offset - frames[0].Offset), layouts, judder, jumps.DefaultIfEmpty(0).Max(),
-                frames.Zip(frames.Skip(1), (a, b) => b.Prepared - a.Prepared).DefaultIfEmpty(0).Max());
+                frames.Zip(frames.Skip(1), (a, b) => b.Prepared - a.Prepared).DefaultIfEmpty(0).Max(),
+                work.Count == 0 ? 0 : work[(int)Math.Ceiling(.95 * work.Count) - 1], work.LastOrDefault());
             Segments.Add(segment);
             // Where each long frame's time went: layout (where repeaters create and measure cards) is the time from
             // the frame's Rendering callback to the end of its last layout pass; the rest is rendering plus any other

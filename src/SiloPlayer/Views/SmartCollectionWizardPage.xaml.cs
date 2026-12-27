@@ -457,9 +457,9 @@ public sealed partial class SmartCollectionWizardPage : Page
             filtersVisible ? "SurfaceBrush" : "AccentBackgroundBrush"];
         FiltersStepText.Text = filtersVisible ? "1  Filters" : "✓  Filters";
         FiltersStepText.Foreground = (Brush)Application.Current.Resources[
-            filtersVisible ? "AccentBrush" : "SecondaryTextBrush"];
+            filtersVisible ? "AccentTextBrush" : "SecondaryTextBrush"];
         DetailsStepText.Foreground = (Brush)Application.Current.Resources[
-            filtersVisible ? "SecondaryTextBrush" : "AccentBrush"];
+            filtersVisible ? "SecondaryTextBrush" : "AccentTextBrush"];
         UpdateWorkspaceLayout();
     }
 

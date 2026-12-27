@@ -87,9 +87,16 @@ public sealed class SettingsContractCapabilities
     [JsonPropertyName("supports_device_rename")] public bool SupportsDeviceRename { get; set; }
     [JsonPropertyName("supports_overlay_images")] public bool SupportsOverlayImages { get; set; }
     [JsonPropertyName("supports_batched_writes")] public bool SupportsBatchedWrites { get; set; }
+    [JsonPropertyName("supports_custom_overlays")] public bool SupportsCustomOverlays { get; set; }
+
+    [JsonIgnore] public bool OffersCustomCardOverlays => SupportsCustomCardOverlays;
 
     [JsonIgnore] public bool SupportsUnstartedEpisodeCounts =>
         ApiVersion == 1 && Revision >= 34 && SupportsBatchedEffective;
+
+    /// <summary>The server defines poster badges and stores a profile's changes to them (ui.custom_card_overlays, manifest 38).</summary>
+    [JsonIgnore] public bool SupportsCustomCardOverlays =>
+        ApiVersion == 1 && Revision >= 38 && SupportsBatchedEffective && SupportsCustomOverlays;
 
     public bool SupportsRevision5Customization =>
         ApiVersion == 1 && Revision >= 5 &&
@@ -155,6 +162,8 @@ public class OverlayConfigResponse
     /// to the built-in defaults if the admin hasn't customized.
     /// </summary>
     public string? Defaults { get; set; }
+    /// <summary>Server-defined poster badges in display order; null from a server that predates them.</summary>
+    [JsonPropertyName("custom_overlays")] public List<CustomOverlayDefinition>? CustomOverlays { get; set; }
 }
 
 public partial class SettingsApi(SiloApiClient client)
@@ -246,6 +255,24 @@ public partial class SettingsApi(SiloApiClient client)
         => NotifyLibrarySettingWriteAsync(() => client.SendIdentityBoundRequestAsync<ContractEffectiveSettingEntry>(owner, HttpMethod.Put,
             BuildContractSettingPath(SettingsV2Values.CanonicalKey(key), "profile", null, null),
             new Dictionary<string, object?> { ["value"] = SettingsV2Values.Parse(key, value) }, ct), SettingsV2Values.CanonicalKey(key));
+
+    /// <summary>
+    /// updateNavigationShortcut: adds or removes one entry of the profile's nav.shortcuts and answers the stored
+    /// document. Every device shares that list, so it is never written whole.
+    /// </summary>
+    public Task<ContractEffectiveSettingEntry> SetNavigationShortcutAsync(ApiIdentityContext owner, PrimaryMenuItem item,
+        bool present, CancellationToken ct = default)
+    {
+        // The item schema refuses members its type does not have.
+        var target = new Dictionary<string, object?> { ["type"] = item.Type };
+        if (item.LibraryId != null) target["library_id"] = item.LibraryId;
+        if (item.SectionId != null) target["section_id"] = item.SectionId;
+        if (item.CollectionId != null) target["collection_id"] = item.CollectionId;
+        target["label"] = item.Label;
+        return client.SendIdentityBoundRequestAsync<ContractEffectiveSettingEntry>(owner, HttpMethod.Put,
+            "/api/v2/settings/values/nav.shortcuts/item",
+            new Dictionary<string, object?> { ["item"] = target, ["present"] = present }, ct);
+    }
 
     public Task DeleteSettingAsync(string key, CancellationToken ct = default)
         => DeleteContractSettingValueAsync(SettingsV2Values.CanonicalKey(key), "profile", ct: ct);
@@ -355,6 +382,10 @@ public partial class SettingsApi(SiloApiClient client)
         => NotifyLibrarySettingWriteAsync(() => client.SendRequestAsync<ContractEffectiveSettingEntry>(context, HttpMethod.Put,
             BuildContractSettingPath(key, scope, deviceId, profileId ?? context.ProfileId),
             new Dictionary<string, object?> { ["value"] = value }, ct), key);
+
+    public Task DeleteContractSettingValueAsync(ApiIdentityContext owner, string key, string scope, CancellationToken ct = default)
+        => NotifyLibrarySettingWriteAsync(() => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete,
+            BuildContractSettingPath(key, scope, null, owner.ProfileId), null, ct), key);
 
     public Task DeleteContractSettingValueAsync(ApiRequestContext context, string key, string scope,
         string? deviceId = null, string? profileId = null, CancellationToken ct = default)

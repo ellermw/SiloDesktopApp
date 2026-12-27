@@ -328,8 +328,8 @@ internal sealed partial class EpisodeOrderDialog
         if (episode.PlacedAutomatically)
         {
             var auto = Text(A("placedAutomatically"), 10, bold: true);
-            auto.Foreground = Brush("AccentBrush");
-            var placed = new Border { Child = ArtworkLine(WebUiIcon.Create("sparkles", 12, Brush("AccentBrush")), 4, auto),
+            auto.Foreground = Brush("AccentTextBrush");
+            var placed = new Border { Child = ArtworkLine(WebUiIcon.Create("sparkles", 12, Brush("AccentTextBrush")), 4, auto),
                 Padding = new Thickness(6, 2, 6, 2), CornerRadius = new CornerRadius(4), Background = Tinted("AccentBrush", .15) };
             Grid.SetColumn(placed, 1);
             titleLine.Children.Add(placed);

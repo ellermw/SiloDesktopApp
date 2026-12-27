@@ -32,7 +32,7 @@
 
         <Style x:Key="HistoryTabActiveStyle" TargetType="Button">
             <Setter Property="Background" Value="{StaticResource AccentBackgroundBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="16,10,16,10" />
             <Setter Property="FontSize" Value="13" />

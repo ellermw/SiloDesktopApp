@@ -536,7 +536,8 @@ public sealed class MainWindowSourceTests
         Assert.Contains("IsLoading = Downloads.Count == 0", downloadsVm);
         Assert.Contains("return running.ReloadCompletion.Task;", collectionsVm);
         Assert.Contains("_loadInProgress", downloadsVm);
-        Assert.Contains("QueueDownloadBuild", downloadsPage);
+        // Rows are updated in place; a read never rebuilds the list.
+        Assert.Contains("DownloadsList.ItemsSource = ViewModel.Downloads;", downloadsPage);
         Assert.Contains("NavigationCacheMode.Required", favoritesPage);
         Assert.Contains("NavigationCacheMode.Required", historyPage);
         Assert.Contains("NavigationCacheMode.Required", watchlistPage);

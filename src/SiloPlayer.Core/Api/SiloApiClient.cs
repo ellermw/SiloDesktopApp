@@ -454,12 +454,14 @@ public partial class SiloApiClient
         }
         PlaybackConnectionAuthorityChanged?.Invoke();
     }
-    public void SetProfile(string profileId, string? profileToken = null)
+    /// <param name="keepIdentity">The profile that is already active is chosen again, perhaps with a new PIN proof: what
+    /// it is playing goes on. Another profile always starts a new identity.</param>
+    public void SetProfile(string profileId, string? profileToken = null, bool keepIdentity = false)
     {
         lock (_authStateGate)
         {
             _requestContextGeneration++;
-            _identityGeneration++;
+            if (!keepIdentity || !string.Equals(_profileId, profileId, StringComparison.Ordinal)) _identityGeneration++;
             _profileId = profileId;
             _profileToken = profileToken;
         }
@@ -991,7 +993,8 @@ public partial class SiloApiClient
         HttpRequestMessage request,
         CancellationToken ct,
         bool allowTokenRefresh = true,
-        HttpClient? transport = null)
+        HttpClient? transport = null,
+        Action? onUnauthorized = null)
     {
         transport ??= _http;
         // HttpClient defaults apply to its convenience methods, not to the
@@ -1031,6 +1034,7 @@ public partial class SiloApiClient
             var refusedRefreshesSeen = Volatile.Read(ref _refusedRefreshes);
             try
             {
+                onUnauthorized?.Invoke();
                 await BufferUnauthorizedBodyAsync(response, transport.Timeout, ct).ConfigureAwait(false);
                 await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
             }

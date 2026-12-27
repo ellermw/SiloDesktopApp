@@ -268,8 +268,8 @@ internal sealed class AdminInsightsPeopleTab : AdminInsightsTabBase<AdminInsight
         var text = AdminInsightsTable.HeaderText(label);
         FrameworkElement icon = indicator switch
         {
-            P.SortIndicator.Descending => A.Icon("arrow-down", 12, A.Primary),
-            P.SortIndicator.Ascending => A.Icon("arrow-up", 12, A.Primary),
+            P.SortIndicator.Descending => A.Icon("arrow-down", 12, A.PrimaryText),
+            P.SortIndicator.Ascending => A.Icon("arrow-up", 12, A.PrimaryText),
             _ => AdminInsightsTable.SortNone(12, A.Solid(A.Muted, 0.6)),
         };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { text, icon } };
@@ -380,8 +380,8 @@ internal sealed class AdminInsightsPeopleTab : AdminInsightsTabBase<AdminInsight
         // The row-link button has no padding or margin tricks to clip: at rest the primary colour, underlined on hover and focus.
         Button Link(string label, string name, string id, Action open)
         {
-            var text = A.Text(label, 12, A.Primary, weight, trim: false);
-            var button = A.LinkButton(text, name, A.Primary);
+            var text = A.Text(label, 12, A.PrimaryText, weight, trim: false);
+            var button = A.LinkButton(text, name, A.PrimaryText);
             button.Tag = DashboardBarList.LinkTag;
             AutomationProperties.SetAutomationId(button, id);
             button.Click += (_, _) => Guarded(open)?.Invoke();

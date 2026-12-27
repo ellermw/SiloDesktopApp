@@ -102,6 +102,29 @@ public sealed class AdminUsersTransportTests
         Assert.False(result.Body.ContainsKey("refresh_token"));
     }
 
+    [Fact]
+    public async Task ViewAsAnswersTheSessionTheAppSignsInWith()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        kit.Http.Respond = (request, _) => Task.FromResult(request.Method == HttpMethod.Get ? Reply(request.RequestUri!.AbsolutePath) : AdminMonitorKit.Json("""
+            {"access_token":"synthetic-target","refresh_token":"synthetic-refresh","expires_in":3600,"token_type":"Bearer",
+             "user":{"id":"2","username":"laura","email":"laura@example.test","role":"user","permissions":[],"download_allowed":true,"password_change_required":false,
+                     "impersonation":{"active":true,"impersonator_user_id":"1","impersonator_username":"Owner"}}}
+            """));
+        var api = new AdminUsersApi(kit.Client);
+
+        var session = (await api.WriteAsync(lease, await api.ReviewAsync(lease, "2"), new(AdminUsersOperation.ViewAs))).ViewAsSession();
+
+        Assert.NotNull(session);
+        Assert.Equal(("synthetic-target", "synthetic-refresh", 3600), (session.AccessToken, session.RefreshToken, session.ExpiresIn));
+        Assert.Equal(("2", "laura", "user"), (session.User.Id, session.User.Username, session.User.Role));
+        Assert.True(session.User.Impersonation!.Active);
+        Assert.Equal("Owner", session.User.Impersonation.ImpersonatorUsername);
+        Assert.Null(new AdminUsersDocument(new JsonObject { ["access_token"] = "other" }, null).ViewAsSession());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

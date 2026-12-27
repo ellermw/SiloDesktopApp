@@ -16,10 +16,20 @@ public sealed partial class AdminUsersPage
     private const string VerifyReceiptNotice = "The outcome is unknown. Verify it separately before choosing this action again.";
     private const string VerifyReceiptInWindow = "We couldn't confirm the outcome. Close this window and verify it separately before choosing this action again.";
 
-    private bool FormBlocked(AdminUsersOperation operation)
+    private const string LiveDraftNotice = "Resolve the pending Live permissions first. Reload if needed, then save or discard your changes.";
+
+    private bool LiveFormBlocked()
     {
-        if (_dialog != null) return true;
-        var account = _location.Segment(0);
+        if (!LiveDirty) return false;
+        _notice.Text = LiveDraftNotice;
+        _notice.StartBringIntoView();
+        return true;
+    }
+
+    private bool FormBlocked(AdminUsersOperation operation, string? accountId = null)
+    {
+        if (_dialog != null || LiveFormBlocked()) return true;
+        var account = accountId ?? _location.Segment(0);
         if (!_workspace.NeedsReviewFor(account, operation)) return false;
         RenderAt();
         _notice.Text = _workspace.ReceiptReview(account, operation) != null
@@ -84,7 +94,7 @@ public sealed partial class AdminUsersPage
     private async Task<AdminUsersDocument?> FormDialogAsync(FormDialogSpec spec, long generation)
     {
         RequireGeneration(generation);
-        if (_dialog != null || !_workspace.IsCurrent(generation) || XamlRoot == null) return null;
+        if (_dialog != null || LiveFormBlocked() || !_workspace.IsCurrent(generation) || XamlRoot == null) return null;
         var error = AlertText();
         var conflict = new StackPanel { Spacing = 8 };
         var conflictText = Text(T("web.admin.users.detail.access.card.conflict"), 13);

@@ -146,7 +146,7 @@ internal sealed class AdminInsightsTitlePanel : IAdminInsightsPanelContent, IDis
         {
             var banner = new DashboardWrapPanel { Spacing = 8, RowSpacing = 4 };
             banner.Children.Add(A.Text(AdminInsightsTitlePanelPresentation.ScopedBanner(PersonName, person), 12, A.Muted, trim: false));
-            var everyone = DashboardUi.TextLink(I("web.admin.insights.titleDetail.showEveryone"), 12, (_, _) => _page.ShowEveryone(), A.Primary);
+            var everyone = DashboardUi.TextLink(I("web.admin.insights.titleDetail.showEveryone"), 12, (_, _) => _page.ShowEveryone(), A.PrimaryText);
             everyone.FontWeight = FontWeights.Medium;
             AutomationProperties.SetAutomationId(everyone, "AdminInsightsShowEveryone");
             banner.Children.Add(everyone);

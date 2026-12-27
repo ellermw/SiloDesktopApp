@@ -550,15 +550,19 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
+
+                <!-- An administrator viewing as an account (ImpersonationBanner.tsx): above every page, beside the sidebar. -->
+                <controls:ViewAsBanner x:Name="ViewAsBannerControl" />
 
                 <!-- Current WebUI mobile shell: rounded glass header with menu,
                      brand, search, and profile access. -->
                 <Border
                     x:Name="MobileShellHeader"
-                    Grid.Row="0"
+                    Grid.Row="1"
                     Visibility="Collapsed"
                     Margin="12,12,12,0"
                     Padding="12,8"
@@ -687,9 +691,17 @@
                     </Grid>
                 </Border>
 
-                <!-- Page content -->
-                <Frame x:Name="ContentFrame" Grid.Row="1" CacheSize="16" />
-                <Grid x:Name="AudiobookMiniPlayerDock" Grid.Row="2" />
+                <!-- Page content. A docked Live channel has its bar above it, and may stand the Live page in its place. -->
+                <Grid Grid.Row="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border x:Name="LiveDockRow" Visibility="Collapsed" />
+                    <Frame x:Name="ContentFrame" Grid.Row="1" CacheSize="16" />
+                    <Border x:Name="LiveDockGuideHost" Grid.Row="1" Visibility="Collapsed" />
+                </Grid>
+                <Grid x:Name="AudiobookMiniPlayerDock" Grid.Row="3" />
 
             </Grid>
         </NavigationView>

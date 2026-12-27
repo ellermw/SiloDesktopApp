@@ -34,6 +34,7 @@ public sealed partial class ItemDetailPage
     private int _audiobookRenderedChapter = -2;
     private bool _audiobookChapterStartsShown = true;
     private TextBlock? _audiobookLeftInChapter;
+    private TextBlock? _narrationPickerLine;
     private double _audiobookDurationTotal;
     private double _audiobookResumeSeconds;
     private bool _audiobookHasProgress;
@@ -186,10 +187,16 @@ public sealed partial class ItemDetailPage
         AudiobookHeadPanel.Spacing = large ? 8 : 6;
         AudiobookBodyPanel.Spacing = large ? 48 : 40;
         if (ebook) LayoutEbookActions(twoColumn, cover, Math.Min(width - gutter * 2, HeroContentGrid.MaxWidth), small);
-        AudiobookTitleText.FontSize = large ? 48 : small ? 36 : 24;
-        AudiobookTitleText.LineHeight = AudiobookTitleText.FontSize * 1.08;
+        var titleSize = large ? 48d : small ? 36d : 24d;
+        SizeHeroText(AudiobookTitleText, titleSize, titleSize * 1.08);
         AudiobookTitleText.Margin = new Thickness(0, 0, 0, large ? 4 : 0);
-        BookAuthorLine.FontSize = BookNarratorLine.FontSize = NarrationPickerButton.FontSize = small ? 16 : 14;
+        var creditSize = small ? 16d : 14d;
+        SizeHeroText(BookAuthorLine, creditSize);
+        SizeHeroText(BookNarratorLine, creditSize);
+        if (_narrationPickerLine != null) SizeHeroText(_narrationPickerLine, creditSize);
+        if (App.Services.GetService<AccessibilityService>() is { } accessibility)
+            accessibility.SetLayoutTextSize(NarrationPickerButton, creditSize);
+        else NarrationPickerButton.FontSize = creditSize;
 
         var viewportHeight = XamlRoot?.Size.Height is > 0 ? XamlRoot.Size.Height : ActualHeight;
         AudiobookTint.Height = Math.Min(680, Math.Max(0, viewportHeight) * .95);

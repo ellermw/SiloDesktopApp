@@ -36,7 +36,7 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Click="Expand_Click" Background="Transparent" BorderThickness="0" Padding="10,8"
                             ToolTipService.ToolTip="Expand player" loc:Localized.ToolTip="web.player.bar.returnTitle" AutomationProperties.Name="Expand player" loc:Localized.Name="web.player.bar.returnTitle">
-                        <FontIcon Glyph="&#xE740;" FontSize="16" Foreground="{StaticResource AccentBrush}" />
+                        <FontIcon Glyph="&#xE740;" FontSize="16" Foreground="{StaticResource AccentTextBrush}" />
                     </Button>
                     <Button x:Name="VideoPlayPauseButton" Click="PlayPause_Click" Background="Transparent" BorderThickness="0" Padding="10,8"
                             ToolTipService.ToolTip="Pause" AutomationProperties.Name="Pause">

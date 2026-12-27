@@ -66,16 +66,43 @@ internal abstract class StatTileWidget(DashboardWidgetContext context) : Dashboa
     }
 }
 
-internal sealed class ActiveStreamsTile(DashboardWidgetContext c) : StatTileWidget(c)
+/// <summary>
+/// A tile about every stream running now, library and live (WebUI <c>useStreams</c>). Library streams are counted whether or not the live list can
+/// be read; the second line then says who is missing.
+/// </summary>
+internal abstract class StreamsTile(DashboardWidgetContext c) : StatTileWidget(c)
 {
     protected override IEnumerable<string> Keys => [DashboardDataStore.Sessions];
-    protected override string Label => T("web.admin.dashboard.widgets.activeStreams.label");
-    protected override string IconName => "activity";
+    protected override bool ShowsLive => true;
+    protected abstract (string Value, string Sub) Describe(IReadOnlyList<string> methods);
+
+    internal static string? LibraryNotice(DashboardQueryState state) => !state.IsLoading && state.Error == null ? null :
+        AdminLiveActivityText.T("web.admin.activity.summary.library") + " · " + (state.Error != null
+            ? T("web.admin.dashboard.widgets.statTile.unavailable") : AdminText.T("web.admin.activity.page.loading"));
+
     protected override (bool, Exception?, string, string) Read()
     {
         var state = Store.Get(DashboardDataStore.Sessions);
-        var count = (long)(state.As<IReadOnlyList<DashboardSession>>()?.Count ?? 0);
-        return (state.IsLoading, state.Error, count.ToString(), T("web.admin.dashboard.widgets.activeStreams.sessions", ("count", count), ("count_text", count)));
+        var live = Live;
+        if (LibraryNotice(state) is { } notice)
+        {
+            if (!live.On || !live.Complete) return (state.IsLoading, state.Error, "", "");
+            return (false, null, Describe(live.Entries.Select(entry => entry.Method).ToArray()).Value, notice);
+        }
+        var (value, sub) = Describe([.. (state.As<IReadOnlyList<DashboardSession>>() ?? []).Select(DashboardPresentation.ClassifyMethod), .. live.Entries.Select(entry => entry.Method)]);
+        if (live.Pending) sub = AdminLiveActivityText.T("activity.title") + " · " + AdminText.T("web.admin.activity.page.loading");
+        return (false, null, value, live.Failed ? AdminLiveActivityText.T("web.admin.dashboard.widgets.liveUnread") : sub);
+    }
+}
+
+internal sealed class ActiveStreamsTile(DashboardWidgetContext c) : StreamsTile(c)
+{
+    protected override string Label => T("web.admin.dashboard.widgets.activeStreams.label");
+    protected override string IconName => "activity";
+    protected override (string, string) Describe(IReadOnlyList<string> methods)
+    {
+        var count = (long)methods.Count;
+        return (count.ToString(), T("web.admin.dashboard.widgets.activeStreams.sessions", ("count", count), ("count_text", count)));
     }
 }
 
@@ -96,22 +123,18 @@ internal sealed class EgressNowTile(DashboardWidgetContext c) : StatTileWidget(c
     }
 }
 
-internal sealed class TranscodeShareTile(DashboardWidgetContext c) : StatTileWidget(c)
+internal sealed class TranscodeShareTile(DashboardWidgetContext c) : StreamsTile(c)
 {
-    protected override IEnumerable<string> Keys => [DashboardDataStore.Sessions];
     protected override string Label => T("web.admin.dashboard.widgets.transcodeShare.label");
     protected override string IconName => "zap";
-    protected override (bool, Exception?, string, string) Read()
+    protected override (string, string) Describe(IReadOnlyList<string> methods)
     {
-        var state = Store.Get(DashboardDataStore.Sessions);
-        var sessions = state.As<IReadOnlyList<DashboardSession>>() ?? [];
         // Video transcodes only: audio-only conversions are direct_stream.
-        var transcoding = sessions.Count(session => DashboardPresentation.ClassifyMethod(session) == "transcode");
-        var value = sessions.Count > 0 ? DashboardFormat.PercentLabel(DashboardFormat.Decimal(transcoding / (double)sessions.Count * 100, 0)) : DashboardFormat.Dash;
-        var sub = sessions.Count > 0
-            ? T("web.admin.dashboard.widgets.transcodeShare.detail", ("count", (long)sessions.Count), ("transcoding", N(transcoding)), ("count_text", N(sessions.Count)))
-            : T("web.admin.dashboard.widgets.transcodeShare.none");
-        return (state.IsLoading, state.Error, value, sub);
+        var transcoding = methods.Count(method => method == "transcode");
+        return methods.Count > 0
+            ? (DashboardFormat.PercentLabel(DashboardFormat.Decimal(transcoding / (double)methods.Count * 100, 0)),
+                T("web.admin.dashboard.widgets.transcodeShare.detail", ("count", (long)methods.Count), ("transcoding", N(transcoding)), ("count_text", N(methods.Count))))
+            : (DashboardFormat.Dash, T("web.admin.dashboard.widgets.transcodeShare.none"));
     }
 }
 
@@ -489,7 +512,7 @@ internal sealed class WatchProvidersWidget(DashboardWidgetContext c) : Dashboard
         var mark = new Border
         {
             Width = 28, Height = 28, CornerRadius = new CornerRadius(12), Background = B(Primary, 0.1), VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { Text = source.Length >= 2 ? source[..2].ToUpperInvariant() : source.ToUpperInvariant(), FontSize = 10, FontWeight = ExtraBold, Foreground = B(Primary), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            Child = new TextBlock { Text = source.Length >= 2 ? source[..2].ToUpperInvariant() : source.ToUpperInvariant(), FontSize = 10, FontWeight = ExtraBold, Foreground = B(PrimaryText), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         grid.Children.Add(mark);
         var line = new TextBlock { FontSize = 14, Foreground = B(MutedForeground), TextWrapping = TextWrapping.WrapWholeWords, VerticalAlignment = VerticalAlignment.Center };

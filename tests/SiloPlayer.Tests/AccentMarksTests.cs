@@ -39,6 +39,26 @@ public sealed class AccentMarksTests
         if (unchanged is not null) Assert.Equal(unchanged, marks.Mark);
     }
 
+    // Official "draws %s as text at 4.5:1 or more on Cinema Dark": dark presets that fail as text, one that already reads, and the extremes.
+    [Theory]
+    [InlineData("#4f46e5", null)]
+    [InlineData("#8b5cf6", null)]
+    [InlineData("#f59e0b", "#f59e0b")]
+    [InlineData("#000000", null)]
+    [InlineData("#ffffff", "#ffffff")]
+    public void An_accent_is_drawn_as_text_at_4_5_to_1_or_more_on_Cinema_Dark(string accent, string? unchanged)
+    {
+        var marks = AccentMarks.Derive(accent)!;
+
+        foreach (var (text, surface) in new[] { (marks.Text, LightestSurface), (marks.TextHighContrast, LightestSurfaceHighContrast) })
+        {
+            Assert.True(AccentMarks.ContrastRatio(text, surface) >= 4.5, $"{text} on {surface}");
+            Assert.True(AccentMarks.ContrastRatio(text, Tint(accent, surface)) >= 4.5, $"{text} on its tint over {surface}");
+        }
+        if (unchanged is not null) Assert.Equal(unchanged, marks.Text);
+        Assert.True(AccentMarks.ContrastRatio(marks.Text, LightestSurface) >= AccentMarks.ContrastRatio(marks.Mark, LightestSurface));
+    }
+
     [Fact]
     public void The_surfaces_are_the_official_ones()
     {

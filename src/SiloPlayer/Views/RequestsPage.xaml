@@ -73,7 +73,7 @@
 
             <StackPanel x:Name="DiscoverySection" Margin="0,8,0,0" Spacing="40" Visibility="Collapsed">
                 <Border x:Name="DiscoveryErrorPanel" Padding="0,64" Visibility="Collapsed">
-                    <StackPanel Spacing="16" HorizontalAlignment="Center"><TextBlock Text="TMDB couldn’t be reached, so there is nothing to discover right now." FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" TextAlignment="Center" TextWrapping="Wrap"  loc:Localized.Text="web.requests.hub.discoverFailed"/><Button Content="Retry" Click="RetryDiscovery_Click" Style="{StaticResource GhostButtonStyle}" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" loc:Localized.Content="common.retry"/></StackPanel>
+                    <StackPanel Spacing="16" HorizontalAlignment="Center"><TextBlock Text="TMDB couldn’t be reached, so there is nothing to discover right now." FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" TextAlignment="Center" TextWrapping="Wrap"  loc:Localized.Text="web.requests.hub.discoverFailed"/><Button Content="Retry" Click="RetryDiscovery_Click" Style="{StaticResource GhostButtonStyle}" Foreground="{StaticResource AccentTextBrush}" HorizontalAlignment="Center" loc:Localized.Content="common.retry"/></StackPanel>
                 </Border>
                 <StackPanel x:Name="SearchSection" Spacing="20" Visibility="Collapsed">
                     <Grid BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,14">

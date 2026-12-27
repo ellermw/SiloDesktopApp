@@ -63,6 +63,7 @@ public partial class PlayerService : IWatchCompanionHost
     /// </summary>
     private void SyncCompanion()
     {
+        if (_markersEdited) QueueMarkerEditor();
         if (_companionDisposed) return;
         try
         {
@@ -108,6 +109,7 @@ public partial class PlayerService : IWatchCompanionHost
                 QueueCompanionView();
             }
             companion.SetEnabled(enabled);
+            companion.SetOverlayShowing(_markersShown);
             companion.SetRoom(_companionRoom.InRoom || IsWatchTogetherPlayback, !(_companionRoom.InRoom || IsWatchTogetherPlayback) || _companionRoom.CanSeek);
             companion.SetSubtitleLanguage(_executedSubtitleTrack is { } track && _executedSubtitleFileId == session.MediaFileId &&
                 !IsBurnedInSubtitle(session, track) && !SubtitleAutoSelect.IsBitmapCodec(track.Codec) ? track.Language : null);
@@ -287,7 +289,8 @@ public partial class PlayerService : IWatchCompanionHost
             var view = _companion?.View ?? WatchCompanionView.Hidden;
             FollowCompanionVideo(view.Available);
             // On a narrow or short player the way back takes the place of the chip and the card.
-            var card = view.Card;
+            // The marker editor holds the viewer's attention while it is open, as it does the start chip's place.
+            var card = _markersShown ? null : view.Card;
             var pill = card != null && CompanionFrame is { IsShort: true } ? card : null;
             var covered = _companionJump?.Return != null && CompanionFrame is { IsShort: true } or { IsNarrow: true };
             PublishCompanion(view, covered ? null : pill);

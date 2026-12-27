@@ -181,7 +181,7 @@ public sealed class UpgradeAuthenticationRegressionTests
         var restoreStart = mainWindow.IndexOf("private async Task<bool> CompleteAutoLoginAsync", StringComparison.Ordinal);
         var restoreEnd = mainWindow.IndexOf("private bool _navInitialized", StringComparison.Ordinal);
         var restore = mainWindow[restoreStart..restoreEnd];
-        var activateStart = profileViewModel.IndexOf("private Task ActivateProfileAsync", StringComparison.Ordinal);
+        var activateStart = profileViewModel.IndexOf("private async Task ActivateProfileAsync", StringComparison.Ordinal);
         var activate = profileViewModel[activateStart..];
 
         Assert.DoesNotContain("SyncFromServerAsync", restore);

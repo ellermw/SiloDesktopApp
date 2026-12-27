@@ -44,14 +44,14 @@
                     <DataTemplate>
                         <Grid>
                         <Button Click="ProfileButton_Click" Tag="{Binding Profile}" Background="Transparent" Visibility="{Binding IsProfile, Converter={StaticResource BoolToVis}}"
-                                BorderThickness="0" Padding="0" Margin="0"
+                                BorderThickness="0" CornerRadius="28" Padding="0" Margin="0"
                                 AutomationProperties.Name="{Binding AccessibleName}"
                                 PointerEntered="ProfileCard_PointerEntered" PointerExited="ProfileCard_PointerExited">
                             <Border x:Name="ProfileCardBorder" Width="148" Background="{StaticResource SurfaceBrush}" CornerRadius="28" Padding="20" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                                 <StackPanel Spacing="12" HorizontalAlignment="Center">
                                     <Grid Width="80" Height="80">
                                         <Border CornerRadius="40" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2" Background="{StaticResource CardBackgroundBrush}">
-                                            <TextBlock Text="{Binding Profile.Name, Converter={StaticResource StringToInitial}}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Profile.Name, Converter={StaticResource StringToInitial}}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource AccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
                                         <Border CornerRadius="40" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2" Visibility="{Binding Profile.AvatarUrl, Converter={StaticResource NullToVis}}">
                                             <Image FlowDirection="LeftToRight" Source="{Binding Profile.AvatarUrl, Converter={StaticResource UrlToImage}}" Stretch="UniformToFill" />
@@ -64,7 +64,7 @@
                                 </StackPanel>
                             </Border>
                         </Button>
-                        <Button x:Name="AddProfileCard" Click="AddProfileButton_Click" AutomationProperties.Name="Add profile" loc:Localized.Name="web.profiles.picker.add" Background="Transparent" BorderThickness="0" Padding="0" Margin="0" Visibility="{Binding IsAdd, Converter={StaticResource BoolToVis}}" PointerEntered="ProfileCard_PointerEntered" PointerExited="ProfileCard_PointerExited">
+                        <Button x:Name="AddProfileCard" Click="AddProfileButton_Click" AutomationProperties.Name="Add profile" loc:Localized.Name="web.profiles.picker.add" Background="Transparent" BorderThickness="0" CornerRadius="28" Padding="0" Margin="0" Visibility="{Binding IsAdd, Converter={StaticResource BoolToVis}}" PointerEntered="ProfileCard_PointerEntered" PointerExited="ProfileCard_PointerExited">
                             <Border x:Name="AddProfileCardBorder" Width="148" CornerRadius="28" Padding="20" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2">
                                 <StackPanel Spacing="12" HorizontalAlignment="Center">
                                     <Border Width="80" Height="80" CornerRadius="40" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2">
@@ -80,7 +80,7 @@
             </ItemsControl>
             <controls:CenteredWrapPanel HorizontalAlignment="Center" HorizontalSpacing="12" VerticalSpacing="12" Margin="0,8,0,0">
                 <Button x:Name="ManageProfilesButton" Content="Manage profiles" loc:Localized.Content="web.profiles.picker.manage" AutomationProperties.Name="Manage profiles" loc:Localized.Name="web.profiles.picker.manage" IsEnabled="{x:Bind ViewModel.CanUseProfileCards, Mode=OneWay}" Style="{StaticResource OutlineButtonStyle}" Click="ManageProfilesButton_Click" />
-                <Button Content="Sign out" loc:Localized.Content="common.signOut" Style="{StaticResource OutlineButtonStyle}" Click="SignOutButton_Click" />
+                <Button x:Name="SignOutButton" Content="Sign out" loc:Localized.Content="common.signOut" IsEnabled="{x:Bind ViewModel.CanUseProfileCards, Mode=OneWay}" Style="{StaticResource OutlineButtonStyle}" Click="SignOutButton_Click" />
             </controls:CenteredWrapPanel>
         </StackPanel>
 

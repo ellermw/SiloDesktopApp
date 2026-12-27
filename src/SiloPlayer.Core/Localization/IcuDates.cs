@@ -83,7 +83,7 @@ internal static class IcuDates
 
     // ICU reads "en-US" as it reads "en_US"; the invariant culture has no name. Arabic shows Latin digits here, as everywhere
     // in the interface (AppLocale.NumberFormatFor).
-    private static string Tag(string locale)
+    internal static string Tag(string locale)
         => string.IsNullOrEmpty(locale) ? "en" : locale.Replace('-', '_') + (locale == "ar" || locale.StartsWith("ar-", StringComparison.Ordinal) ? "@numbers=latn" : "");
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

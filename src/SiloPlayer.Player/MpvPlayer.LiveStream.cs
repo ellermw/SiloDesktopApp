@@ -29,6 +29,12 @@ public sealed partial class MpvPlayer
         ("keep-open", "no"),
         // The relay is on this machine and does the retrying: an address that is gone stays gone.
         ("stream-lavf-o", "reconnect=0"),
+        // The captions inside the picture are its only subtitles. They are decoded from the start, for finding
+        // them later would read the stream anew; the controls draw them, when the viewer wants them.
+        ("sub-create-cc-track", "yes"),
+        ("sid", "1"),
+        ("sub-visibility", "no"),
+        ("sub-delay", "0"),
     ];
 
     /// <summary>Each value by its length in bytes, so no character of it can be taken for a separator.</summary>

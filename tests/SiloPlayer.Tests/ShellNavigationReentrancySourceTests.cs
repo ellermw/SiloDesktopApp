@@ -60,7 +60,8 @@ public sealed class ShellNavigationReentrancySourceTests
         Assert.Contains("_mainNavigationHidePending = true;", hide);
         Assert.Contains("RetryMainNavigationHideAsync();", hide);
         var playback = MethodBody(window, "private void OnPlayerStateChanged(");
-        Assert.Equal(3, playback.Split("if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;").Length - 1);
+        Assert.Equal(3, playback.Split("if (!KeepsMainNavigationHidden) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;").Length - 1);
+        Assert.Contains("private bool KeepsMainNavigationHidden => IsAdminShellActive || ContentFrame.Content is ProfileSelectPage;", window);
         Assert.Contains("if (IsAdminShellActive || !NavView.IsPaneVisible)", MethodBody(window, "private void ApplyResponsiveShellLayout("));
         Assert.Contains("if (!IsAdminShellActive) _mainNavigationHidePending = false;", MethodBody(window, "private void OnNavigated_SynchronizeShellChrome("));
     }

@@ -26,6 +26,8 @@ public sealed partial class AdminUsersPage
         RequireGeneration(generation);
         var operation = id == null ? AdminUsersOperation.CreateProfile : AdminUsersOperation.UpdateProfile;
         if (FormBlocked(operation)) return;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var owner = client.CaptureContext();
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, false, true);
         var path = AdminUsersApi.UserPath(review.User.Text("id")) + "/profiles" + (id == null ? "" : "/" + AdminUsersApi.Segment(id));
@@ -46,11 +48,13 @@ public sealed partial class AdminUsersPage
         {
             var saved = id == null ? null : baseline.Body;
             var primary = saved?.Flag("is_primary") ?? (baseline.Body.Items().Count == 0);
-            var support = new AdminProfileSupport(flags.Flag("max_advisory_age_supported"), flags.Flag("require_advisory_age_supported"), flags.Flag("requests_allowed_supported"), flags.Flag("farm_avatars_supported") && AdminUsersRules.Feature(account.Capabilities, "profile_avatars"));
+            var support = new AdminProfileSupport(flags.Flag("max_advisory_age_supported"), flags.Flag("require_advisory_age_supported"), flags.Flag("requests_allowed_supported"), flags.Flag("farm_avatars_supported") && AdminUsersRules.Feature(account.Capabilities, "profile_avatars"), flags.Flag("excluded_tags_supported"));
             // The libraries this account can see are the ones a profile can be limited to.
             var allowed = (account.User["effective_policy"]?["library_ids"] as JsonArray)?.Select(node => node?.ToString()).ToHashSet();
             var libraries = Rows("library-choices").Where(row => allowed == null || allowed.Contains(row["id"]?.ToString())).ToArray();
-            return new(saved, primary, libraries, support, App.Services.GetRequiredService<SiloApiClient>(), previous);
+            // The tags are listed as the admin's own acting profile, as on the web.
+            var catalog = string.IsNullOrEmpty(owner.ProfileId) ? null : App.Services.GetService<CatalogApi>();
+            return new(saved, primary, libraries, support, client, previous, catalog == null ? null : ct => catalog.GetCustomTagsAsync(owner, ct));
         }
         var form = MakeForm(review, readback);
         Action? changed = null;
@@ -63,9 +67,10 @@ public sealed partial class AdminUsersPage
                 Title = id == null ? P("web.profiles.editor.titleNew", "New profile") : P("web.profiles.editor.titleEdit", "Edit profile"), Body = body, Review = review, MaxWidth = 768,
                 Primary = P("web.profiles.editor.save", "Save profile"), Saving = P("web.profiles.editor.saving", "Saving..."), AutomationId = "ProfileEditorForm", Created = id == null,
                 FailureText = T("admin.native.users.profileSaveFailed"),
-                CanSave = () => id == null || form.Body().Count > 0,
+                CanSave = () => id == null || form.HasPendingTag || form.Body().Count > 0,
                 OnChanged = callback => { changed = callback; form.Changed += callback; },
-                Build = _ => !form.Validate() ? null : new AdminUsersWrite(operation, form.Body(), id, Readbacks: [readback]),
+                // A typed tag that adds nothing leaves an edit with no change to send.
+                Build = _ => !form.Validate() || id != null && form.Body().Count == 0 ? null : new AdminUsersWrite(operation, form.Body(), id, Readbacks: [readback]),
                 Reload = async () =>
                 {
                     var fresh = await FreshReviewAsync(generation);

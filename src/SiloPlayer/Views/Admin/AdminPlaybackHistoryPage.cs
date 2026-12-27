@@ -764,8 +764,8 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
     private static Button RowAction(string value, string id)
     {
         var label = RowLabel(value, 12, strong: true);
-        label.Foreground = Brush("AccentBrush");
-        var button = A.LinkButton(label, value, label.Foreground is SolidColorBrush accent ? accent.Color : A.Primary);
+        label.Foreground = Brush("AccentTextBrush");
+        var button = A.LinkButton(label, value, label.Foreground is SolidColorBrush accent ? accent.Color : A.PrimaryText);
         AutomationProperties.SetAutomationId(button, id);
         return button;
     }

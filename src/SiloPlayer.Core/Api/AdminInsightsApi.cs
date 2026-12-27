@@ -270,7 +270,7 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
         if (body == null) throw new InvalidDataException("The server sent an empty Insights response.");
-        ValidateResponse(body);
+        ValidateResponse(body, static () => new InvalidDataException("The server sent an unusable Insights response."));
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
         return body;
@@ -280,12 +280,12 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
 
     // JsonRequired checks presence, not explicit null. Use the Insights DTOs' nullability for members;
     // their collections never allow null elements, including optional breakdowns when supplied.
-    private static void ValidateResponse(object value)
+    internal static void ValidateResponse(object value, Func<InvalidDataException> unusable)
     {
         if (value is IList list)
         {
             foreach (var element in list)
-                ValidateResponse(element ?? throw new InvalidDataException("The server sent an unusable Insights response."));
+                ValidateResponse(element ?? throw unusable(), unusable);
             return;
         }
         var type = value.GetType();
@@ -297,8 +297,8 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
                 .Select(property => (property, nullability.Create(property).ReadState == NullabilityState.Nullable)).ToArray();
         }))
         {
-            if (property.GetValue(value) is { } member) ValidateResponse(member);
-            else if (!allowsNull) throw new InvalidDataException("The server sent an unusable Insights response.");
+            if (property.GetValue(value) is { } member) ValidateResponse(member, unusable);
+            else if (!allowsNull) throw unusable();
         }
     }
 

@@ -76,7 +76,7 @@ internal static class HomeCurrentNativeFixture
             if (((TextBlock)card.FindName("SubtitleText")).Text != "Season 1 Episode 1 • Extraordinary Attorney Woo")
                 throw new InvalidOperationException("A real episode title matching its series name was omitted from Home's secondary caption.");
             var badge = (Border)card.FindName("BadgePill");
-            if (badge.ActualHeight != 16 || ((TextBlock)card.FindName("BadgeText")).Foreground != Application.Current.Resources["AccentBrush"])
+            if (badge.ActualHeight != 16 || ((TextBlock)card.FindName("BadgeText")).Foreground != Application.Current.Resources["AccentTextBrush"])
                 throw new InvalidOperationException("The premiere pill must use the current16px frame and selected primary theme color.");
         }
         finally { parent.Children.Remove(card); }

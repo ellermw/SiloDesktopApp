@@ -64,7 +64,7 @@ public partial class PlayerService
         {
             if (_hudEpisode != null) Subtitle = HudEpisodeLine();
             // Reannounce translated headings and labels once after a language change.
-            _playbackInfoSpoken = null;
+            ResetPlaybackInfoAnnouncements();
             var mpv = _mpv;
             if (mpv != null)
             {
@@ -73,6 +73,7 @@ public partial class PlayerService
                 SendMediaInfoToOsc();
                 SendSubtitleSyncState();
                 RefreshCompanionText();
+                if (_markersEdited) QueueMarkerEditor();
                 if (_playbackTerminalState != null && _playbackFailureText is { } describe)
                 {
                     var description = describe();

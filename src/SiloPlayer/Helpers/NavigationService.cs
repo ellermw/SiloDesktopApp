@@ -51,6 +51,8 @@ public class NavigationService
     }
 
     public event EventHandler<NavigationEventArgs>? Navigated;
+    // An explicit request can reveal the current page without a Frame transition.
+    internal event Action? CurrentRouteRequested;
 
     public bool CanGoBack => !HistoryBlocked && (Frame?.CanGoBack ?? false);
     public bool CanGoForward => !HistoryBlocked && (Frame?.CanGoForward ?? false);
@@ -92,15 +94,18 @@ public class NavigationService
     /// Drops the history and the kept pages of whoever used the app before, when the person really changed
     /// (official #6668). The shell calls it when the identity changes; every navigation calls it too.
     /// </summary>
-    public void ReconcileHistory()
+    public void ReconcileHistory() => ReconcileHistory(sessionChanged: false);
+
+    internal void ReconcileHistory(bool sessionChanged)
     {
-        if (CurrentPerson?.Invoke() is not { } now || !_history.Observe(now.SignedIn, now.Person)) return;
+        if (CurrentPerson?.Invoke() is not { } now) return;
+        if (!_history.Observe(now.SignedIn, now.Person) && !sessionChanged) return;
         // A cached page would otherwise come back with the last person's titles, search or filters.
         foreach (var reference in _localizedPages)
             if (reference.TryGetTarget(out var page)) page.NavigationCacheMode = NavigationCacheMode.Disabled;
         // The page on screen is theirs too and would enter the history with the next navigation. Settings
         // switches the person in place and belongs to nobody, unless the session ended.
-        _dropNextEntry = !now.SignedIn || Frame?.Content is not SiloPlayer.Views.SettingsPage;
+        _dropNextEntry = sessionChanged || !now.SignedIn || Frame?.Content is not SiloPlayer.Views.SettingsPage;
         ClearHistory();
     }
 
@@ -121,6 +126,9 @@ public class NavigationService
         }
     }
     public bool IsRefreshingCurrentEntry { get; private set; }
+
+    // A Settings refresh replaces the page, but the pending profile choice belongs to the whole visit.
+    internal long SettingsProfileUseRevision { get; set; }
 
     /// <summary>
     /// True while the page on screen holds unsaved edits that a refresh would lose (the shell answers for an Admin page with a draft, and only while the account
@@ -174,7 +182,10 @@ public class NavigationService
     {
         if (Frame == null) return false;
         if (_currentPageType == pageType && SameRouteParameter(pageType, _currentParameter, parameter))
+        {
+            CurrentRouteRequested?.Invoke();
             return false;
+        }
 
         if (NavigationRequestHandler?.Invoke(pageType, parameter) == true)
             return true;

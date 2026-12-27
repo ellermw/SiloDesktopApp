@@ -189,7 +189,7 @@
                                 x:Name="ShowMoreBioText"
                                 Text="Show more"
                                 FontSize="13"
-                                Foreground="{StaticResource AccentBrush}" />
+                                Foreground="{StaticResource AccentTextBrush}" />
                         </Button>
                     </StackPanel>
                 </Grid>

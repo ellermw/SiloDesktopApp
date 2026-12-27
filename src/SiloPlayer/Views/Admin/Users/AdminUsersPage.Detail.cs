@@ -113,14 +113,27 @@ public sealed partial class AdminUsersPage
         var user = _review!.User;
         var id = user.Text("id"); var username = user.Text("username");
         var shell = new StackPanel { Spacing = 24 };
+        _liveLocked.Clear(); _liveDelete = null;
 
         // Breadcrumb: Admin › Users › name
         var crumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        // Navigation may synchronously ask to save a Live draft. Check the action guard without taking its busy flag.
+        void WireBreadcrumb(Button button, Action navigate)
+        {
+            var generation = _generation;
+            var load = _loadRevision;
+            var actionRevision = _actionRevision;
+            button.Click += (_, _) =>
+            {
+                if (!_loading && !_actionBusy && _dialog == null && load == _loadRevision && actionRevision == _actionRevision && CanPublish(generation))
+                    navigate();
+            };
+        }
         TextBlock Crumb(string text) { var block = Text(text, 14, true); block.IsTextSelectionEnabled = false; block.TextWrapping = TextWrapping.NoWrap; return block; }
         var admin = AdminMonitorUi.LinkButton(Crumb(T("web.admin.users.detail.header.breadcrumbAdmin")), T("web.admin.users.detail.header.breadcrumbAdmin"), AdminMonitorUi.Muted);
-        Wire(admin, () => { AdminShellPage.Open(new(AdminRoute.Dashboard)); return Task.CompletedTask; });
+        WireBreadcrumb(admin, () => AdminShellPage.Open(new(AdminRoute.Dashboard)));
         var users = AdminMonitorUi.LinkButton(Crumb(T("web.admin.users.detail.header.breadcrumbUsers")), T("web.admin.users.detail.header.breadcrumbUsers"), AdminMonitorUi.Muted);
-        Wire(users, () => { Navigate(null, "users"); return Task.CompletedTask; });
+        WireBreadcrumb(users, () => Navigate(null, "users"));
         crumbs.Children.Add(admin); crumbs.Children.Add(MutedIcon("chevron-right", 14)); crumbs.Children.Add(users); crumbs.Children.Add(MutedIcon("chevron-right", 14));
         var current = Truncated(username, 14, medium: true); current.MaxWidth = 360; crumbs.Children.Add(current);
         AutomationProperties.SetName(crumbs, T("web.admin.users.detail.header.breadcrumb"));
@@ -172,8 +185,8 @@ public sealed partial class AdminUsersPage
 
         // Actions: View as user, Reset / Set password, and the More menu
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
-        var canViewAs = AdminUsersRules.CanViewAs(user, _review.Viewer.Text("id"), _review.Viewer.Flag("is_owner"));
-        var viewAs = Wire(ActionButton(T("web.admin.users.detail.header.viewAs")), BeginViewAsAsync,
+        var canViewAs = CanViewAs(user);
+        var viewAs = Wire(ActionButton(T("web.admin.users.detail.header.viewAs")), () => BeginViewAsAsync(id),
             canViewAs && !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs));
         if (!canViewAs)
             ToolTipService.SetToolTip(viewAs, T(!user.Flag("enabled") ? "web.admin.users.detail.header.viewAsReason.enableFirst"
@@ -210,8 +223,9 @@ public sealed partial class AdminUsersPage
         {
             more.Add(Wire(MenuButton(user.Flag("enabled") ? T("web.admin.users.detail.header.disableAccount") : T("web.admin.users.detail.header.enableAccount"),
                 hint: user.Flag("enabled") ? T("web.admin.users.detail.header.disableHint") : null), enableAccount));
-            more.Add(Wire(MenuButton(T("web.admin.users.detail.header.deleteAccount"), destructive: true),
+            more.Add(_liveDelete = Wire(MenuButton(T("web.admin.users.detail.header.deleteAccount"), destructive: true),
                 () => ConfirmDeleteAccountAsync()));
+            _liveDelete.IsEnabled = !LiveDirty;
         }
         if (more.Count > 0) actions.Children.Add(MenuTrigger(more, T("web.admin.users.detail.header.moreActions")));
         actions.Children.Add(Wire(IconAction("refresh-cw", T("admin.native.users.reloadName")), () => LoadAsync(_location)));
@@ -240,7 +254,7 @@ public sealed partial class AdminUsersPage
 
     private IReadOnlyList<(string Value, string Label, UIElement? Extra)> DetailTabItems(JsonObject user)
     {
-        string[] customFields = ["library_ids", "permissions", "max_playback_quality", "max_streams", "max_transcodes", "transcode_allowed", "audio_transcode_allowed", "max_remote_stream_bitrate_kbps",
+        string[] customFields = ["library_ids", "permissions", "max_playback_quality", "max_streams", "conditional_live_streams", "max_transcodes", "transcode_allowed", "audio_transcode_allowed", "max_remote_stream_bitrate_kbps",
             "max_local_stream_bitrate_kbps", "download_allowed", "download_transcode_allowed", "requests_allowed", "max_profiles"];
         var custom = customFields.Count(field => user[field] != null);
         var items = new List<(string, string, UIElement?)>
@@ -295,14 +309,6 @@ public sealed partial class AdminUsersPage
         foreach (var element in right) second.Children.Add(element);
         Grid.SetColumn(second, 1); grid.Children.Add(first); grid.Children.Add(second);
         return grid;
-    }
-
-    private void ObjectCard(string title, JsonObject? row, IEnumerable<string>? keys = null)
-    {
-        var panel = Panel();
-        if (row == null) panel.Children.Add(Text("Not supported or not loaded."));
-        else foreach (var key in keys ?? row.Select(pair => pair.Key)) panel.Children.Add(Text(Label(key) + ": " + row[key].Display()));
-        _body.Children.Add(Card(title, panel));
     }
 
     // ── Overview ───────────────────────────────────────────────────────────────────────────────────────
@@ -386,9 +392,10 @@ public sealed partial class AdminUsersPage
         }
         if (!liveKnown) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.streamsNow"), "—"));
         else Against(T("web.admin.users.detail.overview.stats.streamsNow"), watching.Count.ToString(CultureInfo.CurrentCulture), effective.Count("max_streams"), watching.Count);
-        if (!effective.Flag("transcode_allowed")) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.transcodesNow"), T("web.admin.users.detail.overview.stats.off")));
+        var video = VideoWithinTotal(effective);
+        if (video.Mode == AdminUserVideoTranscoding.Off) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.transcodesNow"), T("web.admin.users.detail.overview.stats.off")));
         else if (!liveKnown) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.transcodesNow"), "—"));
-        else { var count = watching.Count(row => AdminUsersPresentation.IsVideoTranscode(row)); Against(T("web.admin.users.detail.overview.stats.transcodesNow"), count.ToString(CultureInfo.CurrentCulture), effective.Count("max_transcodes"), count); }
+        else { var count = watching.Count(row => AdminUsersPresentation.IsVideoTranscode(row)); Against(T("web.admin.users.detail.overview.stats.transcodesNow"), count.ToString(CultureInfo.CurrentCulture), video.Max, count); }
         if (!_rows.ContainsKey("profiles")) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.profiles"), "—"));
         else { var max = effective.Count("max_profiles"); tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.profiles"), Rows("profiles").Count.ToString(CultureInfo.CurrentCulture), max.ToString(CultureInfo.CurrentCulture), max > 0 ? Rows("profiles").Count / (double)max : 0)); }
         if (Feature("request_usage"))
@@ -512,7 +519,7 @@ public sealed partial class AdminUsersPage
     {
         var user = _review!.User;
         var effective = user["effective_policy"] as JsonObject;
-        var custom = new[] { "library_ids", "permissions", "max_playback_quality", "max_streams", "max_transcodes", "transcode_allowed", "audio_transcode_allowed", "max_remote_stream_bitrate_kbps",
+        var custom = new[] { "library_ids", "permissions", "max_playback_quality", "max_streams", "conditional_live_streams", "max_transcodes", "transcode_allowed", "audio_transcode_allowed", "max_remote_stream_bitrate_kbps",
             "max_local_stream_bitrate_kbps", "download_allowed", "download_transcode_allowed", "requests_allowed", "max_profiles" }.Count(field => user[field] != null);
         var grouped = user.Text("role") != "admin" && user.Text("access_group_id").Length > 0;
         // An account in a group never reads "Server default": a group whose name is not loaded is named only as an access group.
@@ -535,9 +542,10 @@ public sealed partial class AdminUsersPage
         Border Wrap(FrameworkElement line) => new() { Child = line, Padding = new(Gutter, 12, Gutter, 12), BorderThickness = new(0, 1, 0, 0), BorderBrush = Tint("BorderBrush", 0.5) };
         var maxStreams = effective.Count("max_streams");
         var quality = Quality(effective?["max_playback_quality"]?.GetValue<string>());
-        var video = !effective.Flag("transcode_allowed") ? T("web.admin.users.detail.overview.access.noVideoTranscoding")
-            : effective.Count("max_transcodes") == 0 ? T("web.admin.users.detail.overview.access.unlimitedVideoTranscodes")
-            : T("web.admin.users.detail.overview.access.videoTranscodeLimit", ("count", effective.Count("max_transcodes")), ("count_text", effective.Count("max_transcodes")));
+        var transcoding = VideoWithinTotal(effective);
+        var video = transcoding.Mode == AdminUserVideoTranscoding.Off ? T("web.admin.users.detail.overview.access.noVideoTranscoding")
+            : transcoding.Mode == AdminUserVideoTranscoding.Unlimited ? T("web.admin.users.detail.overview.access.unlimitedVideoTranscodes")
+            : T("web.admin.users.detail.overview.access.videoTranscodeLimit", ("count", transcoding.Max), ("count_text", transcoding.Max));
         var remote = effective.Count("max_remote_stream_bitrate_kbps");
         var lines = new List<Border>
         {
@@ -603,6 +611,7 @@ public sealed partial class AdminUsersPage
                 items.Add(Wire(MenuButton(profile.Flag("has_pin") ? T("web.admin.users.detail.profiles.changePin") : T("web.admin.users.detail.profiles.setPin")), () => ProfilePinAsync(profile, false)));
                 if (profile.Flag("has_pin")) items.Add(Wire(MenuButton(T("web.admin.users.detail.profiles.removePin")), () => ProfilePinAsync(profile, true)));
             }
+            if (LiveSupported) items.Add(Wire(MenuButton(SiloPlayer.Core.Services.Admin.AdminTvAccessText.T("access.settings.mode", ("label", SiloPlayer.Core.Services.Admin.AdminTvAccessText.Label))), () => LiveAccessProfileAsync(profile)));
             if (!profile.Flag("is_primary") && count > 1) items.Add(Wire(MenuButton(T("web.admin.users.detail.profiles.deleteProfile"), destructive: true), () => DeleteProfileAsync(profile)));
             trailing.Children.Add(MenuTrigger(items, T("web.admin.users.detail.profiles.actionsFor", ("name", name))));
         }
@@ -637,7 +646,9 @@ public sealed partial class AdminUsersPage
             row.Children.Add(MutedIcon("lock", 12)); row.Children.Add(Text(T("web.admin.users.detail.access.card.viewOnly"), 12, true));
             return row;
         }
-        return Wire(ActionButton(T("web.admin.users.detail.access.card.edit"), null, "OutlineButtonStyle", 28, T("web.admin.users.detail.access.card.editAria", ("card", card))), run);
+        var edit = Wire(ActionButton(T("web.admin.users.detail.access.card.edit"), null, "OutlineButtonStyle", 28, T("web.admin.users.detail.access.card.editAria", ("card", card))), run);
+        _liveLocked.Add(edit);
+        return edit;
     }
 
     private FrameworkElement AccessTab()
@@ -674,18 +685,7 @@ public sealed partial class AdminUsersPage
 
         // Playback & streaming
         var playbackTitle = T("web.admin.users.detail.common.cardTitle.playback");
-        var maxTranscodes = effective.Count("max_transcodes");
-        var videoText = !effective.Flag("transcode_allowed") ? T("web.admin.users.detail.access.value.off")
-            : maxTranscodes == 0 ? T("web.admin.users.detail.access.value.unlimited") : T("web.admin.users.detail.access.value.upToAtATime", ("max", maxTranscodes));
-        var playback = DetailCard(playbackTitle, null, EditAction(playbackTitle, EditPlaybackAsync, Policy), RowStack(
-        [
-            PolicyRow(T("web.admin.users.detail.access.playback.maxQuality"), null, Quality(effective?["max_playback_quality"]?.GetValue<string>()), "max_playback_quality"),
-            PolicyRow(T("web.admin.users.detail.access.playback.streams"), T("web.admin.users.detail.access.playback.streamsHint"), effective.Count("max_streams") == 0 ? T("web.admin.users.detail.access.value.unlimited") : effective.Count("max_streams").ToString(CultureInfo.CurrentCulture), "max_streams"),
-            PolicyRow(T("web.admin.users.detail.access.playback.video"), null, videoText, "transcode_allowed", "max_transcodes"),
-            PolicyRow(T("web.admin.users.detail.access.playback.audio"), null, Allowed(effective.Flag("audio_transcode_allowed")), "audio_transcode_allowed"),
-            PolicyRow(T("web.admin.users.detail.access.playback.remoteBitrate"), T("web.admin.users.detail.access.playback.remoteDescription"), Bitrate(effective.Count("max_remote_stream_bitrate_kbps")), "max_remote_stream_bitrate_kbps"),
-            PolicyRow(T("web.admin.users.detail.access.playback.localBitrate"), null, Bitrate(effective.Count("max_local_stream_bitrate_kbps")), "max_local_stream_bitrate_kbps"),
-        ]), id: "UsersAccessPlayback");
+        var playback = DetailCard(playbackTitle, null, EditAction(playbackTitle, EditPlaybackAsync, Policy), PlaybackRows(user, effective), id: "UsersAccessPlayback");
 
         // Downloads
         var downloadsTitle = T("web.admin.users.detail.common.cardTitle.downloads");
@@ -717,7 +717,11 @@ public sealed partial class AdminUsersPage
         var requests = DetailCard(requestsTitle, null, EditAction(requestsTitle, EditRequestsAsync, Policy),
             RowStack(rows), footer.Children.Count > 0 ? footer : null, "UsersAccessRequests");
         if (!Policy) panel.Children.Add(Text(T("admin.native.users.access.readOnly"), 13, true));
-        panel.Children.Add(Columns([signIn, library, downloads], [playback, requests]));
+        var limits = new List<UIElement> { playback, requests };
+        if (LiveAccessOfAccount(user) is { } live) limits.Add(live);
+        _liveLocked.AddRange(footer.Children.OfType<Button>());
+        LiveAccessChanged();
+        panel.Children.Add(Columns([signIn, library, downloads], limits));
         return panel;
     }
 

@@ -62,6 +62,7 @@ public sealed partial class AdminActivityPage
 
     private void RenderTable()
     {
+        if (_liveHeld) return;
         _tableHost.Children.Clear();
         if (!_snapshot.SessionsLoaded) return;
         RenderCardDetails();
@@ -89,7 +90,9 @@ public sealed partial class AdminActivityPage
         RenderedSessionIds = filtered.Select(s => s.SessionId).ToArray();
         if (filtered.Count == 0)
         {
-            _tableHost.Children.Add(EmptyState(sessions.Count > 0));
+            // Nothing at all is said only when nobody watches a live channel either.
+            if (_liveSnapshot.Pending) _tableHost.Children.Add(A.Text(AdminText.T("web.admin.activity.page.loading"), 14, A.Muted));
+            else if (_liveSnapshot.Complete && _liveShown.Count == 0) _tableHost.Children.Add(EmptyState(sessions.Count + _liveSnapshot.Entries.Count > 0));
             return;
         }
         if (Layout == AdminActivityLayout.Cards)
@@ -229,11 +232,13 @@ public sealed partial class AdminActivityPage
         string.IsNullOrEmpty(s.Username) ? AdminText.T("web.admin.activity.userFallback", new { id = s.UserId }) : s.Username;
 
 
-    private static Border? ProfileChip(AdminActivitySession s)
+    private static Border? ProfileChip(AdminActivitySession s) =>
+        ProfileChip(string.IsNullOrWhiteSpace(s.ProfileName) ? s.ProfileId?.Trim() : s.ProfileName.Trim());
+
+    private static Border? ProfileChip(string? profile)
     {
-        var profile = string.IsNullOrWhiteSpace(s.ProfileName) ? s.ProfileId?.Trim() : s.ProfileName.Trim();
         if (string.IsNullOrEmpty(profile)) return null;
-        var chip = A.Badge(profile, A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.30);
+        var chip = A.Badge(profile, A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.30, foreground: A.PrimaryText);
         chip.MaxWidth = 112; // max-w-[7rem] truncate
         ToolTipService.SetToolTip(chip, profile);
         return chip;
@@ -268,12 +273,14 @@ public sealed partial class AdminActivityPage
     /// The viewer's name. The official row links it to /admin/users/{id} as a ROW_LINK (truncating, title = the name); here it is a link whenever the
     /// Users page is registered in the native shell and the same text otherwise.
     /// </summary>
-    private static FrameworkElement UserLink(AdminActivitySession s, double size, Windows.UI.Text.FontWeight weight, Color rest)
+    private static FrameworkElement UserLink(AdminActivitySession s, double size, Windows.UI.Text.FontWeight weight, Color rest) =>
+        UserLink(s.UserId, Username(s), size, weight, rest);
+
+    private static FrameworkElement UserLink(string userId, string name, double size, Windows.UI.Text.FontWeight weight, Color rest)
     {
-        var name = Username(s);
         var text = A.Text(name, size, rest, weight);
         ToolTipService.SetToolTip(text, name);
-        var href = "/admin/users/" + Uri.EscapeDataString(s.UserId);
+        var href = "/admin/users/" + Uri.EscapeDataString(userId);
         if (!AdminShellPage.CanOpenHref(href)) return text;
         var link = A.LinkButton(text, name, rest);
         link.Click += (_, _) => AdminShellPage.TryOpenHref(href);
@@ -689,7 +696,7 @@ public sealed partial class AdminActivityPage
     /// <summary>Official <c>SiloDirectBadge</c>.</summary>
     private static FrameworkElement SiloDirectBadge()
     {
-        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.20);
+        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.20, foreground: A.PrimaryText);
         ToolTipService.SetToolTip(badge, AdminText.T("web.player.routeBadge.siloDirectTitle"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(badge, "SiloDirectBadge");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(badge, AdminText.T("web.player.routeBadge.siloDirect"));
@@ -701,7 +708,7 @@ public sealed partial class AdminActivityPage
         var panel = new LogsWrapPanel { Spacing = 4, RowSpacing = 4 };
         if (showLocation && !string.IsNullOrEmpty(s.StreamLocation))
         {
-            var location = A.Badge(AdminText.T(s.StreamLocation == "local" ? "web.player.routeBadge.local" : "web.player.routeBadge.remote"), A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20);
+            var location = A.Badge(AdminText.T(s.StreamLocation == "local" ? "web.player.routeBadge.local" : "web.player.routeBadge.remote"), A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20, foreground: A.PrimaryText);
             ToolTipService.SetToolTip(location, AdminText.T("web.player.routeBadge.locationTitle", new { location = s.StreamLocation }));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(location, AdminText.T("web.player.routeBadge.locationAria", new { location = s.StreamLocation }));
             panel.Children.Add(location);
@@ -715,7 +722,7 @@ public sealed partial class AdminActivityPage
         if (P.IsSiloDirect(s.MediaTransport)) panel.Children.Add(SiloDirectBadge());
         else
         {
-            var network = A.Badge($"{AdminText.T("web.player.routeBadge.network")} · {networkName}", A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20);
+            var network = A.Badge($"{AdminText.T("web.player.routeBadge.network")} · {networkName}", A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20, foreground: A.PrimaryText);
             ToolTipService.SetToolTip(network, networkTitle);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(network, AdminText.T("web.player.routeBadge.networkAria", new { name = networkName }));
             panel.Children.Add(network);
@@ -723,11 +730,11 @@ public sealed partial class AdminActivityPage
         var nodes = panel;
         foreach (var node in P.GetSessionRouteNodes(s))
         {
-            var (tone, bg, border) = node.Kind switch
+            var (tone, foreground, bg, border) = node.Kind switch
             {
-                ActivityRouteKind.Transcode => (A.Warning, 0.10, 0.25),
-                ActivityRouteKind.Proxy => (A.ToneColor(ActivityTone.Info), 0.10, 0.25),
-                _ => (A.Primary, 0.05, 0.10),
+                ActivityRouteKind.Transcode => (A.Warning, A.LabelColor(ActivityTone.Warning), 0.10, 0.25),
+                ActivityRouteKind.Proxy => (A.ToneColor(ActivityTone.Info), A.LabelColor(ActivityTone.Info), 0.10, 0.25),
+                _ => (A.Primary, A.PrimaryText, 0.05, 0.10),
             };
             var text = node.Kind is ActivityRouteKind.Transcode or ActivityRouteKind.Proxy
                 ? $"{node.Label} · {node.Name}"
@@ -738,7 +745,7 @@ public sealed partial class AdminActivityPage
                 : !string.IsNullOrEmpty(s.ReportingNode)
                     ? AdminText.T("web.player.routeBadge.apiServerNodeTitle", new { serves, node = s.ReportingNode })
                     : AdminText.T("web.player.routeBadge.apiServerTitle", new { serves });
-            var badge = A.Badge(text, tone, backgroundAlpha: bg, borderAlpha: border);
+            var badge = A.Badge(text, tone, backgroundAlpha: bg, borderAlpha: border, foreground: foreground);
             ToolTipService.SetToolTip(badge, title);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(badge, title);
             nodes.Children.Add(badge);

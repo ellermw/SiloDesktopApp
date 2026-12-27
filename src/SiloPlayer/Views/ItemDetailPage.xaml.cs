@@ -342,8 +342,8 @@ public sealed partial class ItemDetailPage : Page
         EnsureEpisodeGridLayout();
         TitleText.MaxLines = narrow ? 3 : 2;
         TitleText.CharacterSpacing = -25;
-        TitleText.FontSize = narrow ? Math.Clamp(ActualWidth * .06, 20, 30) : height > 800 ? 72 : 48;
-        TitleText.LineHeight = TitleText.FontSize * 1.15;
+        var heroTitleSize = narrow ? Math.Clamp(ActualWidth * .06, 20, 30) : height > 800 ? 72d : 48d;
+        SizeHeroTitle(heroTitleSize, heroTitleSize * 1.15);
         if (narrow)
         {
             DetailContentPanel.Padding = new Thickness(ActualWidth < 640 ? 16 : 24, 28, ActualWidth < 640 ? 16 : 24, 48);
@@ -893,12 +893,12 @@ public sealed partial class ItemDetailPage : Page
         DetailSkeletonPoster.Width = width >= 640 ? 220 : 170;
         DetailSkeletonPoster.Height = DetailSkeletonPoster.Width * 1.5;
 
-        TitleText.FontSize = isSeason
-            ? width >= 640 ? 36 : 30
-            : width >= 1024 ? 72 : width >= 640 ? 48 : 36;
+        var titleSize = isSeason
+            ? width >= 640 ? 36d : 30d
+            : width >= 1024 ? 72d : width >= 640 ? 48d : 36d;
         TitleText.CharacterSpacing = isSeason ? -25 : -50;
         TitleText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        TitleText.LineHeight = TitleText.FontSize * (isSeason ? 1.1d : 0.98d);
+        SizeHeroTitle(titleSize, titleSize * (isSeason ? 1.1d : 0.98d));
         HeroLogoImage.MaxWidth = TitleArtPending.MaxWidth = width >= 1024 ? 480 : 420;
         HeroLogoImage.Height = TitleArtPending.Height = width >= 1024 ? 112 : 80;
         HeroLogoImage.MaxHeight = HeroLogoImage.Height;
@@ -2424,10 +2424,13 @@ public sealed partial class ItemDetailPage : Page
     private void BuildNarrationPicker(MediaItemDetail item)
     {
         NarrationPickerButton.Visibility = Visibility.Collapsed;
+        _narrationPickerLine = null;
         if (item.Audiobook?.OtherNarrations.Count > 0 && BookNarratorLine.Visibility == Visibility.Visible)
         {
             var narrators = PeopleNames(item.Audiobook.Narrators, item.Crew, "Narrator");
-            var line = new TextBlock { FontSize = BookNarratorLine.FontSize, Foreground = BookNarratorLine.Foreground, TextWrapping = TextWrapping.Wrap };
+            // LayoutAudiobook sizes both lines from the same design value, including after a resize.
+            var line = new TextBlock { Foreground = BookNarratorLine.Foreground, TextWrapping = TextWrapping.Wrap };
+            _narrationPickerLine = line;
             SetBookCreditLine(line, "web.detail.books.narratedBy", "narrator", "Narrated by", narrators);
             NarrationPickerButton.Content = new StackPanel
             {
@@ -2566,7 +2569,7 @@ public sealed partial class ItemDetailPage : Page
                 {
                     Glyph = "\uE73E",
                     FontSize = 13,
-                    Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+                    Foreground = (Brush)Application.Current.Resources["AccentTextBrush"],
                 });
             summary.Children.Add(MediaItemCardActions.BindText(new TextBlock
             {
@@ -2716,7 +2719,7 @@ public sealed partial class ItemDetailPage : Page
             Glyph = chapter.Read == true ? "\uE73E" : "",
             FontSize = 15,
             VerticalAlignment = VerticalAlignment.Center,
-            Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+            Foreground = (Brush)Application.Current.Resources["AccentTextBrush"],
         };
         Grid.SetColumn(state, 2);
         row.Children.Add(state);
@@ -3043,7 +3046,7 @@ public sealed partial class ItemDetailPage : Page
                 FontSize = 11,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 CharacterSpacing = 40,
-                Foreground = accent
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"]
             }
         };
     }
@@ -3064,7 +3067,7 @@ public sealed partial class ItemDetailPage : Page
                 "ebook" => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.markUnread", fallback: "Mark Unread"),
                 _ => SiloPlayer.Core.Localization.AppStrings.Get("web.item.menu.markUnwatched", fallback: "Mark Unwatched"),
             });
-            WatchedIcon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"];
+            WatchedIcon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"];
         }
         else
         {
@@ -6439,7 +6442,7 @@ public sealed partial class ItemDetailPage : Page
             {
                 Glyph = "\uE73E",
                 FontSize = 14,
-                Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+                Foreground = (Brush)Application.Current.Resources["AccentTextBrush"],
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 2, 0, 0),

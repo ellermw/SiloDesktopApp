@@ -22,7 +22,7 @@
                 Text="Silo"
                 FontSize="{StaticResource FontSizeDisplay}"
                 FontWeight="Bold"
-                Foreground="{StaticResource AccentBrush}"
+                Foreground="{StaticResource AccentTextBrush}"
                 HorizontalAlignment="Center" />
 
             <TextBlock

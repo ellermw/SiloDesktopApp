@@ -35,7 +35,7 @@ public partial class PlayerService
     // What the on-screen controls or a key may still ask for, and a channel's program does not offer.
     private static readonly HashSet<string> NotOfAProgram =
     [
-        "silo-minimize", "silo-version-select", "silo-report-problem", "silo-subtitle-search", "silo-subtitle-ai",
+        "silo-version-select", "silo-report-problem", "silo-subtitle-search", "silo-subtitle-ai",
         "silo-subtitle-sync", "silo-subtitle-reset-timing", "silo-subtitle-sync-reload", "silo-subtitle-sync-refresh",
         "silo-next-episode", "silo-prev-episode",
     ];
@@ -115,6 +115,10 @@ public partial class PlayerService
         }
     }
 
+    /// <summary>The marked ranges of the file the program plays. Nothing of them is skipped or shown; the channel's logo may stay away from them.</summary>
+    internal IReadOnlyList<LogoQuietSpan> TvProgramMarks => _tvProgram is not { Submitted: true } ? [] : OnScreenLogoRules.MarkedSpans(
+        Versions.FirstOrDefault(version => version.FileId == _playbackManager?.CurrentSession?.MediaFileId) ?? Versions.FirstOrDefault());
+
     internal void PlayTvProgramFrom(double seconds)
     {
         if (_tvProgram == null) return;
@@ -166,7 +170,8 @@ public partial class PlayerService
             _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, manager)) _playbackProgressOwner = null;
             var stopping = manager.StopSessionAsync(at > 0 ? ToSessionPosition(at) : null, isPaused: true);
-            // An account may have one stream only: what comes next waits for this, and so does closing the app.
+            // The next program waits only briefly. An identity change must wait for the actual stop, including the DELETE.
+            TrackFinalProgressSave(stopping, _liveOwner, local: true);
             program.Channel.ProgramStopping(stopping);
             _ = FinishClosingSessionAsync(manager, stopping);
         }
@@ -230,5 +235,6 @@ public sealed class ScheduledChannelPlayer(PlayerService player) : IScheduledCha
     public void Start(LiveChannelPlayback channel, ProgramStart start, Task vacated) => player.StartTvProgram(channel, start, vacated);
     public Action Stop() => player.StopTvProgram();
     public ProgramPicture? Picture => player.TvProgramPicture;
+    public IReadOnlyList<LogoQuietSpan> Marked => player.TvProgramMarks;
     public void PlayFrom(double seconds) => player.PlayTvProgramFrom(seconds);
 }

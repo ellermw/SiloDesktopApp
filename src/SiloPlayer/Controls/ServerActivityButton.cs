@@ -51,8 +51,8 @@ public sealed class ServerActivityButton : UserControl
         catch (InvalidOperationException) { }
         _view = ServerActivityPresentation.Build(_snapshot);
 
-        _idleIcon = A.Icon("activity", 18, A.Muted);
-        _activeIcon = A.Icon("activity", 18, A.Primary);
+        _idleIcon = A.Icon("activity", 18, A.Brush("SecondaryTextBrush"));
+        _activeIcon = A.Icon("activity", 18, A.Brush("AccentTextBrush"));
         _activeIcon.Visibility = Visibility.Collapsed;
         // e130f262d (#4703): the count is bg-foreground text-background with a 2px background ring and no pulse (the red pill
         // pulsing its opacity dropped 10px white text below contrast). The ring is an outer border, as box-shadow takes no layout.
@@ -406,7 +406,7 @@ public sealed class ServerActivityButton : UserControl
             titleRow.Children.Add(new Border
             {
                 CornerRadius = new CornerRadius(6), Background = A.Solid(A.Primary, 0.10), Padding = new Thickness(6, 2, 6, 2),
-                Child = new TextBlock { Text = countText, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = A.Solid(A.Primary) },
+                Child = new TextBlock { Text = countText, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = A.Solid(A.PrimaryText) },
             });
 
         var viewAllContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
@@ -476,8 +476,8 @@ public sealed class ServerActivityButton : UserControl
     private static UIElement Running(string label)
     {
         var running = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        running.Children.Add(A.Spinner(12, A.Primary));
-        running.Children.Add(A.Text(label, 10, A.Primary, FontWeights.SemiBold));
+        running.Children.Add(A.Spinner(12, A.PrimaryText));
+        running.Children.Add(A.Text(label, 10, A.PrimaryText, FontWeights.SemiBold));
         return running;
     }
 
@@ -528,7 +528,7 @@ public sealed class ServerActivityButton : UserControl
             var grid = new Grid { ColumnSpacing = 10 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var icon = scan.Running ? A.Spinner(14, A.Primary) : A.Icon("scan-line", 14, A.Muted);
+            var icon = scan.Running ? A.Spinner(14, A.PrimaryText) : A.Icon("scan-line", 14, A.Muted);
             icon.VerticalAlignment = VerticalAlignment.Top;
             icon.Margin = new Thickness(0, 2, 0, 0);
             grid.Children.Add(icon);

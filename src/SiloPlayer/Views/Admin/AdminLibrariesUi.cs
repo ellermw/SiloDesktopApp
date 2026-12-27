@@ -33,6 +33,7 @@ internal static class AdminLibrariesUi
     internal static Color Success => AdminMonitorUi.Emerald400;
     internal static Color Amber => AdminMonitorUi.Amber500;
     internal static Color Primary => AdminMonitorUi.Primary;
+    internal static Color PrimaryText => AdminMonitorUi.PrimaryText;
 
     // Radii follow the WebUI theme radius (--radius .75rem, e130f262d app.css): rounded-sm 8, -md 10, -lg 12, -xl 16, -2xl 20.
     internal const double RadiusSm = 8, RadiusMd = 10, RadiusLg = 12, RadiusXl = 16, Radius2Xl = 20;

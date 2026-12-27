@@ -283,7 +283,7 @@ public sealed partial class AdminAutoscanActivityPage : Page, IAdminGutterScroll
                 _status.Items.Clear(); _status.Items.Add(new ComboBoxItem { Content = A.T("filter.allStatuses"), Tag = "" });
                 foreach (var status in scans ? new[] { "accepted", "running", "completed", "failed", "cancelled" } : ["running", "success", "unresolved", "error"])
                     _status.Items.Add(new ComboBoxItem { Content = scans ? A.ScanStatus(status, true) : A.T("pollStatus." + status), Tag = status });
-                _historyIcon.Child = Glyph(scans ? "list-checks" : "history", 16, Brush("AccentBrush"));
+                _historyIcon.Child = Glyph(scans ? "list-checks" : "history", 16, Brush("AccentTextBrush"));
             }
             // The box shows what was typed. It is written only when the applied search itself changed (Reset, a reopened page), never because a scan
             // event or a refresh rendered the page while typed text was not applied yet; TextChanged is raised after the layout pass, so the debounce

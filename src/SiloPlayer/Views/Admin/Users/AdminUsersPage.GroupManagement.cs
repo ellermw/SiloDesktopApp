@@ -65,7 +65,7 @@ public sealed partial class AdminUsersPage
         Button Link(string text, Func<Task> run, bool enabled = true)
         {
             var label = Text(text, 12); label.TextWrapping = TextWrapping.Wrap; label.TextAlignment = TextAlignment.Right;
-            var button = AdminMonitorUi.LinkButton(label, text, AdminMonitorUi.Primary);
+            var button = AdminMonitorUi.LinkButton(label, text, AdminMonitorUi.PrimaryText);
             button.HorizontalAlignment = HorizontalAlignment.Right; button.MinHeight = 0; button.MaxWidth = _phone ? 240 : 420;
             return Wire(button, run, enabled);
         }
@@ -82,7 +82,11 @@ public sealed partial class AdminUsersPage
         stack.Children.Add(Line(T(AdminUsersGroupManagement.StatusKey(pinned, provider.Flag("managed"), provider.Text("reason")), ("provider", name), ("group", expected))));
         if (state.Flag("pending")) stack.Children.Add(Line(T(GroupText + "pending")));
         if (manageable)
-            stack.Children.Add(Link(pinned ? T(GroupText + "unpin", ("provider", name)) : T(GroupText + "pin"), () => SetGroupPinnedAsync(!pinned)));
+        {
+            var change = Link(pinned ? T(GroupText + "unpin", ("provider", name)) : T(GroupText + "pin"), () => SetGroupPinnedAsync(!pinned));
+            _liveLocked.Add(change);
+            stack.Children.Add(change);
+        }
         if (view.Error is { Length: > 0 } error) stack.Children.Add(Line(error, failure: true));
         return stack;
     }
@@ -93,9 +97,10 @@ public sealed partial class AdminUsersPage
         var generation = _generation;
         RequireGeneration(generation);
         const AdminUsersOperation operation = AdminUsersOperation.SetGroupManagement;
-        if (FormBlocked(operation)) return;
+        if (LiveDirty || FormBlocked(operation)) return;
         var review = await FreshReviewAsync(generation);
         RequireGeneration(generation);
+        if (LiveDirty || FormBlocked(operation)) return;
         var account = review.User.Text("id");
         string? error = null;
         try

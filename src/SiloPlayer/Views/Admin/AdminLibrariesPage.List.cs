@@ -325,7 +325,7 @@ public sealed partial class AdminLibrariesPage
         var (foreground, background, border) = tone switch
         {
             "success" => ((Brush)Solid(Success), (Brush)Solid(Success, 0.10), (Brush)Solid(Success, 0.35)),
-            "primary" => ((Brush)Solid(Primary), (Brush)Solid(Primary, 0.10), (Brush)Solid(Primary, 0.30)),
+            "primary" => ((Brush)Solid(PrimaryText), (Brush)Solid(Primary, 0.10), (Brush)Solid(Primary, 0.30)),
             _ => (Brush("SecondaryForegroundBrush"), Brush("SecondaryBackgroundBrush"), Brush("BorderBrush")),
         };
         // A grid, not a horizontal stack: in a narrow Status column the label wraps inside the pill instead of being cut off at its edge.

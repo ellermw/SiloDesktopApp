@@ -27,7 +27,7 @@ using Windows.Graphics.Imaging;
 using Windows.Storage;
 
 /// <summary>Real registration, shell and Frame against a synthetic Silo server. Drives loading, error, empty and populated states, every dialog, and refused, stale and unknown writes.</summary>
-internal static class AdminHomeSectionsNativeFixture
+internal static partial class AdminHomeSectionsNativeFixture
 {
     private sealed class Channel : IAdminRealtimeChannel
     {
@@ -40,7 +40,7 @@ internal static class AdminHomeSectionsNativeFixture
         private sealed class Empty : IDisposable { public void Dispose() { } }
     }
 
-    private sealed class Server : HttpMessageHandler
+    private sealed partial class Server : HttpMessageHandler
     {
         internal readonly List<(string Method, string Path, string? Tag, string Body)> Requests = [];
         internal readonly Dictionary<string, JsonObject> Rows = new();
@@ -78,6 +78,7 @@ internal static class AdminHomeSectionsNativeFixture
             var tag = request.Headers.IfMatch.FirstOrDefault()?.ToString();
             if (request.Method != HttpMethod.Get || path.EndsWith("/settings/effective")) Requests.Add((request.Method.Method, request.RequestUri.PathAndQuery, tag, body));
             else Requests.Add(("GET", request.RequestUri.PathAndQuery, tag, ""));
+            if (await OnNowAsync(request, path, tag, body) is { } onNow) return onNow;
             var key = KeyOf(request); var order = Orders[key];
             if (path == "/api/v2/admin/sections/capabilities") return Json("""{"available":true,"preview":true,"reset_profiles":true,"web_only":true}""");
             if (path == "/api/v2/catalog/search/capabilities")
@@ -866,6 +867,7 @@ internal static class AdminHomeSectionsNativeFixture
             if (withCollections != null) await withCollections.DisposeAsync();
         }
         Program.Log("PASS: Home sections native workflow fixture completed against synthetic data only.");
+        await RunOnNowAsync(window);
     }
 
     private static void CheckRecycledCollapsedRow(DataTemplate template)

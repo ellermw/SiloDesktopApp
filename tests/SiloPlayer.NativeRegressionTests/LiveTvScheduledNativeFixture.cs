@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Messaging;
 using SiloPlayer.Services;
 
@@ -17,9 +19,9 @@ internal static partial class LiveTvPlaybackNativeFixture
         var now = DateTimeOffset.UtcNow;
         using var server = new LiveTvPlaybackServer(
         [
-            new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse" },
+            new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse", CaptionServices = ["CC1"], Captions = () => LiveTvCaptions.Standing([(15, 0, "HARBOUR")]) },
             new("m", "Movie Night", "5.5", "purple", 280) { Schedule = [new("one", 41, "The Long Crossing", now.AddSeconds(-40), now.AddHours(1)), new("later", 42, "Harbour Lights", now.AddHours(1), now.AddHours(2))] },
-            new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden" },
+            new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden", CaptionServices = ["CC1"], Captions = () => LiveTvCaptions.Standing([(15, 0, "GARDEN")]) },
             new("x", "Late Show", "7", "blue", 210) { Schedule = [new("queued", 43, "Night Train", now, now.AddHours(1))] },
         ], await LogoAsync())
         {
@@ -42,7 +44,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
-                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
+                    TheCloakedListSuspendsProgramCounters, TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
         }
@@ -255,33 +257,106 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(!(await screen.QueryAsync()).Scheduled && server.Playing == 0, "The program outlived its channel.");
             await screen.ShowControls();
             await screen.CaptureAsync("scheduled-then-live.png");
+            server.SubtitleLook = new { fontColor = "#ffff00" };
+            Press(KeyC);
+            await screen.Until(state => state.Captions != "" && Mpv.GetPropertyText("sub-color")?.EndsWith("FFFF00", StringComparison.OrdinalIgnoreCase) == true,
+                "Live captions did not load the original profile appearance.");
             Press(PageDown);
             await ProgramPlays("The Long Crossing");
             Require(server.Latest.EndReason == "stopped", "The live session was left to run out.");
+            // The profile now holds the appearance saved while the scheduled program was playing.
+            server.SubtitleLook = new { fontColor = "#00ffff" };
             Press(PageDown);
             await Watching("a");
+            await screen.Until(state => state.Captions != "" && Mpv.GetPropertyText("sub-color")?.EndsWith("00FFFF", StringComparison.OrdinalIgnoreCase) == true,
+                "Live captions restored the appearance from before the program.");
+            Press(KeyC);
             Press(PageUp);
             await ProgramPlays("The Long Crossing");
             Require(!server.Overlapped, "One kind of channel was started before the other was stopped.");
             Program.Log("PASS: channel up and down go through both kinds, and each gives its stream back before the other starts.");
         }
 
+        private async Task TheCloakedListSuspendsProgramCounters()
+        {
+            await ProgramPlays("The Long Crossing");
+            var channel = service.LiveChannelForTests()!;
+            void Rows(string reason, int dropped) => Call(service, "AnnouncePlaybackInfoRows", reason,
+                $$$"""[{"header":"VIDEO","rows":[{"id":"video.droppedFrames","label":"Dropped frames","value":"{{{dropped}}}"}]}]""");
+            Rows("open", 0);
+            try
+            {
+                Rows("update", 1);
+                var panel = Get(service, "_playbackInfoAnnouncements")!;
+                Require(Get(panel, "_pending") != null, "No scheduled counter was pending.");
+                // Stay on this dispatcher turn: Show has activated the tray but Reveal hasn't run.
+                channel.ToggleList();
+                Require(Tray != null && !Revealed, "The list was not cloaked.");
+                Call(panel, "Flush"); // A deadline already dispatched before activation.
+                Rows("update", 2);
+                var spoken = (Dictionary<string, string>)Get(panel, "_spoken")!;
+                Require(spoken["video.droppedFrames"] == "0" && Get(panel, "_pending") == null, "The cloaked list admitted counter speech.");
+                channel.CloseList();
+                Rows("update", 3);
+                Require(Get(panel, "_pending") != null, "Dismissal before Reveal left speech suspended.");
+            }
+            finally
+            {
+                channel.CloseList();
+                Call(service, "AnnouncePlaybackInfoRows", "close", "");
+            }
+        }
+
         private async Task TheListOpensDuringAProgram()
         {
             await ProgramPlays("The Long Crossing");
+            Press(KeyI);
+            await PanelOpen();
             await OpenListAsync();
+            await PanelClosed("The list did not hide program statistics.");
             await StandsBesideThePicture();
-            Press(0x1B);
-            await Gone("Escape did not close the list over the program.");
-            Require((await screen.QueryAsync()).Scheduled && service.LiveChannelForTests()?.ChannelId == "m", "Escape left the program.");
 
-            Press(0x36); // Garden, channel 6.
-            await Until(() => Revealed, "A digit did not open the list over the program.");
-            Activate();
-            await Until(() => !Model.Busy && FocusedRow() == "b", "The list did not focus channel 6.");
-            await KeyAsync(Windows.System.VirtualKey.Enter, () => Tray == null, "Picking channel 6 did not close the list.");
-            await Watching("b");
-            await Gone("The list stayed over the picked channel.");
+            var locales = LocaleService.Shared;
+            var original = locales.Current.Resolution;
+            var reports = new ConcurrentQueue<string[]>();
+            void Observe(string[] message)
+            {
+                if (message is ["silo-stats-panel-rows", _, _]) reports.Enqueue(message);
+            }
+            Mpv.ScriptMessageReceived += Observe;
+            try
+            {
+                Press(0x1B);
+                await Gone("Escape did not close the list over the program.");
+                Require((await PanelOpen()).Scheduled && service.LiveChannelForTests()?.ChannelId == "m", "Escape left the program.");
+                await Until(() => !reports.IsEmpty, "Dismissal did not restore program statistics.");
+                var queued = reports.First();
+                Require(queued[1] == "update", "Dismissal did not resume the open panel.");
+
+                // Replay the restored rows on the reset's dispatcher turn, before translated rows can arrive.
+                locales.Apply(locales.Create(AppLocaleResolution.Resolve("de", ["de"], "de-DE")));
+                Call(service, "AnnouncePlaybackInfoRows", queued[1], queued[2]);
+                Require(Get(service, "_playbackInfoAnnouncements") == null, "The old language established the spoken baseline.");
+                await Until(() => Get(service, "_playbackInfoAnnouncements") != null, "Translated program statistics were not announced.");
+
+                Press(0x36); // Garden, channel 6.
+                await Until(() => Revealed, "A digit did not open the list over the program.");
+                await PanelClosed();
+                reports.Clear();
+                locales.Apply(locales.Create(original));
+                Require(Get(service, "_playbackInfoAnnouncements") == null, "The language change did not reset speech while browsing.");
+                Activate();
+                await Until(() => !Model.Busy && FocusedRow() == "b", "The list did not focus channel 6.");
+                await KeyAsync(Windows.System.VirtualKey.Enter, () => Tray == null, "Picking channel 6 did not close the list.");
+                await Watching("b");
+                await Gone("The list stayed over the picked channel.");
+                Require(reports.TryPeek(out var first) && first[1] == "close", "Picking a channel restored the outgoing program's statistics.");
+            }
+            finally
+            {
+                Mpv.ScriptMessageReceived -= Observe;
+                if (locales.Current.Resolution != original) locales.Apply(locales.Create(original));
+            }
             Press(PageDown);
             await ProgramPlays("The Long Crossing");
         }

@@ -171,7 +171,7 @@
                 Style="{StaticResource BodyTextStyle}"
                 HorizontalAlignment="Center" />
             <Button Style="{StaticResource GhostButtonStyle}"
-                    Foreground="{StaticResource AccentBrush}"
+                    Foreground="{StaticResource AccentTextBrush}"
                     HorizontalAlignment="Center"
                     Command="{x:Bind ViewModel.LoadCommand}">
                 <StackPanel Orientation="Horizontal" Spacing="8">

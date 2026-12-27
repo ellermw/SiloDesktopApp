@@ -100,12 +100,13 @@ public sealed partial class QueryRulesEditor : UserControl
     }
 
     public void Load(QueryDefinition query)
-    { if (PeopleSearch == null) ConfigureCatalogScope(); Query = query; Rebuild(); }
+    { if (PeopleSearch == null) ConfigureCatalogScope(); _singleGroupMatch = null; Query = query; Rebuild(); }
 
     private void Rebuild()
     {
         _drawnLocale = SiloPlayer.Core.Localization.AppStrings.Current;
         Children.Clear(); _invalid.Clear(); _fieldChoices.Clear(); _operatorChoices.Clear();
+        if (ChannelPresentation) { BuildChannelPresentation(); return; }
         if (CollectionPresentation) { BuildCollectionPresentation(); return; }
         var match = Choice(["all", "any"], Query.Match, "Match groups");
         match.Width = 80; match.Height = 36; match.FontSize = 14;
@@ -284,7 +285,10 @@ public sealed partial class QueryRulesEditor : UserControl
         }
         if (rule.Op == "between")
         {
-            var parts = QueryRuleValues.Format(rule.Value).Split(',', StringSplitOptions.TrimEntries);
+            var channelRange = ChannelPresentation && QueryRuleValues.IsNumeric(rule.Field);
+            var parts = channelRange && rule.Value is object[] endpoints
+                ? endpoints.Select(QueryRuleValues.Format).ToArray()
+                : QueryRuleValues.Format(rule.Value).Split(',', StringSplitOptions.TrimEntries);
             if (QueryRuleValues.IsDate(rule.Field))
             {
                 var range = new Grid { ColumnSpacing = 8 };
@@ -308,8 +312,18 @@ public sealed partial class QueryRulesEditor : UserControl
             var rangeError = new TextBlock { Foreground = (Brush)Application.Current.Resources["ErrorBrush"], TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
             void Validate(bool save)
             {
-                try { var parsed = QueryRuleValues.Parse(rule.Field, rule.Op, from.Text + "," + to.Text); if (save) rule.Value = parsed; _invalid.Remove(from); rangeError.Visibility = Visibility.Collapsed; }
-                catch (FormatException ex) { _invalid.Add(from); rangeError.Text = ex.Message; rangeError.Visibility = Visibility.Visible; }
+                try
+                {
+                    var parsed = channelRange ? new[] { QueryRuleValues.ParseNumber(from.Text), QueryRuleValues.ParseNumber(to.Text) }
+                        : QueryRuleValues.Parse(rule.Field, rule.Op, from.Text + "," + to.Text);
+                    if (save) rule.Value = parsed;
+                    _invalid.Remove(from); rangeError.Visibility = Visibility.Collapsed;
+                }
+                catch (FormatException ex)
+                {
+                    if (save && channelRange) rule.Value = new object[] { QueryRuleValues.DraftNumber(from.Text), QueryRuleValues.DraftNumber(to.Text) };
+                    _invalid.Add(from); rangeError.Text = ex.Message; rangeError.Visibility = Visibility.Visible;
+                }
                 if (save) Changed?.Invoke();
             }
             from.TextChanged += (_, _) => Validate(true); to.TextChanged += (_, _) => Validate(true);
@@ -352,6 +366,12 @@ public sealed partial class QueryRulesEditor : UserControl
             choice.SelectionChanged += (_, _) => { rule.Value = QueryRuleValues.IsNumeric(rule.Field) ? QueryRuleValues.Parse(rule.Field, rule.Op, Selected(choice)) : Selected(choice); Changed?.Invoke(); };
             AddValue(choice); return body;
         }
+        void InvalidateSelection(string typed)
+        {
+            if (!ChannelPresentation || !QueryRuleValues.HasValue(rule.Value) || typed == QueryRuleValues.Format(rule.Value)) return;
+            rule.Value = "";
+            Changed?.Invoke();
+        }
         if (rule.Field is "actor" or "director" or "writer" or "producer" && PeopleSearch != null)
         {
             var search = new AutoSuggestBox { Text = QueryRuleValues.Format(rule.Value), PlaceholderText = CollectionText.Get("web.ui.personSearch.placeholder", "Search people"), DisplayMemberPath = "Name" };
@@ -359,6 +379,7 @@ public sealed partial class QueryRulesEditor : UserControl
             search.TextChanged += async (_, args) =>
             {
                 if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+                InvalidateSelection(search.Text);
                 owner?.Cancel(); var current = owner = new CancellationTokenSource();
                 try { await Task.Delay(300, current.Token); var people = await PeopleSearch(rule.Field, search.Text, current.Token); if (owner == current && !current.IsCancellationRequested) search.ItemsSource = people.Select(person => new PersonOption(person.Id, person.Name)).ToList(); }
                 catch (OperationCanceledException) { } catch { if (owner == current) search.ItemsSource = null; }
@@ -418,6 +439,7 @@ public sealed partial class QueryRulesEditor : UserControl
             search.TextChanged += async (_, args) =>
             {
                 if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+                InvalidateSelection(search.Text);
                 await Refresh(search.Text, true);
             };
             WhenVisible(search, () => Refresh("", false));
@@ -439,12 +461,24 @@ public sealed partial class QueryRulesEditor : UserControl
         AutomationProperties.SetAutomationId(input, "Rule value");
         AutomationProperties.SetName(input, CollectionText.Get("web.catalog.rules.value", "Rule value"));
         var error = new TextBlock { Foreground = (Brush)Application.Current.Resources["ErrorBrush"], TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        input.TextChanged += (_, _) =>
+        var channelNumber = ChannelPresentation && QueryRuleValues.IsNumeric(rule.Field);
+        void ValidateInput(bool save)
         {
-            try { rule.Value = QueryRuleValues.Parse(rule.Field, rule.Op, input.Text); _invalid.Remove(input); error.Visibility = Visibility.Collapsed; }
-            catch (FormatException ex) { _invalid.Add(input); error.Text = ex.Message; error.Visibility = Visibility.Visible; }
-            Changed?.Invoke();
-        };
+            try
+            {
+                var parsed = QueryRuleValues.Parse(rule.Field, rule.Op, input.Text);
+                if (save) rule.Value = parsed;
+                _invalid.Remove(input); error.Visibility = Visibility.Collapsed;
+            }
+            catch (FormatException ex)
+            {
+                if (save && channelNumber) rule.Value = QueryRuleValues.DraftNumber(input.Text);
+                _invalid.Add(input); error.Text = ex.Message; error.Visibility = Visibility.Visible;
+            }
+            if (save) Changed?.Invoke();
+        }
+        input.TextChanged += (_, _) => ValidateInput(true);
+        if (channelNumber) ValidateInput(false);
         AddValue(input); body.Children.Add(error); return body;
     }
 

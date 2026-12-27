@@ -2,15 +2,18 @@ using System.Globalization;
 
 namespace SiloPlayer.Core.Services;
 
-/// <summary>The accent as borders, rings, outlines and other non-text marks draw it on Cinema Dark.</summary>
+/// <summary>The accent as borders, rings, outlines and other non-text marks, and as text, draw it on Cinema Dark.</summary>
 /// <param name="Mark">Reaches 3:1 on Cinema Dark's lightest surface and on the accent's own strongest tint over it.</param>
 /// <param name="MarkHighContrast">The same on high contrast's lighter surface.</param>
-public sealed record AccentMark(string Mark, string MarkHighContrast);
+/// <param name="Text">The text and icon variant (official <c>--primary-text</c>): the same two surfaces at 4.5:1.</param>
+/// <param name="TextHighContrast">The same on high contrast's lighter surface.</param>
+public sealed record AccentMark(string Mark, string MarkHighContrast, string Text, string TextHighContrast);
 
 /// <summary>
-/// The official WebUI's <c>--primary-mark</c> (web <c>lib/accentColor.ts</c>, official #5729). A dark server accent drawn raw as a
-/// border, focus ring or selected-state outline falls below 3:1 (WCAG 1.4.11) on Cinema Dark's surfaces, so marks use the accent
-/// lightened just enough to reach 3:1; filled surfaces keep the stored accent.
+/// The official WebUI's <c>--primary-mark</c> and <c>--primary-text</c> (web <c>lib/accentColor.ts</c>, official #5729). A dark server
+/// accent drawn raw as a border, focus ring or selected-state outline falls below 3:1 (WCAG 1.4.11) on Cinema Dark's surfaces, and as
+/// text below 4.5:1, so marks use the accent lightened just enough to reach 3:1 and text the one that reaches 4.5:1; filled
+/// surfaces keep the stored accent.
 /// </summary>
 public static class AccentMarks
 {
@@ -24,15 +27,19 @@ public static class AccentMarks
     private const double StrongestTint = 0.2;
     /// <summary>WCAG 1.4.11 for borders, rings and other marks that show a control's state.</summary>
     private const double MinMarkContrast = 3;
+    /// <summary>WCAG AA for normal text.</summary>
+    private const double MinTextContrast = 4.5;
 
-    /// <summary>The marks for a stored accent, or null when it is not a "#rgb" or "#rrggbb" hex colour (the setting is free text).</summary>
+    /// <summary>The mark and text variants for a stored accent, or null when it is not a "#rgb" or "#rrggbb" hex colour (the setting is free text).</summary>
     public static AccentMark? Derive(string? accent)
     {
         var hex = Normalize(accent);
         if (hex is null) return null;
         return new AccentMark(
             Reading(hex, LightestSurface, MinMarkContrast),
-            Reading(hex, LightestSurfaceHighContrast, MinMarkContrast));
+            Reading(hex, LightestSurfaceHighContrast, MinMarkContrast),
+            Reading(hex, LightestSurface, MinTextContrast),
+            Reading(hex, LightestSurfaceHighContrast, MinTextContrast));
     }
 
     /// <summary>The stored accent as lowercase "#rrggbb", or null when it is not a hex colour.</summary>

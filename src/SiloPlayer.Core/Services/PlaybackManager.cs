@@ -1868,17 +1868,33 @@ public partial class PlaybackManager : IDisposable
             var token = _apiClient.AccessToken;
             return inventory
                 .Where(s => IsServerSubtitleResource(s.Url))
-                .Select(s =>
-            {
-                var url = PlaybackDeliveryUrl.Resolve(baseUrl, s.Url);
-                // Integrated sidecars require account/viewer authentication even
-                // with a reconstruction reference (st). Worker/CDN URLs carry their
-                // own authority and must never receive the account credential.
-                if (RequiresSubtitleAccountAuthentication(baseUrl, s.Url))
-                    url = UrlHelper.AppendToken(url, token);
-                return (s, url);
-            }).ToList();
+                .Select(s => (s, ResolveSubtitleResource(baseUrl, token, s.Url))).ToList();
         }
+    }
+
+    /// <summary>The attached-font bundle of a track of the current inventory, addressed like its sidecar; null when the server offers none.</summary>
+    public string? GetSubtitleFontBundleUrl(SubtitleTrackInfo track)
+    {
+        lock (_trackIntentGate)
+        {
+            if (!SubtitleFontBundle.IsOffered(track) || !IsServerSubtitleResource(track.FontBundleUrl!) ||
+                CurrentSession?.SubtitleUrls.Contains(track) != true) return null;
+            try { return ResolveSubtitleResource(_apiClient.BaseUrl, _apiClient.AccessToken, track.FontBundleUrl!); }
+            catch (Exception ex) when (ex is InvalidDataException or UriFormatException or ArgumentException)
+            {
+                // Reject an invalid optional resource without retiring the sidecar itself.
+                return null;
+            }
+        }
+    }
+
+    private static string ResolveSubtitleResource(string baseUrl, string? token, string resource)
+    {
+        var url = PlaybackDeliveryUrl.Resolve(baseUrl, resource);
+        // Integrated sidecars require account/viewer authentication even
+        // with a reconstruction reference (st). Worker/CDN URLs carry their
+        // own authority and must never receive the account credential.
+        return RequiresSubtitleAccountAuthentication(baseUrl, resource) ? UrlHelper.AppendToken(url, token) : url;
     }
 
     private static bool IsServerSubtitleResource(string resource)

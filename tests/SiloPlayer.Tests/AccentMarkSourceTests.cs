@@ -32,6 +32,47 @@ public sealed class AccentMarkSourceTests
         => Assert.Contains(snippet, Source(file.Split('/')).ReplaceLineEndings("\n"));
 
     [Fact]
+    public void The_theme_defines_the_text_resource_and_links_take_it()
+    {
+        var theme = Source("Themes", "DarkTheme.xaml");
+        Assert.Contains("x:Key=\"AccentTextColor\"", theme);
+        Assert.Contains("x:Key=\"AccentTextBrush\"", theme);
+        Assert.Contains("x:Key=\"HyperlinkButtonForeground\" Color=\"{StaticResource AccentTextColor}\"", theme);
+
+        var service = Source("Services", "ThemeService.cs");
+        Assert.Contains("[\"primary-text\"] = (\"AccentTextBrush\", \"AccentTextColor\")", service);
+        Assert.Contains("primary-text-high-contrast", service);
+    }
+
+    /// <summary>Official <c>text-primary</c> draws <c>--primary-text</c>: no XAML text or icon takes the raw accent.</summary>
+    [Fact]
+    public void No_XAML_text_or_icon_takes_the_raw_accent()
+    {
+        var app = Path.Combine(TestRepository.Root, "src", "SiloPlayer");
+        var raw = new[] { "Controls", "Views", "Themes" }
+            .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(app, folder), "*.xaml", SearchOption.AllDirectories))
+            .Append(Path.Combine(app, "MainWindow.xaml"))
+            .Where(file =>
+            {
+                var xaml = File.ReadAllText(file);
+                return xaml.Contains("Foreground=\"{StaticResource AccentBrush}\"", StringComparison.Ordinal)
+                    || xaml.Contains("Property=\"Foreground\" Value=\"{StaticResource AccentBrush}\"", StringComparison.Ordinal);
+            })
+            .Select(file => Path.GetRelativePath(app, file))
+            .ToList();
+        Assert.Empty(raw);
+    }
+
+    [Theory]
+    [InlineData("Controls/DownloadRow.cs", "\"ready\" => Theme(\"AccentTextBrush\")")]
+    [InlineData("Controls/EpisodeCardCaption.cs", "current ? \"AccentTextBrush\"")]
+    [InlineData("Controls/LandscapeCard.xaml.cs", "BadgeText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[\"AccentTextBrush\"]")]
+    [InlineData("Views/ItemDetailPage.SeriesCards.cs", "Foreground = upcoming ? SeriesBrush(\"AccentTextBrush\")")]
+    [InlineData("Controls/AdminMonitorUi.cs", "text.Foreground = Solid(hot ? PrimaryText : rest)")]
+    public void Accent_text_drawn_from_code_takes_the_text_variant(string file, string snippet)
+        => Assert.Contains(snippet, Source(file.Split("/".ToCharArray())));
+
+    [Fact]
     public void Filled_accent_surfaces_keep_the_stored_accent()
         => Assert.Contains("Background=\"{StaticResource AccentBrush}\"", Source("MainWindow.xaml"));
 }

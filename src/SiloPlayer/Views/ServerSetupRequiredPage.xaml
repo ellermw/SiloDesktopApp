@@ -17,7 +17,7 @@
                 <FontIcon
                     Glyph="&#xE713;"
                     FontSize="42"
-                    Foreground="{StaticResource AccentBrush}"
+                    Foreground="{StaticResource AccentTextBrush}"
                     HorizontalAlignment="Left" />
                 <TextBlock
                     Text="Finish setup in your browser"

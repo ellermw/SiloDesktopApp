@@ -334,7 +334,7 @@ public sealed partial class AdminPlaybackHistoryPage
     /// <summary>Official <c>SiloDirectBadge</c> at the history table's size.</summary>
     private static FrameworkElement HistorySiloDirectBadge(string id)
     {
-        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 11, backgroundAlpha: 0.10, borderAlpha: 0.20);
+        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 11, backgroundAlpha: 0.10, borderAlpha: 0.20, foreground: A.PrimaryText);
         badge.HorizontalAlignment = HorizontalAlignment.Left;
         ToolTipService.SetToolTip(badge, AdminText.T("web.player.routeBadge.siloDirectTitle"));
         AutomationProperties.SetAutomationId(badge, id);
@@ -353,8 +353,8 @@ public sealed partial class AdminPlaybackHistoryPage
             {
                 ActivityRouteKind.Transcode => ($"{node.Label} · {node.Name}", A.Warning, A.LabelColor(ActivityTone.Warning), 0.10, 0.25),
                 ActivityRouteKind.Proxy => ($"{node.Label} · {node.Name}", A.ToneColor(ActivityTone.Info), A.LabelColor(ActivityTone.Info), 0.10, 0.25),
-                ActivityRouteKind.Server => (AdminText.T("web.player.routeBadge.apiServer"), A.Primary, A.Primary, 0.05, 0.10),
-                _ => (node.Name, A.Primary, A.Primary, 0.05, 0.10),
+                ActivityRouteKind.Server => (AdminText.T("web.player.routeBadge.apiServer"), A.Primary, A.PrimaryText, 0.05, 0.10),
+                _ => (node.Name, A.Primary, A.PrimaryText, 0.05, 0.10),
             };
             var badge = A.Badge(label, tone, fontSize: 10, backgroundAlpha: background, borderAlpha: border, foreground: foreground);
             var serves = session.RoutingEgress == "api" ? "yes" : "no";

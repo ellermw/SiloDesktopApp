@@ -148,6 +148,9 @@ public sealed partial class SectionRow : UserControl
             // Recovery gave up while this row was unloaded; rebind it now.
             if (_cardsSource is { IsStale: true }) CardsSource_GaveUp();
             _uiCustomizationService.Changed += UICustomization_Changed;
+            _uiCustomizationService.ShortcutsChanged += Pins_Changed;
+            // Pins may have changed while the row was away.
+            SyncSharedPinState();
             ApplyResponsiveCardWidths(ActualWidth);
             RefreshPresentation();
             CardsRepeater.InvalidateMeasure();
@@ -163,6 +166,7 @@ public sealed partial class SectionRow : UserControl
             // its repeater are not kept alive and driven by the shared model.
             _cardsSource?.Detach();
             _uiCustomizationService.Changed -= UICustomization_Changed;
+            _uiCustomizationService.ShortcutsChanged -= Pins_Changed;
         };
     }
 
@@ -191,7 +195,20 @@ public sealed partial class SectionRow : UserControl
     private void UICustomization_Changed(object? sender, EventArgs e)
     {
         var activation = _activationGeneration;
-        DispatcherQueue.TryEnqueue(() => { if (IsLoaded && activation == _activationGeneration) ApplyResponsiveCardWidths(ActualWidth); });
+        DispatcherQueue.TryEnqueue(() => { if (IsLoaded && activation == _activationGeneration) { ApplyResponsiveCardWidths(ActualWidth); SyncSharedPinState(); } });
+    }
+
+    // The shell takes the new list first (it subscribed first), then each row follows.
+    private void Pins_Changed(object? sender, EventArgs e)
+    {
+        var activation = _activationGeneration;
+        DispatcherQueue.TryEnqueue(() => { if (IsLoaded && activation == _activationGeneration) SyncSharedPinState(); });
+    }
+
+    // Older servers' pins are not shared: a row there keeps what it showed while a new shell loads them.
+    private void SyncSharedPinState()
+    {
+        if (_uiCustomizationService.UsesShortcutPins) SyncPinState();
     }
 
     private static void OnSectionChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -277,6 +294,19 @@ public sealed partial class SectionRow : UserControl
         UpdatePinLabel();
     }
 
+    // The heading's size follows the row's state, also after the row was shown: the app's text size stays on top of it.
+    private static void SizeHeading(TextBlock heading, bool compact)
+    {
+        var (size, line) = compact ? (14d, 20d) : (20d, 28d);
+        if (App.Services.GetService<AccessibilityService>() is { } accessibility)
+        {
+            accessibility.SetLayoutTextSize(heading, size, line);
+            return;
+        }
+        heading.FontSize = size;
+        heading.LineHeight = line;
+    }
+
     private void UpdateSection(HomeSectionWithItems section)
     {
         var previousOffset = CardsScrollViewer.HorizontalOffset;
@@ -336,10 +366,9 @@ public sealed partial class SectionRow : UserControl
         bool hasItems = section.Items != null && section.Items.Count > 0 || holdsCollections;
         // A loading Home row already has its real heading, so nothing moves when its cards arrive (official #6555).
         var compactStatusHeader = section.LoadFailed || (!IsHomeRow && !hasItems && !section.LoadCompleted);
-        SectionTitle.FontSize = compactStatusHeader ? 14 : 20;
-        TitleLinkTitle.FontSize = compactStatusHeader ? 14 : 20;
+        SizeHeading(SectionTitle, compactStatusHeader);
+        SizeHeading(TitleLinkTitle, compactStatusHeader);
         SectionHeader.MinHeight = compactStatusHeader ? 20 : 28;
-        SectionTitle.LineHeight = TitleLinkTitle.LineHeight = compactStatusHeader ? 20 : 28;
         SectionHeader.Margin = new Thickness(
             SectionHeader.Margin.Left,
             SectionHeader.Margin.Top,

@@ -22,7 +22,7 @@ using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.Views.Admin;
 
-internal static class AdminUsersNativeFixture
+internal static partial class AdminUsersNativeFixture
 {
     private sealed class Realtime : IAdminRealtimeChannel
     {
@@ -34,7 +34,7 @@ internal static class AdminUsersNativeFixture
         public bool TryGetLatestSnapshot(string channel, out JsonElement snapshot) { snapshot = default; return false; }
         private sealed class Release : IDisposable { public void Dispose() { } }
     }
-    private sealed class Server : HttpMessageHandler
+    internal sealed partial class Server : HttpMessageHandler
     {
         internal readonly ConcurrentQueue<string> Requests = new();
         internal bool ReturningDevices, KeyedSession;
@@ -54,6 +54,7 @@ internal static class AdminUsersNativeFixture
         internal int Writes;
         internal bool LoseNextWriteResponse;
         internal bool LoseNextResetResponse;
+        internal string? ViewAsSession;
         internal bool RejectNextAccountWrite;
         /// <summary>The next password write is refused by a server password rule (422 at <c>body.password</c>).</summary>
         internal bool RefuseNextPassword;
@@ -104,6 +105,7 @@ internal static class AdminUsersNativeFixture
             target["access_group_id"] = "g1"; target["max_streams"] = 3; target["max_profiles"] = 5;
             target["created_at"] = "2026-03-14T09:30:00Z"; target["updated_at"] = RichUpdated; target["last_active_at"] = RichActive;
             target["effective_policy"] = JsonNode.Parse("""{"max_profiles":5,"max_streams":3,"max_transcodes":1,"transcode_allowed":true,"audio_transcode_allowed":true,"max_playback_quality":"standard","max_remote_stream_bitrate_kbps":20000,"max_local_stream_bitrate_kbps":0,"download_allowed":true,"download_transcode_allowed":false,"requests_allowed":true,"permissions":["marker_edit"],"library_ids":null}""");
+            if (LiveLimits) AddLiveLimits(target);
             return target;
         }
         private HttpResponseMessage? RichReply(HttpRequestMessage request, string path)
@@ -138,7 +140,12 @@ internal static class AdminUsersNativeFixture
             if (path == "/api/v2/admin/request-users/5/limit") return Json("""{"user_id":"5","limit_mode":"custom","max_requests":2,"window_days":7,"approval_mode":"inherit"}""", "\"quota-5\"");
             if (path == "/api/v2/admin/request-users/5/usage") return Json("""{"requests_enabled":true,"allowed":true,"unlimited":true,"used":0,"max_requests":0,"window_days":7}""");
             if (path == "/api/v2/libraries") return Items("{\"id\":\"l1\",\"name\":\"Movies\",\"type\":\"movie\",\"enabled\":true},{\"id\":\"l2\",\"name\":\"TV Shows\",\"type\":\"series\",\"enabled\":true},{\"id\":\"l3\",\"name\":\"Music\",\"type\":\"music\",\"enabled\":false}");
-            if (path == "/api/v2/admin/access-groups") return Items("{\"id\":\"g1\",\"name\":\"Family\"},{\"id\":\"g2\",\"name\":\"Guests\"}");
+            if (path == "/api/v2/admin/access-groups") return Items(TimeoutLiveProbe ? "" : RichGroups());
+            if (TimeoutLiveProbe && path == "/api/v2/admin/users/policy-defaults")
+            {
+                TimeoutLiveProbe = false;
+                throw new OperationCanceledException("Synthetic policy defaults timeout.");
+            }
             if (path == "/api/v2/admin/invitations") return Items(InvitationText());
             if (path.StartsWith("/api/v2/admin/invitations/", StringComparison.Ordinal) && ((JsonArray)JsonNode.Parse("[" + InvitationText() + "]")!).OfType<JsonObject>().FirstOrDefault(item => path.EndsWith("/" + item.Text("id"), StringComparison.Ordinal)) is { } oneInvitation) return Json(oneInvitation.ToJsonString());
             if (path == "/api/v2/admin/invite-codes")
@@ -319,6 +326,8 @@ internal static class AdminUsersNativeFixture
                 IdentityBodies.Enqueue(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
                 return new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"external9"}""", Encoding.UTF8, "application/json") };
             }
+            if (request.Method == HttpMethod.Post && path == "/api/v2/auth/logout") return Json("{}");
+            if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/impersonate" && ViewAsSession is { } viewAs) return Json(viewAs);
             if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/impersonate")
                 throw new HttpRequestException("Synthetic View as response lost.");
             if (request.Method == HttpMethod.Delete && path == "/api/v2/admin/users/2/settings/values/synthetic.setting")
@@ -683,6 +692,7 @@ internal static class AdminUsersNativeFixture
             }
             var viewAsConfirm = await OpenConfirmAsync(window, users, "View as user", "confirm-view-as", "View as user", "View as user", false, "", "Continue as \"Target\"?");
             await ConfirmCloseAsync(users, viewAsConfirm);
+            await ViewAsChecksAsync(window, users, shell, auth, server);
             var disableConfirm = await OpenConfirmAsync(window, users, "Disable account", "confirm-disable", "Disable Target?", "Disable account", true, "", "They can't sign in until you enable the account again.");
             await ConfirmCloseAsync(users, disableConfirm);
             var deleteConfirm = await OpenConfirmAsync(window, users, "Delete account…", "confirm-delete-account", "Delete Target?", "Delete account", true, "Disable instead", "Type Target to confirm", "Want to keep the history?", "This removes the account");
@@ -879,7 +889,7 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(FindButton(users, "Hide"));
             await SettledAsync(() => Ready(users) && !server.SectionBodies.IsEmpty);
             Check(server.SectionBodies.TryDequeue(out var sectionBody) && sectionBody["overrides"] is JsonArray, "Hide saves the Home layout at once with the overrides the row changed");
-            server.Writes--;   // the Home save is its own write; the counts below are about the account
+            var writesBeforeRename = server.Writes;
             await InvokeAsync(FindButton(users, "Access & limits")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "access");
             await InvokeAsync(FindButton(users, "Edit Sign-in & role"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
@@ -888,7 +898,7 @@ internal static class AdminUsersNativeFixture
             var name = Descendants((DependencyObject)editor.Content).OfType<TextBox>().Single(box => box.Text == "Target"); name.Text = "Target Renamed";
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null && server.Target.Text("username") == "Target Renamed");
-            Check(server.Writes == 1, "one Save produces exactly one synthetic mutation");
+            Check(server.Writes == writesBeforeRename + 1, "one Save produces exactly one synthetic mutation");
             Check(server.AccountBodies.TryDequeue(out var renameBody) && renameBody.Count == 1 && renameBody.Text("username") == "Target Renamed", "Sign-in & role sends only the row that changed");
             server.LoseNextWriteResponse = true;
             await InvokeAsync(FindButton(users, "Edit Sign-in & role"));
@@ -899,12 +909,12 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             var workspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
             await SettledAsync(() => workspace.OutcomeUnknown && !editor.IsPrimaryButtonEnabled);
-            Check(server.Writes == 2, "an unknown account outcome is not sent a second time from the same window");
+            Check(server.Writes == writesBeforeRename + 2, "an unknown account outcome is not sent a second time from the same window");
             Check(Texts(editor).Any(text => text.Contains("couldn't confirm that this change was saved", StringComparison.Ordinal)) && !Texts(editor).Any(text => text.Contains("Read back", StringComparison.Ordinal) || text.Contains("Apply", StringComparison.Ordinal)),
                 "the window says it could not confirm the change in plain words");
             await CloseDialogAsync(users, "Unknown outcome reconciliation");
             await SettledAsync(() => Ready(users));
-            Check(server.Target.Text("username") == "Applied Without Response" && server.Writes == 2, "closing the window reads the account again and reconciles the applied state without another write");
+            Check(server.Target.Text("username") == "Applied Without Response" && server.Writes == writesBeforeRename + 2, "closing the window reads the account again and reconciles the applied state without another write");
             while (server.AccountBodies.TryDequeue(out _)) { }
             foreach (var requirePasswordChange in new[] { true, false })
             {
@@ -993,7 +1003,7 @@ internal static class AdminUsersNativeFixture
             Check(libraryBody != null && libraryBody.Count == 1 && libraryBody["permissions"] is JsonArray sentPermissions && sentPermissions.Select(node => node!.GetValue<string>()).SequenceEqual(["metadata_curation"]),
                 "Library access sends only the permission list that changed (sent " + libraryBody?.ToJsonString() + ")");
             var playbackDialog = await OpenCardAsync("Edit Playback & streaming");
-            await CheckAccessFormAsync(window, playbackDialog, "Playback & streaming", "access-playback", "Max quality", "Simultaneous streams", "Video transcoding", "Audio-only transcoding", "Bitrate cap, remote", "Bitrate cap, local");
+            await CheckAccessFormAsync(window, playbackDialog, "Playback & streaming", "access-playback", "Streams", "Total streams", "Quality and bitrate", "Max quality", "Video transcoding", "Audio-only transcoding", "Bitrate cap, remote", "Bitrate cap, local");
             await InvokeAsync(FindDialogButton(playbackDialog, "AccessStreamsCustom"));
             Control<TextBox>(playbackDialog, "AccessStreamsValue").Text = "2";
             await SaveCardAsync();
@@ -1158,7 +1168,6 @@ internal static class AdminUsersNativeFixture
             await InvokeAsync(FindButton(users, "Access & limits"));
             await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "access");
             await ContinuationRetryChecksAsync(users, server);
-            await PreviewChecksAsync(users);
             var detachedAction = FindButton(users, "View as user");
             var detachedWorkspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
             var detachedGeneration = detachedWorkspace.Generation;
@@ -1475,6 +1484,7 @@ internal static class AdminUsersNativeFixture
                 await Shot("users-detail-" + tab, 1024, 768);
                 if (tab is "overview" or "profiles" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
             }
+            await LiveStreamLimitsAsync(window, users, server, body, Show, (name, width, height) => Shot(name, width, height));
             await Show("2", "sign-in");
             var review = (AdminUserReview)Field(users, "_review")!;
             var viewerId = review.Viewer["id"]!.DeepClone();
@@ -2280,151 +2290,48 @@ internal static class AdminUsersNativeFixture
         Check(server.FixturePageCalls == callsBeforeEditor + 1 && Field(page, "_dialog") == null,
             "a failed group continuation stops the editor after one attempt and releases the action gate");
     }
-    private sealed class PreviewServer : HttpMessageHandler
+    /// <summary>
+    /// "View as user" from an account and from its row in the list: the confirmation names the account, the app is handed the session, the admin location to come back
+    /// to and the sign-in that asked, and a session the app could not use is signed out again and said so on the page.
+    /// </summary>
+    private static async Task ViewAsChecksAsync(Window window, AdminUsersPage page, AdminShellPage shell, AuthService auth, Server server)
     {
-        internal readonly List<string> Requests = new();
-        internal Func<HttpRequestMessage, Task<HttpResponseMessage>> Read = _ => Task.FromResult(AdminMonitorReply("{}"));
-        internal Func<Task<HttpResponseMessage>> Logout = () => Task.FromResult(AdminMonitorReply("{}"));
-        internal CancellationToken ReadToken;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        var field = typeof(AdminUsersPage).GetField("_enterViewAs", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var enter = field.GetValue(page);
+        var handed = new List<(string Access, string User, string Route, long SignIn)>();
+        var accepted = false;
+        field.SetValue(page, (Func<LoginResponse, string, long, Task<bool>>)((session, route, signIn) =>
         {
-            Requests.Add(request.Method + " " + request.RequestUri!.PathAndQuery);
-            if (request.Method == HttpMethod.Post) return Logout();
-            ReadToken = token;
-            return Read(request);
+            handed.Add((session.AccessToken, session.User.Username, route, signIn));
+            return Task.FromResult(accepted);
+        }));
+        int Logouts() => server.Requests.Count(request => request == "POST /api/v2/auth/logout");
+        async Task ConfirmAsync(string button)
+        {
+            await InvokeAsync(FindButton(page, button));
+            await SettledAsync(() => Field(page, "_dialog") is ContentDialog);
+            var dialog = (ContentDialog)Field(page, "_dialog")!;
+            Check(Texts(dialog).Any(text => text.Contains("Continue as \"Target\"? Actions you take will run as this user.", StringComparison.Ordinal)), button + " names the account and what it means");
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Field(page, "_dialog") == null && !(bool)Field(page, "_actionBusy")!);
         }
-    }
-    private static HttpResponseMessage AdminMonitorReply(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-    private static AdminUserViewAs AdoptPreview(AdminUsersPage page, PreviewServer server)
-    {
-        var workspace = (AdminUsersWorkspace)Field(page, "_workspace")!;
-        var generation = workspace.Generation;
-        var preview = new AdminUserViewAs("https://fixture.invalid/silo", "2",
-            JsonNode.Parse("""{"access_token":"synthetic-target","user":{"id":"2"}}""")!.AsObject(), workspace.Token, () => workspace.IsCurrent(generation), server);
-        typeof(AdminUsersPage).GetField("_preview", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(page, preview);
-        typeof(AdminUsersPage).GetField("_previewName", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(page, "Target");
-        return preview;
-    }
-    private static async Task StartActionAsync(AdminUsersPage page, string label, Func<Task> run)
-    {
-        var button = (Button)typeof(AdminUsersPage).GetMethod("Action", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .Invoke(page, [label, run, true, false, false])!;
-        ((StackPanel)Field(page, "_body")!).Children.Add(button);
-        await SettledAsync(() => button.IsLoaded);
-        await InvokeAsync(button);
-    }
-    private static async Task PreviewInterruptionChecksAsync(AdminUsersPage page)
-    {
-        foreach (var kind in new[] { "profiles", "catalog", "detail" })
+        server.ViewAsSession = """{"access_token":"synthetic-target","refresh_token":"synthetic-refresh","expires_in":3600,"user":{"id":"2","username":"Target","role":"user"}}""";
+        try
         {
-            var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var logout = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var server = new PreviewServer { Read = _ => pending.Task, Logout = () => logout.Task };
-            using var preview = AdoptPreview(page, server);
-            var path = kind == "profiles" ? "/api/v2/profiles" : kind == "catalog" ? "/api/v2/catalog" : "/api/v2/catalog/items/3";
-            try
-            {
-                await StartActionAsync(page, "Start held scoped read", async () =>
-                {
-                    try { await CallAsync(page, "PreviewReadAsync", path, kind, null, null); }
-                    finally { completed.TrySetResult(); }
-                });
-                Check((bool)Field(page, "_actionBusy")! && !completed.Task.IsCompleted, kind + " read holds the production action gate");
-                var retainedReturn = FindButton(page, "Return to admin");
-                await InvokeAsync(retainedReturn);
-                await SettledAsync(() => Field(page, "_preview") == null && server.Requests.Contains("POST /silo/api/v2/auth/logout"));
-                Check(server.ReadToken.IsCancellationRequested && !pending.Task.IsCompleted,
-                    kind + " return cancels the pending read and starts independent logout without awaiting it");
-                if (kind == "profiles")
-                {
-                    pending.SetException(new TaskCanceledException("Late scoped cancellation."));
-                    await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    Check((bool)Field(page, "_actionBusy")!, "interrupted action cannot clear busy state during logout");
-                }
-                logout.SetResult(AdminMonitorReply("{}"));
-                await SettledAsync(() => Ready(page) && !(bool)Field(page, "_actionBusy")!);
-                if (kind != "profiles")
-                {
-                    var adminWork = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    try
-                    {
-                        await StartActionAsync(page, "Hold restored admin action", () => adminWork.Task);
-                        var notice = ((TextBlock)Field(page, "_notice")!).Text;
-                        pending.SetException(new HttpRequestException("Late scoped failure."));
-                        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        Check((bool)Field(page, "_actionBusy")! && ((TextBlock)Field(page, "_notice")!).Text == notice && FindButton(page, "Return to admin") == null,
-                            kind + " late completion cannot alter the restored admin page or release its new action gate");
-                    }
-                    finally { adminWork.TrySetResult(); }
-                    await SettledAsync(() => !(bool)Field(page, "_actionBusy")!);
-                }
-                // The page retires the button it was clicked on: it stays disabled, so neither a person nor UI Automation can press it again
-                // (Invoke on a disabled button throws UIA_E_ELEMENTNOTENABLED). Enabling it by force then proves the handler refuses too.
-                Check(retainedReturn is { IsEnabled: false }, kind + " return leaves its retired button disabled");
-                retainedReturn!.IsEnabled = true;
-                await InvokeAsync(retainedReturn, false);
-                Check(server.Requests.Count(request => request == "POST /silo/api/v2/auth/logout") == 1,
-                    kind + " return revokes once and detached return cannot replay");
-            }
-            finally
-            {
-                pending.TrySetResult(AdminMonitorReply("{}"));
-                logout.TrySetResult(AdminMonitorReply("{}"));
-            }
+            await ConfirmAsync("View as user");
+            Check(handed.SequenceEqual([("synthetic-target", "Target", shell.CurrentRequest.Href, auth.SessionGeneration)]), "the app is handed the session, this account's page and the sign-in that asked");
+            await SettledAsync(() => Logouts() == 1);
+            Check(((TextBlock)Field(page, "_notice")!).Text == "Could not start viewing as this user.", "a session the app could not use is signed out and said so");
+
+            accepted = true;
+            await CallAsync(page, "LoadAsync", new AdminRouteRequest(AdminRoute.Users));
+            Check(FindButton(page, "View as user: Target") != null && FindButton(page, "View as user: Owner") == null, "the list offers View as only for accounts the administrator may view as");
+            await ConfirmAsync("View as user: Target");
+            Check(handed.Count == 2 && handed[1].Route == "/admin/users" && Logouts() == 1, "from the list the administrator comes back to the list, and a session in use stays signed in");
         }
-    }
-    private static async Task PreviewChecksAsync(AdminUsersPage page)
-    {
-        await PreviewInterruptionChecksAsync(page);
-        foreach (var timeout in new[] { false, true })
-        {
-            var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var server = new PreviewServer { Read = _ => pending.Task };
-            using var preview = AdoptPreview(page, server);
-            var read = CallAsync(page, "PreviewReadAsync", "/api/v2/profiles", "profiles", null, null);
-            Check(FindButton(page, "Return to admin") != null && Descendants(page).OfType<TextBlock>().Any(text => text.Text.StartsWith("VIEWING AS Target", StringComparison.Ordinal)),
-                "temporary-session banner and return exist before initial read completes");
-            pending.SetException(timeout ? new TaskCanceledException("Synthetic timeout.") : new HttpRequestException("Synthetic initial read failure."));
-            await read;
-            Check(FindButton(page, "Return to admin") != null && FindButton(page, "Retry scoped read") != null && ((TextBlock)Field(page, "_notice")!).Text.Length > 0,
-                "initial preview failure or timeout retains explicit error, retry and return controls");
-            server.Read = _ => Task.FromResult(AdminMonitorReply("""{"items":[],"page":{"has_more":false}}"""));
-            await InvokeAsync(FindButton(page, "Retry scoped read"));
-            Check(FindButton(page, "Return to admin") != null && FindButton(page, "Retry scoped read") == null, "initial preview can be retried without losing return");
-            await InvokeAsync(FindButton(page, "Return to admin"));
-            await SettledAsync(() => Ready(page) && Field(page, "_preview") == null && !(bool)Field(page, "_actionBusy")!);
-            Check(server.Requests.Count(request => request == "POST /silo/api/v2/auth/logout") == 1, "return after failed initial preview revokes the temporary sub-path session once");
-        }
-        var failNext = false; var repeat = false;
-        var pages = new PreviewServer();
-        pages.Read = request =>
-        {
-            if (failNext) { failNext = false; throw new HttpRequestException("Synthetic scoped continuation failure."); }
-            var query = request.RequestUri!.Query.TrimStart('?').Split('&');
-            Check(query.Count(part => part.StartsWith("limit=", StringComparison.Ordinal)) == 1 && query.Count(part => part.StartsWith("cursor=", StringComparison.Ordinal)) <= 1,
-                "scoped pages retain one limit and at most one cursor");
-            var cursor = query.FirstOrDefault(part => part.StartsWith("cursor=", StringComparison.Ordinal));
-            var index = cursor == null ? 0 : int.Parse(cursor[7..]);
-            var next = repeat && index == 2 ? 1 : index + 1;
-            return Task.FromResult(AdminMonitorReply(new JsonObject { ["items"] = new JsonArray(new JsonObject { ["id"] = index.ToString() }),
-                ["page"] = new JsonObject { ["has_more"] = true, ["next_cursor"] = next.ToString() } }.ToJsonString()));
-        };
-        using var pagedPreview = AdoptPreview(page, pages);
-        await CallAsync(page, "PreviewReadAsync", "/api/v2/catalog?q=fixture", "catalog", null, null);
-        for (var index = 0; index < 8; index++) await InvokeAsync(FindButton(page, "Next scoped page (replaces retained rows)"));
-        failNext = true;
-        await InvokeAsync(FindButton(page, "Next scoped page (replaces retained rows)"));
-        await InvokeAsync(FindButton(page, "Retry scoped read"));
-        Check(FindButton(page, "Next scoped page (replaces retained rows)") is { IsEnabled: false } && pages.Requests.Count == 11,
-            "scoped retry preserves the ninth slot and accepted continuations stop at nine");
-        repeat = true;
-        await CallAsync(page, "PreviewReadAsync", "/api/v2/catalog?q=fixture", "catalog", null, null);
-        await InvokeAsync(FindButton(page, "Next scoped page (replaces retained rows)"));
-        await InvokeAsync(FindButton(page, "Next scoped page (replaces retained rows)"));
-        Check(((TextBlock)Field(page, "_notice")!).Text.Contains("Repeated scoped continuation", StringComparison.Ordinal), "one collection walk rejects a cursor repeated across different pages");
-        await InvokeAsync(FindButton(page, "Return to admin"));
-        await SettledAsync(() => Ready(page) && Field(page, "_preview") == null && !(bool)Field(page, "_actionBusy")!);
+        finally { server.ViewAsSession = null; field.SetValue(page, enter); }
+        await CallAsync(page, "LoadAsync", shell.CurrentRequest);
+        await SettledAsync(() => Ready(page));
     }
     private static async Task RestoreContentAsync(Window window, UIElement previousContent)
     {

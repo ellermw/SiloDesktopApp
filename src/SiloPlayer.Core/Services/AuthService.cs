@@ -5,7 +5,7 @@ using SiloPlayer.Core.Models.Auth;
 
 namespace SiloPlayer.Core.Services;
 
-public class AuthService : IDisposable
+public partial class AuthService : IDisposable
 {
     private readonly SiloApiClient _apiClient;
     private readonly AuthApi _authApi;
@@ -197,22 +197,25 @@ public class AuthService : IDisposable
         if (refreshed) RaiseSafely(ProfileChanged);
     }
 
-    public void SelectProfile(string profileId, string? profileToken = null, Profile? profile = null)
+    public void SelectProfile(string profileId, string? profileToken = null, Profile? profile = null, bool keepIdentity = false)
     {
         string? serverUrl;
         long generation;
+        bool viewingAs;
         lock (_stateGate)
         {
+            viewingAs = _viewAsAdmin != null;
             SelectedProfileId = profileId;
             SelectedProfile = profile?.Id == profileId ? profile : SelectedProfile?.Id == profileId ? SelectedProfile : null;
-            _apiClient.SetProfile(profileId, profileToken);
+            _apiClient.SetProfile(profileId, profileToken, keepIdentity);
             serverUrl = _sessionServerUrl;
             generation = _sessionGeneration;
         }
 
         RaiseSafely(ProfileChanged);
 
-        if (string.IsNullOrWhiteSpace(serverUrl))
+        // The stored profile is the administrator's while they view as an account.
+        if (viewingAs || string.IsNullOrWhiteSpace(serverUrl))
             return;
         if (!string.IsNullOrWhiteSpace(profileToken))
             PersistProfileSession(serverUrl, profileId, profileToken, generation);
@@ -255,7 +258,7 @@ public class AuthService : IDisposable
                 return;
 
             hadProfile = SelectedProfileId != null;
-            serverUrl = _sessionServerUrl;
+            serverUrl = _viewAsAdmin == null ? _sessionServerUrl : null;
             SelectedProfileId = null;
             SelectedProfile = null;
         }
@@ -273,7 +276,7 @@ public class AuthService : IDisposable
         lock (_stateGate)
         {
             hadProfile = SelectedProfileId != null || _apiClient.ProfileId != null;
-            serverUrl = _sessionServerUrl;
+            serverUrl = _viewAsAdmin == null ? _sessionServerUrl : null;
             SelectedProfileId = null;
             SelectedProfile = null;
             _apiClient.ClearProfile();
@@ -329,11 +332,13 @@ public class AuthService : IDisposable
         string? serverUrl;
         string? accessToken;
         string? refreshToken;
+        SetAsideSession? admin;
         long generation;
         lock (_stateGate)
         {
             serverUrl = _sessionServerUrl;
             accessToken = _apiClient.AccessToken;
+            admin = _viewAsAdmin;
             refreshToken = RefreshToken;
             generation = _sessionGeneration;
         }
@@ -346,19 +351,11 @@ public class AuthService : IDisposable
             deletePersistedCredentials: true,
             notifyListeners: true).ConfigureAwait(false);
 
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(serverUrl) && !string.IsNullOrWhiteSpace(accessToken))
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                await _authApi.LogoutAsync(serverUrl, accessToken, timeout.Token).ConfigureAwait(false);
-            }
-        }
-        catch
-        {
-            // Local token and credential removal is authoritative for this device.
-        }
+        if (string.IsNullOrWhiteSpace(serverUrl)) return;
+        await SignOutQuietlyAsync(serverUrl, accessToken, ct).ConfigureAwait(false);
+        // Signing out while viewing as an account leaves neither session on this device.
+        if (admin != null)
+            await SignOutQuietlyAsync(admin.ServerUrl, admin.AccessToken, ct, admin).ConfigureAwait(false);
     }
 
     public async Task<bool> TryRefreshAsync(CancellationToken ct = default)
@@ -460,11 +457,7 @@ public class AuthService : IDisposable
             }
             catch (ApiException ex) when (ex.StatusCode is 401 or 403)
             {
-                await ClearSession(
-                    sessionGenerationSnapshot,
-                    response.RefreshToken,
-                    deletePersistedCredentials: true,
-                    notifyListeners: true).ConfigureAwait(false);
+                await RetireRefusedSession(sessionGenerationSnapshot, response.RefreshToken).ConfigureAwait(false);
                 return false;
             }
             catch
@@ -485,11 +478,7 @@ public class AuthService : IDisposable
             // session. Clear only if it is still the session that issued the request.
             _refreshGuard.Release();
             refreshGuardHeld = false;
-            await ClearSession(
-                sessionGenerationSnapshot,
-                refreshTokenSnapshot,
-                deletePersistedCredentials: true,
-                notifyListeners: true).ConfigureAwait(false);
+            await RetireRefusedSession(sessionGenerationSnapshot, refreshTokenSnapshot).ConfigureAwait(false);
             return false;
         }
         catch
@@ -570,19 +559,9 @@ public class AuthService : IDisposable
             // A replacement login may not have read its account yet. Retire the
             // old enrollment now, retaining its key if the account proves unchanged.
             _ = NotifyDirectConnectionSessionEnding(replacing: true);
-            _sessionGeneration++;
-            sessionGeneration = _sessionGeneration;
-            _apiClient.BeginAuthenticationSession(accessToken);
-            _sessionApiGeneration = _apiClient.CaptureContext().AuthenticationGeneration;
-            RefreshToken = refreshToken;
-            CurrentUser = user;
-            SelectedProfileId = null;
-            SelectedProfile = null;
-            _sessionServerUrl = serverUrl;
-            ScheduleRefreshUnsafe(
-                expiresInSeconds > 0
-                    ? TimeSpan.FromSeconds(expiresInSeconds * 0.8)
-                    : Timeout.InfiniteTimeSpan);
+            // Signing in replaces both the viewed session and the administrator it would have returned to.
+            _viewAsAdmin = null;
+            sessionGeneration = InstallSessionUnsafe(accessToken, refreshToken, RefreshDelay(expiresInSeconds), user, serverUrl);
         }
 
         PersistRefreshToken(refreshToken, sessionGeneration, serverUrl);
@@ -591,14 +570,29 @@ public class AuthService : IDisposable
         return sessionGeneration;
     }
 
+    private long InstallSessionUnsafe(string? accessToken, string refreshToken, TimeSpan refreshDelay, UserInfo? user, string serverUrl)
+    {
+        _sessionGeneration++;
+        _apiClient.BeginAuthenticationSession(accessToken);
+        _sessionApiGeneration = _apiClient.CaptureContext().AuthenticationGeneration;
+        RefreshToken = refreshToken;
+        CurrentUser = user;
+        SelectedProfileId = null;
+        SelectedProfile = null;
+        _sessionServerUrl = serverUrl;
+        ScheduleRefreshUnsafe(refreshDelay);
+        return _sessionGeneration;
+    }
+
     internal void WithDirectConnectionSession(Action<DirectConnectionSession> useSession)
     {
         lock (_stateGate)
             if (GetDirectConnectionSessionUnsafe() is { } session) useSession(session);
     }
 
+    // An administrator viewing as an account never enrolls this device for it.
     private DirectConnectionSession? GetDirectConnectionSessionUnsafe()
-        => CurrentUser?.Id is { Length: > 0 } accountId && _sessionServerUrl is { } serverUrl
+        => _viewAsAdmin == null && CurrentUser?.Id is { Length: > 0 } accountId && _sessionServerUrl is { } serverUrl
             ? new(serverUrl, accountId, _sessionApiGeneration) : null;
 
     private Task NotifyDirectConnectionSessionEnding(bool replacing)
@@ -640,6 +634,7 @@ public class AuthService : IDisposable
                 _apiClient.AccessToken != null || SelectedProfileId != null;
             credentialServerUrl = _sessionServerUrl;
             withdrawal = NotifyDirectConnectionSessionEnding(replacing);
+            _viewAsAdmin = null;
 
             _sessionGeneration++;
             clearedGeneration = _sessionGeneration;
@@ -679,9 +674,11 @@ public class AuthService : IDisposable
     private void ScheduleRefreshUnsafe(TimeSpan dueTime)
     {
         CancelRefreshScheduleUnsafe();
+        _refreshDueAt = null;
         if (_disposed || dueTime == Timeout.InfiniteTimeSpan || dueTime <= TimeSpan.Zero)
             return;
 
+        _refreshDueAt = DateTimeOffset.UtcNow + dueTime;
         _refreshScheduleCancellation = new CancellationTokenSource();
         _refreshScheduleTask = RunScheduledRefreshAsync(
             dueTime,
@@ -729,7 +726,7 @@ public class AuthService : IDisposable
         {
             lock (_stateGate)
             {
-                if (_sessionGeneration != expectedGeneration ||
+                if (_viewAsAdmin != null || _sessionGeneration != expectedGeneration ||
                     !string.Equals(_sessionServerUrl, serverUrl, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(RefreshToken, refreshToken, StringComparison.Ordinal))
                 {

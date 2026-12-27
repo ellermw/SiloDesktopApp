@@ -153,7 +153,9 @@ public sealed class AdminLiveTvSettingsController : IDisposable
     private readonly TimeProvider _time;
     private readonly Action? _viewerChanged;
     private readonly Action? _lineupChanged;
+    private readonly Action? _sourcesChanged;
     private readonly AdminTvAvailability? _availability;
+    private readonly AdminLiveViewersStore? _liveViewers;
     private readonly AdminAuthorityLifetime _lifetime;
     private readonly object _gate = new();
     private AdminLiveTvSettingsState _state = new();
@@ -170,14 +172,17 @@ public sealed class AdminLiveTvSettingsController : IDisposable
     /// <param name="viewerChanged">The viewer's own Live answer is stale after a change of access, rewind or the default buffer.</param>
     public AdminLiveTvSettingsController(AdminLiveTvSettingsApi api, AdminServerSettingsApi settings, AdminLiveTvSettingsCache cache,
         AdminMonitorAuthority authority, Action? viewerChanged = null, TimeProvider? time = null,
-        Action? lineupChanged = null, AdminTvAvailability? availability = null)
+        Action? lineupChanged = null, AdminTvAvailability? availability = null, Action? sourcesChanged = null,
+        AdminLiveViewersStore? liveViewers = null)
     {
         _api = api;
         _settings = settings;
         _cache = cache;
         _viewerChanged = viewerChanged;
         _lineupChanged = lineupChanged;
+        _sourcesChanged = sourcesChanged;
         _availability = availability;
+        _liveViewers = liveViewers;
         _time = time ?? TimeProvider.System;
         _lifetime = new(authority);
         _lifetime.Retired += Clear;
@@ -377,6 +382,11 @@ public sealed class AdminLiveTvSettingsController : IDisposable
             return then(WithLatestLocked(owner, state, next));
         }) || !owner.IsCurrent) return false;
         var now = next.Settings;
+        if (previous.Enabled != now.Enabled || previous.LiveEnabled != now.LiveEnabled)
+        {
+            _liveViewers?.SettingsAdopted(owner, now.Enabled && now.LiveEnabled);
+            _sourcesChanged?.Invoke();
+        }
         if ((previous.ShowSourceGroups ?? true) != (now.ShowSourceGroups ?? true)) _lineupChanged?.Invoke();
         if (previous.AccessMode != now.AccessMode || previous.Enabled != now.Enabled || previous.LiveEnabled != now.LiveEnabled
             || previous.TimeshiftWindowSeconds != now.TimeshiftWindowSeconds)

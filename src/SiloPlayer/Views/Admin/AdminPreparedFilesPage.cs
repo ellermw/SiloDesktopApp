@@ -246,7 +246,7 @@ public sealed partial class AdminPreparedFilesPage : Page, IAdminGutterScrollPag
             if (_tabBadges.TryGetValue("preparation", out var badge) && badge.Child is TextBlock count)
             {
                 count.Text = activeJobs > 99 ? T("web.admin.downloads.controls.countOverflow") : activeJobs.ToString(System.Globalization.CultureInfo.CurrentCulture);
-                count.Foreground = Brush(activeJobs > 0 ? "AccentBrush" : "SecondaryTextBrush");
+                count.Foreground = Brush(activeJobs > 0 ? "AccentTextBrush" : "SecondaryTextBrush");
                 badge.Background = activeJobs > 0 ? Tint("AccentBrush", 0.12) : Tint("MutedBrush", 0.5);
             }
         }

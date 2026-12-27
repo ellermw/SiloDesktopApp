@@ -71,6 +71,7 @@ public sealed class LiveTimelineMapTests
         Assert.Equal(LiveTimelineChange.Same, map.Apply(List(100, 4)));
         Assert.Equal(LiveTimelineChange.Grown, map.Apply(List(102, 4)));
         Assert.Equal(new LiveWindow(14, 22, 2, null, true), map.Window);
+        Assert.Equal(10, map.RetainedStart);
         Assert.Equal((10.0, 20.0, (double?)null), (map.StartOf(100) ?? 0, map.StartOf(105) ?? 0, map.StartOf(106)));
         // An older copy from another place changes nothing.
         Assert.Equal(LiveTimelineChange.Behind, map.Apply(List(100, 4)));
@@ -130,6 +131,7 @@ public sealed class LiveTimelineMapTests
         for (var i = 0; i < 2_000; i++) map.Apply(List(i, 12));
         Assert.Equal(10 + 2 * 2_011, map.Window!.End);
         Assert.Null(map.StartOf(0));
+        Assert.Equal(map.StartOf(1_999 - 64), map.RetainedStart);
         Assert.NotNull(map.StartOf(1_999 - 60));
         map.MarkUnreliable();
         Assert.False(map.Window.ReliableSeeks);
