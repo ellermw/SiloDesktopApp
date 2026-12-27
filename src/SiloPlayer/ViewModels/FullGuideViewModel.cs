@@ -306,7 +306,12 @@ public sealed class FullGuideViewModel : IDisposable
             Rest(_typing);
             _search = _typed;
         }
-        FindOpening();
+        if (!_openingKnown)
+        {
+            FindOpening();
+            // Resolving the position can uncover a retained sheet without either engine changing.
+            if (_openingKnown) _dirty = true;
+        }
         if (_targetPending && !_openingKnown) return;
         if (_openingKnown) _listed.Show(Request.List, _spanMs, IsNarrowed && _targetPending ? null : OpeningRow);
         if (IsNarrowed) _found.Show(FoundFilter, _spanMs, _targetPending ? OpeningRow : null);
@@ -334,7 +339,6 @@ public sealed class FullGuideViewModel : IDisposable
     /// <summary>Where the channel is that the guide opens at: it can be anywhere in a lineup of thousands.</summary>
     private void FindOpening()
     {
-        if (_openingKnown) return;
         if (Request.TargetChannelId == null && !Request.Ready) return;
         if (OpeningChannelId is not { Length: > 0 } id)
         {
@@ -366,6 +370,11 @@ public sealed class FullGuideViewModel : IDisposable
     }
 
     // ---- where the viewer is --------------------------------------------------------------------------------------
+
+    // A dock only follows the opening tune until the viewer takes over. Layout, clock ticks and
+    // programmatic positioning also report their viewport, so count input rather than those reports.
+    internal bool HasNavigated { get; private set; }
+    internal void NoteNavigation() => HasNavigated = true;
 
     /// <summary>The time the lanes show, as the grid moves.</summary>
     public void See(GuideSpan view)
@@ -402,6 +411,7 @@ public sealed class FullGuideViewModel : IDisposable
     /// <summary>The viewer drags the guide: nothing is read until it is let go, or rests.</summary>
     public void SetDragging(bool dragging)
     {
+        if (dragging) NoteNavigation();
         using var _ = Quietly();
         _listed.SetDragging(dragging);
         _found.SetDragging(dragging);
@@ -418,6 +428,7 @@ public sealed class FullGuideViewModel : IDisposable
     private void JumpTo(long? ms, long? destination)
     {
         if (_disposed) return;
+        NoteNavigation();
         if (Request.TargetChannelId != null) TargetLeft?.Invoke();
         using var _ = Quietly();
         var at = GoTo(ms);
@@ -445,7 +456,11 @@ public sealed class FullGuideViewModel : IDisposable
         _dirty = true;
     }
 
-    public void Show(GuideMatch match) => ShowProgram(match.Channel.Id, match.StartAt, match.StartAt <= Now);
+    public void Show(GuideMatch match)
+    {
+        NoteNavigation();
+        ShowProgram(match.Channel.Id, match.StartAt, match.StartAt <= Now);
+    }
 
     /// <summary>Sends the grid to a time, and what is read with it: with no grid drawn yet, nothing else would say so.</summary>
     /// <returns>The time to pick a program at.</returns>
@@ -470,6 +485,7 @@ public sealed class FullGuideViewModel : IDisposable
     public void Select(GuideRow row, GuideCell cell)
     {
         if (_disposed) return;
+        NoteNavigation();
         using var _ = Quietly();
         Wait(null);
         PickCell(new(row, cell));

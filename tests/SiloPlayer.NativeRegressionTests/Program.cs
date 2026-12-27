@@ -2038,6 +2038,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             Program.Log("PASS: episode artwork survives reattachment and is released on real detach.");
             Program.Log("PASS: native regression run completed.");
         }
+        catch (LivePageNativeFixture.GuideInputUnavailableException ex)
+        {
+            Program.Log("UNAVAILABLE: " + ex.Message);
+            Environment.ExitCode = 2;
+        }
         catch (Exception ex)
         {
             Program.Log("FAIL: " + ex);

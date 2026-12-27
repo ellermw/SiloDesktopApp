@@ -33,6 +33,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     private readonly Border _viewHost = new();
     private readonly Border _noticeHost = new() { VerticalAlignment = VerticalAlignment.Bottom, Margin = new(16, 0, 16, 24) };
     private readonly LiveContext _context;
+    private readonly LiveBrowse _openingBrowse;
     private LiveViewModel _model;
     private ILiveView _view;
     private LiveView _shownView;
@@ -64,6 +65,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         ArtworkViewport.For(_page, ArtworkMotionPolicy.GridDeferSpeed);
         Content = new Grid { Children = { _page, _noticeHost } };
         (_model, _view) = Make(browse);
+        _openingBrowse = _model.Browse;
 
         _clock.Tick += (_, _) => Tick();
         SizeChanged += (_, args) => Fit(args.NewSize.Width);
@@ -153,8 +155,9 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     internal void SetDockedChannel(string channelId, LiveBrowse? restore = null)
     {
         _dockedChannelId = channelId;
-        // A guide opened mid-switch was positioned for the refused channel, possibly in a different list.
-        if (restore != null) Remake(restore);
+        // Only replace an untouched guide. Address edits replace the immutable Browse even if the
+        // viewer returns to the same address; navigation in the grid need not change it at all.
+        if (restore != null && ReferenceEquals(_model.Browse, _openingBrowse) && _view is GuideView { Model.HasNavigated: false }) Remake(restore);
         else _model.Dock(channelId);
     }
 

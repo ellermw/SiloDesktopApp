@@ -556,7 +556,11 @@ internal sealed partial class GuideGridView : UserControl
     }
 
     /// <summary>Scrolls by a page of rows: the keys pressed beside the guide while it is docked.</summary>
-    internal void Page(int direction) => MoveView(Left, Top + direction * _layout.RowsHeight);
+    internal void Page(int direction)
+    {
+        _model.NoteNavigation();
+        MoveView(Left, Top + direction * _layout.RowsHeight);
+    }
 
     /// <summary>Puts the keyboard in the grid.</summary>
     internal bool TakeFocus() => Focus(FocusState.Programmatic);

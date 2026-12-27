@@ -559,6 +559,45 @@ public sealed class FullGuideViewModelTests
     }
 
     [Fact]
+    public async Task AbandoningADestinationRedrawsTheSameSheetWhenItsOrdinaryPositionArrives()
+    {
+        using var g = new Guide().Open();
+        // Changing collections loads the list without asking for ch-70's position in it.
+        var list = g.Request with { List = new() { CollectionId = "kids" } };
+        g.Show(list);
+        var sheet = g.View.State.Sheet;
+        Assert.NotNull(sheet);
+        var title = g.Title;
+        Assert.NotNull(title);
+        var respond = g.H.Respond;
+        var target = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opening = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        g.H.Respond = request => request.Query.GetValueOrDefault("around") switch
+        {
+            "ch-7" => target.Task,
+            "ch-70" => opening.Task,
+            _ => respond(request),
+        };
+        g.Show(list with { TargetChannelId = "ch-7", TargetAt = TvTestClock.Start.AddHours(1) });
+        var abandoned = Assert.Single(g.H.Requests, r => r.Query.GetValueOrDefault("around") == "ch-7");
+        g.Show(list);
+        var lookup = Assert.Single(g.H.Requests, r => r.Query.GetValueOrDefault("around") == "ch-70" && r.Query.GetValueOrDefault("collection_id") == "kids");
+        Assert.Null(g.View.State.Sheet);
+        Assert.Null(g.View.Selected);
+        Assert.Null(g.View.Details.Panel);
+        var before = g.Changes;
+        opening.SetResult(await respond(lookup));
+        await g.H.Until(() => g.View.State.Sheet != null);
+        Assert.Same(sheet, g.View.State.Sheet);
+        Assert.True(g.Changes > before);
+        Assert.Equal(title, g.Title);
+        Assert.Equal(title, g.View.Details.Panel!.Heading);
+        target.SetResult(await respond(abandoned));
+        await g.H.Rest();
+        Assert.Null(g.View.Reveal);
+    }
+
+    [Fact]
     public async Task APositionInvalidatedBeforeHidingIsRefreshedOnReturn()
     {
         using var g = new Guide { Total = 2000, Finds = row => row % 2 == 0 };

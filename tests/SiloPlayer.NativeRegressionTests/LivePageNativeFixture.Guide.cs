@@ -368,6 +368,60 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(500);
         });
 
+        await Part("refused tune in a reopened guide", async () =>
+        {
+            using var island = new DesktopWindowXamlSource();
+            island.Initialize(s_window.AppWindow.Id);
+            island.SiteBridge.MoveAndResize(new(0, 0, 1000, 620));
+            var host = new Border();
+            island.Content = host;
+            island.SiteBridge.Show();
+            var opening = LiveBrowse.Everything.ReopenGuide().ToString();
+            var restore = LiveBrowse.Everything.PickFavorites().ReopenGuide();
+            foreach (var move in new[] { "untouched", "tomorrow", "selection", "match", "scroll" })
+            {
+                using var dock = provider.GetRequiredService<ILivePage>().CreateDock("ch-9006", opening);
+                host.Child = (FrameworkElement)dock.View;
+                await Until(() => GuideProbe.Of(host) is { IsFilled: true, Model.Selected: not null }, "the reopened guide fills");
+                var before = GuideProbe.Of(host)!;
+                var model = before.Model;
+                var tomorrow = model.Jumps.Single(jump => jump.IsTomorrow);
+                if (move == "tomorrow") model.JumpTo(tomorrow);
+                if (move == "match")
+                {
+                    var at = DateTimeOffset.FromUnixTimeMilliseconds(tomorrow.AtMs);
+                    model.Show(new GuideMatch(model.Selected!.Row.Channel, "Upcoming", at, at.AddHours(1)));
+                }
+                if (move is "tomorrow" or "match")
+                    await Until(() => before.IsFilled && model.Selected?.Cell.Contains(tomorrow.AtMs) == true, "the new time is selected");
+                if (move == "selection")
+                {
+                    var row = model.Selected!.Row;
+                    model.Select(row, row.Cells.First(cell => cell.StartMs > before.NowMs));
+                }
+                if (move == "scroll")
+                {
+                    var top = before.Scroller.VerticalOffset;
+                    Check(dock.TryHandleKey((int)VirtualKey.PageDown), "the dock takes Page Down");
+                    await Until(() => before.Scroller.VerticalOffset > top && before.IsFilled, "the dock scrolls down");
+                }
+                Check(dock.Browse == opening, move + " left the address unchanged");
+                var selected = model.Selected!.Cell.Key;
+                var position = (before.Scroller.HorizontalOffset, before.Scroller.VerticalOffset);
+                dock.RestoreChannel(Opening, restore);
+                if (move == "untouched") Check(dock.Browse == restore.ToString(), "an untouched guide restores the playing list");
+                else
+                {
+                    Check(ReferenceEquals(GuideProbe.Of(host)?.Model, model) && model.Request.ChannelId == Opening && dock.Browse == opening,
+                        move + " keeps the grid and follows the playing channel");
+                    Check(position == (before.Scroller.HorizontalOffset, before.Scroller.VerticalOffset), move + " keeps the viewport");
+                    if (move != "scroll") Check(model.Selected?.Cell.Key == selected, move + " keeps the chosen program");
+                }
+                host.Child = null;
+            }
+            island.Content = null;
+        });
+
         // This machine draws at one scale. An island of its own in the window is told another: text, lines and what is held in place
         // are then rounded to other pixels.
         foreach (var scale in new[] { 1.25f, 1.5f })

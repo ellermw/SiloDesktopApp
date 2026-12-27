@@ -34,6 +34,9 @@ internal static partial class LivePageNativeFixture
         public void Dispose() { }
     }
 
+    internal sealed class GuideInputUnavailableException() : Exception(
+        "live-guide-mouse requires an exclusive input harness. No gestures ran. Select live-guide for window-scoped checks.") { }
+
     private static async Task GuideMouseAsync(IServiceProvider provider)
     {
         // Simulate an interrupted drag without touching the desktop.
@@ -44,11 +47,7 @@ internal static partial class LivePageNativeFixture
             Check(interrupted.Recoveries == 1, "an interrupted drag is recovered exactly once by its owning session");
         }
         if (provider.GetService<IExclusiveGuideInput>() is not { } harness)
-        {
-            Program.Log("SKIP: no exclusive input harness; running window-scoped guide checks instead of physical gestures.");
-            await GuideAsync(provider);
-            return;
-        }
+            throw new GuideInputUnavailableException();
         if (!Mouse.OnTestDesktop())
             throw new InvalidOperationException("live-guide-mouse requires the isolated SiloGuideTest Windows desktop. No desktop input was sent.");
         var player = (FakePlayer)provider.GetRequiredService<ILiveChannelPlayer>();

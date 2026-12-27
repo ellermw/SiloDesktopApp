@@ -81,7 +81,12 @@ internal sealed partial class GuideGridView
         _root.DoubleTapped += OnDoubleTapped;
         _surface.PointerWheelChanged += OnWheelAcross;
         // Before the scroller: a wheel stops a glide, whoever takes it.
-        _root.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, _) => { if (!_wheeling) StopDrift(); }), true);
+        _root.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, _) =>
+        {
+            _model.NoteNavigation();
+            if (!_wheeling) StopDrift();
+        }), true);
+        _scroller.DirectManipulationStarted += (_, _) => _model.NoteNavigation();
         GotFocus += (_, args) =>
         {
             if (!ReferenceEquals(args.OriginalSource, this)) return;
@@ -479,6 +484,7 @@ internal sealed partial class GuideGridView
     private bool Take(GuideStep step)
     {
         if (!step.Taken || _sheet is not { } sheet) return false;
+        _model.NoteNavigation();
         var (left, top) = (Left, Top);
         if (step.To is { } to)
         {
