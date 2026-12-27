@@ -2300,7 +2300,8 @@ public sealed partial class LibraryPage : Page,
             ? visibleStartIndex
             : range.StartIndex;
         var assignments = VirtualGridSlotAllocator.Assign(
-            _libraryCardSlots, _visibleLibraryCards, assignStartIndex, range.EndIndex);
+            _libraryCardSlots, _visibleLibraryCards, assignStartIndex, range.EndIndex,
+            static card => card.MediaItem, _catalogCardsAwaitingConfirmation ? null : ViewModel.GetRenderableWindowItem);
         _visibleLibraryCards.Clear();
 
         foreach (var (index, card) in assignments
@@ -2317,11 +2318,10 @@ public sealed partial class LibraryPage : Page,
             else if (_catalogCardsAwaitingConfirmation)
                 // Never expose an old binding while the normal bind queue catches up.
                 card.Bind(item, ViewModel.SelectedSort);
-            else
+            else if (!ReferenceEquals(card.MediaItem, item) || card.SortKey != ViewModel.SelectedSort)
             {
                 if (!sameIndex) card.BindPlaceholder();
-                if (!ReferenceEquals(card.MediaItem, item) || card.SortKey != ViewModel.SelectedSort)
-                    _pendingCardBinds.Enqueue(index);
+                _pendingCardBinds.Enqueue(index);
             }
 
             if (card.Visibility != Visibility.Visible)

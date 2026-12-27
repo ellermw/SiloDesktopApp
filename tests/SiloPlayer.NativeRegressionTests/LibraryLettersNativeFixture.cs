@@ -589,6 +589,31 @@ internal static class LibraryLettersNativeFixture
             Check(shownCards.Keys.All(card => ReferenceEquals(card, renamed) || Text(card, "_titleText") == "unbound"), "the clock bound cards");
             foreach (var (card, value) in shownCards) if (!ReferenceEquals(card, renamed)) SetTitle(card, value.Title);
             await MediaParityNativeFixture.CaptureAsync(page, page.ActualWidth < 1000 ? narrow : wide);
+
+            // Insert a title before the viewport, then remove it. Only the entering edge needs a new binding.
+            var focusedItem = renamed.MediaItem;
+            foreach (var shift in new[] { -1, 0 })
+            {
+                var beforeShift = Cards().ToDictionary(card => (int)card.Tag, card =>
+                    (Card: card, Item: card.MediaItem, Left: Canvas.GetLeft(card), Top: Canvas.GetTop(card)));
+                foreach (var entry in beforeShift.Values) SetTitle(entry.Card, "unbound");
+                wire.CatalogIndexShift = shift;
+                var previousEpoch = ScanEpoch();
+                Storm();
+                await Until(() => ScanEpoch() == previousEpoch + 1 && ScanOwner() == 0 && Settled() &&
+                    Cards().Length == beforeShift.Count && Cards().All(card => card.MediaItem!.ContentId == "item-" + ((int)card.Tag + shift)));
+                foreach (var (index, entry) in beforeShift)
+                {
+                    var destination = index + (shift == -1 ? 1 : -1);
+                    if (!beforeShift.TryGetValue(destination, out var position)) continue;
+                    Check((int)entry.Card.Tag == destination && Canvas.GetLeft(entry.Card) == position.Left &&
+                        Canvas.GetTop(entry.Card) == position.Top && ReferenceEquals(entry.Card.MediaItem, entry.Item) &&
+                        Text(entry.Card, "_titleText") == "unbound", "a surviving card was recycled or rebound during a shift");
+                }
+                Check(ReferenceEquals(renamed.MediaItem, focusedItem) &&
+                    ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
+                    "a shift retargeted keyboard focus");
+            }
             frame.Navigate(typeof(Page));
             await Until(() => !page.IsLoaded && !Counting());
             wire.AddedAt = null; wire.RenamedItem = null;
@@ -1535,7 +1560,7 @@ internal static class LibraryLettersNativeFixture
             foreach (var gate in scanGates) gate.Release.TrySetResult();
             scanGates.Clear();
             ReadScanOwner = null;
-            EmptyCatalog = false; AddedAt = null; RenamedItem = null;
+            EmptyCatalog = false; AddedAt = null; RenamedItem = null; CatalogIndexShift = 0;
         }
         internal List<int> Seeks { get; } = [];
         internal List<int> WindowSeeks { get; } = [];

@@ -80,6 +80,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         get => _mediaItem;
         private set
         {
+            _boundArtworkUrl = value == null ? null : ArtworkUrl(value);
             if (ReferenceEquals(_mediaItem, value)) return;
             if (_mediaItem != null) _mediaItem.ArtworkUrlsChanged -= OnArtworkUrlsChanged;
             _mediaItem = value;
@@ -88,10 +89,20 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         }
     }
     public event Action? MediaItemChanged;
-    // A refresh that keeps this item brings freshly signed addresses: a picture that could not be had is asked for again.
+    // The held item is updated in place before the notification. Keep the address we bound for comparison.
+    private string? _boundArtworkUrl;
+    private static string? ArtworkUrl(MediaItem item) => !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+
     private void OnArtworkUrlsChanged(object? sender, EventArgs e)
     {
-        if (IsLoaded && _posterImage.Source == null) RestartArtwork();
+        if (MediaItem is not { } item || !ReferenceEquals(sender, item)) return;
+        var previous = _boundArtworkUrl;
+        _boundArtworkUrl = ArtworkUrl(item);
+        if (previous == _boundArtworkUrl) return;
+        // A decoded picture survives a new signature, but a pending request still uses the old address.
+        if (_posterImage.Source != null && LibraryPosterBinding.HasSameArtworkUrl(previous, _boundArtworkUrl)) return;
+        CancelPosterLoad(clearImage: _posterImage.Source != null);
+        if (IsLoaded) RestartArtwork();
     }
     public string? SortKey { get; private set; }
 
@@ -349,7 +360,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         UpdateOverlays(item);
         UpdateQuickActionState(item);
 
-        var imageUrl = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+        var imageUrl = _boundArtworkUrl;
         if (!_artworkSuspended && !preservePoster && !string.IsNullOrWhiteSpace(imageUrl))
         {
             _posterLoadCts = new CancellationTokenSource();
@@ -490,7 +501,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (_artworkSuspended || _posterImage.Source == null || !ArtworkOutgrown() || MediaItem is not { } item) return;
         if (_growing is { } coming && _posterLoadCts != null && coming.Version == _posterLoadVersion
             && !LibraryPosterBinding.NeedsRedecode(coming.Size, Width, _posterHeight)) return;
-        var url = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+        var url = ArtworkUrl(item);
         if (string.IsNullOrWhiteSpace(url)) return;
         CancelPosterLoad(clearImage: false);
         _posterLoadCts = new CancellationTokenSource();
@@ -504,7 +515,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (_artworkOwner?.IsCurrent == false) { CancelPosterLoad(clearImage: true); return; }
         if (_posterImage.Source != null) { GrowArtwork(); return; }
         if (_artworkSuspended || MediaItem is not { } item || _posterLoadCts != null) return;
-        var url = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+        var url = ArtworkUrl(item);
         if (string.IsNullOrWhiteSpace(url)) { _ = _artworkFallback.ShowThumbhashAsync(); return; }
         // Unloading invalidates an unfinished blur; request it again for the current generation.
         _artworkFallback.ShowLoadingThumbhash();

@@ -307,6 +307,31 @@ internal static partial class ArtworkMotionNativeFixture
         }
     }
 
+    private static async Task RefreshLibraryPosterAsync(LibraryGridCard card, Wire wire)
+    {
+        var path = "/art/library-refresh-" + Guid.NewGuid().ToString("N");
+        MediaItem Item(string query) => new() { ContentId = "refresh", Type = "movie", Title = "Refresh",
+            PosterUrl = "https://artwork-motion.invalid" + path + query };
+        var mounted = Item("?id=100&sig=expired");
+        var held = new Dictionary<string, MediaItem> { [mounted.ContentId] = mounted };
+        void Refresh(string query) => MediaItemCollectionReconciler.KeepUnchanged(held, [Item(query)]);
+        var image = CardImage(card);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.Gates[path] = gate;
+        card.Bind(mounted, "title");
+        await Until(() => wire.Requests.ContainsKey(path + "?id=100&sig=expired"));
+        Refresh("?id=100&sig=fresh");
+        gate.TrySetResult(); // The expired request returns 404 after the renewal.
+        await Until(() => image.Source is BitmapImage { PixelWidth: > 0 } && image.Opacity == 1);
+        Check(wire.Requests.ContainsKey(path + "?id=100&sig=fresh"), "A pending library poster retries with its fresh signature");
+        var original = image.Source;
+        Refresh("?id=100&sig=renewed");
+        Check(ReferenceEquals(original, image.Source), "A loaded library poster survives signature renewal");
+        Refresh("?id=200&sig=renewed");
+        await Until(() => !ReferenceEquals(original, image.Source) && image.Source is BitmapImage { PixelWidth: > 0 } && image.Opacity == 1);
+        Check(wire.Requests.ContainsKey(path + "?id=200&sig=renewed"), "A changed provider image id replaces a loaded poster without thumbhashes");
+    }
+
     private static async Task CardCasesAsync(StackPanel parent, Wire wire, SiloApiClient client, string kind)
     {
         var card = NewCard(kind); var image = CardImage(card);
@@ -420,6 +445,7 @@ internal static partial class ArtworkMotionNativeFixture
             {
                 await Move(); Bind(card, kind + "-hidden-slot"); reset.Reset(); await Burst(); await Task.Delay(180);
                 Check(!wire.Requests.ContainsKey("/art/" + kind + "-hidden-slot") && image.Source == null, "Hidden/unbound library slot retires pending work");
+                await RefreshLibraryPosterAsync((LibraryGridCard)other, wire);
             }
             if (kind == "library")
             {
@@ -509,6 +535,12 @@ internal static partial class ArtworkMotionNativeFixture
             {
                 Interlocked.Increment(ref ImageRequests);
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
+                if (path.StartsWith("/art/library-refresh-", StringComparison.Ordinal))
+                {
+                    Requests.AddOrUpdate(request.RequestUri.PathAndQuery, 1, (_, count) => count + 1);
+                    if (request.RequestUri.Query == "?id=100&sig=expired")
+                        return CompleteImageAsync(new HttpResponseMessage(HttpStatusCode.NotFound), Gates[path]);
+                }
                 var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=");
                 var large = path.StartsWith("/art/large-poster-") ? LargePoster : null;
                 var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(large ?? bytes) };
