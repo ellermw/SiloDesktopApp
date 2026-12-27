@@ -115,6 +115,12 @@ internal static partial class AdminMonitorShellNativeFixture
             Scroll().ChangeView(null, 0, null, true);
             await Task.Delay(250);
         }
+        // Rows are built only near the view: the sessions are brought into it before their rows are read.
+        async Task ToSessions()
+        {
+            Scroll().ChangeView(null, Math.Max(0, Bounds(Part("AdminInsightsLiveSessions")!).Y + Scroll().VerticalOffset - 80), null, true);
+            await Task.Delay(400);
+        }
 
         foreach (var width in new[] { 1440, 560 })
         {
@@ -175,6 +181,9 @@ internal static partial class AdminMonitorShellNativeFixture
                 Has(Part(Cards()[2])!, "Interlaced") && Has(Part(Cards()[2])!, "Unknown audio channel count") &&
                 Has(Part(Cards()[3])!, "Source disconnected") && Has(Part(Cards()[3])!, "Source stream limit reached"),
                 $"{width}: top channels, play methods, conversion reasons and failure reasons");
+            await CaptureAsync(frame, $"admin-insights-live-{width}.png");
+            await ToSessions();
+            await Wait(() => Row("s0") != null && Row("s3") != null);
             Check(new[] { "Started", "Channel", "Viewer", "Watch time", "Play method", "Why" }.All(label => Has(Table()!, label)), $"{width}: six columns");
             Check(Has(Row("s0")!, "101 News One") && Has(Row("s0")!, "NO") && Has(Row("s0")!, "Morning Report, Midday") && Has(Row("s0")!, "Den") &&
                 Has(Row("s0")!, "Silo Android") && Has(Row("s0")!, "1h 2m") && Has(Row("s0")!, "Direct Play") && !Has(Row("s0")!, "Failed"),
@@ -191,9 +200,6 @@ internal static partial class AdminMonitorShellNativeFixture
             if (width >= 1024) Check(Sideways().ScrollableWidth < 1, $"{width}: the table fits its card");
             else Check(Sideways().ScrollableWidth > 1 && Bounds(Table()!).Right <= insights.ActualWidth + 0.5, $"{width}: the table scrolls sideways inside its card");
             Check(MoreShown() && AutomationProperties.GetName(More()!) == "Show more", $"{width}: a list with a next page offers Show more");
-            await CaptureAsync(frame, $"admin-insights-live-{width}.png");
-            Scroll().ChangeView(null, Math.Max(0, Bounds(Part("AdminInsightsLiveSessions")!).Y + Scroll().VerticalOffset - 80), null, true);
-            await Task.Delay(300);
             await CaptureAsync(frame, $"admin-insights-live-sessions-{width}.png");
             if (width < 1024)
             {
@@ -229,7 +235,9 @@ internal static partial class AdminMonitorShellNativeFixture
 
             // ── Refresh ──────────────────────────────────────
             await ToTop();
+            await ToSessions();
             await Wait(() => Row("s0") != null && Row("s3") != null);
+            offset = Scroll().VerticalOffset;
             var unchanged = Row("s0");
             var changed = Row("s3");
             data.LiveRevision = 1;
@@ -240,8 +248,8 @@ internal static partial class AdminMonitorShellNativeFixture
             await Task.Delay(700);
             Check(Summaries() == totals + 1 && Histories() == reads + 2 && Has(Part("AdminInsightsLiveTile0")!, "1,235"),
                 $"{width}: Refresh reads the totals and as many pages as were on screen");
-            Check(Listed() == 40 && ReferenceEquals(Row("s0"), unchanged) && !ReferenceEquals(Row("s3"), changed) && Scroll().VerticalOffset < 1,
-                $"{width}: only the row that changed is drawn again");
+            Check(Listed() == 40 && ReferenceEquals(Row("s0"), unchanged) && !ReferenceEquals(Row("s3"), changed) && Math.Abs(Scroll().VerticalOffset - offset) < 2,
+                $"{width}: only the row that changed is drawn again and the page stays put");
 
             // ── A new window keeps the figures while it is read ──
             var held = data.HoldLive = new TaskCompletionSource();
@@ -279,8 +287,7 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Has(Part("AdminInsightsLiveTile0")!, "1,235") && Listed() == 0 && !MoreShown() && !Has(sessions, "No Live sessions in this period.") &&
                 Descendants(sessions).OfType<Border>().Any(border => AutomationProperties.GetAutomationId(border) == "AdminInsightsSectionError"),
                 $"{width}: the totals stand and the sessions card says it failed, not that there were none");
-            Scroll().ChangeView(null, Math.Max(0, Bounds(sessions).Y + Scroll().VerticalOffset - 80), null, true);
-            await Task.Delay(300);
+            await ToSessions();
             await CaptureAsync(frame, $"admin-insights-live-history-failed-{width}.png");
             data.FailLiveHistory = false;
             totals = Summaries();

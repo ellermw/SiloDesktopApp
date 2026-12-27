@@ -217,7 +217,7 @@ internal sealed class AdminInsightsLiveTab : AdminInsightsTabBase<AdminLiveInsig
     private sealed class ListCard
     {
         // The room of five bar rows, held while loading and by a shorter list, so the cards below do not move when the rows arrive.
-        private const double RowHeight = 31, RowGap = 4;
+        private const double RowHeight = 32, RowGap = 4;
         private const int HeldRows = 5;
 
         private readonly string _empty;
