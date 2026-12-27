@@ -106,6 +106,7 @@ internal static partial class AdminUserResourcesNativeFixture
                 s.Group("2")[key] = 1; s.TouchGroup("2");
                 Click(Primary(Dialog(c.Frame)!));
                 await Until(() => HasText(c.Groups, "Review the move again"), "a change during confirmation requires another review");
+                await Until(() => Find<Button>(c.Groups, "GroupDiscard").IsEnabled, "the stopped move releases the editor");
                 Check(s.Count("PUT", "/api/v2/admin/users/7") == 0, "no move under a stale confirmation");
                 Click(Find<Button>(c.Groups, "GroupDiscard"));
             });

@@ -306,7 +306,7 @@ public sealed partial class AdminAccessGroupsPage
     // ---------- actions ----------
     private void UpdateActions()
     {
-        var canWrite = Session.Owner is { IsCurrent: true } && !Session.Busy && !Session.NeedsReview;
+        var canWrite = Session.Owner is { IsCurrent: true } && !_movePending && !Session.Busy && !Session.NeedsReview;
         var limitBlocks = _limitDraft is { HasErrors: true } && LimitChanges > 0;
         foreach (var button in _writes.Concat(_memberWrites)) button.IsEnabled = canWrite && (button.Tag is not Func<bool> extra || extra());
         if (_save != null) _save.IsEnabled = canWrite && _editor?.CanWrite == true && Dirty && _invalid.Count == 0 && !limitBlocks && (_limitDraft == null || _limit?.CanWrite == true || LimitChanges == 0);
@@ -379,9 +379,9 @@ public sealed partial class AdminAccessGroupsPage
         foreach (var key in _bitrateText.Keys.Where(key => !_invalid.Contains(key)).ToArray()) _bitrateText.Remove(key);
         if (limit != null)
         {
-            var untouched = LimitChanges == 0;
-            _limit = limit; _limitFailed = false; _limitBase = AdminRequestLimitDraft.From(limit.Value);
-            if (untouched) _limitDraft = _limitBase;
+            var freshLimit = AdminRequestLimitDraft.From(limit.Value);
+            _limitDraft = _limitDraft != null && _limitBase != null ? _limitDraft.Rebase(_limitBase, freshLimit, conflicts) : freshLimit;
+            _limit = limit; _limitFailed = false; _limitBase = freshLimit;
         }
         RenderEditor(conflicts); await LoadMembersAsync(owner); _host.RaiseChanged();
     }

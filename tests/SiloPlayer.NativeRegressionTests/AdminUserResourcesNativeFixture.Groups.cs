@@ -115,6 +115,24 @@ internal static partial class AdminUserResourcesNativeFixture
             Check(!Find<Button>(c.Groups, "GroupSave").IsEnabled, "after the reload the editor is clean");
         });
 
+        await ScenarioAsync(c, "groups: approval retry preserves a concurrent quota reduction", async () =>
+        {
+            const string path = "/api/v2/admin/request-groups/3/limit";
+            s.Reset();
+            await c.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor");
+            await Until(() => Has(c.Groups, "GroupApproval") && Find<TextBox>(c.Groups, "GroupMaxRequests").Text == "3", "original quota loaded");
+            SelectTag(Find<ComboBox>(c.Groups, "GroupApproval"), "auto");
+            s.Limit("3")["max_requests"] = 0; s.Fail("PUT", path, 412);
+            Click(Find<Button>(c.Groups, "GroupSave"));
+            await Until(() => c.Groups.Session.NeedsReview, "approval save conflicted");
+            Click(Find<Button>(c.Groups, "GroupReloadKeepDraft"));
+            await Until(() => Find<TextBox>(c.Groups, "GroupMaxRequests").Text == "0" && Find<Button>(c.Groups, "GroupSave").IsEnabled, "the reduced quota and pending approval are ready");
+            Click(Find<Button>(c.Groups, "GroupSave"));
+            await Until(() => Has(c.Groups, "GroupCard_3"), "approval retry succeeded");
+            var sent = JsonNode.Parse(s.Last("PUT", path)!.Body)!;
+            Check(sent["approval_mode"]!.GetValue<string>() == "auto" && sent["max_requests"]!.GetValue<int>() == 0, "the retry never restores the old quota");
+        });
+
         await ScenarioAsync(c, "groups: request limit follow-up failure, bitrate, libraries", async () =>
         {
             s.Reset();
@@ -162,6 +180,49 @@ internal static partial class AdminUserResourcesNativeFixture
             await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupDelete"), "confirmation opened a third time"); Click(Primary(Dialog(c.Frame)!));
             await Until(() => Has(c.Groups, "GroupCard_2") && !Has(c.Groups, "GroupCard_3"), "a successful delete returns to a list without the group");
             Check(s.Count("DELETE", GroupsPath + "/3") == 2, "each confirmed delete was sent once");
+        });
+
+        await ScenarioAsync(c, "groups: selection replacement invalidates preparation and a confirmed move runs alone", async () =>
+        {
+            s.Reset(); s.Group("2")["requests_allowed"] = false;
+            await c.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor");
+            await Until(() => Has(c.Groups, "GroupMember_9"), "members ready");
+            Find<CheckBox>(c.Groups, "GroupMember_9").IsChecked = true;
+            SelectTag(Find<ComboBox>(c.Groups, "GroupMoveTarget"), "2");
+            var reads = s.Count("GET", GroupsPath); var preparing = s.HoldAnswer("GET", GroupsPath);
+            Click(Find<Button>(c.Groups, "GroupMoveMembers"));
+            await Until(() => s.Count("GET", GroupsPath) > reads, "preparation read held");
+            Find<CheckBox>(c.Groups, "GroupMember_9").IsChecked = false;
+            Find<CheckBox>(c.Groups, "GroupMember_10").IsChecked = true;
+            preparing.SetResult();
+            await Until(() => Find<Button>(c.Groups, "GroupMoveMembers").IsEnabled, "same-count replacement ends the stale move");
+            Check(Dialog(c.Frame) == null && s.Count("PUT", "/admin/users/") == 0, "the old selection was neither offered nor moved");
+
+            await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupMoveMembers"), "confirm the new selection");
+            reads = s.Count("GET", GroupsPath); var checking = s.HoldAnswer("GET", GroupsPath);
+            Click(Primary(Dialog(c.Frame)!));
+            await Until(() => s.Count("GET", GroupsPath) > reads, "post-confirmation group read held");
+            Check(!Find<Button>(c.Groups, "GroupMoveMembers").IsEnabled && !Find<Button>(c.Groups, "GroupAddMembers").IsEnabled, "another move cannot supersede the confirmed one");
+            checking.SetResult();
+            await Until(() => !Has(c.Groups, "GroupMember_10") && Has(c.Groups, "GroupMember_9"), "only the new selection moved");
+            Check(s.Count("PUT", "/admin/users/") == 1 && s.Count("PUT", "/admin/users/10") == 1, "the confirmed move was applied once");
+        });
+
+        await ScenarioAsync(c, "groups: destination changes during a later member read", async () =>
+        {
+            s.Reset(); s.User("11")["access_group_id"] = "3";
+            s.Group("2")[AdminAccessGroupBody.LiveStreams] = -1; s.Group("3")[AdminAccessGroupBody.LiveStreams] = 1;
+            await c.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor");
+            await Until(() => Has(c.Groups, "GroupMember_11"), "batch ready");
+            foreach (var id in new[] { "9", "10", "11" }) Find<CheckBox>(c.Groups, "GroupMember_" + id).IsChecked = true;
+            SelectTag(Find<ComboBox>(c.Groups, "GroupMoveTarget"), "2");
+            await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupMoveMembers"), "confirm the batch");
+            var held = s.HoldAnswer("GET", "/api/v2/admin/users/10");
+            Click(Primary(Dialog(c.Frame)!));
+            await Until(() => s.Count("GET", "/admin/users/10") == 1, "second account read held");
+            s.Group("2")[AdminAccessGroupBody.LiveStreams] = 0; s.TouchGroup("2"); held.SetResult();
+            await Until(() => HasText(c.Groups, "Review the move again") && HasText(c.Groups, "not attempted"), "a changed policy stops the batch");
+            Check(s.Count("PUT", "/admin/users/9") == 1 && s.Count("PUT", "/admin/users/") == 1 && s.Count("GET", "/admin/users/11") == 0, "the first move stands and neither remaining account was moved");
         });
 
         await ScenarioAsync(c, "groups: members move, refusal, add, lost answer", async () =>

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
@@ -15,6 +16,8 @@ public sealed partial class AdminAccessGroupsPage
 {
     private IReadOnlyList<JsonElement> _accounts = [];
     private bool _accountsReady, _accountsFailed, _failedAdding;
+    private bool _movePending;
+    private long _selectionRevision;
     private readonly HashSet<string> _selected = new(StringComparer.Ordinal), _addRetry = new(StringComparer.Ordinal);
     private readonly List<string> _memberFailures = [];
     private readonly List<Button> _memberWrites = [];
@@ -39,7 +42,7 @@ public sealed partial class AdminAccessGroupsPage
     private Button MemberButton(string label, string id, Action command, Func<bool>? enabled = null)
     {
         var owner = Session.Owner;
-        var button = Button(label, id, () => { if (Session.IsCurrent(owner) && !Session.Busy && !Session.NeedsReview) command(); });
+        var button = Button(label, id, () => { if (Session.IsCurrent(owner) && !_movePending && !Session.Busy && !Session.NeedsReview) command(); });
         button.Tag = enabled; _memberWrites.Add(button); return button;
     }
 
@@ -75,7 +78,7 @@ public sealed partial class AdminAccessGroupsPage
         var others = _groups.Where(x => x.Text("id") != groupId).ToArray();
         if (members.Length > 0 && others.Length > 0)
         {
-            var target = Select(G("members.moveTarget"), others.Select(x => (x.Text("id"), x.Text("name"))), _moveTarget, value => { _moveTarget = value; UpdateActions(); }); Id(target, "GroupMoveTarget");
+            var target = Select(G("members.moveTarget"), others.Select(x => (x.Text("id"), x.Text("name"))), _moveTarget, value => { _moveTarget = value; _selectionRevision++; UpdateActions(); }); Id(target, "GroupMoveTarget");
             target.PlaceholderText = G("members.moveTargetPlaceholder"); target.MaxWidth = 360; target.HorizontalAlignment = HorizontalAlignment.Left;
             var selectedCount = members.Count(x => _selected.Contains(x.Text("id")));
             var move = MemberButton(selectedCount > 0 ? G("members.moveSelectedCount", ("count", selectedCount.ToString())) : G("members.moveSelected"), "GroupMoveMembers",
@@ -102,7 +105,7 @@ public sealed partial class AdminAccessGroupsPage
         {
             var id = member.Text("id"); var username = member.Text("username");
             var row = new Grid { ColumnSpacing = 8 }; row.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            var check = Toggle("", _selected.Contains(id), on => { if (on) _selected.Add(id); else _selected.Remove(id); RenderMemberSelection(); }); check.MinWidth = 0;
+            var check = Toggle("", _selected.Contains(id), on => { if (on) _selected.Add(id); else _selected.Remove(id); _selectionRevision++; RenderMemberSelection(); }); check.MinWidth = 0;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, G("members.selectMember", ("username", Safe(username)))); Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(check, "GroupMember_" + id);
             var identity = Stack(0); identity.Children.Add(Truncated(username, 14, auto: true)); if (member.Text("email").Length > 0) identity.Children.Add(EmailLine(member.Text("email")));
             FrameworkElement name = identity;
@@ -175,20 +178,23 @@ public sealed partial class AdminAccessGroupsPage
     // ---------- confirmation and apply ----------
     private async Task ConfirmMoveAsync(IReadOnlyList<JsonElement> users, string targetId, bool isAdd)
     {
-        var owner = Session.Owner; if (users.Count == 0 || !_accountsReady) return;
+        if (_movePending || users.Count == 0 || !_accountsReady) return;
+        _movePending = true;
+        try { UpdateActions(); await ReviewMoveAsync(users, targetId, isAdd); }
+        finally { _movePending = false; UpdateActions(); }
+    }
+
+    private async Task ReviewMoveAsync(IReadOnlyList<JsonElement> users, string targetId, bool isAdd)
+    {
+        var owner = Session.Owner; var selection = _selectionRevision;
         var editor = _editor; var accounts = _accounts; var groups = _groups;
-        bool Current() => Session.IsCurrent(owner) && !Session.Busy && !Session.NeedsReview && ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups);
-        void ReviewAgain()
-        {
-            _memberNotice = "A group changed. Review the move again before continuing.";
-            RenderMembers();
-        }
+        bool Current() => Session.IsCurrent(owner) && !Session.Busy && !Session.NeedsReview && (isAdd || selection == _selectionRevision)
+            && ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups);
         // The picker can predate a conflict reload or a group save whose request-limit follow-up failed.
-        Task<IReadOnlyList<JsonElement>?> PoliciesAsync() => Session.ReadAsync("move-groups", lease => _api.ConfigurationAsync(lease, cursor => _api.ListGroupsAsync(lease, cursor)));
-        var policies = await PoliciesAsync();
+        var policies = await Session.ReadAsync("move-groups", lease => _api.ConfigurationAsync(lease, cursor => _api.ListGroupsAsync(lease, cursor)));
         if (!Current() || policies == null) return;
         var target = policies.FirstOrDefault(x => x.Text("id") == targetId);
-        if (target.ValueKind != JsonValueKind.Object) { ReviewAgain(); return; }
+        if (target.ValueKind != JsonValueKind.Object) { _memberNotice = ReviewMoveAgain; RenderMembers(); return; }
         var bySource = users.GroupBy(user => user.Text("access_group_id")).ToArray();
         var unresolved = bySource.Any(group => group.Key.Length > 0 && policies.All(x => x.Text("id") != group.Key));
         var groupIds = bySource.Select(group => group.Key).Append(targetId).Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
@@ -198,12 +204,12 @@ public sealed partial class AdminAccessGroupsPage
         if (termsMatter)
         {
             var defaults = await Session.ReadAsync("move-defaults", lease => _api.RequestDefaultsAsync(lease));
-            if (!Session.IsCurrent(owner)) return;
+            if (!Current()) return;
             if (defaults.ValueKind == JsonValueKind.Object) server = AdminRequestServerDefaults.From(defaults); else termsFailed = true;
             foreach (var id in groupIds)
             {
                 var limit = await Session.ReadAsync("move-limit-" + id, lease => _api.GetGroupLimitAsync(lease, id));
-                if (!Session.IsCurrent(owner)) return;
+                if (!Current()) return;
                 if (limit == null) termsFailed = true; else layers[id] = AdminRequestLayer.From(limit.Value);
             }
         }
@@ -227,31 +233,45 @@ public sealed partial class AdminAccessGroupsPage
         }
         var accepted = await _host.DialogAsync(G("moveConfirm.title", ("count", users.Count), ("group", Safe(target.Text("name")))), SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = panel, MaxHeight = 520 }), G("moveConfirm.move"), () => !unresolved && !termsFailed, stillCurrent: Current);
         if (!accepted || !Current()) return;
-        var latest = await PoliciesAsync();
-        if (!Current() || latest == null) return;
-        foreach (var id in groupIds)
-        {
-            var reviewed = policies.First(x => x.Text("id") == id);
-            var now = latest.FirstOrDefault(x => x.Text("id") == id);
-            if (now.ValueKind == JsonValueKind.Object && AdminAccessGroupBody.Same(AdminAccessGroupBody.Stored(reviewed), AdminAccessGroupBody.Stored(now))) continue;
-            ReviewAgain(); return;
-        }
-        await ApplyMoveAsync(users, targetId, target.Text("name"), isAdd);
+        var reviewed = policies.Where(x => groupIds.Contains(x.Text("id"))).ToDictionary(x => x.Text("id"), AdminAccessGroupBody.Stored);
+        await ApplyMoveAsync(users, targetId, target.Text("name"), isAdd, reviewed);
     }
+
+    private const string ReviewMoveAgain = "A group changed. Review the move again before continuing.";
 
     /// <summary>
     /// One account at a time, each re-read first and refused if its group or request switch changed since the confirmation. A failure is reported
     /// for that account and never repeated; an unknown outcome stops the rest, which are listed as not attempted.
     /// </summary>
-    private async Task ApplyMoveAsync(IReadOnlyList<JsonElement> users, string targetId, string targetName, bool isAdd)
+    private async Task ApplyMoveAsync(IReadOnlyList<JsonElement> users, string targetId, string targetName, bool isAdd,
+        IReadOnlyDictionary<string, JsonObject> reviewed)
     {
         var owner = Session.Owner; var failures = new List<string>(); var failedIds = new HashSet<string>(StringComparer.Ordinal); var moved = 0;
+        var stop = false;
+        async Task CheckGroupAsync(MonitorAuthorityLease lease, string groupId)
+        {
+            var group = await _api.GetGroupAsync(lease, groupId);
+            if (!AdminAccessGroupBody.Same(reviewed[groupId], AdminAccessGroupBody.Stored(group.Value)))
+                throw new InvalidOperationException(ReviewMoveAgain);
+        }
         foreach (var user in users)
         {
             var id = user.Text("id"); var username = user.Text("username");
             if (!Session.IsCurrent(owner)) return;
-            if (Session.NeedsReview) { failedIds.Add(id); failures.Add(G("members.failure", ("username", Safe(username)), ("reason", "not attempted; reload and review first"))); continue; }
-            var ok = await Session.WriteAsync(async lease => { var fresh = await _api.GetMemberAsync(lease, id); await _api.MoveMemberAsync(lease, user, fresh, targetId); });
+            if (stop || Session.NeedsReview) { failedIds.Add(id); failures.Add(G("members.failure", ("username", Safe(username)), ("reason", "not attempted; reload and review first"))); continue; }
+            var ok = await Session.WriteAsync(async lease =>
+            {
+                var fresh = await _api.GetMemberAsync(lease, id);
+                // The PUT takes only the account validator. Recheck both policies after the account read, destination last.
+                try
+                {
+                    var sourceId = user.Text("access_group_id");
+                    if (sourceId.Length > 0) await CheckGroupAsync(lease, sourceId);
+                    await CheckGroupAsync(lease, targetId);
+                }
+                catch { stop = true; throw; }
+                await _api.MoveMemberAsync(lease, user, fresh, targetId);
+            });
             if (!Session.IsCurrent(owner)) return;
             if (ok) { moved++; continue; }
             failedIds.Add(id);

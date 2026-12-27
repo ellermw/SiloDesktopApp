@@ -71,8 +71,20 @@ public static class AdminAccessGroupBody
         var result = (JsonObject)fresh.DeepClone();
         var pending = ForSave(draft);
         conflicts = [];
+        // Conversion depends on downloads. Merge the effective pair, never a combination that ForSave would undo.
+        static (bool Allowed, bool Converted) Downloads(JsonObject body) =>
+            (body["download_allowed"]?.GetValue<bool>() == true, body["download_transcode_allowed"]?.GetValue<bool>() == true);
+        var originalDownloads = Downloads(baseline); var downloads = Downloads(pending);
+        if (downloads != originalDownloads && fresh.ContainsKey("download_allowed") && fresh.ContainsKey("download_transcode_allowed"))
+        {
+            var currentDownloads = Downloads(fresh);
+            if (currentDownloads != originalDownloads && currentDownloads != downloads) conflicts.Add("downloads and converted downloads");
+            result["download_allowed"] = downloads.Allowed;
+            result["download_transcode_allowed"] = downloads.Converted;
+        }
         foreach (var (key, current) in fresh)
         {
+            if (key is "download_allowed" or "download_transcode_allowed") continue;
             if (!baseline.ContainsKey(key) || !pending.ContainsKey(key)) continue;
             var original = Comparable(key, baseline[key]);
             var local = Comparable(key, pending[key]);

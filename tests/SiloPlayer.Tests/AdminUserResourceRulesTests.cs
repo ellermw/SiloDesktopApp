@@ -138,6 +138,45 @@ public sealed class AdminUserResourceRulesTests
     }
 
     [Fact]
+    public void ReloadMergesIndependentRequestTermsAndReportsOverlaps()
+    {
+        var baseline = new AdminRequestLimitDraft("manual", "custom", "3", "7");
+        var approval = baseline with { Approval = "auto" };
+        var reduced = baseline with { MaxRequests = "0" };
+        var conflicts = new List<string>();
+        var merged = approval.Rebase(baseline, reduced, conflicts);
+        Assert.Equal(reduced with { Approval = "auto" }, merged);
+        Assert.Equal(merged, reduced.Rebase(baseline, approval, conflicts));
+        Assert.Equal(reduced with { WindowDays = "14" }, (baseline with { WindowDays = "14" }).Rebase(baseline, reduced, conflicts));
+        Assert.Empty(conflicts);
+
+        var local = approval with { MaxRequests = "1" };
+        Assert.Equal(local, local.Rebase(baseline, reduced with { Approval = "inherit" }, conflicts));
+        Assert.Equal(["approval_mode", "max_requests"], conflicts.ToArray());
+        conflicts.Clear();
+        var unlimited = new AdminRequestLimitDraft("manual", "unlimited", "", "");
+        Assert.Equal(reduced, reduced.Rebase(baseline, unlimited, conflicts));
+        Assert.Equal("request_quota", Assert.Single(conflicts));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReloadKeepsTheLocalDownloadPolicyWhenTheOtherSwitchChanged(bool enableConversion)
+    {
+        var baseline = AdminAccessGroupBody.Stored(J(Stored));
+        baseline["download_allowed"] = true;
+        var converted = (JsonObject)baseline.DeepClone(); converted["download_transcode_allowed"] = true;
+        var disabled = (JsonObject)baseline.DeepClone(); disabled["download_allowed"] = false;
+        var local = enableConversion ? converted : disabled;
+        var server = enableConversion ? disabled : converted;
+        var merged = AdminAccessGroupBody.Rebase(baseline, local, server, out var conflicts);
+        Assert.Single(conflicts);
+        Assert.True(AdminAccessGroupBody.Same(local, merged));
+        Assert.False(AdminAccessGroupBody.Same(server, AdminAccessGroupBody.ForSave(merged)));
+    }
+
+    [Fact]
     public void RequestLimitDraftReadsBlockedAsInheritCountsOnlyRealEditsAndSendsExactBody()
     {
         var baseline = AdminRequestLimitDraft.From(J("""{"limit_mode":"blocked","approval_mode":"manual","max_requests":null,"window_days":null}"""));
