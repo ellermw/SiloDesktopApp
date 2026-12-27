@@ -87,6 +87,11 @@ public sealed class SettingsContractCapabilities
     [JsonPropertyName("supports_device_rename")] public bool SupportsDeviceRename { get; set; }
     [JsonPropertyName("supports_overlay_images")] public bool SupportsOverlayImages { get; set; }
     [JsonPropertyName("supports_batched_writes")] public bool SupportsBatchedWrites { get; set; }
+    [JsonPropertyName("supports_custom_overlays")] public bool SupportsCustomOverlays { get; set; }
+
+    /// <summary>Server-defined custom card overlays (official #6447): the flag, the revision-38 key and batched effective reads.</summary>
+    [JsonIgnore] public bool OffersCustomCardOverlays =>
+        SupportsCustomOverlays && ApiVersion == 1 && Revision >= 38 && SupportsBatchedEffective;
 
     [JsonIgnore] public bool SupportsUnstartedEpisodeCounts =>
         ApiVersion == 1 && Revision >= 34 && SupportsBatchedEffective;

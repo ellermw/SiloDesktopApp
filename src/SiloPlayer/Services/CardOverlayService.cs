@@ -503,9 +503,9 @@ public partial class CardOverlayService
     public Task EnsureLoadedAsync(CancellationToken ct = default) => LoadAsync(ct, retryManifest: false);
 
     // True only when this caller published a load, not when another caller got there first.
-    private async Task<bool> LoadAsync(CancellationToken ct, bool retryManifest)
+    private async Task<bool> LoadAsync(CancellationToken ct, bool retryManifest, bool reload = false)
     {
-        if (_initialized && !(retryManifest && _manifestUnavailable)) return false;
+        if (_initialized && !reload && !(retryManifest && _manifestUnavailable)) return false;
         var context = _settingsApi.CaptureContext();
         // Captured after the request context, so a context that is still current
         // at publication proves this identity never changed either.
@@ -514,7 +514,7 @@ public partial class CardOverlayService
         await _initLock.WaitAsync(ct);
         try
         {
-            if (retryManifest ? !_manifestUnavailable || _imageIdentity != owner : _initialized) return false;
+            if (retryManifest ? !_manifestUnavailable || _imageIdentity != owner : _initialized && !reload) return false;
 
             // Invalidation resets these fallbacks; a same-owner retry keeps each successful read.
             var enabled = _enabled;
@@ -810,6 +810,15 @@ public partial class CardOverlayService
         Invalidate();
         await EnsureLoadedAsync(ct);
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Reads the same owner's configuration again without <see cref="Invalidate"/>: what is shown stays until the answer is
+    /// in, so no card falls back to the built-in badges and no badge image is read again. Nothing loaded means nothing to do.
+    /// </summary>
+    internal async Task ReloadConfigurationAsync(CancellationToken ct = default)
+    {
+        if (_initialized && await LoadAsync(ct, retryManifest: false, reload: true)) Changed?.Invoke();
     }
 
     public async Task RestoreServerDefaultsAsync(CancellationToken ct = default)

@@ -1746,6 +1746,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await CardOverlayRevisionNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-custom-overlays")
+            {
+                await AdminCustomOverlaysNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-appearance-overlays")
             {
                 await AdminAppearanceOverlayNativeFixture.RunAsync(_window);

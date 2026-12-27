@@ -34,6 +34,7 @@ public sealed record AdminAppearanceSettingsState
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
     public IReadOnlyCollection<string> DirtyKeys { get; init; } = [];
     public LoggingRestartKeys RestartKeys { get; init; } = new();
+    public AdminCustomOverlaysState CustomOverlays { get; init; } = new();
     /// <summary>Revision 25 accepts style, the plate and band presets and badge images (official supportsOverlayStyles).</summary>
     public bool SupportsStyles => ManifestRevision >= 25;
     public bool CanSave => Owner?.IsCurrent == true && Loaded && !Loading && !Saving && AssetBusy == null && !Conflict && !OutcomeUnknown;
@@ -46,7 +47,7 @@ public sealed record AdminAppearanceSettingsState
 /// Silo Server 66b836f82). The four appearance keys save as one batch; branding images
 /// and badge images keep their own single-shot writes. Events may arrive on any thread.
 /// </summary>
-public sealed class AdminAppearanceSettingsController : IDisposable
+public sealed partial class AdminAppearanceSettingsController : IDisposable
 {
     public const string AccentKey = "branding.accent_color";
     public const string OverlaysEnabledKey = "overlays.enabled";
@@ -127,6 +128,7 @@ public sealed class AdminAppearanceSettingsController : IDisposable
         var overlays = Attempt(() => _api.GetOverlayConfigAsync(owner, owner.Token));
         var capabilities = _contract is null ? Task.FromResult<(SettingsContractCapabilities?, Exception?)>((null, null))
             : Attempt(() => _contract.GetContractCapabilitiesAsync(owner.Context, owner.Token));
+        CustomOverlaysRead = OfferCustomOverlaysAsync(capabilities);
         var ratings = _catalog is null ? Task.FromResult<(IReadOnlySet<string>?, Exception?)>((new HashSet<string>(StringComparer.Ordinal), null))
             : Attempt(() => _catalog.GetShownRatingSourcesAsync(owner.Token));
         var presentation = _contract is null ? Task.FromResult<(ContractEffectiveSettingsResponse?, Exception?)>((null, null))
@@ -410,5 +412,7 @@ public sealed class AdminAppearanceSettingsController : IDisposable
         Clear();
         Changed = null;
         Saved = null;
+        CustomOverlaysWritten = null;
+        CustomOverlayFailed = null;
     }
 }

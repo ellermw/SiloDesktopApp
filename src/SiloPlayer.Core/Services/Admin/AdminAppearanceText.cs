@@ -58,6 +58,23 @@ public static class AdminAppearanceText
         ["web.admin.settings.hooks.branding.uploadFailed"] = "Failed to upload image",
         ["web.settings.overlays.library.tooLarge"] = "Pick an image of 4 MB or less.",
         ["web.common.format.size.mb"] = "{size} MB",
+        // Custom overlays (official #6447 at cd3a4e46d).
+        ["web.admin.settings.appearance.customOverlays.deleteConfirm.confirm"] = "Delete",
+        ["web.admin.settings.appearance.customOverlays.deleteConfirm.description"] = "This removes the custom overlay and its badge assignments from all cards. Uploaded images stay in the image library.",
+        ["web.admin.settings.appearance.customOverlays.deleteConfirm.title"] = "Delete “{name}”?",
+        ["web.admin.settings.appearance.customOverlays.deleteLabel"] = "Delete {name}",
+        ["web.admin.settings.appearance.customOverlays.description"] = "Manage custom poster badges defined through the v2 API with an <code>admin:overlays</code> API key, backed by explicit title lists or collections and often kept in sync by external tools such as Kometa.",
+        ["web.admin.settings.appearance.customOverlays.empty"] = "No custom overlays yet. Define them over the v2 API or connect a third-party overlay tool with an admin:overlays API key.",
+        ["web.admin.settings.appearance.customOverlays.error.deleteFailed"] = "Failed to delete custom overlay.",
+        ["web.admin.settings.appearance.customOverlays.error.updateFailed"] = "Failed to update custom overlay.",
+        ["web.admin.settings.appearance.customOverlays.group"] = "Custom overlays",
+        ["web.admin.settings.appearance.customOverlays.loading"] = "Loading custom overlays…",
+        ["web.admin.settings.appearance.customOverlays.source.apiItems"] = "API · Explicit items",
+        ["web.admin.settings.appearance.customOverlays.source.apiManaged"] = "API · {tool}",
+        ["web.admin.settings.appearance.customOverlays.source.collection"] = "Collection",
+        ["web.admin.settings.appearance.customOverlays.statusError.collectionDeleted"] = "Backing collection was deleted.",
+        ["web.admin.settings.appearance.customOverlays.titleCount"] = "{count, plural, one {{count_text} title} other {{count_text} titles}}",
+        ["web.common.ui.loadError.generic"] = "Something went wrong while loading it. Try again in a moment.",
     };
 
     public static string T(string key, params (string Name, object? Value)[] values)
