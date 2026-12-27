@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services.Admin;
@@ -186,14 +187,16 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ALostCreationAcknowledgementCannotBeRetriedBlindly(bool missingValidator)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ALostCreationAcknowledgementCannotBeRetriedBlindly(bool missingValidator, bool reset)
     {
         var server = new Server();
         server.Answers[Server.Create] = () =>
         {
             server.Channel = Server.Record("""{"id":"9","name":"New channel"}""");
+            if (reset) throw new HttpRequestException(HttpRequestError.ConnectionError, "Reset.", new SocketException((int)SocketError.ConnectionReset));
             if (!missingValidator) throw new HttpRequestException("Connection closed.");
             return AdminMonitorKit.Json("""{"id":"9","name":"New channel"}""", System.Net.HttpStatusCode.Created);
         };
@@ -255,6 +258,38 @@ public sealed class AdminTvChannelPageControllerTests
         });
     }
 
+    [Theory]
+    [InlineData(HttpRequestError.NameResolutionError)]
+    [InlineData(HttpRequestError.ConnectionError)]
+    public void AFailureToConnectKeepsTheDraftForAnExplicitRetry(HttpRequestError error)
+    {
+        var server = new Server();
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetName("New station");
+            page.SetLogo(AdminTvLogoDraft.Upload(AdminTvChannelBench.Image()));
+            bench.Schedule!.Choose(OtherRule);
+            var attempts = 0;
+            bench.Kit.Http.Respond = (request, ct) =>
+            {
+                if (request.Method == HttpMethod.Post && ++attempts == 1)
+                    throw new HttpRequestException(error, "Offline.", error == HttpRequestError.ConnectionError
+                        ? new SocketException((int)SocketError.ConnectionRefused) : null);
+                return server.RespondAsync(request, ct);
+            };
+            await page.SaveAsync();
+            Assert.Empty(server.Writes);
+            Assert.Equal((true, false, true, true), (page.CanSave, page.CreationUncertain, page.Logo.IsStaged, bench.Schedule.Dirty));
+            await page.SaveAsync();
+            Assert.Equal([Server.Create, Server.Logo], server.Writes);
+            Assert.Equal("New station", page.Channel!.Name);
+            Assert.Equal(OtherRule, page.Channel.ScheduleRule!.ToJsonString());
+            Assert.False(page.IsDirty);
+        }, withSchedule: true);
+    }
+
     [Fact]
     public void ADefinitiveCreationRefusalCanStillBeCorrectedAndRetried()
     {
@@ -278,6 +313,10 @@ public sealed class AdminTvChannelPageControllerTests
     [Theory]
     [InlineData("""{"counts":{"matching":1}}""")]
     [InlineData("""{"counts":{"matching":0}}""")]
+    [InlineData("""{"items":[],"counts":{}}""")]
+    [InlineData("""{"items":[],"counts":{"matching":0},"page":{"has_more":true}}""")]
+    [InlineData("""{"items":[],"counts":{"matching":0},"page":{"has_more":true,"next_cursor":" "}}""")]
+    [InlineData("""{"items":[],"counts":{"matching":0},"page":{"has_more":false,"next_cursor":"next"}}""")]
     [InlineData("""{"items":[],"counts":{"matching":1}}""")]
     [InlineData("""{"items":[{"id":"9","name":"New"}],"counts":{"matching":0}}""")]
     public void AnIncompleteCreationSearchIsNotReportedAsEvidence(string answer)
@@ -560,8 +599,10 @@ public sealed class AdminTvChannelPageControllerTests
         });
     }
 
-    [Fact]
-    public void ADeletedCollectionDoesNotBlockAnotherMembershipOrTheLogo()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADeletedCollectionDoesNotBlockAnotherMembershipOrBypassTheLogoValidator(bool channelChanged)
     {
         var server = Existing("""{"collection_ids":["3"]}""");
         server.Collections.AddRange([Server.Collection(), Server.Collection("4", "Late", """{"channel_ids":[]}""")]);
@@ -575,11 +616,23 @@ public sealed class AdminTvChannelPageControllerTests
             server.Collections.RemoveAt(0);
             server.Refuse("GET collections/3", 404, "not_found", "Deleted.");
             server.Channel!["collection_ids"] = new JsonArray();
-            server.Channel["etag"] = "\"other\"";
+            if (channelChanged) server.Channel["etag"] = "\"other\"";
             await page.SaveAsync();
             Assert.Equal(["PUT collections/4/channels", Server.Logo], server.Writes);
             Assert.Equal("\"c1\"", server.Of(Server.Logo).Single().IfMatch);
             Assert.Equal(["4"], page.Channel!.CollectionIds!);
+            Assert.Equal(channelChanged, page.HasConflict);
+            Assert.Equal(channelChanged, page.Logo.IsStaged);
+            Assert.Equal(channelChanged, page.IsDirty);
+            if (channelChanged)
+            {
+                Assert.Null(server.Channel["logo_url"]);
+                await page.ReloadAsync();
+                await page.SaveAsync();
+                Assert.Equal(["PUT collections/4/channels", Server.Logo, Server.Logo], server.Writes);
+                Assert.Equal("\"other\"", server.Of(Server.Logo).Last().IfMatch);
+            }
+            Assert.NotNull(server.Channel["logo_url"]);
             Assert.False(page.IsDirty);
         });
     }

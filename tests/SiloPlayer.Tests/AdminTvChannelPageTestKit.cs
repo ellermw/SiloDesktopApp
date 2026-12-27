@@ -99,6 +99,8 @@ internal sealed class AdminTvChannelServer
         var body = request.Content?.Headers.ContentType?.MediaType == "application/json" ? JsonNode.Parse(await request.Content.ReadAsStringAsync(ct)) as JsonObject : null;
         Calls.Enqueue(new(op, body, request.Headers.TryGetValues("If-Match", out var match) ? match.Single() : null, Uri.UnescapeDataString(request.RequestUri!.Query)));
         if (Held.TryGetValue(op, out var held)) await held.WaitAsync(ct);
+        if (op is Logo or ScreenLogo or NoLogo or NoScreenLogo && match?.Single() != Channel!["etag"]!.GetValue<string>())
+            return AdminTvServer.Problem(412, "precondition_failed", "Changed.");
         if (Answers.TryGetValue(op, out var answer) && answer() is { } given) return given;
         if (op.StartsWith("GET collections/", StringComparison.Ordinal) || op.StartsWith("PUT collections/", StringComparison.Ordinal))
         {

@@ -31,7 +31,7 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
     private readonly AdminTvChannelPageSection _appearance;
     private readonly AdminTvChannelPageColors _colors;
     private readonly AdminTvChannelPageLogo _logo;
-    private (string Id, string Name)? _sourceShown;
+    private (string Id, string Name, bool Opens)? _sourceShown;
     private string _statesKey = "";
 
     internal override bool IsLive => true;
@@ -154,23 +154,38 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         _logo.Draw();
     }
 
+    private static string SourceHref(string id) => "/admin/tv/sources/" + Uri.EscapeDataString(id);
+
+    // A button made for the cached row must follow the source returned by the channel read.
+    private void OpenGuideSource()
+    {
+        if (Controller.GuideMatch == null || Controller.SourceId is not { Length: > 0 } id) return;
+        var href = SourceHref(id);
+        if (Host.CanOpen(href)) Host.Open(href);
+    }
+
     private void DrawSource(string id, string called, IReadOnlyList<string> badges)
     {
-        if ((id, called) != _sourceShown)
+        var href = SourceHref(id);
+        var opens = id.Length > 0 && Host.CanOpen(href);
+        if ((id, called, opens) != _sourceShown)
         {
-            _sourceShown = (id, called);
-            var href = "/admin/tv/sources/" + Uri.EscapeDataString(id);
-            var opens = Host.CanOpen(href);
+            _sourceShown = (id, called, opens);
             var name = Kit.Text(called, wrap: false);
             name.TextReadingOrder = TextReadingOrder.DetectFromContent;
             Kit.SetTip(name, name.Text);
             _source.Children.Clear();
             _source.Children.Add(Kit.Link(name, "TvChannelPageSource", opens ? () => Host.Open(href) : null));
-            // How the guide was matched is changed on the source's own page.
-            if (opens && _matchPlace.Children[0] is Border chip)
+            if (!opens && _matchPlace.Children[0] is Button { Content: Border previous } button)
+            {
+                button.Content = null;
+                _matchPlace.Children.Clear();
+                _matchPlace.Children.Add(previous);
+            }
+            else if (opens && _matchPlace.Children[0] is Border chip)
             {
                 _matchPlace.Children.Clear();
-                var open = Kit.Bare(chip, "TvChannelPageGuideMatchOpen", _match.Text, () => Host.Open(href));
+                var open = Kit.Bare(chip, "TvChannelPageGuideMatchOpen", _match.Text, OpenGuideSource);
                 open.IsEnabled = false;
                 _matchPlace.Children.Add(open);
             }

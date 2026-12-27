@@ -65,7 +65,9 @@ public sealed record AdminTvListSchedule
 /// <summary>The counts every page of the list carries, of the same moment as its rows.</summary>
 public sealed record AdminTvListCounts
 {
-    public long Matching { get; init; }
+    // Recovery must distinguish an explicit zero from a missing count.
+    internal long? ReportedMatching { get; private init; }
+    public long Matching { get => ReportedMatching ?? 0; init => ReportedMatching = value; }
     public long Total { get; init; }
     public long Enabled { get; init; }
     public long Available { get; init; }

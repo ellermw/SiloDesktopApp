@@ -52,8 +52,8 @@ public sealed record AdminTvChannelLive
     public string? SourceNumber { get; init; }
     public string? SourceGroup { get; init; }
     public string? SourceLogoUrl { get; init; }
-    public bool NameOverridden { get; init; }
-    public bool NumberOverridden { get; init; }
+    public bool? NameOverridden { get; init; }
+    public bool? NumberOverridden { get; init; }
 }
 
 public sealed record AdminTvChannelLiveSource

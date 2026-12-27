@@ -264,6 +264,22 @@ internal static partial class AdminTvChannelPageNativeFixture
                 Check(OpenDialog(root) == null && Controller().IsNew, "Start blank opens the page of a new channel");
             }));
 
+            await Step("the guide match follows the channel rather than its cached row", () => WithAsync(listed, async () =>
+            {
+                await ShellAsync("/admin/tv/channels");
+                await Until(() => Inner().Content is AdminTvChannelsPage { IsDrawn: true } list && Find<Button>(list, "TvChannelOpen_live-1") != null, "the list");
+                var held = server.Held["GET channels/live-1"] = new();
+                await Click(Find<Button>(Inner(), "TvChannelOpen_live-1"));
+                await PageAsync("live-1", drawn: false);
+                Check(!Get<Button>("TvChannelPageGuideMatchOpen").IsEnabled, "the cached source has a disabled guide action");
+                server.Channels["live-1"]["live"]!["source"]!["id"] = "src-2";
+                held.SetResult();
+                await Until(() => Get<Button>("TvChannelPageGuideMatchOpen").IsEnabled, "the new source's guide match");
+                await Click(Get<Button>("TvChannelPageGuideMatchOpen"));
+                await Until(() => Field(shell, "_request") is AdminRouteRequest { Route: AdminRoute.TvSources }, "the source page");
+                Check(((AdminRouteRequest)Field(shell, "_request")!).Segment(0) == "src-2", "the match opens the source returned by the channel read");
+            }));
+
             await Step("from the placeholders to a virtual channel", async () =>
             {
                 var held = server.Held["GET channels/7"] = new();

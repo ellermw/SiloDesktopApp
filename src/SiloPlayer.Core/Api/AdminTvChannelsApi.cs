@@ -41,7 +41,10 @@ public sealed class AdminTvChannelsApi(SiloApiClient client)
         var body = await client.AdminTvChannelsSendAsync<ChannelList>(lease, HttpMethod.Get, Root + "/channels" + Query(query), ct: ct).ConfigureAwait(false);
         if (body.Counts == null) throw new InvalidDataException("The channel list came without its counts.");
         if (body.Items == null) throw new InvalidDataException("The channel list came without its items.");
-        return new(body.Items, body.Page is { HasMore: true } page ? NullIfEmpty(page.NextCursor) : null, body.Counts);
+        var next = body.Page?.NextCursor;
+        if (string.IsNullOrWhiteSpace(next)) next = null;
+        if ((body.Page is { HasMore: true }) != (next != null)) throw new InvalidDataException("Invalid channel list continuation.");
+        return new(body.Items, next, body.Counts);
     }
 
     /// <summary>The ids of the channels a filter keeps, in the lineup's order.</summary>

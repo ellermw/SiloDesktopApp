@@ -139,6 +139,40 @@ public sealed class AdminTvLiveOverrideTests
         });
     }
 
+    [Theory]
+    [InlineData("name_overridden")]
+    [InlineData("number_overridden")]
+    public void AnIncompleteReloadCannotClearAPendingSourceReset(string missing)
+    {
+        var server = Live();
+        server.Refuse(Server.Patch, 412, "precondition_failed", "Changed.");
+        AdminTvChannelBench.Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            if (missing == "name_overridden") page.UseSourceName(); else page.UseSourceNumber();
+            var draft = page.Details;
+            await page.SaveAsync();
+            server.Answers.Clear();
+            server.Channel = Server.Live("""{"name":"Local News","number":"9","etag":"\"latest\""}""");
+            server.Channel["live"]!.AsObject().Remove(missing);
+            await page.ReloadAsync();
+            Assert.True(page.HasConflict);
+            Assert.NotNull(page.WriteError);
+            Assert.Equal(draft, page.Details);
+            Assert.False(page.CanSave);
+            await page.SaveAsync();
+            Assert.Single(Patches(bench));
+            server.Channel["live"]![missing] = true;
+            await page.ReloadAsync();
+            Assert.NotNull(page.Reloaded!.Kept);
+            await page.SaveAsync();
+            var expected = missing == "name_overridden" ? """{"name":"News"}""" : """{"number":"7"}""";
+            Assert.Equal([expected, expected], Patches(bench));
+            Assert.Equal("\"latest\"", server.Of(Server.Patch).Last().IfMatch);
+        });
+    }
+
     [Fact]
     public void ANumberIsGivenBackToListOrderByClearingIt()
     {

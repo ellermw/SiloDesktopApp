@@ -32,7 +32,7 @@ public sealed class AdminTvChannelPageApi(SiloApiClient client)
     {
         const int limit = 5;
         var page = await new AdminTvChannelsApi(client).ChannelsAsync(lease, new() { Q = name }, AdminTvChannelSort.Newest, limit, ct: lease.Token).ConfigureAwait(false);
-        if (page.Items.Count != Math.Min(limit, page.Counts.Matching) || (page.NextCursor != null) != (page.Counts.Matching > limit))
+        if (page.Counts.ReportedMatching is not { } matching || page.Items.Count != Math.Min(limit, matching) || (page.NextCursor != null) != (matching > limit))
             throw new InvalidDataException("The channel search returned inconsistent results.");
         return page;
     }

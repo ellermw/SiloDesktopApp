@@ -40,17 +40,17 @@ public sealed partial class AdminTvChannelPageController
     {
         if (!CanEdit || NameNote?.Value is not { } source) return;
         _nameError = "";
-        Edit(Details with { Name = source, ResetName = Live!.NameOverridden }, "name");
+        Edit(Details with { Name = source, ResetName = Live!.NameOverridden == true }, "name");
     }
 
     public void UseSourceNumber()
     {
         if (!CanEdit || NumberNote?.Value is not { } source) return;
-        Edit(Details with { Number = source, ResetNumber = Live!.NumberOverridden }, "number");
+        Edit(Details with { Number = source, ResetNumber = Live!.NumberOverridden == true }, "number");
     }
 
     public AdminTvSourceNote? NameNote => !Details.ResetName && Live is { SourceName: { Length: > 0 } source } live
-        && Overrides(Details.Name.Trim(), Channel!.Name, source, live.NameOverridden)
+        && Overrides(Details.Name.Trim(), Channel!.Name, source, live.NameOverridden == true)
             ? new(Text.T("channels.live.sourceName", ("name", source)), Text.T("channels.live.useSourceName"), source) : null;
 
     /// <summary>
@@ -66,10 +66,10 @@ public sealed partial class AdminTvChannelPageController
             return live.Source.NumberMode switch
             {
                 // Any number typed in list order is set by hand; an empty one is list order.
-                "list_order" => typed.Length > 0 && (typed != saved || live.NumberOverridden)
+                "list_order" => typed.Length > 0 && (typed != saved || live.NumberOverridden == true)
                     ? new(Text.T("channels.live.listOrder"), Text.T("channels.live.useListOrder"), "") : null,
                 "ignore" => new(Text.T("channels.live.ignoredNumbers")),
-                _ => live.SourceNumber is { Length: > 0 } source && Overrides(typed, saved, source, live.NumberOverridden)
+                _ => live.SourceNumber is { Length: > 0 } source && Overrides(typed, saved, source, live.NumberOverridden == true)
                     ? new(Text.T("channels.live.sourceNumber", ("number", source)), Text.T("channels.live.useSourceNumber"), source) : null,
             };
         }

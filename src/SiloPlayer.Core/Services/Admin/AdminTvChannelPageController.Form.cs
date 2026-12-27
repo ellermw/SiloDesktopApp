@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
@@ -387,7 +388,7 @@ public sealed partial class AdminTvChannelPageController
         catch (Exception error)
         {
             if (!owner.IsCurrent || !ReferenceEquals(Owner, owner)) return;
-            CreationCheck = error is InvalidDataException ? Text.T("builder.save.incompleteSearch") : Presentation.ErrorText(error);
+            CreationCheck = error is InvalidDataException or System.Text.Json.JsonException ? Text.T("builder.save.incompleteSearch") : Presentation.ErrorText(error);
         }
         Raise();
     }
@@ -477,7 +478,7 @@ public sealed partial class AdminTvChannelPageController
                 {
                     // A lost or malformed acknowledgement (including a server timeout) isn't proof the POST failed.
                     if (stopped.Step == AdminTvSaveStep.Create && record.Record == null && ReferenceEquals(record, _record)
-                        && stopped.InnerException is not ApiException { StatusCode: >= 400 and < 500 and not 408 })
+                        && !CreationDefinitelyFailed(stopped.InnerException))
                         _uncertainName = plan.Create!["name"]!.GetValue<string>();
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(stopped.InnerException!);
                     throw;
@@ -496,6 +497,13 @@ public sealed partial class AdminTvChannelPageController
         Say(AdminTvToastKind.Success, creates ? Text.T("builder.save.created", ("name", saved.Value.Name)) : Text.T("channels.saved"));
         if (!live) FocusAsked?.Invoke(AdminTvChannelFocus.Title);
     }
+
+    // A generic connection error can also mean that the acknowledgement was lost. Only retry known failures to connect.
+    private static bool CreationDefinitelyFailed(Exception? error) => error is
+        ApiException { StatusCode: >= 400 and < 500 and not 408 }
+        or HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.NameResolutionError }
+        or HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.ConnectionError,
+            InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused } };
 
     /// <summary>Each write that landed is saved: its part of the form follows it, so that a later refusal leaves only the rest unsaved.</summary>
     private void Land(AdminTvGuardedRecord<AdminTvHeldChannel> record, AdminTvHeldChannel held, AdminTvSaveStep step, IReadOnlyList<string> found)
@@ -540,7 +548,15 @@ public sealed partial class AdminTvChannelPageController
         try
         {
             lease = _lifetime.CaptureAction();
-            moved = await record.ReloadAsync(held => _api.ReadAsync(lease, held.Value.Id));
+            moved = await record.ReloadAsync(async held =>
+            {
+                var latest = await _api.ReadAsync(lease, held.Value.Id);
+                // Only an explicit false confirms that an outstanding reset has already landed.
+                if (Details.ResetName && latest.Value.Live?.NameOverridden == null ||
+                    Details.ResetNumber && latest.Value.Live?.NumberOverridden == null)
+                    throw new InvalidDataException("The channel came without its override status.");
+                return latest;
+            });
         }
         catch (MonitorAuthorityRetiredException) { }
         finally { lease?.Dispose(); }
