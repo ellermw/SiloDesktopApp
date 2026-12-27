@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 
@@ -130,19 +131,25 @@ public sealed partial class SettingsPage
         }
         if (supportsValueImages)
         {
-            var keyBox = new TextBox { Header = L("web.settings.overlays.images.value", "Value"), MaxLength = 64 };
+            // Custom keys match raw title values. MaxLength counts UTF-16 units, not Unicode scalars.
+            var custom = CustomCardOverlays.IsId(edit.Id);
+            var keyBox = new TextBox { Header = L("web.settings.overlays.images.value", "Value"), MaxLength = custom ? 0 : 64 };
             contents.Children.Add(keyBox);
             string? selectedImage = null;
             var add = new Button { Content = L("web.settings.overlays.images.addValueImage", "Add the value image"), IsEnabled = false };
-            void UpdateAdd() => add.IsEnabled = selectedImage is not null && !string.IsNullOrWhiteSpace(keyBox.Text)
-                && edit.Read() is { } current && (current.ValueImages?.Count ?? 0) < 32
-                && current.ValueImages?.ContainsKey(keyBox.Text.Trim()) != true;
+            string? NewKey()
+            {
+                var key = custom ? keyBox.Text : keyBox.Text.Trim();
+                if (key.Length == 0 || key.EnumerateRunes().Count() > 64 || edit.Read() is not { } current
+                    || current.ValueImages?.Count >= 32 || current.ValueImages?.ContainsKey(key) == true) return null;
+                return key;
+            }
+            void UpdateAdd() => add.IsEnabled = selectedImage is not null && NewKey() is not null;
             var picker = Picker(L("web.settings.overlays.images.newValueImage", "Image for the new value"), L("web.settings.overlays.images.pickImage", "Pick an image"), null, reference => { selectedImage = reference; UpdateAdd(); });
             keyBox.TextChanged += (_, _) => UpdateAdd();
             add.Click += (_, _) =>
             {
-                if (!add.IsEnabled || selectedImage is null || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
-                var key = keyBox.Text.Trim();
+                if (!add.IsEnabled || selectedImage is null || !_cardOverlayService.IsCurrentImageOwner(owner) || NewKey() is not { } key) return;
                 Assign(key, selectedImage);
                 contents.Children.Insert(contents.Children.IndexOf(keyBox), Picker(L("web.settings.overlays.images.imageFor", "Image for " + key, Args(("value", key))), L("web.settings.overlays.images.noImage", "No image"), selectedImage, reference => Assign(key, reference)));
                 keyBox.Text = ""; picker.SelectedIndex = 0;

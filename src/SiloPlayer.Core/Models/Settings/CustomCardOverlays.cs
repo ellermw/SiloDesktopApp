@@ -271,7 +271,12 @@ public static class CustomCardOverlays
         if (ReferenceEquals(left, right)) return true;
         if ((left?.Count ?? 0) != (right?.Count ?? 0)) return false;
         for (var i = 0; left is not null && right is not null && i < left.Count; i++)
-            if (left[i].Id != right[i].Id || left[i].Value != right[i].Value || left[i].Rank != right[i].Rank) return false;
+        {
+            var a = left[i];
+            var b = right[i];
+            if (ReferenceEquals(a, b)) continue;
+            if (a is null || b is null || a.Id != b.Id || a.Value != b.Value || a.Rank != b.Rank) return false;
+        }
         return true;
     }
 

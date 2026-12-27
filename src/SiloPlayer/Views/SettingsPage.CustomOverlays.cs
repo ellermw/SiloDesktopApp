@@ -24,8 +24,10 @@ public sealed partial class SettingsPage
     private Border? BuildCustomOverlayGroup()
     {
         (_customOverlayGroup, _customOverlayCount) = (null, null);
+        var editable = IsCurrentCardOverlayDraft() && _cardOverlayService.CanEditCustomOverlays;
+        if (!editable) _customOverlayDraft = null;
         if (!_cardOverlayService.SupportsCustomOverlays || _cardOverlayService.CustomOverlays.Count == 0) return null;
-        _customOverlayDraft ??= _cardOverlayService.CustomPreferences;
+        if (editable) _customOverlayDraft ??= _cardOverlayService.CustomPreferences;
         var stack = new StackPanel { Spacing = 0 };
         stack.Children.Add(new TextBlock { Text = L("web.settings.overlays.category.custom.title", "Custom"), FontSize = 18, FontWeight = FontWeights.SemiBold });
         stack.Children.Add(_customOverlayCount = new TextBlock
@@ -41,8 +43,14 @@ public sealed partial class SettingsPage
             stack.Children.Add(BuildBadgeRow(new(definition.Id, definition.Name, HasIcon: false, HasValueImages: true, Read, config => UpdateCustomOverlay(definition, config)),
                 definition.Description, hint: null, Read()));
         }
-        UpdateCustomOverlayCount();
-        return _customOverlayGroup = new Border { Style = (Style)Resources["SettingsGroupStyle"], Child = stack };
+        _customOverlayGroup = new Border { Style = (Style)Resources["SettingsGroupStyle"], Child = stack };
+        if (editable) UpdateCustomOverlayCount();
+        else
+        {
+            _customOverlayCount.Text = "Couldn't load your custom badge choices. Reopen this page to retry.";
+            SetSettingsEnabled(_customOverlayGroup, false);
+        }
+        return _customOverlayGroup;
     }
 
     private void UpdateCustomOverlayCount()
@@ -57,8 +65,7 @@ public sealed partial class SettingsPage
 
     private void UpdateCustomOverlay(CustomOverlayDefinition definition, OverlayItemConfig config)
     {
-        if (!IsCurrentCardOverlayDraft() || !_cardOverlayService.CustomPreferencesAvailable) return;
-        var draft = _customOverlayDraft ?? _cardOverlayService.CustomPreferences;
+        if (!IsCurrentCardOverlayDraft() || !_cardOverlayService.CanEditCustomOverlays || _customOverlayDraft is not { } draft) return;
         if (CardOverlayService.EditableCustomConfig(definition, draft) == config) return;
         _customOverlayDraft = CardOverlayService.EditCustomConfig(definition, draft, config);
         UpdateCustomOverlayCount();
@@ -76,8 +83,9 @@ public sealed partial class SettingsPage
         try
         {
             await Task.Delay(250, ownerCts.Token);
-            if (!_cardOverlayService.IsCurrentImageOwner(owner)) return;
-            await _cardOverlayService.SaveCustomAsync(snapshot, ownerCts.Token);
+            if (!ReferenceEquals(_customOverlaySaveCts, ownerCts) || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
+            await _cardOverlayService.SaveCustomAsync(snapshot);
+            if (_cardOverlayService.IsCurrentImageOwner(owner) && !_restoringOverlays) UpdateRestoreOverlayVisibility();
             if (ReferenceEquals(_customOverlaySaveCts, ownerCts)) ViewModel.StatusMessage = "Setting saved";
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested) { }

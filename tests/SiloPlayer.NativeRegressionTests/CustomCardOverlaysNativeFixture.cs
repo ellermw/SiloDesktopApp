@@ -226,16 +226,22 @@ internal static class CustomCardOverlaysNativeFixture
         surface.Children.Clear();
         await service.RefreshPreferencesAsync();
         var poster = new PosterCard { SuppressImageLoading = true, MediaItem = Item() }; poster.SetCatalogGridLayout(185);
+        var wide = new LandscapeCard { MediaItem = Item() };
         var page = new SettingsPage();
         Set(page, "_cardOverlayDraftOwner", client.CaptureIdentityContext());
         Set(page, "_cardOverlayDraft", service.GetDocument());
+        typeof(SettingsPage).GetMethod("BuildCardOverlayGeneralControls", Private)!.Invoke(page, null);
+        var general = (Panel)page.FindName("CardOverlaysGeneralHost");
+        var restore = ((StackPanel)((Border)general.Children.Single()).Child).Children.OfType<Button>().Single(button => Equals(button.Content, "Restore default server settings"));
+        Check(restore.Visibility == Visibility.Collapsed, "a profile without badge overrides has nothing to restore");
         void Rebuild() { Set(page, "_customOverlayDraft", service.CustomPreferences); typeof(SettingsPage).GetMethod("BuildCardOverlayControls", Private)!.Invoke(page, null); }
         Rebuild();
         var container = (Panel)page.FindName("CardOverlayControlsContainer");
         Detach((DependencyObject)page.Content, container);
         container.Width = 640; container.HorizontalAlignment = HorizontalAlignment.Left;
-        surface.Children.Add(poster); surface.Children.Add(container);
-        await Until(() => container.IsLoaded && Badges(poster).Count == 5);
+        surface.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { poster, wide } });
+        surface.Children.Add(container);
+        await Until(() => container.IsLoaded && Badges(poster).Count == 5 && Badges(wide).Count == 5);
         await Pause(surface);
 
         Border Group() => (Border)container.Children[^1];
@@ -258,7 +264,8 @@ internal static class CustomCardOverlaysNativeFixture
 
         var writes = wire.CustomWrites;
         Switch("Academy Award").IsOn = false;
-        await Until(() => wire.CustomWrites > writes && Badge(poster, "custom:award") is null);
+        await Until(() => wire.CustomWrites > writes && Badge(poster, "custom:award") is null && Badge(wide, "custom:award") is null);
+        Check(restore.Visibility == Visibility.Visible && restore.IsEnabled, "the first custom save immediately offers Restore in General");
         Check(Stored() == "{\"custom:award\":{\"enabled\":false}}" && Count() == "4 of 6 on" && Badges(poster).Count == 4, "a switched-off badge is stored as only that, and leaves the cards at once (" + Stored() + ")");
         Check(Adjust("custom:award").Visibility == Visibility.Collapsed, "a badge that is off has nothing to adjust");
         Check(wire.BuiltInWrites == 0, "the built-in badges' own setting is not written");
@@ -280,12 +287,55 @@ internal static class CustomCardOverlaysNativeFixture
         Check(Stored().Contains("\"custom:festival\":{\"position\":\"bottom-left\",\"image\":null}"), "taking away the server's picture stores that it is hidden (" + Stored() + ")");
         await Until(() => Badge(poster, "custom:festival") is { } badge && Pictures(badge).Count == 0);
         Check(Center(Badge(poster, "custom:festival")!, Artwork(poster)).X < .5, "the card shows the change at once");
+        var imageControls = Descendants(popup).OfType<StackPanel>().Single(panel => AutomationProperties.GetAutomationId(panel) == "BadgeAdjustImages");
+        var keyBox = imageControls.Children.OfType<TextBox>().Single();
+        var add = imageControls.Children.OfType<Button>().Single();
+        imageControls.Children.OfType<ComboBox>().Last().SelectedIndex = 1;
+        keyBox.Text = new string('a', 65);
+        await Pause(surface);
+        Check(!add.IsEnabled, "a custom value key cannot exceed 64 Unicode scalars");
+        var key = " " + string.Concat(Enumerable.Repeat("🎬", 62)) + " ";
+        keyBox.Text = key;
+        await Until(() => add.IsEnabled);
+        writes = wire.CustomWrites;
+        var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(add);
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+        await Until(() => wire.CustomWrites > writes);
+        Check(JsonSerializer.Deserialize<JsonElement>(Stored()).GetProperty("custom:festival").GetProperty("valueImages").TryGetProperty(key, out _),
+            "the editor saves supplementary characters and surrounding spaces exactly");
         adjust.Flyout.Hide(); await Task.Delay(150);
 
         await service.RestoreServerDefaultsAsync();
         Rebuild();
-        await Until(() => Badges(poster).Count == 5);
+        await Until(() => Badges(poster).Count == 5 && Badges(wide).Count == 5);
         Check(wire.Deletes.SequenceEqual(new[] { "ui.card_overlays", "ui.custom_card_overlays" }) && !service.HasCustomOverride && Count() == "5 of 6 on", "Restore default server settings clears both settings (" + string.Join(", ", wire.Deletes) + ")");
+
+        wire.Custom = """{"version":1,"items":{"custom:award":{"enabled":false}}}""";
+        wire.FailEffective = true;
+        await service.RefreshPreferencesAsync();
+        Rebuild();
+        var preset = typeof(SettingsPage).GetMethod("SetCardOverlayPreset", Private)!;
+        preset.Invoke(page, ["plate"]);
+        await Until(() => service.Preset == "plate");
+        Check(!Switch("Academy Award").IsEnabled && !Adjust("custom:festival").IsEnabled, "preset rebuilds keep unread choices disabled");
+        wire.FailEffective = false;
+        await (Task)typeof(SettingsPage).GetMethod("LoadCardOverlaySettingsAsync", Private)!.Invoke(page, null)!;
+        await Pause(surface);
+        Check(Switch("Academy Award").IsEnabled && !Switch("Academy Award").IsOn, "reopening retries the failed read and replaces the draft");
+
+        writes = wire.CustomWrites;
+        var builtInWrites = wire.BuiltInWrites;
+        Switch("Academy Award").IsOn = true;
+        preset.Invoke(page, ["band"]);
+        wire.FailCustomDelete = true;
+        await (Task)typeof(SettingsPage).GetMethod("RestoreCardOverlaysAsync", Private)!.Invoke(page, [client.CaptureIdentityContext()])!;
+        await Task.Delay(350);
+        var draft = (CardOverlayPrefs)typeof(SettingsPage).GetField("_cardOverlayDraft", Private)!.GetValue(page)!;
+        Check(wire.CustomWrites == writes && wire.BuiltInWrites == builtInWrites, "restore retires both delayed edits");
+        Check(draft.Preset == "classic" && !Switch("Academy Award").IsOn && !string.IsNullOrEmpty(page.ViewModel.ErrorMessage),
+            "a failed custom reset reports the error and reloads the cleared built-in draft and remaining custom choices");
+        wire.FailCustomDelete = false;
+        wire.Custom = null;
         surface.Children.Clear();
     }
 
@@ -392,7 +442,10 @@ internal static class CustomCardOverlaysNativeFixture
 
     private sealed class FixtureServices(IServiceProvider fallback, CardOverlayService service, SiloApiClient client) : IServiceProvider
     {
-        public object? GetService(Type type) => type == typeof(CardOverlayService) ? service : type == typeof(SiloApiClient) ? client : fallback.GetService(type);
+        private readonly SettingsApi _settings = new(client);
+        private readonly CatalogApi _catalog = new(client);
+        public object? GetService(Type type) => type == typeof(CardOverlayService) ? service : type == typeof(SiloApiClient) ? client
+            : type == typeof(SettingsApi) ? _settings : type == typeof(CatalogApi) ? _catalog : fallback.GetService(type);
     }
 
     /// <summary>A server with custom badges, for this fixture and the Home scroll measurement.</summary>
@@ -425,8 +478,8 @@ internal static class CustomCardOverlaysNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal int Revision = 38, ImageReads, CustomWrites, BuiltInWrites, CustomReads;
-        internal bool BadgesOn = true, ServerOn = true, Missing;
-        internal string? Custom;
+        internal bool BadgesOn = true, ServerOn = true, Missing, FailEffective, FailCustomDelete;
+        internal string? Custom, Document;
         internal readonly List<string> Deletes = [];
         internal TaskCompletionSource? Hold;
 
@@ -437,13 +490,16 @@ internal static class CustomCardOverlaysNativeFixture
             if (request.Method == HttpMethod.Put)
             {
                 var value = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct)).GetProperty("value").GetRawText();
-                if (key == CustomCardOverlays.SettingKey) { Custom = value; CustomWrites++; } else BuiltInWrites++;
+                if (key == CustomCardOverlays.SettingKey) { Custom = value; CustomWrites++; }
+                else { Document = value; BuiltInWrites++; }
                 return Json(new { });
             }
             if (request.Method == HttpMethod.Delete)
             {
                 Deletes.Add(key);
+                if (key == CustomCardOverlays.SettingKey && FailCustomDelete) return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
                 if (key == CustomCardOverlays.SettingKey) Custom = null;
+                if (key == "ui.card_overlays") Document = null;
                 return new(HttpStatusCode.NoContent);
             }
             if (path.StartsWith("/api/v2/overlay-images/", StringComparison.Ordinal))
@@ -453,8 +509,11 @@ internal static class CustomCardOverlaysNativeFixture
                 if (Missing) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             }
             if (Answer(path, Revision, ServerOn) is { } answer) return answer;
-            if (path.EndsWith("/values/ui.card_overlays", StringComparison.Ordinal)) return Json(new { key = "ui.card_overlays", value = (object?)null });
+            if (path.EndsWith("/values/ui.card_overlays", StringComparison.Ordinal)) return Document is null
+                ? new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") }
+                : Json(new { key = "ui.card_overlays", value = JsonSerializer.Deserialize<JsonElement>(Document) });
             if (!path.EndsWith("/effective", StringComparison.Ordinal)) return Json(new { });
+            if (FailEffective) return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
             var items = new List<object> { new { key = "ui.card_overlays_enabled", value = BadgesOn, source = "profile", scope = "profile" } };
             if (request.RequestUri.Query.Contains(CustomCardOverlays.SettingKey, StringComparison.Ordinal))
             {

@@ -41,16 +41,24 @@ public partial class CardOverlayService
     public CustomOverlayPreferences CustomPreferences { get; private set; } = CustomOverlayPreferences.Empty;
     /// <summary>False while the stored value is unknown: saving then would replace choices this app never saw.</summary>
     public bool CustomPreferencesAvailable { get; private set; }
+    internal bool CanEditCustomOverlays { get; private set; }
+    private bool _customWriteUncertain;
     public bool HasCustomOverride { get; private set; }
     /// <summary>The server-defined badges this profile shows, in drawing order.</summary>
     internal IReadOnlyList<CustomCardBadge> CustomBadges { get; private set; } = [];
 
-    private void ApplyCustom(bool supported, IReadOnlyList<CustomOverlayDefinition> definitions, ContractEffectiveSettingEntry? stored, bool read)
+    private void ApplyCustom(bool supported, IReadOnlyList<CustomOverlayDefinition>? definitions, ContractEffectiveSettingEntry? stored)
     {
         SupportsCustomOverlays = supported;
-        CustomOverlays = definitions;
-        CustomPreferencesAvailable = read;
-        CustomPreferences = stored is null ? CustomOverlayPreferences.Empty : CustomOverlayPreferences.Parse(stored.Value);
+        CustomOverlays = CustomCardOverlays.Usable(definitions);
+        var value = stored?.Value ?? default;
+        CustomPreferencesAvailable = supported && (value.ValueKind == JsonValueKind.Null ||
+            value.ValueKind == JsonValueKind.Object && (!value.TryGetProperty("version", out var version) ||
+                version.ValueKind == JsonValueKind.Number && version.TryGetDecimal(out var number) && number == 1));
+        CustomPreferences = CustomPreferencesAvailable ? CustomOverlayPreferences.Parse(value) : CustomOverlayPreferences.Empty;
+        // Only a complete list (including an explicit empty list) can tell us which ids are stale.
+        CanEditCustomOverlays = CustomPreferencesAvailable && definitions?.Count == CustomOverlays.Count;
+        _customWriteUncertain = false;
         HasCustomOverride = stored is not null && (stored.Source == "profile" || stored.Scope == "profile");
         ResolveCustomBadges();
     }
@@ -78,24 +86,32 @@ public partial class CardOverlayService
     public async Task SaveCustomAsync(CustomOverlayPreferences preferences, CancellationToken ct = default)
     {
         var owner = _settingsApi.CaptureOverlayImageOwner();
+        var reset = Volatile.Read(ref _resetGeneration);
         await EnsureLoadedAsync(ct);
         await _initLock.WaitAsync(ct);
         try
         {
             ct.ThrowIfCancellationRequested();
             var generation = Volatile.Read(ref _loadGeneration);
-            if (!_initialized || _imageIdentity != owner || !_settingsApi.IsCurrentOverlayImageOwner(owner))
+            var context = _settingsApi.CaptureContext();
+            var definitions = CustomOverlays;
+            if (reset != Volatile.Read(ref _resetGeneration) || !_initialized || _imageIdentity != owner || !_settingsApi.IsCurrentOverlayImageOwner(owner))
                 throw new OperationCanceledException("Card overlay preferences changed. Reload before saving.", ct);
-            if (!SupportsCustomOverlays || !CustomPreferencesAvailable)
+            if (!CanEditCustomOverlays)
                 throw new InvalidOperationException("Your custom badge choices could not be loaded. Reload card overlay settings before saving.");
-            var next = preferences.Prune(CustomOverlays.Select(definition => definition.Id).ToHashSet(StringComparer.Ordinal));
+            var next = preferences.Prune(definitions.Select(definition => definition.Id).ToHashSet(StringComparer.Ordinal));
             var json = next.ToJson().ToJsonString();
-            if (HasCustomOverride && json == CustomPreferences.ToJson().ToJsonString()) return;
-            await _settingsApi.SetContractSettingValueAsync(_settingsApi.CaptureContext(), CustomCardOverlays.SettingKey, "profile",
+            if (!_customWriteUncertain && HasCustomOverride && json == CustomPreferences.ToJson().ToJsonString()) return;
+            if (generation != Volatile.Read(ref _loadGeneration))
+                throw new OperationCanceledException("Card overlay preferences changed. Reload before saving.", ct);
+            // A cancelled or lost response doesn't tell us whether the server applied the PUT.
+            _customWriteUncertain = true;
+            await _settingsApi.SetContractSettingValueAsync(context, CustomCardOverlays.SettingKey, "profile",
                 JsonSerializer.Deserialize<JsonElement>(json), ct: ct);
             // A reload or another profile has taken over; what it reads is newer than this.
             if (generation != Volatile.Read(ref _loadGeneration) || !_settingsApi.IsCurrentOverlayImageOwner(owner)) return;
             CustomPreferences = next;
+            _customWriteUncertain = false;
             HasCustomOverride = true;
             ResolveCustomBadges();
         }

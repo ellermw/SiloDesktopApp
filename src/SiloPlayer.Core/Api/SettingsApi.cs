@@ -363,6 +363,10 @@ public partial class SettingsApi(SiloApiClient client)
             BuildContractSettingPath(key, scope, deviceId, profileId ?? context.ProfileId),
             new Dictionary<string, object?> { ["value"] = value }, ct), key);
 
+    public Task DeleteContractSettingValueAsync(ApiIdentityContext owner, string key, string scope, CancellationToken ct = default)
+        => NotifyLibrarySettingWriteAsync(() => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete,
+            BuildContractSettingPath(key, scope, null, owner.ProfileId), null, ct), key);
+
     public Task DeleteContractSettingValueAsync(ApiRequestContext context, string key, string scope,
         string? deviceId = null, string? profileId = null, CancellationToken ct = default)
         => NotifyLibrarySettingWriteAsync(() => client.SendNoContentRequestAsync(context, HttpMethod.Delete,

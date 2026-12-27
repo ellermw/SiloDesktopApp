@@ -189,6 +189,23 @@ public sealed class CustomCardOverlayTests
     }
 
     [Fact]
+    public void ValueImageKeysRoundTripWithoutTrimmingOrCountingSurrogatePairsTwice()
+    {
+        var emoji = string.Concat(Enumerable.Repeat("🎬", 64));
+        var values = new Dictionary<string, string> { [emoji] = ImageA, ["  winner "] = ImageB, [emoji + "x"] = ImageC };
+        var preferences = CustomOverlayPreferences.Empty.With("custom:a", new() { ValueImages = values });
+        var parsed = CustomOverlayPreferences.Parse(Json(preferences.ToJson().ToJsonString()));
+        var definition = new CustomOverlayDefinition { Id = "custom:a" };
+        var config = CustomCardOverlays.Resolve(definition, parsed.Items[definition.Id]);
+        Assert.Equal(2, config.ValueImages!.Count);
+        foreach (var key in new[] { emoji, "  winner " })
+        {
+            var match = CustomCardOverlays.Match(definition, config, [new() { Id = definition.Id, Value = key }]);
+            Assert.Equal(values[key], config.ValueImages[match!.Value.Key]);
+        }
+    }
+
+    [Fact]
     public void TakingBackAnImageTheServerNeverSetLeavesNothingStored()
     {
         var definition = new CustomOverlayDefinition { Id = "custom:a", DefaultEnabled = true };
@@ -218,6 +235,16 @@ public sealed class CustomCardOverlayTests
         MediaItemCollectionReconciler.Apply(cards, [Read("""[{"id":"custom:a","rank":2},{"id":"custom:b","value":"Best Picture"}]""")]);
         Assert.NotSame(first, cards[0]);
         Assert.Equal(2, cards[0].CustomOverlays![0].Rank);
+
+        var malformed = Read("[null]");
+        cards[0] = malformed;
+        MediaItemCollectionReconciler.Apply(cards, [Read("[null]")]);
+        Assert.Same(malformed, cards[0]);
+        var valid = Read("""[{"id":"custom:a"}]""");
+        MediaItemCollectionReconciler.Apply(cards, [valid]);
+        Assert.Same(valid, cards[0]);
+        MediaItemCollectionReconciler.Apply(cards, [malformed]);
+        Assert.Same(malformed, cards[0]);
     }
 
     // ---- The service ----
@@ -292,6 +319,25 @@ public sealed class CustomCardOverlayTests
     }
 
     [Fact]
+    public async Task RevertIsWrittenEvenIfThePreviousPutWasCancelledAfterCommit()
+    {
+        const string stored = """{"version":1,"items":{"custom:a":{"enabled":false}}}""";
+        using var wire = new Wire { Stored = stored, HoldPut = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var service = await wire.LoadAsync();
+        var original = service.CustomPreferences;
+        using var cancellation = new CancellationTokenSource();
+        var save = service.SaveCustomAsync(original.With("custom:a", new() { Enabled = true }), cancellation.Token);
+        await wire.PutStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotEqual(stored, wire.Stored);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => save.WaitAsync(TimeSpan.FromSeconds(5)));
+        wire.HoldPut = null;
+        await service.SaveCustomAsync(original);
+        Assert.Equal(2, wire.Writes.Count);
+        Assert.Equal(stored, wire.Stored);
+    }
+
+    [Fact]
     public async Task ASaveOfBothSettingsKeepsBoth()
     {
         using var wire = new Wire();
@@ -319,6 +365,134 @@ public sealed class CustomCardOverlayTests
     }
 
     [Fact]
+    public async Task APartialEffectiveResponseDoesNotEnableReplacementWrites()
+    {
+        using var wire = new Wire { EffectiveItems = [new { key = "ui.card_overlays_enabled", value = true }] };
+        var service = await wire.LoadAsync();
+        Assert.True(service.GeneralPreferencesAvailable);
+        Assert.False(service.CustomPreferencesAvailable);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SaveCustomAsync(service.CustomPreferences.With("custom:a", new() { Enabled = false })));
+        Assert.Empty(wire.Writes);
+    }
+
+    [Theory]
+    [InlineData("""[{"key":"ui.custom_card_overlays"}]""")]
+    [InlineData("""[{"key":"ui.custom_card_overlays","value":[]}]""")]
+    [InlineData("""[{"key":"ui.custom_card_overlays","value":{"version":2,"items":{}}}]""")]
+    [InlineData("""[{"key":"ui.custom_card_overlays","value":{"version":"1"}}]""")]
+    [InlineData("""[{"key":"ui.custom_card_overlays","value":null},{"key":"ui.custom_card_overlays","value":null}]""")]
+    public async Task UnreadableOrAmbiguousPreferencesDoNotEnableReplacementWrites(string entries)
+    {
+        using var wire = new Wire { EffectiveItems = JsonSerializer.Deserialize<object[]>(entries) };
+        var service = await wire.LoadAsync();
+        Assert.False(service.CustomPreferencesAvailable);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SaveCustomAsync(service.CustomPreferences.With("custom:a", new() { Enabled = false })));
+        Assert.Empty(wire.Writes);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("""{"version":1,"items":{"custom:b":{"enabled":false}}}""")]
+    [InlineData("""{"version":1,"items":{"custom:b":{}}}""")]
+    [InlineData("""{"items":{}}""")]
+    public async Task EmptyAndSupportedCustomPreferencesAreEditable(string value)
+    {
+        using var wire = new Wire { Stored = value };
+        var service = await wire.LoadAsync();
+        Assert.True(service.CustomPreferencesAvailable);
+        await service.SaveCustomAsync(service.CustomPreferences.With("custom:a", new() { Enabled = false }));
+        Assert.Single(wire.Writes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingSaveCannotPruneAgainstUnavailableDefinitions(bool failConfig)
+    {
+        const string stored = """{"version":1,"items":{"custom:b":{"enabled":false}},"order":["custom:b"]}""";
+        using var wire = new Wire { Stored = stored };
+        var service = await wire.LoadAsync();
+        var draft = service.CustomPreferences.With("custom:a", new() { Enabled = false });
+        wire.FailConfig = failConfig;
+        if (!failConfig) wire.Definitions = null;
+        var reload = service.RefreshPreferencesAsync();
+        var save = service.SaveCustomAsync(draft);
+        await reload;
+        Assert.True(service.CustomPreferencesAvailable);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => save);
+        Assert.Empty(wire.Writes);
+        Assert.Equal(stored, wire.Stored);
+        wire.FailConfig = false;
+        wire.Definitions = [];
+        await service.LoadForSettingsAsync();
+        Assert.True(service.CanEditCustomOverlays);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyASettingsVisitRetriesMissingCustomData(bool config)
+    {
+        using var wire = new Wire { FailConfig = config, FailEffective = !config, Stored = """{"version":1,"items":{"custom:b":{"enabled":false}}}""" };
+        var service = await wire.LoadAsync();
+        var reads = wire.EffectiveReads;
+        wire.FailConfig = wire.FailEffective = false;
+        await service.EnsureLoadedAsync();
+        Assert.False(service.CanEditCustomOverlays);
+        Assert.Equal(reads, wire.EffectiveReads);
+        await service.LoadForSettingsAsync();
+        Assert.True(service.CanEditCustomOverlays);
+        Assert.Equal("custom:a", Assert.Single(service.CustomBadges).Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RestoringDefaultsSurvivesReconnectButStopsOnProfileChange(bool switchProfile)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { HoldDelete = release };
+        var service = await wire.LoadAsync();
+        var restore = service.RestoreServerDefaultsAsync();
+        await wire.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (switchProfile) wire.Client.SetProfile("second", "token");
+        else Assert.True(wire.Client.TryInvalidateAccessContext(wire.Client.CaptureContext(), out _, transportCatchUp: true));
+        release.SetResult();
+        await restore.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(switchProfile ? 1 : 2, wire.Deletes.Count);
+        Assert.EndsWith("/ui.card_overlays", wire.Deletes[0]);
+        if (!switchProfile) Assert.EndsWith("/" + Key, wire.Deletes[1]);
+        Assert.All(wire.DeleteQueries, query => Assert.Contains("profile_id=first", query));
+        Assert.Equal(switchProfile ? 1 : 2, wire.EffectiveReads);
+    }
+
+    [Fact]
+    public async Task ResetDrainsDispatchedWritesAndRetiresDraftsWaitingBehindIt()
+    {
+        var put = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { HoldPut = put, HoldDelete = delete };
+        var service = await wire.LoadAsync();
+        var draft = service.CustomPreferences.With("custom:a", new() { Enabled = false });
+        var save = service.SaveCustomAsync(draft);
+        await wire.PutStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var reset = service.RestoreServerDefaultsAsync();
+        Assert.Empty(wire.Deletes);
+        put.SetResult();
+        await save.WaitAsync(TimeSpan.FromSeconds(5));
+        await wire.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stale = service.SaveCustomAsync(draft);
+        var builtIn = service.SaveAsync(service.GetDocument());
+        delete.SetResult();
+        await reset.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stale);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => builtIn);
+        Assert.Single(wire.Writes);
+        Assert.Equal(2, wire.Deletes.Count);
+        Assert.Null(wire.Stored);
+    }
+
+    [Fact]
     public async Task RestoringDefaultsClearsBothSettingsEvenWhenOneWasNeverStored()
     {
         using var wire = new Wire { Stored = """{"version":1,"items":{"custom:a":{"enabled":false}}}""", MissingDelete = "ui.card_overlays" };
@@ -326,6 +500,7 @@ public sealed class CustomCardOverlayTests
         wire.Stored = null;
         await service.RestoreServerDefaultsAsync();
         Assert.Equal(["ui.card_overlays", Key], wire.Deletes.Select(path => path[(path.LastIndexOf('/') + 1)..]));
+        Assert.All(wire.DeleteQueries, query => Assert.Contains("profile_id=first", query));
         Assert.False(service.HasCustomOverride);
         Assert.Equal(["custom:a", "custom:b"], service.CustomBadges.Select(badge => badge.Id));
     }
@@ -357,15 +532,31 @@ public sealed class CustomCardOverlayTests
         Assert.Equal(2, service.CustomBadges.Count);
     }
 
+    [Fact]
+    public async Task AFailedWriteDoesNotLoseRecoveredCustomDiscovery()
+    {
+        using var wire = new Wire { FailCapabilities = true, FailPut = true };
+        var service = await wire.LoadAsync();
+        wire.FailCapabilities = false;
+        await Assert.ThrowsAsync<ApiException>(() => service.SaveAsync(service.GetDocument()));
+        Assert.True(service.CanEditCustomOverlays);
+        Assert.Equal(2, service.CustomBadges.Count);
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         public int Revision = 38, ApiVersion = 1, EffectiveReads;
-        public bool Batched = true, Custom = true, ListImage = true, FailEffective, FailCapabilities;
+        public bool Batched = true, Custom = true, ListImage = true, FailEffective, FailCapabilities, FailConfig, FailPut;
         public string? Stored, MissingDelete;
         public string EffectiveQuery = "", Document = "null";
         public readonly List<(string Path, string Body)> Writes = [];
         public readonly List<string> Deletes = [];
-        public object[] Definitions =
+        public readonly List<string> DeleteQueries = [];
+        public readonly TaskCompletionSource PutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource DeleteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource? HoldPut, HoldDelete;
+        public object[]? EffectiveItems;
+        public object[]? Definitions =
         [
             new { id = "custom:a", slug = "a", name = "A", label = "Top", label_mode = "rank", source = "collection", default_enabled = true, default_position = "top-left", default_accent = "#f5c518", sort_order = 1 },
             new { id = "custom:b", slug = "b", name = "B", label = "Award", label_mode = "static", source = "items", default_enabled = true, default_position = "left-edge", sort_order = 2 },
@@ -391,13 +582,21 @@ public sealed class CustomCardOverlayTests
             {
                 var text = await request.Content!.ReadAsStringAsync(ct);
                 Writes.Add((path, text));
+                if (FailPut) return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
                 if (path.EndsWith("/ui.card_overlays")) Document = Json(text).GetProperty("value").GetRawText();
                 if (path.EndsWith("/" + Key)) Stored = Json(text).GetProperty("value").GetRawText();
+                PutStarted.TrySetResult();
+                if (HoldPut is { } put) await put.Task.WaitAsync(ct);
             }
             else if (request.Method == HttpMethod.Delete)
             {
                 Deletes.Add(path);
+                DeleteQueries.Add(request.RequestUri.Query);
+                DeleteStarted.TrySetResult();
+                if (HoldDelete is { } delete) await delete.Task.WaitAsync(ct);
                 if (MissingDelete is { } missing && path.EndsWith("/" + missing)) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
+                if (path.EndsWith("/" + Key)) Stored = null;
+                if (path.EndsWith("/ui.card_overlays")) Document = "null";
                 return new(HttpStatusCode.NoContent);
             }
             else if (path.EndsWith("/contract/capabilities"))
@@ -406,14 +605,17 @@ public sealed class CustomCardOverlayTests
                 body = new { api_version = ApiVersion, manifest_revision = Revision, supports_batched_effective = Batched, supports_overlay_images = true, supports_custom_overlays = Custom };
             }
             else if (path.EndsWith("/overlay-config"))
+            {
+                if (FailConfig) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
                 body = new { enabled = true, images = ListImage ? new[] { new { @ref = ImageA, name = "A", width = 300, height = 100 } } : [], custom_overlays = Definitions };
+            }
             else if (path.EndsWith("/values/ui.card_overlays"))
                 body = new { key = "ui.card_overlays", value = Json(Document) };
             else if (path.EndsWith("/values/effective"))
             {
                 (EffectiveQuery, EffectiveReads) = (request.RequestUri.Query, EffectiveReads + 1);
                 if (FailEffective) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
-                body = new { items = EffectiveQuery.Contains(Key) ? new object[] { new { key = Key, value = Json(Stored ?? "null"), source = Stored is null ? "default" : "profile", scope = Stored is null ? null : "profile" } } : [] };
+                body = new { items = EffectiveItems ?? (EffectiveQuery.Contains(Key) ? new object[] { new { key = Key, value = Json(Stored ?? "null"), source = Stored is null ? "default" : "profile", scope = Stored is null ? null : "profile" } } : []) };
             }
             else throw new InvalidOperationException("Unexpected fixture route " + path);
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };

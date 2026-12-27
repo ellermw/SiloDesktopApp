@@ -67,6 +67,7 @@ public sealed partial class SettingsPage : Page
     private CardOverlayPrefs? _cardOverlayDraft;
     private string _cardOverlayPreviewVariant = "movie";
     private CancellationTokenSource? _overlaySaveCts;
+    private Task _overlaySaveTask = Task.CompletedTask;
     private bool _rememberLibraryPagesLoaded;
     private bool _pageInitialized;
     private bool _selectingInitialSettingsSection;
@@ -2122,6 +2123,8 @@ _webhookPlexAuthCts?.Cancel();
     }
 
     private int _overlayLoadGeneration;
+    private bool _restoringOverlays;
+    private Button? _restoreOverlayDefaults;
     private IReadOnlySet<string> _overlayShownRatings = new HashSet<string>();
     private bool OverlayOffered(string id) => id switch
     {
@@ -2135,29 +2138,27 @@ _webhookPlexAuthCts?.Cancel();
     };
     private async Task LoadCardOverlaySettingsAsync()
     {
+        if (_restoringOverlays) return;
         var generation = ++_overlayLoadGeneration;
         var client = App.Services.GetRequiredService<SiloApiClient>(); var context = client.CaptureContext();
         // The draft belongs to the profile; reconnect catch-up retires only the request context.
         var draftOwner = client.CaptureIdentityContext();
         try
         {
-            var retryCounts = _cardOverlayService.CountsReadFailed;
-            await _cardOverlayService.EnsureLoadedAsync();
-            if (retryCounts && _cardOverlayService.CountsReadFailed && client.IsCurrentContext(context))
-                await _cardOverlayService.RefreshUnstartedCountsAsync();
+            await _cardOverlayService.LoadForSettingsAsync();
             var catalog = App.Services.GetRequiredService<CatalogApi>();
             IReadOnlySet<string> shown;
             try { shown = await catalog.GetShownRatingSourcesAsync(); }
             catch { shown = catalog.CachedShownRatingSources; }
-            if (generation != _overlayLoadGeneration || !client.IsCurrentContext(context)) return;
+            if (generation != _overlayLoadGeneration || !client.IsCurrentContext(context) || !_cardOverlayService.IsLoadedFor(draftOwner)) return;
             _overlayShownRatings = shown;
             _cardOverlayDraft = _cardOverlayService.GetDocument();
-            _customOverlayDraft = _cardOverlayService.CustomPreferences;
+            _customOverlayDraft = _cardOverlayService.CanEditCustomOverlays ? _cardOverlayService.CustomPreferences : null;
             _cardOverlayDraftOwner = draftOwner;
             CardOverlaysDisabledBanner.Visibility = _cardOverlayService.Enabled
                 ? Visibility.Collapsed
                 : Visibility.Visible;
-            var editable = _cardOverlayService.Enabled && _cardOverlayService.ProfileBadgesEnabled;
+            var editable = _cardOverlayService.Enabled && _cardOverlayService.ProfileBadgesEnabled && _cardOverlayService.OverlayDocumentAvailable;
             CardOverlaysContentHost.Opacity = editable ? 1 : 0.5;
             CardOverlaysContentHost.IsHitTestVisible = editable;
             BuildCardOverlayGeneralControls();
@@ -2167,12 +2168,41 @@ _webhookPlexAuthCts?.Cancel();
             UpdateCardOverlayPreview();
             SetSettingsEnabled(CardOverlaysContentHost, editable);
             // Choices that could not be read are not offered for editing: a save would replace them unseen.
-            if (_customOverlayGroup is not null && !_cardOverlayService.CustomPreferencesAvailable) SetSettingsEnabled(_customOverlayGroup, false);
+            if (_customOverlayGroup is not null && !_cardOverlayService.CanEditCustomOverlays) SetSettingsEnabled(_customOverlayGroup, false);
         }
         catch (Exception ex)
         {
             if (generation == _overlayLoadGeneration && client.IsCurrentContext(context)) ViewModel.ErrorMessage = $"Failed to load card overlays: {ex.DisplayMessage()}";
         }
+    }
+
+    private void UpdateRestoreOverlayVisibility()
+    {
+        if (_restoreOverlayDefaults is not null)
+            _restoreOverlayDefaults.Visibility = _cardOverlayService.HasProfileOverride || _cardOverlayService.HasCustomOverride
+                ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task RestoreCardOverlaysAsync(ApiIdentityContext owner)
+    {
+        if (!_cardOverlayService.IsCurrentImageOwner(owner) || !IsCurrentCardOverlayDraft()) return;
+        _restoringOverlays = true;
+        ++_overlayLoadGeneration;
+        // Cancel the delays, not dispatched PUTs. The service drains those before deleting.
+        Interlocked.Exchange(ref _overlaySaveCts, null)?.Cancel();
+        Interlocked.Exchange(ref _customOverlaySaveCts, null)?.Cancel();
+        SetSettingsEnabled(CardOverlaysGeneralHost, false);
+        SetSettingsEnabled(CardOverlaysContentHost, false);
+        _cardOverlayDraft = null;
+        _customOverlayDraft = null;
+        string? error = null;
+        try { await _cardOverlayService.RestoreServerDefaultsAsync(owner); }
+        catch (Exception ex) { error = $"Couldn't restore all badge settings: {ex.DisplayMessage()}"; }
+        finally { _restoringOverlays = false; }
+        // Even a failed second DELETE leaves the built-in document cleared.
+        if (!_cardOverlayService.IsCurrentImageOwner(owner)) return;
+        await LoadCardOverlaySettingsAsync();
+        if (error is not null && _cardOverlayService.IsCurrentImageOwner(owner)) ViewModel.ErrorMessage = error;
     }
 
     private void BuildCardOverlayGeneralControls()
@@ -2201,18 +2231,18 @@ _webhookPlexAuthCts?.Cancel();
         var badgeRow = SettingsRow("Card overlay badges", "Show overlay badges on media cards for this profile.", out var badgeControl);
         badgeControl.Children.Add(badges); body.Children.Add(badgeRow);
         var afterBadges = body.Children.Count;
-        if (_cardOverlayService.HasProfileOverride || _cardOverlayService.HasCustomOverride)
+        _restoreOverlayDefaults = new Button { Content = "Restore default server settings", HorizontalAlignment = HorizontalAlignment.Left };
+        UpdateRestoreOverlayVisibility();
+        _restoreOverlayDefaults.Click += async (_, _) =>
         {
-            var restore = new Button { Content = "Restore default server settings", HorizontalAlignment = HorizontalAlignment.Left };
-            restore.Click += async (_, _) =>
-            {
-                if (!await ConfirmAsync("Restore default server settings", "Discard your badge customizations and follow the server defaults again, including later administrator changes?")) return;
-                restore.IsEnabled = false;
-                try { await _cardOverlayService.RestoreServerDefaultsAsync(); await LoadCardOverlaySettingsAsync(); }
-                catch (Exception ex) { ViewModel.ErrorMessage = ex.DisplayMessage(); restore.IsEnabled = true; }
-            };
-            body.Children.Add(restore);
-        }
+            var owner = _cardOverlayDraftOwner ?? _cardOverlayService.CaptureImageOwner();
+            if (!IsCurrentCardOverlayDraft()) return;
+            if (!await ConfirmAsync("Restore default server settings", "Discard your badge customizations and follow the server defaults again, including later administrator changes?")) return;
+            await RestoreCardOverlaysAsync(owner);
+        };
+        body.Children.Add(_restoreOverlayDefaults);
+        if (!_cardOverlayService.OverlayDocumentAvailable || (_cardOverlayService.SupportsCustomOverlays && !_cardOverlayService.CanEditCustomOverlays && _cardOverlayService.CustomOverlays.Count == 0))
+            body.Children.Add(SecondaryText("Couldn't load all badge settings. Reopen this page to retry."));
         if (!_cardOverlayService.GeneralPreferencesAvailable)
         {
             body.Children.Add(SecondaryText("These controls need a compatible server and successfully loaded profile settings. Reopen this page to retry."));
@@ -2423,8 +2453,10 @@ _webhookPlexAuthCts?.Cancel();
         enabled.Toggled += (_, _) =>
         {
             if (edit.Read() is not { } current || current.Enabled == enabled.IsOn) return;
-            adjust.Visibility = enabled.IsOn ? Visibility.Visible : Visibility.Collapsed;
             edit.Write(current with { Enabled = enabled.IsOn });
+            // A reload or an owner change can make the row read-only while it is mounted.
+            enabled.IsOn = edit.Read()?.Enabled ?? current.Enabled;
+            adjust.Visibility = enabled.IsOn ? Visibility.Visible : Visibility.Collapsed;
         };
         controls.Children.Add(adjust);
         controls.Children.Add(enabled);
@@ -2539,16 +2571,18 @@ _webhookPlexAuthCts?.Cancel();
         var previous = Interlocked.Exchange(ref _overlaySaveCts, cts);
         previous?.Cancel();
         previous?.Dispose();
-        _ = SaveCardOverlayAfterDelayAsync(snapshot, cts, owner);
+        _overlaySaveTask = SaveCardOverlayAfterDelayAsync(snapshot, cts, owner, _overlaySaveTask);
     }
 
-    private async Task SaveCardOverlayAfterDelayAsync(CardOverlayPrefs snapshot, CancellationTokenSource ownerCts, ApiIdentityContext owner)
+    private async Task SaveCardOverlayAfterDelayAsync(CardOverlayPrefs snapshot, CancellationTokenSource ownerCts, ApiIdentityContext owner, Task previousSave)
     {
         try
         {
-            await Task.Delay(250, ownerCts.Token);
-            if (!_cardOverlayService.IsCurrentImageOwner(owner)) return;
-            await _cardOverlayService.SaveAsync(snapshot, ownerCts.Token);
+            // A successful built-in PUT advances the load generation. Start the next save only afterwards.
+            await Task.WhenAll(previousSave, Task.Delay(250, ownerCts.Token));
+            if (!ReferenceEquals(_overlaySaveCts, ownerCts) || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
+            await _cardOverlayService.SaveAsync(snapshot);
+            if (_cardOverlayService.IsCurrentImageOwner(owner) && !_restoringOverlays) UpdateRestoreOverlayVisibility();
             if (ReferenceEquals(_overlaySaveCts, ownerCts)) ViewModel.StatusMessage = "Setting saved";
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested) { }
@@ -2565,7 +2599,7 @@ _webhookPlexAuthCts?.Cancel();
 
     private global::SiloPlayer.Controls.CardBadgeHosts? _cardPreviewHosts;
     private ApiIdentityContext? _cardOverlayDraftOwner;
-    private bool IsCurrentCardOverlayDraft() => _cardOverlayDraftOwner is not { } owner || _cardOverlayService.IsCurrentImageOwner(owner);
+    private bool IsCurrentCardOverlayDraft() => !_restoringOverlays && (_cardOverlayDraftOwner is not { } owner || _cardOverlayService.IsCurrentImageOwner(owner));
     private void UpdateCardOverlayPreview()
     {
         if (_cardOverlayDraft is null || !IsCurrentCardOverlayDraft()) return;
