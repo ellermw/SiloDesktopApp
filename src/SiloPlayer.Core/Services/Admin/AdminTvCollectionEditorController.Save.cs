@@ -283,7 +283,7 @@ public sealed partial class AdminTvCollectionEditorController
         else if (before.SameAs(theirs)) kept.Add(list);
         else if (!mine.SameAs(theirs))
         {
-            _shelved = mine;
+            _shelved = mine.ForShelf(previous, Known);
             ReplaceContents(theirs);
         }
         Reloaded = new(

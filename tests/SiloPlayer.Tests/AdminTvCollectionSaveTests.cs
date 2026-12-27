@@ -237,6 +237,37 @@ public sealed class AdminTvCollectionSaveTests
     });
 
     [Fact]
+    public void RestoringAShelvedGroupDeductsOwnAndLeftOutChannelsOnlyOnce() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Lineup.Add(new("3", "Charlie", "3", "src-1", "News"));
+        bench.Server.The.Channels = ["2", "7"];
+        bench.Server.The.LeftOut = ["1"];
+        await bench.OpenAsync();
+        var page = bench.Page;
+        page.MoveChannel(0, 1);
+        bench.Server.The.Groups.Clear();
+        bench.Server.The.LeftOut.Clear();
+        bench.Server.The.Revision++;
+        await bench.SaveAsync();
+        Assert.True(page.HasConflict);
+        await page.ReloadAsync();
+        await bench.SettleAsync();
+        Assert.True(page.HasShelved);
+        Assert.Empty(page.Groups);
+
+        page.UseShelved();
+        await bench.SettleAsync();
+        var row = Assert.Single(page.Groups);
+        Assert.Equal("1 channel \u00B7 1 left out", row.Facts);
+        for (var read = 0; read < 3; read++)
+        {
+            await row.RetryChannelsAsync();
+            Assert.False(row.ChannelsFailed);
+            Assert.Equal("1 channel \u00B7 1 left out", row.Facts);
+        }
+    });
+
+    [Fact]
     public void AListSetAsideIsLostOnlyWhenItIsDiscarded() => AdminTvCollectionBench.Run(Server.WithOwn(3), async bench =>
     {
         await bench.OpenAsync();

@@ -36,7 +36,7 @@ public sealed record AdminTvCollectionContents(IReadOnlyList<string> ChannelIds,
 
     public bool IsEmpty => ChannelIds.Count == 0 && Groups.Count == 0;
 
-    // Newly chosen groups start with the source's total, before any of our own channels are deducted.
+    // Newly chosen or restored groups start with the source's total, before own and left-out channels are deducted.
     private IReadOnlyDictionary<AdminTvCollectionGroupKey, long> AddedCounts { get; init; } = new Dictionary<AdminTvCollectionGroupKey, long>();
     internal bool CountsPending { get; private init; }
 
@@ -65,13 +65,30 @@ public sealed record AdminTvCollectionContents(IReadOnlyList<string> ChannelIds,
         return this with { Groups = [.. Groups, .. added], AddedCounts = counts };
     }
 
+    /// <summary>Keep the original source totals in case the latest record no longer has a shelved group.</summary>
+    internal AdminTvCollectionContents ForShelf(AdminTvCollectionRecord previous, AdminTvCollectionKnown known)
+    {
+        var totals = previous.Groups.ToDictionary(group => group.Key, group => group.ChannelCount + group.LeftOutCount);
+        foreach (var id in previous.ChannelIds)
+        {
+            // An unread own channel could belong to any group. Leave unknown totals pending rather than guess.
+            if (!known.TryGroup(id, out var key)) return this;
+            if (key is { } group && totals.ContainsKey(group)) totals[group]++;
+        }
+        var counts = new Dictionary<AdminTvCollectionGroupKey, long>(AddedCounts);
+        foreach (var (key, total) in totals) counts[key] = total;
+        return this with { AddedCounts = counts };
+    }
+
     /// <summary>Apply membership differences once, relative to the server's counts, not to a previous draft.</summary>
     internal AdminTvCollectionContents Counted(AdminTvCollectionRecord record, AdminTvCollectionKnown known)
     {
         if (Groups.Count == 0) return this;
         var saved = record.Groups.ToDictionary(group => group.Key);
+        if (Groups.Any(group => !saved.ContainsKey(group.Key) && !AddedCounts.ContainsKey(group.Key)))
+            return this with { CountsPending = true };
         var totals = Groups.ToDictionary(group => group.Key, group => saved.GetValueOrDefault(group.Key)
-            ?? group with { ChannelCount = AddedCounts.GetValueOrDefault(group.Key, group.ChannelCount), LeftOutCount = 0 });
+            ?? group with { ChannelCount = AddedCounts[group.Key], LeftOutCount = 0 });
         var adding = totals.Keys.Any(key => !saved.ContainsKey(key));
         var pending = false;
 
