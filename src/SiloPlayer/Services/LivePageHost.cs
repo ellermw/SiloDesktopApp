@@ -31,6 +31,8 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
     /// <summary>The acting profile's settings as last read; null when they have not been.</summary>
     internal LivePageSettingsValues? KnownSettings => settings.Known;
 
+    public bool CanShowInGuide => true;
+
     public void Open(string? browse, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(browse, profileId));
 
     public void OpenFromDock(LiveDockVisit visit, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(visit.Browse, profileId) { Dock = new(visit.Choices) });
@@ -45,7 +47,7 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
         catch (Exception) { }
     }
 
-    /// <summary>The page beside the picture. It opens on what the address says, and reads while it is in a window.</summary>
+    /// <summary>The page beside the picture, as the Full Guide unless the address names a view. It reads while it is in a window.</summary>
     private sealed class Dock : ILiveDock
     {
         private readonly Border _frame = new();
@@ -55,7 +57,8 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
         internal Dock(string channelId, string? browse)
         {
             _channelId = channelId;
-            _view = new LiveBrowserView(LiveBrowse.Parse(browse), channelId);
+            var address = LiveBrowse.Parse(browse);
+            _view = new LiveBrowserView(address with { View = address.View ?? LiveView.Guide }, channelId);
             _frame.Child = _view;
             _frame.Loaded += (_, _) => _view.Activate();
             _frame.Unloaded += (_, _) => { if (!_frame.IsLoaded) _view.Deactivate(); };
@@ -71,6 +74,12 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
             if (_channelId == channelId) return;
             _channelId = channelId;
             _view.SetDockedChannel(channelId);
+        }
+
+        public void RestoreChannel(string channelId, LiveBrowse address)
+        {
+            _channelId = channelId;
+            _view.SetDockedChannel(channelId, address);
         }
 
         public bool TryHandleKey(int virtualKey) => _view.TryHandleKey(virtualKey);

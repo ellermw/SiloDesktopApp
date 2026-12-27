@@ -225,8 +225,9 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             await screen.ShowControls();
             using var hud = System.Text.Json.JsonDocument.Parse((string)Get(service.LiveChannelForTests()!, "_saidHud")!);
-            Require(hud.RootElement.GetProperty("guide_text").GetString() == "On Now", "The player offered a grid this browser cannot render.");
-            await ClickAsync("btn_live_guide");
+            Require(hud.RootElement.GetProperty("guide_text").GetString() == "Full Guide", "The player did not offer the Full Guide.");
+            // The guide button opens the stage tray for an expanded live channel. Exercise the shell dock here.
+            Call(service, "DockLiveChannel", new LiveBrowse { View = LiveView.OnNow }.ToString());
             await Until(() => service.IsLiveDocked && GuideHost.Visibility == Visibility.Visible && GuideHost.Child != null, "On Now did not dock the channel.");
             await DockedAsync();
         }

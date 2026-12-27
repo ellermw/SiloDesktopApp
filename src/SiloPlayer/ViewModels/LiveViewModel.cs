@@ -77,6 +77,8 @@ public sealed class LiveViewModel : IDisposable
     /// <summary>The profile's zone and last channel; null until they have been asked for once.</summary>
     public LivePageSettingsValues? Settings { get; private set; }
     public string Zone => Settings?.Zone ?? TvTimeZones.DeviceZone;
+    /// <summary>The page stands beside a picture.</summary>
+    public bool IsDocked => _dockedChannelId != null;
     /// <summary>The channel "Continue watching" offers: the one on the picture while docked, else the last one watched on this PC.</summary>
     public string? FollowedChannelId => _dockedChannelId ?? Settings?.LastChannelId;
 
@@ -102,6 +104,7 @@ public sealed class LiveViewModel : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_channels != null) return;
+        ReloadChoices();
         _channels = _reads.Count(TvListFilter.Everything).Watch(Post);
         _favorites = _reads.Count(new() { FavoritesOnly = true }).Watch(Post);
         _collections = _reads.Collections().Watch(Post);
@@ -161,7 +164,10 @@ public sealed class LiveViewModel : IDisposable
             // A retained page may not have watched the dock unhide this collection.
             Collections = _reads.Collections().State.Data;
         }
+        // A retained browser can receive a new address before it is activated again.
+        else ReloadChoices();
         Browse = dockChoices != null ? address : address.Restore(Choices);
+        if (Browse.CollectionId != null) _ = _collections?.Read.RefreshIfNeededAsync();
         DropGoneCollection();
         Changed?.Invoke();
     }
@@ -170,7 +176,7 @@ public sealed class LiveViewModel : IDisposable
     {
         var search = TvListFilter.CapSearch(text);
         if (Browse.Search == search) return;
-        Browse = Browse with { Search = search };
+        Browse = Browse with { Search = search, TargetChannelId = null, TargetAt = null };
         Changed?.Invoke();
     }
 
@@ -187,22 +193,42 @@ public sealed class LiveViewModel : IDisposable
     /// <summary>The type of program is a passing choice and is not remembered.</summary>
     public void PickKind(string? kind) => Choose(Browse.PickKind(kind));
 
-    public void PickLayout(OnNowLayout layout)
-    {
-        if (Choices.Layout == layout) return;
-        Choices = Choices with { Layout = layout };
-        Save();
-        Changed?.Invoke();
-    }
+    public void PickLayout(OnNowLayout layout) => Remember(current => current with { Layout = layout });
 
     /// <summary>The viewer's own choice replaces what the address asked for.</summary>
     public void PickView(LiveView view)
     {
         if (Choices.View == view && Browse.View == null) return;
         Browse = Browse with { View = null, TargetChannelId = null, TargetAt = null };
-        Choices = Choices with { View = view };
-        Save();
+        Save(current => current with { View = view });
         Changed?.Invoke();
+    }
+
+    /// <summary>The Full Guide at a program that was found for a later time. The view is the address's: it is not a choice of view.</summary>
+    public void ShowInGuide(string channelId, DateTimeOffset at)
+    {
+        Browse = Browse.ShowInGuide(channelId, at);
+        Changed?.Invoke();
+    }
+
+    /// <summary>The viewer went to another time in the guide: the address no longer says where it is.</summary>
+    public void LeaveTarget()
+    {
+        if (Browse.TargetChannelId == null) return;
+        Browse = Browse with { TargetChannelId = null, TargetAt = null };
+        Changed?.Invoke();
+    }
+
+    /// <summary>How the Full Guide is drawn. Each is remembered for the profile on this PC.</summary>
+    public void SetCompactRows(bool compact) => Remember(current => current with { CompactRows = compact });
+    public void SetDetailsPanel(bool open) => Remember(current => current with { DetailsPanel = open });
+    public void SetColorBy(GuideColorBy colorBy) => Remember(current => current with { ColorBy = colorBy });
+
+    private void Remember(Func<LiveGuideChoices, LiveGuideChoices> change)
+    {
+        var before = Choices;
+        Save(change);
+        if (Choices != before) Changed?.Invoke();
     }
 
     /// <summary>
@@ -276,9 +302,13 @@ public sealed class LiveViewModel : IDisposable
     private void Choose(LiveBrowse next)
     {
         if (next == Browse) return;
+        var changedList = (next.CollectionId, next.Favorites, next.Group) != (Browse.CollectionId, Browse.Favorites, Browse.Group);
         Browse = next;
-        Choices = Noted(next.Keep(Choices));
-        Save();
+        if (changedList) Save(current => next.Keep(current) with
+        {
+            CollectionName = Collections?.Items.Find(collection => collection.Id == next.CollectionId)?.Name
+                ?? (next.CollectionId == current.CollectionId ? current.CollectionName : null),
+        });
         Raise();
     }
 
@@ -287,12 +317,21 @@ public sealed class LiveViewModel : IDisposable
     {
         ChannelCount = ChannelCount, FavoriteCount = FavoriteCount, GroupCount = Groups?.Count ?? choices.GroupCount,
         CollectionName = choices.CollectionId == null ? null
-            : Collections?.Items.Find(collection => collection.Id == choices.CollectionId)?.Name ?? (choices.CollectionId == Choices.CollectionId ? choices.CollectionName : null),
+            : Collections?.Items.Find(collection => collection.Id == choices.CollectionId)?.Name ?? choices.CollectionName,
     };
 
-    private void Save()
+    private void ReloadChoices()
+    {
+        if (string.IsNullOrWhiteSpace(ProfileId)) return;
+        Choices = LiveGuidePreferences.Get(_local.Load(), _serverUrl, ProfileId);
+        (ChannelCount, FavoriteCount) = (Choices.ChannelCount, Choices.FavoriteCount);
+    }
+
+    // The retained page and the player dock can both write this profile. Apply only this edit to its latest choices.
+    private void Save(Func<LiveGuideChoices, LiveGuideChoices> change)
     {
         var settings = _local.Load();
+        Choices = change(string.IsNullOrWhiteSpace(ProfileId) ? Choices : LiveGuidePreferences.Get(settings, _serverUrl, ProfileId));
         if (!LiveGuidePreferences.Set(settings, _serverUrl, ProfileId, Choices)) return;
         _ = _local.SaveInBackground(settings).ContinueWith(static write => LocalLog.AppendException("errors.txt", write.Exception!, "live_page_choices"),
             CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
@@ -316,23 +355,19 @@ public sealed class LiveViewModel : IDisposable
         Collections = _collections!.Read.State.Data ?? Collections;
         Groups = _groups!.Read.State.Data?.Items ?? Groups;
         DropGoneCollection();
-        if (Noted(Choices) is var noted && noted != Choices)
-        {
-            Choices = noted;
-            Save();
-        }
+        if (Noted(Choices) != Choices) Save(Noted);
         Changed?.Invoke();
     }
 
     /// <summary>A collection the profile is no longer offered cannot filter anything, and is not brought back next time either.</summary>
     private void DropGoneCollection()
     {
-        if (Collections == null || Browse.CollectionId == null || ActiveCollection != null) return;
-        var gone = Browse.CollectionId;
+        // Open can precede Activate. The retained display list may predate a selection made in the dock.
+        if (Browse.CollectionId is not { } gone || _collections?.Read.FreshData is not { } currentList
+            || currentList.Items.Find(collection => collection.Id == gone) != null) return;
         Browse = Browse.DropList();
         if (Choices.CollectionId != gone) return;
-        Choices = Choices with { CollectionId = null };
-        Save();
+        Save(current => current.CollectionId == gone ? current with { CollectionId = null, CollectionName = null } : current);
     }
 
     private void Raise() { if (!_disposed) Changed?.Invoke(); }

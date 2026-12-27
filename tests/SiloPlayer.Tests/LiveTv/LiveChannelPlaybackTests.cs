@@ -2,6 +2,7 @@ using System.Text.Json;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
+using LiveBrowse = SiloPlayer.Core.Services.Tv.LiveBrowse;
 using static SiloPlayer.Core.Services.LiveTv.LiveSessionRules;
 
 namespace SiloPlayer.Tests.LiveTv;
@@ -380,6 +381,31 @@ public sealed class LiveChannelPlaybackTests
         Assert.Equal(["a", "b"], kit.Started);
         kit.Clock.Advance(QuickPickMs);
         Assert.DoesNotContain("c", kit.Started);
+    }
+
+    [Fact]
+    public void ARefusedDockPickKeepsThePlayingChannelsCollection()
+    {
+        var kit = new ChannelKit();
+        var movies = LiveBrowse.Parse("collection=movies");
+        var news = LiveBrowse.Parse("collection=news");
+        kit.Player.Start("a", browse: movies);
+        kit.Show();
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? Task.FromException<TvPlaySession>(Problems.Limit("server")) : start(id, body);
+        kit.Player.Pick("b", news);
+        Assert.Equal(movies, kit.Player.Browse);
+        kit.Show();
+        Assert.Equal(["a", "b"], kit.Started);
+        Assert.Equal("a", kit.Player.ChannelId);
+        Assert.Equal(movies, kit.Player.Browse);
+
+        kit.OnStart = start;
+        kit.Player.Pick("b", news);
+        kit.Clock.Advance(QuickPickMs);
+        kit.Show();
+        Assert.Equal("b", kit.Player.ChannelId);
+        Assert.Equal(news, kit.Player.Browse);
     }
 
     [Fact]

@@ -3,6 +3,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls.Live;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Tv;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -54,6 +55,22 @@ public sealed partial class LivePage : Page
         if (_shown == shown) return;
         _shown = shown;
         Follow();
+    }
+
+    /// <summary>The Full Guide is shown: it takes the sidebar's room, as a title's page does.</summary>
+    internal bool WantsRoom => _browser is { View: LiveView.Guide } && _capability.IsAvailable;
+    /// <summary><see cref="WantsRoom"/> may have changed while the page is open.</summary>
+    internal event Action? RoomChanged;
+
+    /// <summary>Whether a visit opens on the Full Guide. Asked as the page is gone to, before it is drawn: it is not drawn wide and then moved.</summary>
+    internal bool OpensOnGuide(NavigationEventArgs e)
+    {
+        if (!_capability.IsAvailable) return false;
+        if (_browser != null && e.NavigationMode == NavigationMode.Back) return WantsRoom;
+        var profile = _client.CaptureIdentityContext().ProfileId;
+        var args = e.Parameter as LivePageArgs;
+        var asked = args?.Browse == null || args.ProfileId != null && args.ProfileId != profile ? null : LiveBrowse.Parse(args.Browse).View;
+        return (asked ?? LiveGuidePreferences.Get(App.Services.GetRequiredService<SettingsService>().Load(), _client.BaseUrl, profile).View) == LiveView.Guide;
     }
 
     internal Task CatchUpAfterReconnectAsync() => _browser?.CatchUpAfterReconnectAsync() ?? Task.CompletedTask;
@@ -108,12 +125,17 @@ public sealed partial class LivePage : Page
         }
         if (_capability.IsAvailable)
         {
-            if (_browser == null) _browser = new LiveBrowserView(_opening, entry: _openingDock);
+            if (_browser == null)
+            {
+                _browser = new LiveBrowserView(_opening, entry: _openingDock);
+                _browser.ViewSwitched += () => RoomChanged?.Invoke();
+            }
             if (!_root.Children.Contains(_browser))
             {
                 _root.Children.Clear();
                 _unavailable = null;
                 _root.Children.Add(_browser);
+                RoomChanged?.Invoke();
             }
             if (_shown) _browser.Activate();
             else _browser.Deactivate();
@@ -166,6 +188,7 @@ public sealed partial class LivePage : Page
         if (failed) Add(LiveStrings.Get("common.tryAgain", "Try again"), true, () => _ = AskAsync(fresh: true));
         if (navigation.CanGoBack) Add(LiveStrings.Get("common.back", "Back"), !failed, navigation.GoBack);
         Add(LiveStrings.Get("web.shell.pageUnavailable.goHome", "Go home"), actions.Children.Count == 0, () => navigation.Navigate<HomePage>());
+        RoomChanged?.Invoke();
         _unavailable = new StackPanel { Spacing = 24, Padding = new(24), VerticalAlignment = VerticalAlignment.Center, Children = { icon, new StackPanel { Spacing = 8, Children = { title, body } }, actions } };
         _root.Children.Clear();
         _root.Children.Add(_unavailable);

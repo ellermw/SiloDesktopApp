@@ -6,6 +6,9 @@ namespace SiloPlayer.Core.Services.Tv;
 /// <summary>How many channels a list holds.</summary>
 public sealed record TvCount(int Total);
 
+/// <summary>Where a channel is in a list, null when the list does not hold it, and the list's length when the server said it.</summary>
+public sealed record TvRowPlace(int? Row, int? Total);
+
 // What the Live page reads, and what it writes. Each read's freshness is the WebUI's own.
 public sealed partial class TvReadCoordinator
 {
@@ -164,6 +167,9 @@ public sealed partial class TvReadCoordinator
             if (read is TvRead<OnNowBlock> block && block.State is { Data: { } data, AnsweredAt: var whenRead }
                 && whenRead >= newest && data.Items.Find(item => item.Channel.Id == channelId) is { } match)
                 (favorite, newest) = (match.Channel.Favorite, whenRead);
+            if (read is TvRead<GuideBlock> rows && rows.State is { Data: { } guide, AnsweredAt: var whenGuide }
+                && whenGuide >= newest && guide.FavoriteOf(channelId) is { } starred)
+                (favorite, newest) = (starred, whenGuide);
         }
         return favorite;
     }
@@ -262,6 +268,7 @@ public sealed partial class TvReadCoordinator
             {
                 if (read is TvRead<TvOnNowItem> channel) channel.Patch(ApplyFavoritesLocked);
                 else if (read is TvRead<OnNowBlock> block) block.Patch(ApplyFavoritesLocked);
+                else if (read is TvRead<GuideBlock> rows) rows.Patch(ApplyFavoritesLocked);
             }
         }
     }
@@ -276,6 +283,11 @@ public sealed partial class TvReadCoordinator
         {
             foreach (var (id, pending) in _viewer.Favorites) block = block.WithFavorite(id, pending.Desired);
             return (T)(object)block;
+        }
+        if (data is GuideBlock rows)
+        {
+            foreach (var (id, pending) in _viewer.Favorites) rows = rows.WithFavorite(id, pending.Desired);
+            return (T)(object)rows;
         }
         return data;
     }

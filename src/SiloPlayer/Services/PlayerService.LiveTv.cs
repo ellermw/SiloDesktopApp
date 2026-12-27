@@ -87,8 +87,9 @@ public partial class PlayerService
         }
         if (!_closing && _channel is { IsStopped: false } current && owner == _liveOwner)
         {
-            current.Pick(request.ChannelId);
-            if (request.ProfileId == owner.ProfileId && request.Browse != null) _liveBrowse = request.Browse;
+            var browse = request.ProfileId == owner.ProfileId ? request.Browse : null;
+            current.Pick(request.ChannelId, browse == null ? null : LiveBrowse.Parse(browse));
+            if (browse != null) _liveBrowse = browse;
             if (State == PlayerState.Minimized) SetState(PlayerState.Expanded);
             return true;
         }
@@ -163,6 +164,7 @@ public partial class PlayerService
         var takesStalls = capabilities.LiveStallReports == true;
         // A page address made for another profile is not this one's way back.
         _liveBrowse = request.ProfileId == owner.ProfileId ? request.Browse : null;
+        var browse = _liveBrowse == null ? null : LiveBrowse.Parse(_liveBrowse);
         var page = App.Services.GetService<ILivePage>();
         // Whether the source's own HEVC and HDR may come. The viewer's limit for it is read while the channel is tuned.
         var forms = App.Services.GetService<ILiveCapabilityProvider>();
@@ -201,10 +203,11 @@ public partial class PlayerService
             SkipSeconds = () => (SeekIntervals.VideoBack, SeekIntervals.VideoForward),
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
-            // Only offer the grid when the registered browser can actually show it.
-            OpenGuide = page == null ? null : () => DockLiveChannel(new LiveBrowse { View = page.CanShowInGuide ? LiveView.Guide : LiveView.OnNow }.ToString()),
+            // Reopen in the list of the latest tune, not at a one-shot program destination.
+            OpenGuide = page == null ? null : () => OpenLiveGuide(page, null),
+            // A search in the player is always of the whole lineup, not the list playback started in.
             ShowInGuide = page?.CanShowInGuide != true ? null
-                : (id, at) => DockLiveChannel(LiveBrowse.Parse(_liveBrowse).ShowInGuide(id, at).ToString()),
+                : (id, at) => OpenLiveGuide(page, LiveBrowse.Everything.ShowInGuide(id, at)),
             Tray = App.Services.GetService<ITvChannelTray>(),
             Scheduled = capabilities.PlaysScheduled ? App.Services.GetService<IScheduledChannelPlayer>() : null,
             Online = IsLiveOnline(owner.BaseUrl),
@@ -213,9 +216,19 @@ public partial class PlayerService
         _channel = _live = live;
         _liveEvents = SubscribeLiveEvents(live, dispatcher);
         SetState(PlayerState.Expanded);
-        live.Start(request.ChannelId, restored);
+        live.Start(request.ChannelId, restored, browse);
         _ = ReadLiveZoneAsync(live, settings, settingsOwner);
         LogToFile("state_trace.txt", "Live channel opened");
+    }
+
+    private void OpenLiveGuide(ILivePage page, LiveBrowse? address)
+    {
+        if (_channel is not { IsStopped: false } live || _closing) return;
+        var browse = (address ?? (page.CanShowInGuide ? live.GuideAddress : new LiveBrowse { View = LiveView.OnNow })).ToString();
+        // The registered guide can stand on the live stage. Other hosts and scheduled programs use the shell dock.
+        if (page is LivePageHost && ReferenceEquals(live, _live) && State == PlayerState.Expanded && LiveStage != null
+            && App.Services.GetService<ITvChannelTray>() is LiveChannelTray tray && tray.TryOpenGuide(live, page, browse)) return;
+        DockLiveChannel(browse);
     }
 
     /// <summary>

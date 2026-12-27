@@ -881,7 +881,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PausedPlaybackTimeoutNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "live-page" or "sidebar-publication" or "sidebar-detached-publication" or "sidebar-removed-rows" ||
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "live-page" or "live-guide" or "live-guide-mouse" or "scroll-smoothness-guide" or "sidebar-publication" or "sidebar-detached-publication" or "sidebar-removed-rows" ||
                 Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")?.StartsWith("sidebar-review-", StringComparison.Ordinal) == true)
             {
                 await ProfileMenuNavigationNativeFixture.RunAsync();
@@ -2071,6 +2071,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             await EpisodeArtworkSurvivesSectionReattachment(parent, section);
             Program.Log("PASS: episode artwork survives reattachment and is released on real detach.");
             Program.Log("PASS: native regression run completed.");
+        }
+        catch (LivePageNativeFixture.GuideInputUnavailableException ex)
+        {
+            Program.Log("UNAVAILABLE: " + ex.Message);
+            Environment.ExitCode = 2;
         }
         catch (Exception ex)
         {

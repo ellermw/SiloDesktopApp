@@ -42,6 +42,7 @@ public sealed class MpvVideoWindow : IDisposable
     public event Action? FullscreenToggleRequested;
     public event Action? ExpandRequested;
     internal event Action? SurfaceChanged;
+    internal event Func<int, bool>? DockKey;
     internal bool UsesTouchInput { get; private set; }
 
     /// <summary>The live playback surface behind <paramref name="hwnd"/>, so owned layers can follow it without wrapping it.</summary>
@@ -879,6 +880,7 @@ public sealed class MpvVideoWindow : IDisposable
         else if (msg == WM_KEYDOWN)
         {
             int vk = (int)wParam & 0xFF;
+            if (DockKey?.Invoke(vk) == true) return IntPtr.Zero;
             bool isRepeat = (lParam.ToInt64() & (1L << 30)) != 0;
             // Escape and controller B belong to the OSC first. The Lua layer
             // closes any active menu/panel and reports an unhandled escape back

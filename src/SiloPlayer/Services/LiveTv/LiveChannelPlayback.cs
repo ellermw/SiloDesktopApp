@@ -4,6 +4,7 @@ using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
+using LiveBrowse = SiloPlayer.Core.Services.Tv.LiveBrowse;
 
 namespace SiloPlayer.Services.LiveTv;
 
@@ -60,6 +61,9 @@ public interface ITvChannelTray
     void Toggle(LiveChannelPlayback channel);
     /// <summary>A digit typed while watching: the list opens on that number, or goes on with the one being typed in it.</summary>
     void Type(LiveChannelPlayback channel, string digit);
+    /// <summary>The current address of a guide opened for this tune, not a dock carried over from an earlier tune.</summary>
+    string? FollowingGuide => null;
+    void ChannelChanged(string channelId, LiveBrowse? restore = null) => Close();
     void Close();
 }
 
@@ -209,6 +213,13 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private readonly List<long> _reloads = [];
 
     private string? _channelId;
+    private LiveBrowse? _pendingBrowse;
+    // A session can become ready while the tuner is already looking up the next pick. Keep the
+    // controller's candidate and its held session separate from the viewer's latest pick.
+    private (string ChannelId, LiveBrowse Address)? _startingBrowse, _heldBrowse;
+    internal LiveBrowse Browse { get; private set; } = LiveBrowse.Everything;
+    // The dock follows ChannelId immediately, but a refused switch still has its old list to return to.
+    internal LiveBrowse GuideAddress => (_pendingBrowse ?? Browse).ReopenGuide();
     // Counts every change of channel: what was begun for the one before is dropped.
     private long _goes;
     private int _moving;
@@ -288,7 +299,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         var mode = deps.Scheduled == null ? "live" : null;
         _lineup = new(clock, deps.Channels, _revision, mode);
         _beside = new(clock, deps.Channels, _revision, mode);
-        _switching = new(clock, _lineup, _beside, (channel, move) => Go(channel.Id, move, channel));
+        _switching = new(clock, _lineup, _beside, (channel, move) => Go(channel.Id, move, channel, LiveBrowse.Everything));
         _tuner = new(clock, deps.Tune, OnReadFailed);
         _nowPlaying = new(clock, _serverClock, deps.OnNow, OnReadFailed);
         _controller = new(deps.Session(new(() => !_online, () => !_shown, OnUnsupported, () => _switching.Reload(), Track, TimeshiftSeconds)), clock);
@@ -329,24 +340,51 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     /// <summary>Opens the player on a channel.</summary>
     /// <param name="restored">It is the channel last watched, not one the viewer picked.</param>
-    public void Start(string channelId, bool restored = false)
+    public void Start(string channelId, bool restored = false, LiveBrowse? browse = null)
     {
+        // Home and the last-channel shortcut have no filter. Do not restore a later dock choice over them.
+        Browse = browse ?? LiveBrowse.Everything;
         Go(channelId, ChannelMove.Pick);
         _restored = restored;
         Publish();
     }
 
     /// <summary>The viewer picked a channel, in a list or the guide.</summary>
-    public void Pick(string channelId)
+    public void Pick(string channelId) => Pick(channelId, LiveBrowse.Everything);
+
+    internal void Pick(string channelId, LiveBrowse? browse)
     {
         if (_stopped) return;
+        browse ??= LiveBrowse.Everything;
         if (channelId == _channelId && !_returning)
         {
             // Already there. One that did not start is tried again.
+            _pendingBrowse = browse;
+            if (_startingBrowse?.ChannelId == channelId) _startingBrowse = (channelId, browse);
+            CommitBrowse();
+            if (_programs is { HasPicture: true } || (_programs != null && _session is LiveIdle && _switching.PictureOn == _channelId))
+                CommitProgramBrowse();
             if (Mine is LiveRefused or LiveEnded) _controller.Retry();
             return;
         }
-        Go(channelId, ChannelMove.Pick);
+        Go(channelId, ChannelMove.Pick, browse: browse);
+    }
+
+    // A refusal returns to the last playing session. Never replace its list with a pending pick's.
+    private void CommitBrowse()
+    {
+        if (_session is not LivePlaying playing) return;
+        if (_startingBrowse is { } starting && starting.ChannelId == playing.ChannelId)
+        {
+            _heldBrowse = starting;
+            _startingBrowse = null;
+        }
+        if (_channelId == playing.ChannelId && _pendingBrowse != null)
+        {
+            Browse = _pendingBrowse;
+            _heldBrowse = (playing.ChannelId, Browse);
+            _pendingBrowse = null;
+        }
     }
 
     /// <param name="held">The key repeats because it is held.</param>
@@ -355,23 +393,33 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (!_stopped) _switching.Press(step, held);
     }
 
-    private void Go(string channelId, ChannelMove by, TvPlayChannel? channel = null)
+    private void Go(string channelId, ChannelMove by, TvPlayChannel? channel = null, LiveBrowse? browse = null)
     {
         if (_stopped) return;
+        LiveBrowse? restore = null;
+        if (by == ChannelMove.Return)
+        {
+            var following = _deps.Tray?.FollowingGuide == GuideAddress.ToString();
+            if (_heldBrowse is { } held && held.ChannelId == channelId) Browse = held.Address;
+            if (following) restore = Browse.ReopenGuide();
+        }
+        _pendingBrowse = browse;
         // Said once, when everything is of the new channel: nothing of the last one may show under its name.
         _moving++;
-        try { Move(channelId, by, channel); }
+        try { Move(channelId, by, channel, restore); }
         finally { _moving--; }
         Publish();
     }
 
-    private void Move(string channelId, ChannelMove by, TvPlayChannel? channel)
+    private void Move(string channelId, ChannelMove by, TvPlayChannel? channel, LiveBrowse? restore)
     {
         var go = ++_goes;
         _retryAfterProgram = null;
         // The list is of the channel it was opened from.
-        if (_channelId != null && _channelId != channelId) CloseList();
+        var previous = _channelId;
         _channelId = channelId;
+        if (previous != null && previous != channelId)
+            _deps.Tray?.ChannelChanged(channelId, restore);
         _picked = channel;
         _restored = _returning = _rejoining = _disabled = false;
         _rememberTimer?.Dispose();
@@ -396,9 +444,15 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             case TunerLive live:
                 _programs?.Off();
                 Remember(state.ChannelId);
+                _startingBrowse = (state.ChannelId, _pendingBrowse ?? Browse);
                 if (_session is LiveIdle && !_programStop.IsCompleted)
                     WatchAfterProgram(live, _goes, _programStop);
-                else WatchLive(state.ChannelId);
+                else
+                {
+                    WatchLive(state.ChannelId);
+                    // A reused session need not raise OnSession again.
+                    CommitBrowse();
+                }
                 break;
             case TunerTuning or TunerError:
                 _programs?.Off();
@@ -421,7 +475,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private bool FallBack()
     {
         if (!_restored || _tuner.State is not TunerNotFound || _lineup.View.First is not { } first || first.Id == _channelId) return false;
-        Go(first.Id, ChannelMove.Pick, first);
+        Go(first.Id, ChannelMove.Pick, first, LiveBrowse.Everything);
         return true;
     }
 
@@ -473,6 +527,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         }
         if (state is LivePlaying or LiveIdle or LiveRefused or LiveEnded) _retryAfterProgram = null;
         _session = state;
+        CommitBrowse();
         if (_switching.On(state) is { } back)
         {
             // The channel that was playing is gone back to, once this turn is over: its session is asked anew.
