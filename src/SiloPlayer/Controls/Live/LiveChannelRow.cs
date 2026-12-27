@@ -19,11 +19,11 @@ internal sealed class LiveChannelRow : LiveChannelCell
     private TextBlock _number = null!, _name = null!, _title = null!, _left = null!, _second = null!, _span = null!, _spanLeft = null!, _matchText = null!, _nextSaid = null!, _nextTitle = null!;
     private LiveMarkBadge _mark = null!;
     private ProgramArtworkView _art = null!;
-    private Border _picture = null!, _unplayable = null!, _match = null!;
+    private Border _picture = null!, _unplayable = null!;
     private Grid _channel = null!, _facts = null!, _spanLine = null!;
     private StackPanel _words = null!, _times = null!, _nextUp = null!, _buttons = null!;
     private LiveProgressBar _wordsProgress = null!, _timesProgress = null!;
-    private Button _star = null!, _details = null!, _watch = null!;
+    private Button _star = null!, _details = null!, _watch = null!, _match = null!;
     private Canvas _starIcon = null!;
     private Canvas _playIcon = null!, _clockIcon = null!;
     private double _width;
@@ -239,7 +239,7 @@ internal sealed class LiveChannelRow : LiveChannelCell
         _timesProgress.Show(Said.Progress, color);
         var match = Context.Searching ? UpcomingMatch : null;
         _match.Show(match != null);
-        if (match is { } found) _matchText.Set(MatchText(found));
+        if (match is { } found) ShowMatch(_match, _matchText, found);
     }
 
     protected override void DrawActive(bool active) => _art.SetActive(active);

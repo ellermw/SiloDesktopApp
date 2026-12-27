@@ -90,13 +90,42 @@ public sealed partial class EditMetadataDialog
         finally { _observingWrite = false; RefreshWriteControls(); }
     }
 
-    private void RebaseItem(MediaItemDetail refreshed)
+    private static string CustomTagsUnavailable => AppStrings.Get("web.item.editMetadata.customTagsUnavailable",
+        fallback: "Custom tag editing is no longer available. Unsaved tag changes cannot be applied.");
+
+    // The write observer can rebase before the initiating handler resumes. Only an accepted save
+    // or reset accounts for this draft, not an unrelated pending refresh.
+    private bool _customTagDraftHandled;
+
+    private void RebaseItem(MediaItemDetail refreshed, bool tagSaveRefused = false)
     {
         var previousSeries = ResetSeriesId;
         _updatingForm = true;
         try
         {
-            _state.Rebase(refreshed); _item = refreshed;
+            _state.Rebase(refreshed);
+            if (refreshed.CustomTags == null && _tagInputs.Remove("custom_tags", out var tags))
+            {
+                var lostDraft = !_customTagDraftHandled && (tags.HasPending || !tags.Values.SequenceEqual(_item.CustomTags ?? [], StringComparer.Ordinal));
+                tags.Retire();
+                _labelBlocks.Remove("custom_tags");
+                _customTagsGroup!.Children.Clear();
+                var notice = new TextBlock { Text = CustomTagsUnavailable, TextWrapping = TextWrapping.Wrap };
+                if (lostDraft)
+                {
+                    // Keep the warning above the command bar, outside every tab and scrolling section.
+                    notice.Foreground = Brush("WarningBrush");
+                    notice.Margin = new Thickness(16, 8, 16, 8);
+                    Grid.SetRow(notice, _root.RowDefinitions.Count);
+                    Grid.SetColumnSpan(notice, _root.ColumnDefinitions.Count);
+                    _root.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                    _root.Children.Add(notice);
+                    _customTagsGroup.Visibility = Visibility.Collapsed;
+                    if (!tagSaveRefused) Toast().Error(CustomTagsUnavailable);
+                }
+                else _customTagsGroup.Children.Add(notice);
+            }
+            _item = refreshed;
             foreach (var (key, input) in _textInputs) input.Text = _state.Fields[key]?.ToString() ?? "";
             foreach (var (key, input) in _numberInputs) input.Value = _state.Fields[key] is double value ? value : double.NaN;
             foreach (var (key, input) in _choiceInputs) input.SelectedItem = _state.Fields[key];

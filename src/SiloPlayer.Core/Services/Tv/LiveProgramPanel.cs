@@ -56,6 +56,48 @@ public sealed record LiveProgramPanel
     };
 
     /// <summary>
+    /// The panel for a guide cell, with what follows it on its row as far as that is held. A program and a block have their own
+    /// times, which a cell cut by what is held does not share.
+    /// </summary>
+    public static LiveProgramPanel Of(GuideRow row, GuideCell cell, DateTimeOffset now)
+    {
+        var program = cell.Program;
+        var block = cell.Kind == GuideCellKind.Block ? cell.Cell.Block : null;
+        var unlisted = cell.Kind == GuideCellKind.Unlisted;
+        var next = new List<LiveUpNext>();
+        if (!unlisted)
+            for (var at = Math.Max(0, row.IndexAt(cell.EndMs)); at < row.Cells.Count && next.Count < UpNextShown; at++)
+            {
+                var follows = row.Cells[at];
+                if (follows.StartMs < cell.EndMs) continue;
+                var start = DateTimeOffset.FromUnixTimeMilliseconds(follows.StartMs);
+                if (follows.Program is { } later) next.Add(new(follows.Key, start, later, follows.Summary));
+                else if (follows.Kind == GuideCellKind.Block) next.Add(new(follows.Key, start, null, null, follows.Cell.Block!.ProgramCount));
+            }
+        return new()
+        {
+            Channel = row.Channel,
+            Program = program,
+            Summary = program != null ? cell.Summary : null,
+            BlockCount = block?.ProgramCount,
+            Unlisted = unlisted,
+            StartAt = program?.StartAt ?? block?.StartAt ?? DateTimeOffset.FromUnixTimeMilliseconds(cell.StartMs),
+            EndAt = program?.EndAt ?? block?.EndAt ?? DateTimeOffset.FromUnixTimeMilliseconds(cell.EndMs),
+            OnNow = cell.Contains(now.ToUnixTimeMilliseconds()),
+            UpNext = next,
+        };
+    }
+
+    /// <summary>
+    /// What a channel's own read says is playing, when it belongs to the block in a cell: a program that starts inside the
+    /// block while the block is on air. The read follows its own clock to the second, and in the moments after a block ends it
+    /// already names what comes after.
+    /// </summary>
+    public static TvOnNowProgram? PlayingIn(GuideCell cell, TvOnNowProgram? playing, DateTimeOffset now)
+        => cell is { Kind: GuideCellKind.Block, Cell.Block: { } block } && playing != null && block.StartAt <= now && now < block.EndAt
+            && playing.Program.StartAt >= block.StartAt && playing.Program.StartAt < block.EndAt ? playing : null;
+
+    /// <summary>
     /// When each thing that follows starts: to the minute, or to the second where two of them start inside one minute (short
     /// clips), so no time is said twice.
     /// </summary>

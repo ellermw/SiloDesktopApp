@@ -393,7 +393,11 @@ public sealed class AdminTvChannelsControllerTests
         int Reads(string path) => page.Kit.Http.Requests.Count(request => request.StartsWith("GET " + path));
         page.Controller.Open();
         await page.SettleAsync();
-        await AdminTvPage.UntilAsync(() => Reads("/api/v2/tv/on-now") == 1, "what is on");
+        // Both poll timers start after their answers arrive, not when the requests are recorded.
+        // Wait for groups too: that request follows the sources read and shares its URL prefix.
+        await AdminTvPage.UntilAsync(() => page.Controller is { IsOpening: false, Sources: not null, Groups.Loading: false }
+            && page.Controller.AiringOf(page.Shown("live-2")).Known, "sources, groups and what is on");
+        Assert.Equal((1, 2), (Reads("/api/v2/tv/on-now"), Reads("/api/v2/admin/tv/sources")));
         page.Controller.Shown = false;
         var sources = Reads("/api/v2/admin/tv/sources");
         page.Time.Advance(TimeSpan.FromSeconds(31));

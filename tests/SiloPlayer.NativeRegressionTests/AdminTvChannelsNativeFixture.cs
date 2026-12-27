@@ -111,6 +111,9 @@ internal static partial class AdminTvChannelsNativeFixture
                 services.AddSingleton(new AdminPageRegistration(route, typeof(Page)));
             services.AddSingleton<ILivePage>(live);
             services.AddSingleton(genres, DispatchProxy.Create(genres, typeof(GenreProxy)));
+            // The templates are offered where a new channel's page can take them. Nothing here opens that page.
+            var schedules = typeof(AdminTvChannelsPage).Assembly.GetType("SiloPlayer.Views.Admin.Tv.IAdminTvScheduleSectionFactory", throwOnError: true)!;
+            services.AddSingleton(schedules, DispatchProxy.Create(schedules, typeof(GenreProxy)));
             return services.BuildServiceProvider();
         }
 
