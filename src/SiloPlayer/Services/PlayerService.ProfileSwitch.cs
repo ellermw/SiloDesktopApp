@@ -3,24 +3,48 @@ namespace SiloPlayer.Services;
 public partial class PlayerService
 {
     private static readonly TimeSpan ProfileSwitchDrain = TimeSpan.FromSeconds(5);
+    private int _profileSwitches;
+    private bool LocalStartsBlocked => Volatile.Read(ref _profileSwitches) != 0;
+
+    private sealed class ProfileSwitch(PlayerService player) : IDisposable
+    {
+        private PlayerService? _player = player;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _player, null) is { } owner)
+                Interlocked.Decrement(ref owner._profileSwitches);
+        }
+    }
 
     /// <summary>
-    /// Playback belongs to the profile that started it, so choosing another one ends it (official #6608). Call this before
-    /// the other profile is selected: the last position and the stop are refused once the identity has changed. The wait is
-    /// bounded, so a slow server cannot hold the picker. Choosing the same profile again keeps playing, and so does a
-    /// SiloCast session, which plays under its own identity.
+    /// Hold the returned lease through SelectProfile, including when abandoning a superseded choice.
+    /// A local close must succeed; only the outgoing network writes may outlive the switch.
     /// </summary>
-    public async Task CloseBeforeProfileSwitchAsync(string profileId)
+    public async Task<IDisposable?> CloseBeforeProfileSwitchAsync(string profileId)
     {
-        if (HasRemoteAuthority || string.Equals(_localAuthority.Auth.SelectedProfileId, profileId, StringComparison.Ordinal)) return;
+        if (string.Equals(_localAuthority.Auth.SelectedProfileId, profileId, StringComparison.Ordinal)) return null;
+        Interlocked.Increment(ref _profileSwitches);
+        var lease = new ProfileSwitch(this);
         try
         {
-            using var drain = new CancellationTokenSource(ProfileSwitchDrain);
-            // A start that is still being prepared has no player state yet, and its session would be the old profile's too.
-            if (_closing || State != PlayerState.Idle || _playbackCts != null || _playbackManager != null || PendingReplacement() != null)
-                await CloseAsync().WaitAsync(drain.Token);
-            await Task.WhenAll(PendingProgressSave, Volatile.Read(ref _liveStopping)).WaitAsync(drain.Token);
+            if (HasRemoteAuthority) return lease;
+            // A start in preparation may not yet have a visible player. Timing out this wait
+            // does not stop mpv, so never turn that timeout into a successful selection.
+            if (_closing || State != PlayerState.Idle || IsLiveTv || _playbackCts != null || _playbackManager != null ||
+                _playRequestCts != null || PendingReplacement() != null)
+                await CloseLocalAsync().WaitAsync(ProfileSwitchDrain);
+
+            try { await Task.WhenAll(PendingProgressSave, Volatile.Read(ref _liveStopping)).WaitAsync(ProfileSwitchDrain); }
+            catch (Exception ex) { LogToFile("state_trace.txt", $"Final playback writes did not finish before the profile switch: {ex.GetType().Name}"); }
+
+            if (!HasRemoteAuthority && (_closing || State != PlayerState.Idle || IsLiveTv || _playbackManager != null || _playbackCts != null))
+                throw new InvalidOperationException("Local playback is still active.");
+            return lease;
         }
-        catch (Exception ex) { LogToFile("state_trace.txt", $"Playback did not end cleanly before the profile switch: {ex.GetType().Name}"); }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 }

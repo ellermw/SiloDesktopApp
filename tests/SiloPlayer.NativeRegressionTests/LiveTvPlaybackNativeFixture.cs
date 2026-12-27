@@ -77,7 +77,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             .AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "live-images")))
-            .AddSingleton<ItemDetailPrefetchCache>();
+            .AddSingleton<ItemDetailPrefetchCache>().AddTransient<ProfileSelectViewModel>();
         more?.Invoke(services);
         await using var provider = services.BuildServiceProvider();
         servicesField.SetValue(null, provider);
@@ -123,7 +123,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         internal Task RunAsync() => StepsAsync(
             TheSidebarRowOpensTheLastChannel, ChannelUpShowsNoBlack, QuickPressesLandOnTheLast, ARefusedChannelGoesBack, ADropoutPlaysOn, AnOutageIsSaid,
             AChangeOfShapeLoadsOnce, APauseGoesOn, AnEndIsSaidAndTriedAgain, BeingOutrankedLeavesThePlayer, ExitStopsTheSession, DelayedLiveRequestsKeepTheirOrder, ARefusalStandsOnTheCover,
-            AHangingSourceHoldsNothingUp, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+            AHangingSourceHoldsNothingUp, ProfileChoiceOwnsLiveStop, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         private async Task StepsAsync(params Func<Task>[] steps)
         {
@@ -447,6 +447,24 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Until(() => Mpv.GetPropertyText("idle-active") == "yes", "mpv still waits for the source.", 2);
             Require(server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1, "The app would have closed before the session was stopped.");
             Program.Log($"PASS: with a source that hangs, the next channel plays after {changed} ms and closing the app takes {closed} ms, with the session stopped.");
+        }
+
+        private async Task ProfileChoiceOwnsLiveStop()
+        {
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("c", auth.SelectedProfileId));
+            await Watching("c");
+            var session = server.Latest;
+            service.SetState(PlayerState.Minimized);
+            Call(window, "SwitchProfile_Click", window, new RoutedEventArgs());
+            var page = (SiloPlayer.Views.ProfileSelectPage)provider.GetRequiredService<NavigationService>().Frame!.Content;
+            var choose = page.ViewModel.BeforeProfileSwitch!;
+            using (await choose("fixture"))
+                auth.SelectProfile("fixture", keepIdentity: true);
+            Require(service.IsLiveTv && service.State == PlayerState.Minimized && server.Latest == session &&
+                server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 0, "Opening the picker or reselecting the profile stopped Live.");
+            using (await choose("second"))
+                Require(!service.IsLiveTv && service.State == PlayerState.Idle && server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1,
+                    "A different profile did not retire the channel exactly once.");
         }
 
         private Task NothingOfTheLibraryWasAsked()

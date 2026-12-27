@@ -636,6 +636,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_settingsVisit;
+        ++_profileUseRevision;
         _deviceApproval = null;
         ViewModel.CancelLibraryCardRead();
         _watchProviderRead?.Cancel();
@@ -6630,6 +6631,11 @@ _webhookPlexAuthCts?.Cancel();
 
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
     {
+        var chosen = ++_profileUseRevision;
+        var visit = _settingsVisit;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var owner = client.CaptureIdentityContext();
+        bool Current() => chosen == _profileUseRevision && visit == _settingsVisit && client.IsCurrentIdentityContext(owner);
         string? profileToken = null;
         if (profile.HasPin)
         {
@@ -6684,8 +6690,10 @@ _webhookPlexAuthCts?.Cancel();
                     sender.IsPrimaryButtonEnabled = false;
                     sender.PrimaryButtonText = L("web.profiles.pin.verifying", "Verifying...");
                     error.Visibility = Visibility.Collapsed;
+                    if (!Current()) { args.Cancel = false; return; }
                     var result = await App.Services.GetRequiredService<AuthApi>()
                         .VerifyPinAsync(profile.Id, pin.Password);
+                    if (!Current()) { args.Cancel = false; return; }
                     if (result.Valid && !string.IsNullOrWhiteSpace(result.ProfileToken))
                     {
                         profileToken = result.ProfileToken;
@@ -6701,6 +6709,7 @@ _webhookPlexAuthCts?.Cancel();
                 }
                 catch (Exception ex)
                 {
+                    if (!Current()) { args.Cancel = false; return; }
                     error.Text = ProfilePinFeedback.Lockout(ex) ?? L("web.profiles.pin.verifyFailed", "Verification failed");
                     if (ProfilePinFeedback.Lockout(ex) != null) pin.Password = "";
                     error.Visibility = Visibility.Visible;
@@ -6715,24 +6724,34 @@ _webhookPlexAuthCts?.Cancel();
             };
 
             await dialog.ShowAsync();
-            if (!verified) return;
+            if (!verified || !Current()) return;
         }
 
         var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-        var client = App.Services.GetRequiredService<SiloApiClient>();
-        var chosen = ++_profileUseRevision;
-        var current = client.CaptureIdentityContext();
-        if (App.Services.GetService<PlayerService>() is { } player) await player.CloseBeforeProfileSwitchAsync(profile.Id);
-        // Signed out, or another profile was chosen, while playback ended.
-        if (chosen != _profileUseRevision || !client.IsCurrentIdentityContext(current)) return;
-        auth.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
+        IDisposable? lease = null;
+        if (App.Services.GetService<PlayerService>() is { } player)
+        {
+            try { lease = await player.CloseBeforeProfileSwitchAsync(profile.Id); }
+            catch (Exception)
+            {
+                if (Current()) App.Services.GetService<ToastService>()?.Error("Couldn't stop playback. Try switching profiles again.");
+                return;
+            }
+        }
+        using (lease)
+        {
+            if (!Current()) return;
+            auth.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
+            owner = client.CaptureIdentityContext();
+        }
+        if (!Current() || owner.ProfileId != profile.Id) return;
         App.Services.GetRequiredService<CatalogApi>().InvalidateLibraryCache();
         var settingsService = App.Services.GetRequiredService<SiloPlayer.Core.Services.SettingsService>();
         var settings = settingsService.Load();
         settings.LastProfileId = profile.Id;
         settingsService.Save(settings);
-        await LoadProfilesAsync();
-        App.MainWindowInstance?.NavigateToHome();
+        // Home is the destination. Do not restart household polling for a page we are leaving.
+        if (Current()) App.MainWindowInstance?.NavigateToHome();
     }
 
     private sealed record HouseholdSessionOwner(ApiIdentityContext Identity, long AccessGeneration, string? AccountId);
@@ -7098,14 +7117,18 @@ _webhookPlexAuthCts?.Cancel();
     {
         try
         {
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var owner = client.CaptureIdentityContext();
+            var visit = _settingsVisit;
+            bool Current() => visit == _settingsVisit && client.IsCurrentIdentityContext(owner);
             var result = await Dialogs.ProfileEditorDialog.ShowWithContextAsync(XamlRoot, profile);
             var saved = result.Profile;
-            if (saved == null) return;
+            if (saved == null || !Current()) return;
 
             var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
             if (string.Equals(saved.Id, auth.SelectedProfileId, StringComparison.Ordinal))
             {
-                var profileToken = App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>().ProfileToken;
+                var profileToken = client.ProfileToken;
                 if (string.IsNullOrWhiteSpace(profileToken) &&
                     !string.IsNullOrWhiteSpace(result.Pin) &&
                     saved.HasPin)
@@ -7114,6 +7137,7 @@ _webhookPlexAuthCts?.Cancel();
                     {
                         var verification = await App.Services.GetRequiredService<SiloPlayer.Core.Api.AuthApi>()
                             .VerifyPinAsync(saved.Id, result.Pin);
+                        if (!Current()) return;
                         if (verification.Valid && !string.IsNullOrWhiteSpace(verification.ProfileToken))
                         {
                             profileToken = verification.ProfileToken;
@@ -7128,6 +7152,7 @@ _webhookPlexAuthCts?.Cancel();
                     }
                     catch (Exception ex)
                     {
+                        if (!Current()) return;
                         App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
                             .Error(ProfilePinFeedback.Lockout(ex) is { } lockout
                                 ? L("web.settings.profiles.savedWithLockout", $"Profile saved. {lockout}", Args(("lockout", lockout))) : L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
@@ -7136,9 +7161,10 @@ _webhookPlexAuthCts?.Cancel();
                     }
                 }
 
-                auth.SelectProfile(saved.Id, profileToken, saved);
+                // Refresh metadata and PIN proof without retiring the same listener's playback.
+                auth.SelectProfile(saved.Id, profileToken, saved, keepIdentity: true);
             }
-            await LoadProfilesAsync();
+            if (Current()) await LoadProfilesAsync();
         }
         catch (Exception ex)
         {

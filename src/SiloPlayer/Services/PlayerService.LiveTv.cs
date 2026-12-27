@@ -58,13 +58,13 @@ public partial class PlayerService
     private async Task<bool> OpenLiveChannelAsync(LiveChannelRequest? request, bool restored, CancellationToken cancellationToken)
     {
         // A superseded press is not an empty lineup: only the latter should show a toast.
-        if (cancellationToken.IsCancellationRequested) return true;
+        if (cancellationToken.IsCancellationRequested || LocalStartsBlocked) return true;
         using var intent = BeginPlayIntent();
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         var client = _localAuthority.ApiClient;
         var settingsOwner = client.CaptureSettingsIdentityContext();
         var owner = settingsOwner.Identity;
-        bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) && !cancellationToken.IsCancellationRequested
+        bool Current() => !LocalStartsBlocked && ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) && !cancellationToken.IsCancellationRequested
             && closeGeneration == Volatile.Read(ref _closeGeneration) && client.CaptureSettingsIdentityContext() == settingsOwner;
         if (request == null)
         {
@@ -105,7 +105,7 @@ public partial class PlayerService
             // A title that plays is stopped first: both take a stream of the account.
             if (_closing || State != PlayerState.Idle || _channel != null || _playbackManager != null || _playbackCts != null)
             {
-                var closing = CloseAsync();
+                var closing = CloseLocalAsync();
                 // Close advances the generation synchronously. Accept our close, not a later one.
                 closeGeneration = Volatile.Read(ref _closeGeneration);
                 await closing;

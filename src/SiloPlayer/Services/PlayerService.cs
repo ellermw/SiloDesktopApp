@@ -1399,13 +1399,17 @@ public partial class PlayerService : IDisposable
         var manager = _playbackManager;
         if (manager?.SessionId == null)
             return;
+        var generation = Volatile.Read(ref _playRequestGeneration);
+        var session = manager.CurrentSession;
+        var book = CaptureAudiobookProgress(manager, mediaPosition);
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await manager.ReportProgressNowAsync(ToSessionPosition(mediaPosition), paused, cts.Token)
                 .ConfigureAwait(false);
-            if (IsAudiobook)
-                await ReportAudiobookProgressAsync(mediaPosition, force: true).ConfigureAwait(false);
+            if (book != null && !_closing && ReferenceEquals(session, manager.CurrentSession) &&
+                generation == Volatile.Read(ref _playRequestGeneration))
+                await SaveAudiobookProgressAsync(book, force: true).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2359,7 +2363,7 @@ public partial class PlayerService : IDisposable
         SettingsIdentityContext SettingsIdentity);
     private PlaybackProgressOwner? _playbackProgressOwner;
     private readonly object _progressSaveGate = new();
-    private readonly List<(Task Save, ApiIdentityContext? Identity)> _profileProgressSaves = [];
+    private readonly List<(Task Save, ApiIdentityContext? Identity, Task? BookSave, string? BookId)> _profileProgressSaves = [];
     private Task _pendingProgressSave = Task.CompletedTask;
     /// <summary>Outstanding final writes belonging to the current local playback identity.</summary>
     public Task PendingProgressSave
@@ -2385,13 +2389,25 @@ public partial class PlayerService : IDisposable
     private ApiIdentityContext? ProgressIdentityFor(PlaybackManager? manager) =>
         _playbackProgressOwner is { } owner && ReferenceEquals(owner.Manager, manager) ? owner.Identity : null;
 
-    private void TrackFinalProgressSave(Task save, ApiIdentityContext? identity, bool local)
+    // Ordinary close (including logout) still waits for cumulative book progress. A
+    // replay must not race an older force-overwrite, even after leaving and returning.
+    private Task PendingBookSaves(string? contentId = null)
+    {
+        var current = _localAuthority.ApiClient.CaptureIdentityContext();
+        lock (_progressSaveGate)
+            return Task.WhenAll(_profileProgressSaves.Where(entry => entry.BookSave is { IsCompleted: false } &&
+                (contentId == null || entry.BookId == contentId) && entry.Identity is { } owner &&
+                owner.AuthenticationGeneration == current.AuthenticationGeneration && owner.BaseUrl == current.BaseUrl &&
+                owner.ProfileId == current.ProfileId).Select(entry => entry.BookSave!));
+    }
+
+    private void TrackFinalProgressSave(Task save, ApiIdentityContext? identity, bool local, Task? bookSave = null, string? bookId = null)
     {
         lock (_progressSaveGate)
         {
             _pendingProgressSave = Task.WhenAll(_pendingProgressSave, save);
             _profileProgressSaves.RemoveAll(entry => entry.Save.IsCompleted);
-            if (local) _profileProgressSaves.Add((save, identity));
+            if (local) _profileProgressSaves.Add((save, identity, bookSave, bookId));
         }
     }
     public event Action? ContentLoaded; // fired when file is loaded and decoding starts
@@ -2742,9 +2758,55 @@ public partial class PlayerService : IDisposable
     private void UpdatePlaybackManagerPosition(double absolutePosition, bool paused) =>
         _playbackManager?.UpdatePosition(ToSessionPosition(absolutePosition), paused);
 
-    private async Task ReportAudiobookProgressAsync(double position, bool force = false)
+    private void ClearAudiobookState()
     {
-        if (!IsAudiobook || string.IsNullOrWhiteSpace(ContentId) || _audiobookTotalDurationSeconds <= 0)
+        IsAudiobook = false;
+        _completedAudiobook = null;
+        _audiobookPausedAt = null;
+        _audiobookChapterCache = null;
+        AudiobookPosterUrl = null;
+        AudiobookAuthor = null;
+        AudiobookNarrator = null;
+        _audiobookPartOffsetSeconds = 0;
+        _audiobookTotalDurationSeconds = 0;
+        Interlocked.Exchange(ref _lastAudiobookProgressReportTicks, 0);
+    }
+
+    private void RetireFailedPreparation()
+    {
+        _playbackProgressOwner = null;
+        if (!IsAudiobook) return;
+        ClearAudiobookSleepTimer();
+        ClearAudiobookState();
+        _requestedMediaFileId = null;
+        _transportStartPosition = null;
+        Versions = [];
+        Title = "";
+        Subtitle = null;
+        Position = Duration = 0;
+    }
+
+    private sealed record BookProgress(PlaybackProgressOwner Owner, CatalogApi Catalog, string Content,
+        double Position, double Duration);
+
+    private BookProgress? CaptureAudiobookProgress(PlaybackManager? manager, double position)
+    {
+        var owner = _playbackProgressOwner;
+        var content = ContentId;
+        var duration = _audiobookTotalDurationSeconds;
+        if (!IsAudiobook || string.IsNullOrWhiteSpace(content) || duration <= 0 || manager?.CurrentSession == null ||
+            owner == null || !ReferenceEquals(manager, owner.Manager) || manager.WatchDetail?.ContentId != content)
+            return null;
+        return new(owner, _catalogApi, content, _completedAudiobook?.Position ?? position, duration);
+    }
+
+    private Task ReportAudiobookProgressAsync(double position, bool force = false) =>
+        SaveAudiobookProgressAsync(CaptureAudiobookProgress(_playbackManager, position), force);
+
+    private async Task SaveAudiobookProgressAsync(BookProgress? book, bool force)
+    {
+        if (book == null || !ReferenceEquals(book.Owner, _playbackProgressOwner) ||
+            !ReferenceEquals(book.Owner.Manager, _playbackManager))
             return;
         var now = DateTime.UtcNow.Ticks;
         var previous = Interlocked.Read(ref _lastAudiobookProgressReportTicks);
@@ -2753,10 +2815,8 @@ public partial class PlayerService : IDisposable
         Interlocked.Exchange(ref _lastAudiobookProgressReportTicks, now);
         try
         {
-            // The book belongs to the profile that started it. A report left over after a switch is dropped, not saved to the next one.
-            var owner = ProgressIdentityFor(_playbackManager) ?? _apiClient.CaptureIdentityContext();
-            await _catalogApi.SyncProgressAsync(owner, AudiobookProgressSync.Create(
-                ContentId, _completedAudiobook?.Position ?? position, _audiobookTotalDurationSeconds)).ConfigureAwait(false);
+            await book.Catalog.SyncProgressAsync(book.Owner.Identity, AudiobookProgressSync.Create(
+                book.Content, book.Position, book.Duration)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -3043,6 +3103,10 @@ public partial class PlayerService : IDisposable
         TvProgram? tvProgram = null)
     {
         if (cancellationToken.IsCancellationRequested) return;
+        var local = authority == null || ReferenceEquals(authority, _localAuthority);
+        var admissionOwner = _localAuthority.ApiClient.CaptureIdentityContext();
+        bool Retired() => local && (LocalStartsBlocked || !_localAuthority.ApiClient.IsCurrentIdentityContext(admissionOwner));
+        if (local && LocalStartsBlocked) return;
         PlayIntent intent;
         var background = committedShufflePick || (automaticContinuation && confirmedIntent == null);
         lock (_playIntentGate)
@@ -3088,6 +3152,7 @@ public partial class PlayerService : IDisposable
         CancellationTokenSource? previousIntent = null;
         lock (_playIntentGate)
         {
+            if (Retired()) { ReportAbandonedPlayback(expectedOwner); return; }
             if (background && (PendingReplacement() != null || cancellationToken.IsCancellationRequested)) return;
             if ((!background && !ReferenceEquals(intent, _latestPlayIntent)) || shuffleStart?.Current() == false) return;
             // Claim and consume together: no refused reservation may leave an
@@ -3127,6 +3192,7 @@ public partial class PlayerService : IDisposable
             await _authoritySwitchGate.WaitAsync(cancellationToken);
             try
             {
+                if (Retired()) { ReportAbandonedPlayback(expectedOwner); return; }
                 // Close retires queued still actions even after _closing resets.
                 // Check before canceling playback or preparing the replacement;
                 // an intentional authority-switch close below is not a queued wait.
@@ -3137,19 +3203,23 @@ public partial class PlayerService : IDisposable
                     _ = FlushSubtitleOffsetAsync();
                     CancelPendingPlayRequest();
                 }
-                if (_closing)
-                    await CloseAsync();
+                // Do not hold the authority gate behind an unrelated listener's network
+                // write. PlayRequestAsync waits for a same-book save under its own token.
+                if (_closing) await CloseLocalAsync();
                 cancellationToken.ThrowIfCancellationRequested();
+                if (Retired()) { ReportAbandonedPlayback(expectedOwner); return; }
                 if (expectedOwner.HasValue && (!IsCurrentOwner() || (supersedesPreparation && closeGeneration != Volatile.Read(ref _closeGeneration))))
                 { ReportAbandonedPlayback(expectedOwner); return; }
                 // A live channel gives its stream and the player up before anything else starts, whoever asked for it.
                 if (_channel != null && tvProgram == null) await CloseAsync();
                 cancellationToken.ThrowIfCancellationRequested();
+                if (Retired()) { ReportAbandonedPlayback(expectedOwner); return; }
                 if (!ReferenceEquals(_activeAuthority, nextAuthority))
                 {
                     await CloseAsync();
                     try { await _pendingProgressSave; } catch { /* The outgoing manager reports final-write failures. */ }
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (Retired()) { ReportAbandonedPlayback(expectedOwner); return; }
                     if (expectedOwner.HasValue && !IsCurrentOwner())
                     { ReportAbandonedPlayback(expectedOwner); return; }
                     _activeAuthority = nextAuthority;
@@ -3255,7 +3325,7 @@ public partial class PlayerService : IDisposable
         ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation, ShuffleStart? shuffleStart,
         bool roomPlayback)
     {
-        if (_closing)
+        if (_closing || (!HasRemoteAuthority && LocalStartsBlocked))
         { ReportAbandonedPlayback(expectedOwner); return; }
 
         App.Services.GetService<ThemeMusicService>()?.Interrupt();
@@ -3276,6 +3346,7 @@ public partial class PlayerService : IDisposable
         {
             await _playRequestGate.WaitAsync(ownerToken);
             gateEntered = true;
+            if (!HasRemoteAuthority) await PendingBookSaves(contentId).WaitAsync(ownerToken);
             if (expectedOwner is { } owner && !IsCurrentViewerPlayOwner(_activeAuthority, owner))
             { ReportAbandonedPlayback(expectedOwner); return; }
             ResetStartupTelemetry();
@@ -3902,6 +3973,7 @@ public partial class PlayerService : IDisposable
                 WatchDirectTransport(null);
                 _playbackManager = null;
                 _playbackCts = null;
+                RetireFailedPreparation();
                 IsLoading = false;
                 // Preserve the EOF guard during a reserved hand-off, but leave
                 // cleanup for the latest reservation if it never reaches core.
@@ -3933,6 +4005,7 @@ public partial class PlayerService : IDisposable
                 _watchDetailPrefetches.Invalidate(WatchPreparationKey(contentId, libraryId, fileId));
             var (errTitle, errDetail) = DescribePlaybackError(ex);
             ErrorMessage = errDetail;
+            _playbackProgressOwner = null;
             IsLoading = false;
             SetSwitchingContent(false);
 
@@ -3951,6 +4024,8 @@ public partial class PlayerService : IDisposable
             }
             _playbackCts?.Dispose();
             _playbackCts = null;
+            if (IsAudiobook) ContentId = null;
+            RetireFailedPreparation();
             if (tvProgram != null)
             {
                 // The channel says so, and tries again or waits for the next program.
@@ -10479,7 +10554,13 @@ public partial class PlayerService : IDisposable
     private readonly object _closeTaskGate = new();
     private TaskCompletionSource? _closeCompletion;
 
-    public Task CloseAsync()
+    public async Task CloseAsync()
+    {
+        await CloseLocalAsync();
+        await PendingBookSaves();
+    }
+
+    private Task CloseLocalAsync()
     {
         lock (_closeTaskGate)
         {
@@ -10529,9 +10610,7 @@ public partial class PlayerService : IDisposable
         string? closedContentId = ContentId;
         var closingManager = _playbackManager;
         var (closedPosition, closedDuration) = ProgressSample(closingManager, PlaybackRecoveryPosition, CurrentMediaDuration);
-        var audiobookProgressTask = IsAudiobook
-            ? ReportAudiobookProgressAsync(closedPosition, force: true)
-            : Task.CompletedTask;
+        var audiobookProgressTask = SaveAudiobookProgressAsync(CaptureAudiobookProgress(closingManager, closedPosition), force: true);
         var unpublishedRoomPreparation = closingManager?.RoomPreparationPending == true;
         var closingIdentity = ProgressIdentityFor(closingManager);
         var multipartProgress = closingManager?.UsesMultipartTimeline == true;
@@ -10542,7 +10621,8 @@ public partial class PlayerService : IDisposable
                 isPaused: true)
             : Task.CompletedTask;
         var closedFinalSave = Task.WhenAll(sessionStopTask, audiobookProgressTask);
-        TrackFinalProgressSave(closedFinalSave, closingIdentity, local: !HasRemoteAuthority);
+        TrackFinalProgressSave(closedFinalSave, closingIdentity, local: !HasRemoteAuthority,
+            bookSave: audiobookProgressTask, bookId: closedContentId);
 
         // B15 + F4: publish PlaybackProgressUpdated so Home / History /
         // ItemDetail view models reflect the new position without waiting
@@ -10597,8 +10677,7 @@ public partial class PlayerService : IDisposable
             if (ReferenceEquals(_playbackProgressOwner?.Manager, closingManager)) _playbackProgressOwner = null;
             _ = FinishClosingSessionAsync(closingManager, sessionStopTask);
         }
-        await audiobookProgressTask.ConfigureAwait(false);
-
+        // The immutable final save is tracked above; it no longer owns the local surface.
         ContentId = null;
         Title = "";
         Subtitle = null;
@@ -10620,14 +10699,7 @@ public partial class PlayerService : IDisposable
         _canSeekAnywhere = true;
         _activeQualityTier = "original";
         _requestedMediaFileId = null;
-        IsAudiobook = false;
-        _completedAudiobook = null;
-        AudiobookPosterUrl = null;
-        AudiobookAuthor = null;
-        AudiobookNarrator = null;
-        _audiobookPartOffsetSeconds = 0;
-        _audiobookTotalDurationSeconds = 0;
-        Interlocked.Exchange(ref _lastAudiobookProgressReportTicks, 0);
+        ClearAudiobookState();
         _pendingSubtitleSelection = null;
         _pendingInitialServerSubtitleIndex = null;
         _autoSkipMarkerIdentity.Clear();

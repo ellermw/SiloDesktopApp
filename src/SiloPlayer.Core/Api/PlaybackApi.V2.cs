@@ -256,7 +256,8 @@ public partial class PlaybackApi
         return receipt;
     }
 
-    private async Task<PlaybackMutationReceipt> StopV2Async(string sessionId, CancellationToken ct)
+    internal async Task<PlaybackMutationReceipt> StopV2Async(string sessionId, CancellationToken ct,
+        double? finalPosition = null, bool isPaused = false)
     {
         var state = Session(sessionId);
         Dictionary<string, object?> body;
@@ -271,11 +272,18 @@ public partial class PlaybackApi
                     ["installation_id"] = state.InstallationId,
                     ["stop_id"] = Guid.NewGuid().ToString(),
                 };
-                if (state.LastSample is { } sample)
+                // A blocked progress request need not delay retirement. Sequence the final
+                // sample on DELETE itself, after any already-issued POST, even on retry.
+                if (finalPosition == null && state.LastSample is { } sample)
+                {
+                    finalPosition = sample.Position;
+                    isPaused = sample.IsPaused;
+                }
+                if (finalPosition is double position)
                 {
                     state.StopBody["sequence"] = checked(++state.Sequence);
-                    state.StopBody["position"] = sample.Position;
-                    state.StopBody["is_paused"] = sample.IsPaused;
+                    state.StopBody["position"] = position;
+                    state.StopBody["is_paused"] = isPaused;
                 }
             }
             body = state.StopBody;

@@ -1794,8 +1794,9 @@ public partial class PlaybackManager : IDisposable
 
         try
         {
-            await _progressGuard.WaitAsync(operationCts.Token).ConfigureAwait(false);
-            guardEntered = true;
+            // Leave time for DELETE before a profile switch retires this identity. A
+            // concurrent POST already owns a lower sequence than the stop's sample.
+            guardEntered = await _progressGuard.WaitAsync(TimeSpan.FromSeconds(1), operationCts.Token).ConfigureAwait(false);
 
             // A newer session may have replaced the captured one while an
             // older progress request was draining. Never tear that session down.
@@ -1810,7 +1811,8 @@ public partial class PlaybackManager : IDisposable
                 return true;
             }
 
-            if (double.IsFinite(position) && !RoomPreparationPending)
+            var sendPosition = double.IsFinite(position) && !RoomPreparationPending;
+            if (guardEntered && sendPosition)
             {
                 try
                 {
@@ -1820,7 +1822,7 @@ public partial class PlaybackManager : IDisposable
                         sessionId,
                         position,
                         paused,
-                        progressCts.Token).ConfigureAwait(false);
+                        progressCts.Token).WaitAsync(progressCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -1836,7 +1838,10 @@ public partial class PlaybackManager : IDisposable
             {
                 using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(operationCts.Token);
                 stopCts.CancelAfter(TimeSpan.FromSeconds(15));
-                await _playbackApi.StopPlaybackAsync(sessionId, stopCts.Token).ConfigureAwait(false);
+                if (!guardEntered && sendPosition)
+                    await _playbackApi.StopV2Async(sessionId, stopCts.Token, position, paused).ConfigureAwait(false);
+                else
+                    await _playbackApi.StopPlaybackAsync(sessionId, stopCts.Token).ConfigureAwait(false);
                 retired = true;
             }
             catch (OperationCanceledException)
