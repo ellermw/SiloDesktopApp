@@ -41,6 +41,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private bool _followsSources;
     private string? _attentionKey;
     private readonly ToastService? _toast;
+    private readonly AdminLiveViewersStore? _liveViewers = LiveViewersFromServices();
     private readonly IDashboardLayoutCache _cache;
     private readonly TimeProvider _time;
     private readonly Grid _root = new();
@@ -96,6 +97,13 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private static DashboardLayoutWrites? WritesFromServices()
     {
         try { return App.Services.GetService<DashboardLayoutWrites>(); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>The people watching live channels. The shell asks for them while Admin is shown; without a shell nobody does.</summary>
+    private static AdminLiveViewersStore? LiveViewersFromServices()
+    {
+        try { return App.Services.GetService<AdminLiveViewersStore>(); }
         catch (InvalidOperationException) { return null; }
     }
 
@@ -313,6 +321,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _pageMounts.AddRange(_store.MountAttention());
         FollowSources(true);
         _ = LoadLayoutAsync(_sync, _store);
+        _ = _liveViewers?.EnsureAsync();
         RenderAll();
     }
 
@@ -522,7 +531,11 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _updatedLabel.VerticalAlignment = VerticalAlignment.Center;
         _headerGroup.Children.Add(_updatedLabel);
         var refresh = OutlineButton(DashboardText.T("web.admin.dashboard.page.refresh"),
-            "refresh-cw", async (_, _) => { if (_store is { } s) await s.RefreshDashboardAsync(manual: true, freshInsights: true); });
+            "refresh-cw", async (_, _) =>
+            {
+                if (_store is { IsCurrent: true } s)
+                    await s.RefreshDashboardAsync(manual: true, freshInsights: true, liveViewers: _liveViewers);
+            });
         refresh.MinWidth = 132;
         var customize = OutlineButton(DashboardText.T("web.admin.dashboard.page.customize"),
             "layout-dashboard", (_, _) => ToggleCustomizing());
@@ -669,6 +682,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
                 var context = new DashboardWidgetContext
                 {
                     Store = store,
+                    Live = _liveViewers,
                     Id = entry.Id,
                     Range = DashboardLayoutDocument.EffectiveRange(entry),
                     SetRange = range => _sync?.SetWidgetRange(entry.Id, range),

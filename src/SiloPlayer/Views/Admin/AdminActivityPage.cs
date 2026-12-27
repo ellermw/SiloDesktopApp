@@ -69,6 +69,7 @@ public sealed partial class AdminActivityPage : UserControl
             _api = App.Services.GetService<AdminMonitorApi>();
             _toasts = App.Services.GetService<ToastService>();
             _settings = App.Services.GetService<SettingsService>();
+            _live = App.Services.GetService<AdminLiveViewersStore>();
             _savedLayout = AdminActivityLayoutRules.Parse(_settings?.Load().AdminActivityLayout);
             time = App.Services.GetService<TimeProvider>() ?? time;
         }
@@ -83,6 +84,8 @@ public sealed partial class AdminActivityPage : UserControl
         _page.Children.Add(new Border { Child = _filterHost, CornerRadius = new(16), Background = A.Solid(A.Surface) });
         _filterHost.Margin = new(12);
         _page.Children.Add(_summaryHost);
+        BuildLive();
+        _page.Children.Add(_liveHost);
         _page.Children.Add(_tableHost);
         _tableHost.SizeChanged += (_, e) =>
         {
@@ -91,6 +94,7 @@ public sealed partial class AdminActivityPage : UserControl
             var columns = Math.Max(1, (int)((_tableWidth + 12) / (336 + 12)));
             var cardsChanged = _cardColumns != columns;
             _cardColumns = columns;
+            if (cardsChanged) ArrangeLiveCards();
             if (Layout == AdminActivityLayout.Cards ? cardsChanged : wasWide != IsWideTable) RenderTable();
         };
         SizeChanged += (_, _) =>
@@ -104,10 +108,11 @@ public sealed partial class AdminActivityPage : UserControl
             if (_active) RenderTable();
         };
         BuildFilterControls();
-        Loaded += (_, _) => { if (_navigated) Activate(); _livePositions.Resume(); };
+        Loaded += (_, _) => { if (_navigated) Activate(); _livePositions.Resume(); SyncLiveClock(); };
         Unloaded += (_, _) =>
         {
             _livePositions.Stop();
+            _liveClock.Stop();
             DispatcherQueue.TryEnqueue(() => { if (!IsLoaded) Deactivate(clearVisuals: false); });
         };
     }
@@ -153,6 +158,7 @@ public sealed partial class AdminActivityPage : UserControl
             window.Activated += OnWindowActivated;
         }
         Recapture();
+        AttachLive();
         Render(_store?.Current ?? ServerActivitySnapshot.Empty);
     }
 
@@ -179,6 +185,7 @@ public sealed partial class AdminActivityPage : UserControl
             window.VisibilityChanged -= OnWindowVisibilityChanged;
             window.Activated -= OnWindowActivated;
         }
+        DetachLive();
         RetireLease(clearVisuals);
     }
 
@@ -209,6 +216,7 @@ public sealed partial class AdminActivityPage : UserControl
         _detailsOpener = null;
         _openingButton = null;
         _snapshot = ServerActivitySnapshot.Empty;
+        RetireLive(clearVisuals);
         _list.Search = "";
         _list.ClearFilters();
         _ipOpen = false;
@@ -272,7 +280,7 @@ public sealed partial class AdminActivityPage : UserControl
         if (_store == null || _refreshing || _lease is not { } lease) return;
         _refreshing = true;
         if (_snapshot.SessionsError != null) RenderTable();
-        try { await _store.RefreshSessionsAsync(); }
+        try { await Task.WhenAll(_store.RefreshSessionsAsync(), _live?.RefreshAsync() ?? Task.CompletedTask); }
         finally
         {
             if (ReferenceEquals(lease, _lease))
@@ -303,8 +311,9 @@ public sealed partial class AdminActivityPage : UserControl
         // Forget per-row state for sessions that ended.
         foreach (var gone in _rowStates.Keys.Except(snapshot.Sessions.Select(s => s.SessionId)).ToArray())
             _rowStates.Remove(gone);
-        if (!snapshot.IsActingAdmin || !snapshot.SessionsLoaded)
+        if (!snapshot.IsActingAdmin || !snapshot.SessionsLoaded || HoldsForLive())
         {
+            _liveHost.Visibility = Visibility.Collapsed;
             _summaryHost.Children.Clear();
             _summaryHost.Visibility = Visibility.Collapsed;
             _ipLookupHost.Children.Clear();
@@ -319,6 +328,7 @@ public sealed partial class AdminActivityPage : UserControl
         RenderIpLookup();
         RenderFilterRow();
         RenderFilterStatus();
+        RenderLive();
         RenderTable();
     }
 
@@ -445,9 +455,7 @@ public sealed partial class AdminActivityPage : UserControl
         {
             _list.Search = _searchBox.Text;
             if (!_active || !_snapshot.SessionsLoaded) return;
-            RenderFilterRow();
-            RenderFilterStatus();
-            RenderTable();
+            RefreshListViews();
         };
         RenderFilterRow();
     }
@@ -579,7 +587,7 @@ public sealed partial class AdminActivityPage : UserControl
         while (_filterRow.Children.Count > 1) _filterRow.Children.RemoveAt(_filterRow.Children.Count - 1);
         // Segmented groups, one per filter (e130f262d SEGMENTED_GROUP_CLASS / segmentClass): a 1px border-coloured gap between h-[30px] segments.
         var methodSegments = new List<(UIElement Content, string Name, bool Selected, string? Tip, Action Click)>();
-        foreach (var method in AdminActivityListState.MethodCounts(_snapshot.Sessions))
+        foreach (var method in AdminActivityListState.MethodCounts(_snapshot.Sessions, _liveSnapshot.Entries))
         {
             var selected = _list.MethodFilter == method.Meta.Key;
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -597,9 +605,12 @@ public sealed partial class AdminActivityPage : UserControl
             _filterRow.Children.Add(group);
         }
         var typeSegments = new List<(UIElement Content, string Name, bool Selected, string? Tip, Action Click)>();
-        foreach (var (type, key) in new[] { ("movie", "web.admin.activity.filter.movies"), ("episode", "web.admin.activity.filter.series") })
+        var types = new List<(string Type, string Text)> { ("movie", AdminText.T("web.admin.activity.filter.movies")), ("episode", AdminText.T("web.admin.activity.filter.series")) };
+        // While somebody watches a live channel, and while it is on: the last of them leaving does not leave a filter with no button.
+        if (_liveSnapshot.Entries.Count > 0 || _list.TypeFilter == AdminActivityListState.LiveType) types.Add((AdminActivityListState.LiveType, AdminLiveActivityText.T("activity.title")));
+        foreach (var (type, text) in types)
         {
-            var text = AdminText.T(key); var selected = _list.TypeFilter == type; var captured = type;
+            var selected = _list.TypeFilter == type; var captured = type;
             typeSegments.Add((SegmentLabel(text, selected), text, selected, null, () => { _list.ToggleType(captured); RefreshListViews(); }));
         }
         _filterRow.Children.Add(SegmentedGroup(typeSegments));
@@ -639,7 +650,8 @@ public sealed partial class AdminActivityPage : UserControl
             return ((UIElement)content, text, layout == Layout, (string?)null, (Action)(() => ChooseLayout(layout)));
         }).ToArray());
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, AdminText.T("web.admin.activity.view.label"));
-        trailing.Children.Add(toggle);
+        // The choice is the library list's. A server without live channels keeps it in place whatever it lists.
+        if (!_liveSnapshot.On || _snapshot.Sessions.Count > 0) trailing.Children.Add(toggle);
         var lookup = A.Outline(AdminText.T("web.admin.activity.ipLookup.heading"), "globe");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(lookup, AdminText.T("web.admin.activity.ipLookup.heading"));
         lookup.Click += (_, _) => _ = ShowIpLookupAsync();
@@ -727,18 +739,28 @@ public sealed partial class AdminActivityPage : UserControl
     private void RenderFilterStatus()
     {
         _summaryHost.Children.Clear();
-        _summaryHost.Visibility = _snapshot.SessionsHaveData ? Visibility.Visible : Visibility.Collapsed;
+        _summaryHost.Visibility = Visibility.Collapsed;
         if (!_snapshot.SessionsHaveData) return;
-        _summaryHost.Children.Add(A.Text(AdminActivityPresentation.ActivitySummary(_snapshot.Sessions), 13, A.Muted, trim: false));
-        if (!_list.ShowsFilterStatus) return;
-        var shown = _list.Apply(_snapshot.Sessions).Count;
-        _summaryHost.Children.Add(A.Text(AdminActivityListState.ShowingText(shown, _snapshot.Sessions.Count), 12, A.Muted, trim: false));
+        var library = _snapshot.Sessions;
+        var live = _liveSnapshot;
+        // Everybody who plays something is known: both lists were read, and neither is an older one.
+        var complete = live.Complete && !(live.On && _snapshot.SessionsError != null);
+        if (library.Count > 0 || complete && !live.On)
+        {
+            var summary = AdminActivityPresentation.ActivitySummary(library);
+            if (library.Count > 0 && (live.Entries.Count > 0 || !complete)) summary = AdminLiveActivityText.T("web.admin.activity.summary.library") + " · " + summary;
+            _summaryHost.Children.Add(A.Text(summary, 13, A.Muted, trim: false));
+        }
+        if (_list.ShowsFilterStatus && complete)
+            _summaryHost.Children.Add(A.Text(AdminActivityListState.ShowingText(_list.Apply(library).Count + _list.ApplyLive(live.Entries).Count, library.Count + live.Entries.Count), 12, A.Muted, trim: false));
+        if (_summaryHost.Children.Count > 0) _summaryHost.Visibility = Visibility.Visible;
     }
 
     private void RefreshListViews()
     {
         RenderFilterRow();
         RenderFilterStatus();
+        RenderLive();
         RenderTable();
     }
 }
