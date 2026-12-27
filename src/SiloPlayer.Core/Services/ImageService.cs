@@ -55,6 +55,19 @@ public class ImageService : IDisposable
 
     internal ArtworkDiskCache DiskCache => _diskCache;
 
+    /// <summary>A file accepted by the downloader failed native image decoding.</summary>
+    public void RejectImageDecode(string contentId, string imageType, string url)
+    {
+        var (key, fileName) = GetArtworkKey(contentId, imageType, url);
+        _diskCache.RejectDecode(fileName);
+        lock (_memoryGate)
+        {
+            if (!_memoryCache.Remove(key, out var entry)) return;
+            _evictionOrder.Remove(entry);
+            _currentMemoryBytes -= entry.Value.Bytes.Length;
+        }
+    }
+
     /// <summary>Estimates readable, cache-shaped files outside the active linked cache. Does not verify ownership or change files.</summary>
     internal Task<(string TargetPath, string? ActiveDirectoryName, long CandidateBytes)?> ReviewLegacyArtworkStorageAsync()
         => Task.Run(_diskCache.ReviewLegacyStorage);
@@ -619,11 +632,18 @@ public class ImageService : IDisposable
 
     internal static string NormalizeImageUrlForCache(string url, string? serverBaseUrl = null)
     {
-        // Catalog artwork is a URI reference. Its key names the image; exp and sig authorize the read.
+        // Only a server-relative catalog reference establishes the Silo route here.
+        // An absolute URL on another origin can use the same path for a different protocol.
         if (url.StartsWith("/api/v2/artwork/", StringComparison.Ordinal))
         {
             var path = url.Split('#', 2)[0].Split('?', 2);
-            var query = path.Length == 2 ? BuildStableQuery(path[1], "exp") : "";
+            if (path.Length == 1) return path[0];
+            var fields = path[1].Split('&');
+            if (!fields.Any(pair => pair.StartsWith("exp=", StringComparison.Ordinal) && long.TryParse(pair.AsSpan(4), out _)) ||
+                !fields.Any(pair => pair.StartsWith("sig=", StringComparison.Ordinal) && pair.Length > 4))
+                return path[0] + "?" + path[1];
+            var query = string.Join('&', fields.Where(pair => !pair.StartsWith("exp=", StringComparison.Ordinal)
+                && !pair.StartsWith("sig=", StringComparison.Ordinal)));
             return query.Length == 0 ? path[0] : path[0] + "?" + query;
         }
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
@@ -636,7 +656,7 @@ public class ImageService : IDisposable
             // content, so its expiry (and signature) are only the permission to read it: a renewed link is the same
             // picture. TV links are signed again with every read of the channels.
             Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri, serverBaseUrl) is null
-                && !Tv.TvImages.IsServed(uri.AbsolutePath) && !uri.AbsolutePath.StartsWith("/api/v2/artwork/", StringComparison.Ordinal) ? null : "exp")
+                && !Tv.TvImages.IsServed(uri.AbsolutePath) ? null : "exp")
         };
 
         return builder.Uri.GetComponents(
@@ -689,7 +709,6 @@ public class ImageService : IDisposable
             name.Equals("authorization", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("jwt", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("sig", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("st", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("se", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("sp", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("spr", StringComparison.OrdinalIgnoreCase) ||

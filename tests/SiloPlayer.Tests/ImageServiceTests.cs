@@ -73,6 +73,32 @@ public sealed class ImageServiceTests
     }
 
     [Fact]
+    public async Task RejectedNativeDecodeDoesNotMaskARenewedDownload()
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            using var service = new ImageService(cacheDir);
+            var requests = 0;
+            using var http = new HttpClient(new DelegateHandler((_, _) =>
+                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
+                })));
+            const string old = "https://cdn.example.test/p.jpg?X-Amz-Signature=old";
+            const string fresh = "https://cdn.example.test/p.jpg?X-Amz-Signature=new";
+            var path = await service.GetImageDiskPathAsync("movie", "poster", old, http);
+            Assert.NotNull(path);
+            service.RejectImageDecode("movie", "poster", old);
+            Assert.Equal(path, await service.GetImageDiskPathAsync("movie", "poster", fresh, http));
+            Assert.Equal(new byte[] { 2 }, await File.ReadAllBytesAsync(path));
+            Assert.Equal(path, await service.GetImageDiskPathAsync("movie", "poster", fresh, http));
+            Assert.Equal(2, requests);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
+    [Fact]
     public async Task GetImageDiskPathAsync_ReusesPoster_WhenOnlySignedQueryChanges()
     {
         var cacheDir = CreateTempCacheDir();

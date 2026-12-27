@@ -50,7 +50,7 @@ internal sealed class ArtworkDiskCache : IDisposable
     private int _queued;
 
     private sealed record VerifiedDirectory(string Path, WindowsCacheDirectory.FileIdentity Identity, bool IsPrivate);
-    private sealed record Entry(long Size, long Written, long Used);
+    private sealed record Entry(long Size, long Written, long Used, bool DecodeFailed = false);
     private sealed record Protection(string Name, long Seen);
     private readonly record struct DiskFile(string Name, long Size, long Written, long Accessed, FileAttributes Attributes)
     {
@@ -270,6 +270,18 @@ internal sealed class ArtworkDiskCache : IDisposable
             && string.Equals(directory.Path, expected.Path, StringComparison.OrdinalIgnoreCase)
             && directory.TryAdoptFromParent(name, _maxImageBytes);
 
+    // Bypass the failed revision immediately, including the download's second cache check.
+    // Maintenance owns deletion; a successful replacement records a fresh entry.
+    internal void RejectDecode(string name)
+    {
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(name, out var entry)) return;
+            _entries[name] = entry with { DecodeFailed = true };
+            QueueChange(name);
+        }
+    }
+
     internal void RecordDownload(string path)
     {
         if (ReadFile(Path.GetFileName(path)) is { } file)
@@ -311,6 +323,7 @@ internal sealed class ArtworkDiskCache : IDisposable
         if (!file.IsRegular || file.Size <= 0 || file.Size > _maxImageBytes) return false;
         var validated = _entries.TryGetValue(file.Name, out var known)
             && known.Size == file.Size && known.Written == file.Written;
+        if (validated && known!.DecodeFailed) return false;
         if (validated && !verifyAccess) return true;
         try
         {

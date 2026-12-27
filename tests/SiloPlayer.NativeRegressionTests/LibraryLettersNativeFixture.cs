@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
@@ -46,7 +47,7 @@ internal static class LibraryLettersNativeFixture
         try
         {
             var runs = verifyScanRefresh
-                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
+                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
                 : verifySecondBoundary
                 ? new[] { ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "query"), ("movie", 1280, 1000, "manual"), ("movie", 1280, 1000, "visit") }
                 : verifyCursorRecovery ? new[] { ("movie", 1280, 1000, "success"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "manual") }
@@ -57,6 +58,7 @@ internal static class LibraryLettersNativeFixture
             foreach (var (type, width, height, dispatchCase) in runs)
             {
                 wire.ItemType = type;
+                wire.BookIndex = dispatchCase == "boundary" ? 99 : null;
                 wire.ScopeVersion = 0; wire.MPosition = 600; wire.RejectFresh = false;
                 wire.InvalidCursors = wire.ExpectedRetiredCursors = 0;
                 wire.CurrentType = type; wire.CurrentLibraryId = wire.LibraryId;
@@ -543,6 +545,50 @@ internal static class LibraryLettersNativeFixture
             Program.Log(scenario == "empty"
                 ? "PASS: a content event populates an empty mounted catalog without navigation or reconnect."
                 : "PASS: a later content event populates an empty catalog after a failed reload and its bounded retry.");
+            return;
+        }
+        if (scenario == "boundary")
+        {
+            var canvas = (Canvas)page.FindName("VirtualGridCanvas");
+            var grid = typeof(LibraryPage).GetMethod("GetGridLayout", Private)!.Invoke(page, null)!;
+            var columns = (int)grid.GetType().GetProperty("Columns")!.GetValue(grid)!;
+            var rowHeight = (double)grid.GetType().GetProperty("RowHeight")!.GetValue(grid)!;
+            ManualScroll(page, scroll, (99 / columns) * rowHeight);
+            LibraryGridCard? At(int i) => canvas.Children.OfType<LibraryGridCard>().FirstOrDefault(c => Equals(c.Tag, i) && c.MediaItem != null);
+            Button More(LibraryGridCard c) => (Button)typeof(LibraryGridCard).GetField("_moreButton", Private)!.GetValue(c)!;
+            await Until(() => At(99)?.MediaItem?.Type == "audiobook" && At(100) != null && !page.ViewModel.IsLoading);
+            await Task.Delay(400);
+            var bookCard = At(99)!;
+            var bookItem = bookCard.MediaItem;
+            var cover = (Image)typeof(LibraryGridCard).GetField("_posterImage", Private)!.GetValue(bookCard)!;
+            var action = More(bookCard);
+            Check(action.Focus(FocusState.Keyboard), "the boundary action could not take focus");
+            var firstPage = wire.HoldNextWindow();
+            var secondPage = wire.HoldNextWindow();
+            wire.CatalogIndexShift--;
+            try
+            {
+                var read = page.ViewModel.RefreshInPlaceAsync(0, 200, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+                firstPage.Release.TrySetResult();
+                await secondPage.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(firstPage.Offset == 0 && secondPage.Offset == 100, "wrong delayed page");
+                Call("RenderVirtualGrid", true);
+                Check(ReferenceEquals(At(99), bookCard) && ReferenceEquals(bookCard.MediaItem, bookItem)
+                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action), "partial refresh recycled the boundary action");
+                secondPage.Release.TrySetResult();
+                Check(await read == LibraryViewModel.CatalogRefreshResult.Completed, "insertion refresh failed");
+                await Until(() => ReferenceEquals(At(100), bookCard) && ((System.Collections.ICollection)Field("_pendingCardBinds")!).Count == 0);
+                Check(ReferenceEquals(bookCard.MediaItem, bookItem) && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action),
+                    "insertion rebound the boundary survivor or lost focus");
+                Check(cover.Height == cover.Width && bookCard.Height == At(99)!.Height, "shifted book lost its square cover or row height");
+                var front = canvas.Children.OfType<LibraryGridCard>().Where(c => c.MediaItem != null).OrderBy(c => (int)c.Tag).Take(2).ToArray();
+                var options = new FindNextElementOptions { SearchRoot = canvas };
+                Check(More(front[0]).Focus(FocusState.Keyboard) && FocusManager.TryMoveFocus(FocusNavigationDirection.Next, options)
+                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), More(front[1])), "Tab skipped the next visual card");
+                Check(FocusManager.TryMoveFocus(FocusNavigationDirection.Previous, options)
+                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), More(front[0])), "Shift+Tab skipped the inserted card");
+            }
+            finally { wire.CatalogIndexShift++; firstPage.Release.TrySetResult(); secondPage.Release.TrySetResult(); }
             return;
         }
         if (scenario == "unchanged")
@@ -1520,6 +1566,7 @@ internal static class LibraryLettersNativeFixture
         {
             requests.Enqueue(query);
             if (query == "?v=1&sig=old") return old.Task;
+            if (query == "?v=3&sig=broken") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3, 4]) });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
@@ -1545,6 +1592,23 @@ internal static class LibraryLettersNativeFixture
             if (title.Text != "unbound" || !ReferenceEquals(decoded, poster.Source)) throw new InvalidOperationException("Signature renewal rebound the card");
             await Refresh("?v=2&sig=latest");
             await Until(() => requests.Contains("?v=2&sig=latest") && poster.Source != null && !ReferenceEquals(decoded, poster.Source));
+            // A 200 response can pass the download checks but fail later, when WinUI opens the file.
+            var callback = poster.RegisterPropertyChangedCallback(Image.SourceProperty, (_, _) =>
+            {
+                if (poster.Source == null || card.MediaItem is not { } current || current.PosterUrl != url + "?v=3&sig=broken") return;
+                title.Text = "unbound";
+                var renewed = JsonSerializer.Deserialize<SiloPlayer.Core.Models.Home.MediaItem>(JsonSerializer.Serialize(current))!;
+                renewed.PosterUrl = wire.PosterUrl = url + "?v=3&sig=recovered";
+                MediaItemCollectionReconciler.KeepUnchanged(new Dictionary<string, SiloPlayer.Core.Models.Home.MediaItem> { [current.ContentId] = current }, [renewed]);
+            });
+            try
+            {
+                await Refresh("?v=3&sig=broken");
+                await Until(() => requests.Contains("?v=3&sig=recovered") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+            }
+            finally { poster.UnregisterPropertyChangedCallback(Image.SourceProperty, callback); }
+            if (title.Text != "unbound" || requests.Count(query => query == "?v=3&sig=recovered") != 1)
+                throw new InvalidOperationException("A failed native decode did not retry the renewed address exactly once in place");
         }
         finally
         {
@@ -1594,6 +1658,7 @@ internal static class LibraryLettersNativeFixture
         internal bool RejectNextCursor;
         internal int CurrentLibraryId;
         internal int CatalogIndexShift;
+        internal int? BookIndex;
         internal string CurrentType = "movie";
         internal string? LastOrder, LastGenre;
         internal bool FailIndex, OmitWindowTotals, FailLibraries, EmptyCatalog;
@@ -1716,7 +1781,7 @@ internal static class LibraryLettersNativeFixture
                     if (held is not null) { held.Offset = offset; held.Fresh = fresh; held.ScanOwner = scanOwner; }
                 }
                 var cursorScope = query.GetValueOrDefault("group", "") + ":" + ScopeVersion;
-                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O"), poster_url = "item-" + index == RenamedItem ? PosterUrl : null }),
+                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = index == BookIndex ? "audiobook" : ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O"), poster_url = "item-" + index == RenamedItem ? PosterUrl : null }),
                     total = OmitWindowTotals && skipTotal ? 0 : total, total_exact = !skipTotal || EmptyCatalog, window_cursor = query["library_id"] + ":" + limit + ":0:" + cursorScope,
                     page = new { has_more = offset + count < total, next_cursor = query["library_id"] + ":" + limit + ":" + (offset + count) + ":" + cursorScope } });
                 return CompleteCatalogAsync(held is null ? reply : CompleteCatalogWindowAsync(reply, ct, held), skipTotal, ct);

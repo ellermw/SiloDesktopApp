@@ -42,6 +42,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     private CancellationTokenSource? _posterLoadCts;
     private CancellationTokenSource? _playbackPrefetchCts;
     private int _posterLoadVersion;
+    private (BitmapImage Bitmap, int Version, string Url, string ImageType, ImageService Images)? _openingPoster;
     private double _posterHeight;
     private bool _quickActionPending;
     private bool _offerWatched, _offerFavorite;
@@ -136,13 +137,6 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             IsHitTestVisible = false,
         };
         posterHost.Children.Add(_hoverBrighten);
-        _posterImage.ImageOpened += (_, _) => RevealPoster();
-        _posterImage.ImageFailed += (_, _) =>
-        {
-            _posterImage.Source = null; HidePoster();
-            _artworkFallback.Visibility = Visibility.Visible;
-            _ = _artworkFallback.ShowThumbhashAsync();
-        };
 
         _overlayTopLeft = CreateOverlayHost(HorizontalAlignment.Left, VerticalAlignment.Top, _overlayGeometry);
         _overlayTopRight = CreateOverlayHost(HorizontalAlignment.Right, VerticalAlignment.Top, _overlayGeometry);
@@ -308,6 +302,14 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         UpdateOverlays(item);
     }
 
+    // The canvas keeps its children mounted. Equal indices preserve the action order within a card.
+    internal void SetActionTabOrder(int index) =>
+        TabIndex = _quickWatchedButton.TabIndex = _quickFavoriteButton.TabIndex = _moreButton.TabIndex = index;
+
+    // Mixed libraries keep their row height, but each audiobook still has a square cover.
+    internal static double PosterHeightFor(MediaItem item, double width) =>
+        string.Equals(item.Type, "audiobook", StringComparison.OrdinalIgnoreCase) ? width : width * 1.5;
+
     public void Bind(MediaItem item, string? sortKey)
     {
         _artworkOwner = ArtworkBindingOwner.Capture();
@@ -317,13 +319,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (!preservePoster) CancelPosterLoad(clearImage: true);
         CancelPlaybackPrefetch();
 
-        // ItemGrid uses square artwork for audiobook items even inside a mixed
-        // library. Keep the virtual row height stable, but size the individual
-        // artwork from the item type just as the WebUI does.
-        var itemPosterHeight = string.Equals(item.Type, "audiobook", StringComparison.OrdinalIgnoreCase)
-            ? Width
-            : Width * 1.5;
-        SetLayout(Width, itemPosterHeight, Height);
+        SetLayout(Width, PosterHeightFor(item, Width), Height);
 
         MediaItem = item;
         SortKey = sortKey;
@@ -575,8 +571,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                     DecodePixelHeight = decode.Height,
                     DecodePixelType = DecodePixelType.Logical,
                 };
-                if (artwork.Path is { } path) bitmapImage.UriSource = new Uri(path);
-                else await EpisodeSpoilerArtwork.SetSourceAsync(bitmapImage, artwork.Bytes!, ct);
+                if (artwork.Path == null) await EpisodeSpoilerArtwork.SetSourceAsync(bitmapImage, artwork.Bytes!, ct);
 
                 if (!IsCurrentPosterLoad(item, version, ct) || !DecodedArtworkCache.IsCurrent(identity))
                     return;
@@ -587,8 +582,21 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                 {
                     DecodeWidth = decode.Width, DecodeHeight = decode.Height, Scale = XamlRoot?.RasterizationScale ?? 0
                 };
+                if (artwork.Path != null)
+                {
+                    // UriSource starts a native decode that outlives this request. Observe this
+                    // bitmap, not the Image control that may have been recycled by then.
+                    _openingPoster = (bitmapImage, version, imageUrl, imageType, imageService);
+                    bitmapImage.ImageOpened += PosterOpened;
+                    bitmapImage.ImageFailed += PosterFailed;
+                }
                 _posterImage.Source = bitmapImage;
-                if (replacing && _posterImage.Opacity >= 1) DecodedArtworkCache.Remember(_decodedPoster, bitmapImage, this);
+                if (artwork.Path is { } path)
+                {
+                    try { bitmapImage.UriSource = new Uri(path); }
+                    catch { PosterFailed(bitmapImage, null!); }
+                }
+                else if (replacing && _posterImage.Opacity >= 1) DecodedArtworkCache.Remember(_decodedPoster, bitmapImage, this);
                 else if (artwork.Bytes != null) RevealPoster();
             }
             finally
@@ -619,6 +627,35 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             MediaItem?.ContentId == item.ContentId;
     }
 
+    private void DetachOpeningPoster()
+    {
+        if (_openingPoster is not { } opening) return;
+        _openingPoster = null;
+        opening.Bitmap.ImageOpened -= PosterOpened;
+        opening.Bitmap.ImageFailed -= PosterFailed;
+    }
+
+    private void PosterOpened(object sender, RoutedEventArgs args)
+    {
+        if (_openingPoster is not { } opening || !ReferenceEquals(sender, opening.Bitmap)) return;
+        DetachOpeningPoster();
+        if (opening.Version == _posterLoadVersion && ReferenceEquals(sender, _posterImage.Source)) RevealPoster();
+    }
+
+    private void PosterFailed(object sender, ExceptionRoutedEventArgs args)
+    {
+        if (_openingPoster is not { } opening || !ReferenceEquals(sender, opening.Bitmap)) return;
+        DetachOpeningPoster();
+        if (opening.Version != _posterLoadVersion || !ReferenceEquals(sender, _posterImage.Source) || MediaItem is not { } item) return;
+        opening.Images.RejectImageDecode(item.ContentId, opening.ImageType, opening.Url);
+        _decodedPoster = null;
+        _posterImage.Source = null;
+        HidePoster();
+        _artworkFallback.Visibility = Visibility.Visible;
+        _ = _artworkFallback.ShowThumbhashAsync();
+        if (IsLoaded && PosterAddress(item) != opening.Url) RestartArtwork();
+    }
+
     private void CancelPosterLoad(bool clearImage)
     {
         try { _posterLoadCts?.Cancel(); } catch { }
@@ -626,9 +663,10 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _posterLoadCts = null;
         _posterLoadVersion++;
 
-        if (!clearImage)
+        if (!clearImage && _openingPoster == null)
             return;
 
+        DetachOpeningPoster();
         _decodedPoster = null;
         _posterImage.Source = null;
         HidePoster();

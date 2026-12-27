@@ -2317,9 +2317,13 @@ public sealed partial class LibraryPage : Page,
         {
             _visibleLibraryCards[index] = card;
             var sameIndex = card.Tag is int previousIndex && previousIndex == index;
-            if (!sameIndex) card.Tag = index;
-            PositionVirtualCardSlot(card, index, layout);
+            if (!sameIndex)
+            {
+                card.Tag = index;
+                card.SetActionTabOrder(index);
+            }
             var item = items[index - assignStartIndex];
+            PositionVirtualCardSlot(card, index, layout, item);
             if (item == null)
                 card.BindPlaceholder();
             else if (_catalogCardsAwaitingConfirmation)
@@ -3164,9 +3168,10 @@ public sealed partial class LibraryPage : Page,
         App.SetPerfBreadcrumb($"Library bind end pending={_pendingCardBinds.Count} processed={processed} attempts={attempts}");
     }
 
-    private void PositionVirtualCardSlot(LibraryGridCard card, int itemIndex, GridLayoutInfo layout)
+    private void PositionVirtualCardSlot(LibraryGridCard card, int itemIndex, GridLayoutInfo layout, MediaItem? item)
     {
-        card.SetLayout(layout.ItemWidth, layout.PosterHeight, layout.ItemHeight);
+        var posterHeight = item == null ? layout.PosterHeight : LibraryGridCard.PosterHeightFor(item, layout.ItemWidth);
+        card.SetLayout(layout.ItemWidth, posterHeight, layout.ItemHeight);
         var left = (itemIndex % layout.Columns) * (layout.ItemWidth + layout.ColumnGap);
         var top = VirtualGridScrollGate.GetItemTop(itemIndex, layout.Columns, layout.RowHeight, 0);
         SetCanvasCoordinateIfChanged(card, left, top);

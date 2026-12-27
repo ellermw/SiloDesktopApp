@@ -69,6 +69,35 @@ public sealed class LibraryBackgroundRefreshTests
     }
 
     [Fact]
+    public async Task ContentInsertionPublishesBothSidesOfAPageBoundaryTogether()
+    {
+        var (wire, model, _) = Scrolled();
+        using (wire)
+        {
+            await wire.Idle();
+            var survivor = model.GetRenderableWindowItem(499);
+            Assert.NotNull(survivor);
+            wire.Titles.Insert(400, ("new", "New"));
+            wire.HoldWindowAt = 500;
+            wire.HoldSecondWindowAt = 520;
+            var refresh = model.RefreshInPlaceAsync(400, 120, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+            try
+            {
+                await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Same(survivor, model.GetRenderableWindowItem(499));
+                Assert.Equal("item-400", model.GetRenderableWindowItem(400)?.ContentId);
+                wire.ReleaseChunk.TrySetResult();
+                await wire.SecondChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Same(survivor, model.GetRenderableWindowItem(500));
+                Assert.Equal("new", model.GetRenderableWindowItem(400)?.ContentId);
+            }
+            finally { wire.ReleaseChunk.TrySetResult(); wire.ReleaseSecondChunk.TrySetResult(); }
+            Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed, await refresh);
+            Assert.Same(survivor, model.GetRenderableWindowItem(500));
+        }
+    }
+
+    [Fact]
     public async Task MalformedRowsDoNotAbortTheRefreshOrShiftNeighboringTitles()
     {
         var (wire, model, _) = Scrolled();

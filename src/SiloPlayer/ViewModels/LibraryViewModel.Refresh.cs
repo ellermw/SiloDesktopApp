@@ -277,6 +277,25 @@ public partial class LibraryViewModel
         string? snapshot = null;
         var replacements = new List<(int Start, int Count, CatalogResponse Response)>();
         var pending = new List<(int Start, int Count, bool Viewport)>();
+        var viewportRows = new List<MediaItem>();
+        void PublishViewportChunk(int start, int count, IEnumerable<MediaItem> rows)
+        {
+            // Transport recovery has no old rows to mix in. A content reread must move
+            // titles across page boundaries in one render, before recycling any card.
+            if (!_catalogRefreshRetainsRows)
+            {
+                PublishConfirmedRows(start, rows.Take(count).ToList(), snapshot!, version);
+                return;
+            }
+            if (_refreshViewportTarget is not { } target || _refreshRequestedViewport != null) return;
+            if (start == target.Start) viewportRows.Clear(); // New viewport or snapshot retry.
+            if (start == target.Start + viewportRows.Count) viewportRows.AddRange(rows.Take(count));
+            if (start + count == target.Start + target.Count)
+            {
+                PublishConfirmedRows(target.Start, viewportRows, snapshot!, version);
+                viewportRows = [];
+            }
+        }
         var refreshed = 0;
         var mutationRevision = CatalogMutationRevision;
         void TakeRequestedViewport()
@@ -372,7 +391,7 @@ public partial class LibraryViewModel
                             if (viewportChunk)
                             {
                                 var earlier = replacements[covering];
-                                PublishConfirmedRows(start, earlier.Response.Items.Skip(start - earlier.Start).Take(count).ToList(), snapshot!, version);
+                                PublishViewportChunk(start, count, earlier.Response.Items.Skip(start - earlier.Start));
                             }
                             continue;
                         }
@@ -392,10 +411,9 @@ public partial class LibraryViewModel
                         MediaItemCollectionReconciler.KeepUnchanged(held, replacement.Items);
                         replacements.Add((start, count, replacement));
                         refreshed++;
-                        // Publish each viewport chunk as it arrives, before the
-                        // all-or-nothing merge of the other held windows.
+                        // The viewport need not wait for distant held windows.
                         if (viewportChunk)
-                            PublishConfirmedRows(start, replacement.Items.Take(count).ToList(), snapshot!, version);
+                            PublishViewportChunk(start, count, replacement.Items);
                     }
                 }
                 catch (ApiException ex) when (ex.StatusCode == 400 && ex.ErrorCode == "invalid_cursor" && Current())
