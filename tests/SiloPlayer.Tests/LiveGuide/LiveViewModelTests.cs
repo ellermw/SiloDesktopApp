@@ -1,6 +1,9 @@
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.Services.LiveTv;
+using SiloPlayer.Tests.LiveTv;
 using SiloPlayer.ViewModels;
 
 namespace SiloPlayer.Tests.LiveGuide;
@@ -60,6 +63,236 @@ public sealed class LiveViewModelTests
             Local.Save(Local.Load());
             try { Directory.Delete(_folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
+    }
+
+    [Fact]
+    public void HowTheGuideIsDrawnIsRememberedAndAProgramFoundLaterOpensItWithoutBeingAChoiceOfView()
+    {
+        using var p = new Page();
+        using var page = p.Open("q=news");
+        page.SetCompactRows(true);
+        page.SetDetailsPanel(false);
+        page.SetColorBy(GuideColorBy.Channel);
+        Assert.True(p.Kept is { CompactRows: true, DetailsPanel: false, ColorBy: GuideColorBy.Channel });
+
+        var changes = 0;
+        page.Changed += () => changes++;
+        page.SetCompactRows(true);
+        Assert.Equal(0, changes);
+        var at = TvTestClock.Start.AddHours(3);
+        page.ShowInGuide("ch-9", at);
+        Assert.True(page.Browse is { TargetChannelId: "ch-9", Search: "" } && page.Browse.TargetAt == at);
+        Assert.Equal((LiveView.Guide, LiveView.OnNow, 1), (page.View, p.Kept.View, changes));
+        // Another time in the guide: the address says no more where it is, and the guide stays.
+        page.LeaveTarget();
+        page.LeaveTarget();
+        Assert.Null(page.Browse.TargetChannelId);
+        Assert.Equal((LiveView.Guide, 2), (page.View, changes));
+        page.PickView(LiveView.OnNow);
+        Assert.Equal(LiveView.OnNow, page.View);
+    }
+
+    [Fact]
+    public void RetainedPageAndDockKeepEachOthersGuideChoices()
+    {
+        using var p = new Page();
+        using var page = p.Open();
+        page.Deactivate();
+        using var dock = p.Open(docked: "ch-9");
+        dock.SetCompactRows(true);
+        dock.Deactivate();
+        page.Activate();
+        p.H.Pump();
+        Assert.True(page.Choices.CompactRows);
+        page.SetColorBy(GuideColorBy.Channel);
+        Assert.True(p.Kept is { CompactRows: true, ColorBy: GuideColorBy.Channel });
+
+        // Even when both are active, an unrelated edit must not restore a stale snapshot.
+        dock.Activate();
+        dock.SetDetailsPanel(false);
+        dock.PickCollection("c2");
+        page.SetColorBy(GuideColorBy.None);
+        Assert.True(p.Kept is { CompactRows: true, DetailsPanel: false, ColorBy: GuideColorBy.None, CollectionId: "c2", CollectionName: "News" });
+    }
+
+    [Fact]
+    public async Task APlainVisitKeepsACollectionUnhiddenAndSelectedInTheDock()
+    {
+        using var p = new Page { Collections = Page.Collection("c1", "Kids") };
+        using var page = p.Open();
+        page.Deactivate();
+        using var dock = p.Open(docked: "ch-9");
+        p.Collections += "," + Page.Collection("c2", "News");
+        await dock.SetCollectionHiddenAsync("c2", false);
+        p.H.Pump();
+        dock.PickCollection("c2");
+        Assert.Equal("News", dock.ActiveCollection?.Name);
+        dock.Deactivate();
+
+        page.Open(LiveBrowse.Everything);
+        Assert.Equal("c2", p.Kept.CollectionId);
+        page.Activate();
+        p.H.Pump();
+        Assert.Equal("News", page.ActiveCollection?.Name);
+        Assert.Equal("c2", p.Kept.CollectionId);
+    }
+
+    [Fact]
+    public void ARefusedSwitchFromHomeDoesNotReopenTheFailedCollection()
+    {
+        using var p = new Page();
+        var kit = new ChannelKit().On("a");
+        using var dock = p.Open(kit.Player.GuideAddress.ToString(), docked: "a");
+        dock.PickCollection("c2");
+        Assert.Equal("c2", p.Kept.CollectionId);
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? Task.FromException<TvPlaySession>(Problems.Limit("server")) : start(id, body);
+        kit.Player.Pick("b", dock.Browse);
+        dock.Deactivate();
+        kit.Show();
+        Assert.Equal(["a", "b"], kit.Started);
+        using var reopened = p.Open(kit.Player.GuideAddress.ToString(), docked: kit.Player.ChannelId);
+        Assert.Equal("a", reopened.FollowedChannelId);
+        Assert.True(reopened.Browse.ShowsAll);
+        Assert.Equal("c2", p.Kept.CollectionId);
+    }
+
+    private sealed class DockTray : ITvChannelTray
+    {
+        public LiveViewModel? Open;
+        public string? FollowingGuide => Open?.Browse.ToString();
+        public void Toggle(LiveChannelPlayback channel) => throw new NotSupportedException();
+        public void Type(LiveChannelPlayback channel, string digit) => throw new NotSupportedException();
+        public void Close() => Open = null;
+        public void ChannelChanged(string channelId, LiveBrowse? restore = null)
+        {
+            Open?.Dock(channelId);
+            if (restore != null) Open?.Open(restore);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGuideReopenedWhileTuningFollowsTheOutcome(bool refused)
+    {
+        using var p = new Page();
+        var tray = new DockTray();
+        var kit = new ChannelKit { Tray = tray };
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=c1"));
+        kit.Show();
+        using var dock = p.Open(kit.Player.GuideAddress.ToString(), docked: "a");
+        tray.Open = dock;
+        dock.PickCollection("c2");
+        var held = new TaskCompletionSource<TvPlaySession>();
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? held.Task : start(id, body);
+        kit.Player.Pick("b", dock.Browse);
+        kit.Clock.Flush();
+        Assert.Equal(["a", "b"], kit.Started);
+        Assert.Equal("c1", kit.Player.Browse.CollectionId);
+        tray.Close();
+        dock.Deactivate();
+        using var reopened = p.Open(kit.Player.GuideAddress.ToString(), docked: kit.Player.ChannelId);
+        tray.Open = reopened;
+        Assert.Equal(("b", "c2"), (reopened.FollowedChannelId, reopened.Browse.CollectionId));
+        if (refused) held.SetException(Problems.Limit("server"));
+        else held.SetResult(kit.Session("s2", "b"));
+        kit.Show();
+        Assert.Equal(refused ? ("a", "c1") : ("b", "c2"), (reopened.FollowedChannelId, reopened.Browse.CollectionId));
+        Assert.Equal(kit.Player.Browse.CollectionId, reopened.Browse.CollectionId);
+    }
+
+    [Fact]
+    public void ARefusalReturnsToTheCollectionOfTheSessionThatBecameReadyDuringTheNextTune()
+    {
+        var kit = new ChannelKit();
+        var startB = new TaskCompletionSource<TvPlaySession>();
+        var tuneC = new TaskCompletionSource<TvPlayTune>();
+        var tune = kit.OnTune;
+        kit.OnTune = id => id == "c" ? tuneC.Task : tune(id);
+        kit.OnStart = (id, _) => id == "b" ? startB.Task : Task.FromException<TvPlaySession>(Problems.Limit("server"));
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=first"));
+        kit.Player.Pick("b", LiveBrowse.Parse("collection=second"));
+        kit.Clock.Flush();
+        Assert.Equal(["b"], kit.Started);
+        kit.Player.Pick("c", LiveBrowse.Parse("collection=third"));
+        startB.SetResult(kit.Session("s2", "b"));
+        kit.Clock.Flush();
+        Assert.Equal("third", kit.Player.GuideAddress.CollectionId);
+        tuneC.SetResult(new() { Status = "session_required", Mode = "live" });
+        kit.Show();
+        Assert.Equal(["b", "c"], kit.Started);
+        Assert.Equal("b", kit.Player.ChannelId);
+        Assert.Equal("s2", kit.Player.Snapshot().Session?.Id);
+        Assert.Equal("second", kit.Player.GuideAddress.CollectionId);
+    }
+
+    [Theory]
+    [InlineData("view")]
+    [InlineData("collection")]
+    [InlineData("search")]
+    [InlineData("program")]
+    public void ARefusalFollowsThePlayingChannelWithoutReplacingNewerDockNavigation(string navigation)
+    {
+        using var p = new Page();
+        p.Collections += "," + Page.Collection("c3", "Sports");
+        var tray = new DockTray();
+        var kit = new ChannelKit
+        {
+            Tray = tray,
+            ShowInGuide = (id, at) => tray.Open = p.Open(LiveBrowse.Everything.ShowInGuide(id, at).ToString(), docked: "b"),
+        };
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=c1"));
+        kit.Show();
+        var held = new TaskCompletionSource<TvPlaySession>();
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? held.Task : start(id, body);
+        kit.Player.Pick("b", LiveBrowse.Parse("collection=c2"));
+        kit.Clock.Flush();
+        Assert.Equal(["a", "b"], kit.Started);
+        if (navigation == "program") kit.Player.ShowInGuide("c", TvTestClock.Start.AddHours(3));
+        else tray.Open = p.Open(kit.Player.GuideAddress.ToString(), docked: kit.Player.ChannelId);
+        using var dock = tray.Open!;
+        if (navigation == "view") dock.PickView(LiveView.OnNow);
+        if (navigation == "collection") dock.PickCollection("c3");
+        if (navigation == "search") dock.SetSearch("news");
+        var before = (dock.View, dock.Browse);
+        Assert.Equal("b", dock.FollowedChannelId);
+        held.SetException(Problems.Limit("server"));
+        kit.Show();
+        Assert.Equal("a", dock.FollowedChannelId);
+        Assert.Equal(before, (dock.View, dock.Browse));
+        Assert.Equal("c1", kit.Player.GuideAddress.CollectionId);
+    }
+
+    [Fact]
+    public void AWholeLineupTuneReopensOutsideTheSavedCollectionWithoutChangingIt()
+    {
+        using var p = new Page();
+        p.Leave(new() { CollectionId = "c1" });
+        var kit = new SiloPlayer.Tests.LiveTv.ChannelKit();
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=c1"));
+        kit.Show();
+        var match = LiveBrowse.Everything.ShowInGuide("b", TvTestClock.Start.AddHours(3));
+        using var dock = p.Open(match.ToString(), docked: "a");
+        kit.Player.Pick("b", LiveBrowse.Parse(dock.Browse.ToString()));
+        kit.Show();
+        dock.Deactivate();
+        using var reopened = p.Open(kit.Player.Browse!.ReopenGuide().ToString(), docked: kit.Player.ChannelId);
+        Assert.True(reopened.Browse is { ShowsAll: true, TargetChannelId: null, TargetAt: null, View: LiveView.Guide });
+        Assert.Equal("b", reopened.FollowedChannelId);
+        Assert.Equal("c1", p.Kept.CollectionId);
+    }
+
+    [Fact]
+    public void ManualSearchLeavesTheProgramAddressButKeepsTheGuide()
+    {
+        using var p = new Page();
+        using var page = p.Open();
+        page.ShowInGuide("ch-9", TvTestClock.Start.AddHours(3));
+        page.SetSearch("news");
+        Assert.True(page.Browse is { TargetChannelId: null, TargetAt: null, Search: "news", View: LiveView.Guide });
     }
 
     [Fact]
@@ -160,6 +393,27 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public async Task ReconnectBeforeDockLoadRetriesFailedGroupsEvenWithAFreshCachedAnswer()
+    {
+        using var p = new Page();
+        using var retained = p.Open();
+        retained.Deactivate();
+        var groups = p.H.Reads.Groups();
+        var online = p.H.Respond;
+        p.H.Respond = _ => Task.FromResult(TvHarness.Problem(403, "forbidden"));
+        await groups.RefreshAsync();
+        Assert.NotNull(groups.State.Data);
+        Assert.NotNull(groups.State.Error);
+        p.H.Respond = online;
+        using var dock = new LiveViewModel(p.H.Reads, new LivePageSettings(new SettingsApi(p.H.Client), p.H.Client),
+            p.Local, p.H.Post, Server, "profile-1", dockedChannelId: "ch-7");
+        await dock.CatchUpAfterReconnectAsync();
+        dock.Activate();
+        await p.H.Until(() => groups.State.Error == null && !groups.State.IsFetching);
+        Assert.Equal(3, p.H.Count("groups"));
+    }
+
+    [Fact]
     public async Task ReconnectRetriesAnErrorWithDataButLeavesFreshListsAloneUntilStale()
     {
         using var p = new Page();
@@ -175,6 +429,28 @@ public sealed class LiveViewModelTests
         p.H.Advance(61);
         await page.CatchUpAfterReconnectAsync();
         Assert.Equal((4, 2, 4), (p.H.Count("channels"), p.H.Count("collections"), p.H.Count("groups")));
+    }
+
+    [Fact]
+    public async Task OffRoutePageKeepsACollectionUnhiddenAndSelectedInTheDock()
+    {
+        using var p = new Page { Collections = Page.Collection("c1", "Kids") };
+        using var retained = p.Open();
+        retained.Deactivate();
+        using var dock = p.Open(docked: "ch-7");
+        p.Collections += "," + Page.Collection("c2", "News");
+        await dock.SetCollectionHiddenAsync("c2", false);
+        p.H.Pump();
+        dock.PickCollection("c2");
+        Assert.Equal("News", dock.PickName);
+        Assert.Single(retained.Collections!.Items);
+
+        dock.Deactivate();
+        retained.Open(dock.Browse, dock.Choices);
+        retained.Activate();
+        p.H.Pump();
+        Assert.Equal("News", retained.ActiveCollection?.Name);
+        Assert.Equal("c2", p.Kept.CollectionId);
     }
 
     [Fact]

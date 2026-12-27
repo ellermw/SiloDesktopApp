@@ -39,6 +39,7 @@ public sealed class TitleAllowanceSession
         "above_limit" => (false, true, ""),
         "allowed_by_collection" => (true, false, "Allowed by a collection"),
         "no_library_access" => (false, false, "No library access"),
+        "hidden_by_tag" => (false, false, Localization.AppStrings.Get("web.profiles.allowances.hiddenByTag", fallback: "Hidden by a tag")),
         _ => (false, false, ""),
     };
     /// <summary>

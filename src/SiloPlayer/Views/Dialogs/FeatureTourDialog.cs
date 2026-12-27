@@ -394,6 +394,7 @@ public sealed partial class FeatureTourDialog : ContentDialog
     {
         "watchlist" => "\uEB51",
         "watch-together" => "\uE716",
+        "audiobooks" => "\uE7F6",
         "requests" => "\uE8F1",
         "recommendations" => "\uE734",
         "calendar" => "\uE787",

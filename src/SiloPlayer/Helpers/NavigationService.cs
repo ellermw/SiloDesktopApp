@@ -51,6 +51,8 @@ public class NavigationService
     }
 
     public event EventHandler<NavigationEventArgs>? Navigated;
+    // An explicit request can reveal the current page without a Frame transition.
+    internal event Action? CurrentRouteRequested;
 
     public bool CanGoBack => !HistoryBlocked && (Frame?.CanGoBack ?? false);
     public bool CanGoForward => !HistoryBlocked && (Frame?.CanGoForward ?? false);
@@ -122,6 +124,9 @@ public class NavigationService
     }
     public bool IsRefreshingCurrentEntry { get; private set; }
 
+    // A Settings refresh replaces the page, but the pending profile choice belongs to the whole visit.
+    internal long SettingsProfileUseRevision { get; set; }
+
     /// <summary>
     /// True while the page on screen holds unsaved edits that a refresh would lose (the shell answers for an Admin page with a draft, and only while the account
     /// still acts as admin). A refresh of the current entry is then skipped: it neither navigates nor asks. See <see cref="RefreshCurrentEntry"/>.
@@ -174,7 +179,10 @@ public class NavigationService
     {
         if (Frame == null) return false;
         if (_currentPageType == pageType && SameRouteParameter(pageType, _currentParameter, parameter))
+        {
+            CurrentRouteRequested?.Invoke();
             return false;
+        }
 
         if (NavigationRequestHandler?.Invoke(pageType, parameter) == true)
             return true;

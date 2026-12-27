@@ -108,13 +108,13 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
 
     FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
     public AdminRouteRequest Location { get; private set; } = new(AdminRoute.Insights);
-    /// <summary>The location's filters, on the tab actually shown: Problems reads as the live tab until the server reports it.</summary>
+    /// <summary>The location's filters, on the tab actually shown: Problems and Downloads read as the live tab until the server reports them.</summary>
     public AdminInsightsFilterState Filters
     {
         get
         {
             var filters = AdminInsightsFilterState.Parse(Location, LocalTimezone, Today);
-            var shown = AdminInsightsTabs.Effective(filters.Tab, HasProblems);
+            var shown = AdminInsightsTabs.Effective(filters.Tab, HasProblems, HasDownloads);
             return shown == filters.Tab ? filters : filters with { Tab = shown };
         }
     }
@@ -185,13 +185,18 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         RenderTabStrip(filters.Tab);
         RenderToolbar(filters);
         _ = ReadOptionsAsync();
-        // A location that names Problems waits for the server's answer before anything is mounted or read for another tab.
-        if (ChecksProblems)
+        // A location that names Problems or Downloads waits for the server's answer before anything is mounted or read for another tab.
+        if (ChecksProblems || ChecksDownloads)
         {
             LeaveTab();
-            var skeleton = AdminInsightsLayout.CardSkeleton(256);
-            AutomationProperties.SetAutomationId(skeleton, "AdminInsightsCheckingProblems");
-            _content.Content = skeleton;
+            if (_capabilitiesError is { } error)
+                RenderCapabilityError(error);
+            else
+            {
+                var skeleton = AdminInsightsLayout.CardSkeleton(256);
+                AutomationProperties.SetAutomationId(skeleton, ChecksProblems ? "AdminInsightsCheckingProblems" : "AdminInsightsCheckingDownloads");
+                _content.Content = skeleton;
+            }
             RenderDetail();
             return;
         }
@@ -226,7 +231,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     /// <summary>Underlines the selected tab and shows the tabs this server offers.</summary>
     private void RenderTabStrip(AdminInsightsTab current)
     {
-        var shown = AdminInsightsTabs.Shown(HasProblems);
+        var shown = AdminInsightsTabs.Shown(HasProblems, HasDownloads);
         foreach (var (tab, button) in _tabs)
         {
             var selected = tab == current;
@@ -296,6 +301,9 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         }
     }
 
+    private void RenderCapabilityError(string error) =>
+        _content.Content = AdminInsightsUi.SectionError(error, () => _ = RefreshAsync(), retryEnabled: !_refreshing);
+
     private void SetRefreshing(bool refreshing)
     {
         var text = AdminInsightsText.T(refreshing ? "web.admin.insights.filter.refreshing" : "web.admin.insights.filter.refresh");
@@ -306,6 +314,8 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         };
         AutomationProperties.SetName(_refresh, text);
         _refresh.IsEnabled = !refreshing;
+        // The capability probe can fail again before the rest of Refresh finishes.
+        if (_active && _capabilitiesError is { } error && ChecksDownloads) RenderCapabilityError(error);
     }
 
     private ScrollViewer BuildTabs()
@@ -325,7 +335,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
             button.KeyDown += (_, args) =>
             {
                 // Arrows walk the tabs on screen: a tab the server does not offer has no place among them.
-                var shown = AdminInsightsTabs.Shown(HasProblems).ToList();
+                var shown = AdminInsightsTabs.Shown(HasProblems, HasDownloads).ToList();
                 var index = shown.IndexOf(tab);
                 var last = shown.Count - 1;
                 var next = args.Key switch
@@ -368,7 +378,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     {
         if (!IsLoaded || !_active) return;
         var detail = AdminInsightsFilters.ParseDetail(Location);
-        if (!detail.IsOpen) { CloseDetailSheet(); return; }
+        if (!detail.IsOpen || ChecksProblems || ChecksDownloads) { CloseDetailSheet(); return; }
         var kind = detail.TitleId != null ? AdminInsightsPanelKind.Title : AdminInsightsPanelKind.Person;
         if (kind != _mountedPanel)
         {
