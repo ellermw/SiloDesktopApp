@@ -18,7 +18,7 @@ namespace SiloPlayer.Views.Admin;
 /// <summary>
 /// Admin Configure &gt; Server &gt; Appearance, official web/src/pages/admin-settings/AppearanceSettings.tsx
 /// at Silo Server 66b836f82: logos and icons, accent color, card overlay defaults with the
-/// live preview, the badge-image library and the title-art default. The four settings save
+/// live preview, the badge-image library, the custom overlays (cd3a4e46d) and the title-art default. The four settings save
 /// as one batch through the save bar; images keep their own single-shot writes.
 /// </summary>
 public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScrollPage, IAdminNavigationGuard, IAdminPageSuspension
@@ -48,6 +48,7 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
     private readonly AdminSettingsGroup _colors;
     private readonly AdminSettingsGroup _overlayGroup;
     private readonly AdminSettingsGroup _badgeImages;
+    private readonly AdminSettingsGroup _customGroup;
     private readonly AdminSettingsGroup _titles;
     private readonly Border _storageWarning;
     private AdminAppearanceSettingsController? _controller;
@@ -132,6 +133,9 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
         _badgeImages.Add(new Border { Child = _overlayEditor.LibraryPanel, Padding = new(0, 12, 0, 12) });
         _body.Children.Add(_badgeImages);
 
+        _customGroup = BuildCustomOverlays();
+        _body.Children.Add(_customGroup);
+
         _titles = new(T.T("web.admin.settings.appearance.titlePages.group"));
         var titleRow = new AdminSettingsRow(T.T("settingsManifest.ui.title_art.label"),
             T.T("web.admin.settings.appearance.titlePages.titleArt.description"), _titleArt);
@@ -146,7 +150,7 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
         _body.Children.Add(_titles);
 
         // Nothing but the title and the loading line shows before the first snapshot.
-        foreach (var group in new[] { _logos, _colors, _overlayGroup, _badgeImages, _titles }) group.Visibility = Visibility.Collapsed;
+        foreach (var group in new[] { _logos, _colors, _overlayGroup, _badgeImages, _customGroup, _titles }) group.Visibility = Visibility.Collapsed;
         _saveBar.Save.Click += async (_, _) => { if (_controller is { } controller) await controller.SaveAsync(); };
         _saveBar.Discard.Click += (_, _) => _controller?.Discard();
         SizeChanged += (_, _) => { _saveBar.SetAvailableWidth(ActualWidth); QueueRender(); };
@@ -361,6 +365,7 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
                 state.CanWriteImages && state.OverlayConfig != null));
             _overlayEditor.SetPreviewPresentation(state.PosterSize, XamlRoot?.Size.Width ?? ActualWidth);
             RenderAssets(state);
+            RenderCustomOverlays(state, shown);
         }
         finally { _syncing = false; }
         _saveBar.State(state.DirtyKeys.Count, state.Saving, state.CanSave);
@@ -459,5 +464,10 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
         }
         _controller = null;
         _leave = null;
+        if (_customOverlayWrite is { } write)
+        {
+            _customOverlayWrite = null;
+            _ = ReloadCardOverlayConfigurationAsync(write);
+        }
     }
 }

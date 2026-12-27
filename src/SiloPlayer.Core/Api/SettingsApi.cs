@@ -89,6 +89,8 @@ public sealed class SettingsContractCapabilities
     [JsonPropertyName("supports_batched_writes")] public bool SupportsBatchedWrites { get; set; }
     [JsonPropertyName("supports_custom_overlays")] public bool SupportsCustomOverlays { get; set; }
 
+    [JsonIgnore] public bool OffersCustomCardOverlays => SupportsCustomCardOverlays;
+
     [JsonIgnore] public bool SupportsUnstartedEpisodeCounts =>
         ApiVersion == 1 && Revision >= 34 && SupportsBatchedEffective;
 

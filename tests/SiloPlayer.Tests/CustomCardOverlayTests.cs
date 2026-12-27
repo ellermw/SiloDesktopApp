@@ -352,6 +352,55 @@ public sealed class CustomCardOverlayTests
     }
 
     [Fact]
+    public async Task ConfigurationReloadKeepsDefinitionsButAppliesFreshChoicesWhenConfigFails()
+    {
+        using var wire = new Wire { Stored = """{"version":1,"items":{"custom:b":{"enabled":false}}}""" };
+        var service = await wire.LoadAsync();
+        Assert.Equal("custom:a", Assert.Single(service.CustomBadges).Id);
+
+        wire.FailConfig = true;
+        wire.Stored = """{"version":1,"items":{"custom:a":{"enabled":false}}}""";
+        await service.ReloadConfigurationAsync();
+        Assert.Equal("custom:b", Assert.Single(service.CustomBadges).Id);
+        Assert.False(service.CustomPreferences.Items["custom:a"].Enabled);
+        Assert.False(service.CanEditCustomOverlays);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SaveCustomAsync(CustomOverlayPreferences.Empty));
+
+        wire.Custom = false;
+        await service.ReloadConfigurationAsync();
+        Assert.Empty(service.CustomBadges);
+        Assert.Empty(service.CustomOverlays);
+        Assert.Empty(service.CustomPreferences.Items);
+        Assert.False(service.HasCustomOverride);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfigurationReloadKeepsSavedChoicesButAppliesFreshDefinitionsWhenEffectiveSettingIsUnavailable(bool failEffective)
+    {
+        using var wire = new Wire();
+        var service = await wire.LoadAsync();
+        await service.SaveCustomAsync(service.CustomPreferences.With("custom:a", new() { Position = "bottom-right" }));
+
+        wire.Definitions = [wire.Definitions![0]];
+        wire.FailEffective = failEffective;
+        wire.EffectiveItems = [];
+        await service.ReloadConfigurationAsync();
+        var badge = Assert.Single(service.CustomBadges);
+        Assert.Equal(("custom:a", OverlayPosition.BottomRight), (badge.Id, badge.Position));
+        Assert.Equal("bottom-right", service.CustomPreferences.Items["custom:a"].Position);
+        Assert.True(service.CustomPreferencesAvailable);
+        Assert.True(service.HasCustomOverride);
+        Assert.False(service.CanEditCustomOverlays);
+
+        wire.FailEffective = false;
+        wire.EffectiveItems = null;
+        await service.LoadForSettingsAsync();
+        Assert.True(service.CanEditCustomOverlays);
+    }
+
+    [Fact]
     public async Task ChoicesThatCouldNotBeReadAreNotOverwritten()
     {
         using var wire = new Wire { FailEffective = true };

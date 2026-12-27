@@ -521,9 +521,9 @@ public partial class CardOverlayService
     }
 
     // True only when this caller published a load, not when another caller got there first.
-    private async Task<bool> LoadAsync(CancellationToken ct, bool retryManifest)
+    private async Task<bool> LoadAsync(CancellationToken ct, bool retryManifest, bool reload = false)
     {
-        if (_initialized && !(retryManifest && _manifestUnavailable)) return false;
+        if (_initialized && !reload && !(retryManifest && _manifestUnavailable)) return false;
         var context = _settingsApi.CaptureContext();
         // Captured after the request context, so a context that is still current
         // at publication proves this identity never changed either.
@@ -532,7 +532,8 @@ public partial class CardOverlayService
         await _initLock.WaitAsync(ct);
         try
         {
-            if (retryManifest ? !_manifestUnavailable || _imageIdentity != owner : _initialized) return false;
+            if (retryManifest ? !_manifestUnavailable || _imageIdentity != owner : _initialized && !reload) return false;
+            if (reload && (!_initialized || _imageIdentity != owner)) return false;
 
             // Invalidation resets these fallbacks; a same-owner retry keeps each successful read.
             var enabled = _enabled;
@@ -544,7 +545,6 @@ public partial class CardOverlayService
             IReadOnlyList<CustomOverlayDefinition>? customOverlays = null;
             ContractEffectiveSettingEntry? customEntry = null;
             var configRead = false;
-            IReadOnlyList<OverlayLibraryImage> images = [];
             try
             {
                 var capabilities = await _settingsApi.GetContractCapabilitiesAsync(context, ct);
@@ -560,6 +560,7 @@ public partial class CardOverlayService
                 if (_initialized) return false;
                 manifestUnavailable = true;
             }
+            IReadOnlyList<OverlayLibraryImage> images = reload && supportsImages ? Images : [];
             var serverDefaults = _serverDefaults;
             try
             {
@@ -600,7 +601,7 @@ public partial class CardOverlayService
             var quickMode = QuickActionMode;
             var hasOverride = storedOverride ?? HasProfileOverride;
             var documentRead = storedOverride.HasValue;
-            var generalAvailable = false;
+            var generalAvailable = reload && manifestRevision >= 8 && GeneralPreferencesAvailable;
             bool? counts = null;
             try
             {
@@ -657,7 +658,7 @@ public partial class CardOverlayService
             GeneralPreferencesAvailable = generalAvailable;
             OverlayDocumentAvailable = configRead && documentRead;
             ApplyCounts(owner, supportsCounts, counts);
-            ApplyCustom(supportsCustom, customOverlays, customEntry);
+            ApplyCustom(supportsCustom, customOverlays, customEntry, reload, configRead);
             _initialized = true;
             return true;
         }
@@ -857,6 +858,15 @@ public partial class CardOverlayService
         Invalidate();
         await EnsureLoadedAsync(ct);
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Reads the same owner's configuration again without <see cref="Invalidate"/>: what is shown stays until the answer is
+    /// in, so no card falls back to the built-in badges and no badge image is read again. Nothing loaded means nothing to do.
+    /// </summary>
+    internal async Task ReloadConfigurationAsync(CancellationToken ct = default)
+    {
+        if (_initialized && await LoadAsync(ct, retryManifest: false, reload: true)) Changed?.Invoke();
     }
 
     public Task RestoreServerDefaultsAsync(CancellationToken ct = default) =>
