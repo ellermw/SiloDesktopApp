@@ -17,7 +17,7 @@ internal sealed partial class LiveTvPlaybackServer
         internal IReadOnlyList<(string Id, string Name, string[] Channels)> Collections { get; init; } = [];
         /// <summary>A search that holds this word also finds this channel, by a program three hours from now.</summary>
         internal (string Word, string ChannelId, string Title) Later { get; init; } = ("", "", "");
-        internal volatile bool Fails, Partial;
+        internal volatile bool Fails, Partial, GroupsOffline;
         /// <summary>What each read of a page of rows named, without its size and its artwork.</summary>
         internal ConcurrentQueue<string> Asked { get; } = new();
         internal DateTimeOffset Opened { get; } = DateTimeOffset.UtcNow;
@@ -36,6 +36,7 @@ internal sealed partial class LiveTvPlaybackServer
             case "/api/v2/tv/collections":
                 return (200, new { items = lists.Collections.Select(one => new { id = one.Id, name = one.Name, channel_count = one.Channels.Length, hidden = false }).ToArray(), lineup_revision = Revision }, null);
             case "/api/v2/tv/groups":
+                if (lists.GroupsOffline) return (503, null, "dependency_unavailable");
                 lists.Groups ??= [.. Channels.Where(channel => channel.Group != null).GroupBy(channel => channel.Group!).OrderBy(group => group.Key, StringComparer.Ordinal).Select(group => (group.Key, group.Count()))];
                 return (200, new { items = lists.Groups.Select(one => new { name = one.Name, channel_count = one.Count }).ToArray(), page = new { has_more = false }, lineup_revision = Revision }, null);
             // How long a list is: asked for with its first channel.

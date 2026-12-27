@@ -11,7 +11,10 @@ namespace SiloPlayer.Views;
 
 /// <param name="Browse">The address to open at; null for a plain visit.</param>
 /// <param name="ProfileId">The profile the address was made for: another one starts from its own choices.</param>
-public sealed record LivePageArgs(string? Browse, string? ProfileId);
+public sealed record LivePageArgs(string? Browse, string? ProfileId)
+{
+    internal LiveDockEntry? Dock { get; init; }
+}
 
 /// <summary>
 /// Live TV (WebUI <c>pages/tv/LiveTV.tsx</c>). The page is retained: a return shows it as it was left, at the same place, and
@@ -27,6 +30,7 @@ public sealed partial class LivePage : Page
     private CancellationTokenSource? _asking;
     private LivePageArgs? _entry;
     private LiveBrowse _opening = LiveBrowse.Everything;
+    private LiveDockEntry? _openingDock;
     private bool _navigated, _failed, _shown = true;
 
     public LivePage()
@@ -60,13 +64,15 @@ public sealed partial class LivePage : Page
         _navigated = true;
         _capability.Changed += OnCapability;
         var args = e.Parameter as LivePageArgs;
-        var browse = args?.Browse == null || args.ProfileId != null && args.ProfileId != _client.CaptureIdentityContext().ProfileId ? LiveBrowse.Everything : LiveBrowse.Parse(args.Browse);
+        var owned = args == null || (args.ProfileId == null && args.Dock == null) || args.ProfileId == _client.CaptureIdentityContext().ProfileId;
+        _openingDock = owned ? args?.Dock : null;
+        var browse = owned ? _openingDock?.CurrentBrowse ?? LiveBrowse.Parse(args?.Browse) : LiveBrowse.Everything;
         if (_browser != null)
         {
             // Back shows the page as it was left. A new visit, or a way back to another entry, goes where it says: a plain one
             // to what the profile left the page on, without the search and the type, which are passing choices.
             var back = e.NavigationMode is NavigationMode.Back or NavigationMode.Forward && Equals(args, _entry);
-            if (!back) _browser.Open(browse);
+            if (!back) _browser.Open(browse, _openingDock);
         }
         _entry = args;
         _opening = browse;
@@ -76,6 +82,11 @@ public sealed partial class LivePage : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        // A refresh continues the same visit, even if capabilities haven't allowed its first browser to open yet.
+        if (_entry?.Dock is { } dock && !App.Services.GetRequiredService<NavigationService>().IsRefreshingCurrentEntry)
+            dock.DiscardChoices();
+        if (_openingDock != null && _browser != null && _browser.ProfileId == _entry?.ProfileId)
+            _openingDock.CurrentBrowse = _browser.CurrentBrowse;
         _navigated = false;
         _asking?.Cancel();
         _asking = null;
@@ -97,7 +108,7 @@ public sealed partial class LivePage : Page
         }
         if (_capability.IsAvailable)
         {
-            if (_browser == null) _browser = new LiveBrowserView(_opening);
+            if (_browser == null) _browser = new LiveBrowserView(_opening, entry: _openingDock);
             if (!_root.Children.Contains(_browser))
             {
                 _root.Children.Clear();

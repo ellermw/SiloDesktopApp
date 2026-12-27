@@ -133,6 +133,18 @@ public sealed class ChannelSwitching
         return new(backTo, channelId, _lineup.View.Channel, refusal);
     }
 
+    /// <summary>
+    /// The channel the viewer is on plays a file, which no session tells of. It has the picture once
+    /// that shows; one that still loads will do when no channel had it.
+    /// </summary>
+    public void OnProgram(bool shown)
+    {
+        if (_channelId == null || (!shown && _pictureOn != null)) return;
+        _pictureOn = _channelId;
+        SettleRefusedStep();
+        FollowRefusedStep();
+    }
+
     /// <summary>Until another channel has the picture or was picked some other way. Not when the one gone back to does not start.</summary>
     private void SettleRefusedStep()
     {

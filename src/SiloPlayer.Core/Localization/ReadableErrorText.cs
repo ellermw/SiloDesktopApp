@@ -21,17 +21,21 @@ public static class ReadableErrorText
     {
         if (error is null) return fallback;
         if (error is AggregateException { InnerExceptions.Count: 1 } wrapper) return Get(wrapper.InnerExceptions[0], fallback);
-        if (IsDeveloperText(error)) return fallback;
-        var text = error is ApiException api ? ApiProblemText.Display(api) : error.Message;
+        // A problem type or field code may have a translation even when the server supplied no words.
+        var text = error is ApiException api
+            ? ApiProblemText.Display(api, HasOnlyStatus(api) ? fallback : null)
+            : IsDeveloperText(error) ? fallback : error.Message;
         return string.IsNullOrWhiteSpace(text) ? fallback : text;
     }
+
+    private static bool HasOnlyStatus(ApiException api) => string.IsNullOrWhiteSpace(api.ProblemDetail)
+        && string.Equals(api.Message, "HTTP " + api.StatusCode.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
     /// <summary>Whether the error's own message is developer English the user cannot act on.</summary>
     public static bool IsDeveloperText(Exception error) => error switch
     {
         // A response without a problem body carries only its status line ("HTTP 502").
-        ApiException api => api.ProblemType is null && string.IsNullOrWhiteSpace(api.ProblemDetail)
-            && string.Equals(api.Message, "HTTP " + api.StatusCode.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal),
+        ApiException api => api.ProblemType is null && HasOnlyStatus(api),
         // OperationCanceledException covers timeouts (TaskCanceledException) and a superseded request's cancellation.
         HttpRequestException or OperationCanceledException or TimeoutException or SocketException or IOException or JsonException or ObjectDisposedException => true,
         _ => false,

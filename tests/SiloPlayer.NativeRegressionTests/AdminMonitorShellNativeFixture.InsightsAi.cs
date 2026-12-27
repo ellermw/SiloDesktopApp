@@ -116,7 +116,7 @@ internal static partial class AdminMonitorShellNativeFixture
                 $"{width}: a speech model shows its audio across the token columns and a dash for its share");
             Check(Has(models, "Cached input is part of input. Reasoning tokens are part of output."), $"{width}: the model table carries the footnote");
             var features = Card("By feature")!;
-            Check(new[] { "Feature", "Models", "Requests", "Usage", "Share", "Subtitle translation", "Metadata translation", "Subtitle transcription", "Recommendations & search", "Other" }.All(label => Has(features, label)),
+            Check(new[] { "Feature", "Models", "Requests", "Usage", "Share", "Subtitle Translation", "Metadata Translation", "Subtitle Transcription", "Recommendations & Search", "Other" }.All(label => Has(features, label)),
                 $"{width}: the feature table lists every feature with its heading");
             Check(HasContaining(features, " tokens") && HasContaining(features, " of audio"), $"{width}: a feature shows tokens, or audio for transcription");
             var modelTable = Descendants(models).OfType<Grid>().First(grid => grid.GetType().Name == "AdminInsightsTable");
@@ -134,8 +134,8 @@ internal static partial class AdminMonitorShellNativeFixture
 
             // ── Chart toggles ────────────────────────────────
             await Click(() => Named(Card("Tokens per day")!, "By feature"));
-            await Wait(() => Has(Card("Tokens per day")!, "Subtitle translation"));
-            Check(Pressed(Named(Card("Tokens per day")!, "By feature")) && new[] { "Subtitle translation", "Metadata translation", "Recommendations & search" }.All(label => Has(Card("Tokens per day")!, label)),
+            await Wait(() => Has(Card("Tokens per day")!, "Subtitle Translation"));
+            Check(Pressed(Named(Card("Tokens per day")!, "By feature")) && new[] { "Subtitle Translation", "Metadata Translation", "Recommendations & Search" }.All(label => Has(Card("Tokens per day")!, label)),
                 $"{width}: By feature bands the chart by feature");
             await CaptureAsync(Card("Tokens per day")!, $"insights-ai-by-feature-{width}.png");
             await Click(() => Named(Card("Tokens per day")!, "Input"));

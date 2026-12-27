@@ -86,6 +86,7 @@ public sealed partial class ItemDetailPage
         if (!applied) return false; // Keep failed or superseded reads pending, including a new load.
         if (!IsCurrentDetail(contentId)) return true;
         UpdateUI();
+        QueueTitleRecapRefresh();
         // A complete refresh can add or replace files: reread the leaf's versions too.
         if (structural && _playableContentId is { } playable && ViewModel.Item?.Type is not ("series" or "season"))
         {

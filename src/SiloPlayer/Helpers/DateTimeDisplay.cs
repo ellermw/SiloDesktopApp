@@ -49,6 +49,18 @@ public static class DateTimeDisplay
     public static string FormatInsightsTimestamp(DateTimeOffset value)
         => $"{FormatDate(value)}, {FormatTime(value, seconds: true)}";
 
+    /// <summary>
+    /// Writes a date and time, with seconds, on the clock the value already reads, for times shown in a chosen time zone
+    /// (<see cref="FormatInsightsTimestamp"/> moves them to this machine's). The preferences are read once, for a whole table.
+    /// </summary>
+    public static Func<DateTimeOffset, string> ZonedTimestampFormatter()
+    {
+        var settings = App.Services.GetRequiredService<SettingsService>().Load();
+        var (date, time) = (settings.UiDateFormat, settings.UiTimeFormat);
+        return value => DisplayDateFormatting.Date(value.DateTime, date, AppStrings.FormatCulture, AppStrings.Current.LocalizedFormats) +
+            ", " + DisplayDateFormatting.TimeWithSeconds(value, time, AppStrings.FormatCulture);
+    }
+
     public static string FormatMonthDay(DateTimeOffset value)
     {
         var preference = App.Services.GetRequiredService<SettingsService>().Load().UiDateFormat;

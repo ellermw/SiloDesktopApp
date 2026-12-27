@@ -82,7 +82,16 @@ public partial class PlayerService
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
-        public void Load(string url, long load) => InLine(mpv => mpv.LoadLive(url, load));
+        public void Load(string url, long load) => InLine(mpv =>
+        {
+            // A program before it was played with its own tracks: a stream has others.
+            if (Interlocked.Exchange(ref player._tvTracksChosen, 0) != 0)
+            {
+                mpv.SetProperty("aid", "auto");
+                mpv.SetSubtitleTrack(0);
+            }
+            mpv.LoadLive(url, load);
+        });
         public void SetPaused(bool paused) => InLine(mpv =>
         {
             if (paused) mpv.Pause();

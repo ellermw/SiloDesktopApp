@@ -163,6 +163,7 @@ internal static class AdminMonitorUi
         "lock" => "M5 11H19A2 2 0 0 1 21 13V20A2 2 0 0 1 19 22H5A2 2 0 0 1 3 20V13A2 2 0 0 1 5 11Z M7 11V7a5 5 0 0 1 10 0v4",
         "arrow-right" => "M5 12h14 M12 5l7 7-7 7",
         "check" => "M20 6 9 17l-5-5",
+        "chevrons-up-down" => "m7 15 5 5 5-5 M7 9l5-5 5 5",
         "external-link" => "M15 3h6v6 M10 14 21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
         "arrow-up-right" => "M7 7h10v10 M7 17L17 7",
         "layout-grid" => "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z",
@@ -250,6 +251,21 @@ internal static class AdminMonitorUi
                 TextTrimming = TextTrimming.CharacterEllipsis,
             },
         };
+
+    /// <summary>
+    /// The "Live" pill of a play started from a channel (official <c>TvOriginPill</c>: 9px on the secondary fill), shown
+    /// directly after the Jellyfin pill. Null for a library play or a row that does not say.
+    /// </summary>
+    public static Border? TvOriginPill(string? origin)
+    {
+        if (!SiloPlayer.Core.Services.Admin.AdminActivityPresentation.IsTvOrigin(origin)) return null;
+        var pill = Badge(SiloPlayer.Core.Services.Admin.AdminActivityPresentation.TvOriginLabel, Border, backgroundAlpha: 1, borderAlpha: 1,
+            foreground: ColorOf("SecondaryForegroundColor", Color.FromArgb(255, 0xD0, 0xD0, 0xD6)));
+        pill.Background = Solid(ColorOf("SecondaryBackgroundColor", Color.FromArgb(255, 0x23, 0x23, 0x28)));
+        ToolTipService.SetToolTip(pill, SiloPlayer.Core.Services.Admin.AdminActivityPresentation.TvOriginTitle);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(pill, "TvOriginPill");
+        return pill;
+    }
 
     /// <summary>The WebUI <c>.live-badge</c>: 10px bold, red tint, radius 6.</summary>
     public static Border LiveBadge(string text, bool withRadioIcon)

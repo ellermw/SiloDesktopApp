@@ -117,6 +117,10 @@ public sealed partial class ItemDetailPage
                 }, _ => allowanceOwner.IsCurrent && ReferenceEquals(_titleAllowanceOwner, allowanceOwner));
             }
         }
+        // ActionBar.tsx: Catch Me Up follows Play from Beginning.
+        _catchUpOffered = TitleRecapAvailable(item);
+        if (_catchUpOffered)
+            Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.catchMeUp", fallback: "Catch Me Up"), "catch-up", "sparkles", ShowCatchMeUpAsync, _ => TitleRecapAvailable(ViewModel.Item));
         // ActionBar.tsx puts Media Info and Report an issue together after the watch-party entries.
         if (MediaInfoOffered(item))
             Add(() => SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.title"), "media-info", "info", () => ShowMediaInfoDialogAsync(), _ => MediaInfoOffered(ViewModel.Item));
@@ -162,7 +166,7 @@ public sealed partial class ItemDetailPage
         {
             var identity = Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(entry);
             if (identity.Length > 0) return identity switch
-            { "watchlist" => 20, "not-interested" => 24, "allowance" => 25, "edit-markers" => 110,
+            { "catch-up" => 11, "watchlist" => 20, "not-interested" => 24, "allowance" => 25, "edit-markers" => 110,
                 "media-info" => 40, "report-problem" => 41, "redetect" => 111, "previews" => 112, "split" => 113,
                 "episode-order" => 114, "history" => 121, "view-issues" => 122, _ => 0 };
             return SiloPlayer.Services.Localized.GetText(entry) switch

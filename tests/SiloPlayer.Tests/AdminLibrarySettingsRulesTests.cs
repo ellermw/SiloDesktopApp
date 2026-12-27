@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services.Admin;
 using R = SiloPlayer.Core.Services.Admin.AdminLibrarySettingsRules;
 
@@ -10,10 +11,10 @@ public sealed class AdminLibrarySettingsRulesTests
         values.ToDictionary(value => value.Key, value => value.Value, StringComparer.Ordinal);
 
     [Fact]
-    public void OwnsExactlyTheFifteenOfficialLibraryMetadataKeysInPageOrder()
+    public void OwnsExactlyTheSixteenOfficialLibraryMetadataKeysInPageOrder()
     {
         Assert.Equal([
-            R.ScopeVersionsToLibrary, R.ShowUnavailableEpisodes, R.FallbackLanguage, R.LocalizedTitles,
+            R.ScopeVersionsToLibrary, R.ShowUnavailableEpisodes, R.FallbackLanguage, R.LocalizedTitles, R.SavedLanguages,
             R.RealtimeMonitoring, R.ScannerWorkers, R.MatcherWorkers, R.ImageWorkers, R.PersonRefreshPerMinute, R.MatcherBatchSize,
             R.UnratedContent, R.ExtraRatingSources,
             R.SubtitleAutoSync, R.SubtitleSyncExecution, R.SubtitleSyncNodeCapacity,
@@ -71,6 +72,90 @@ public sealed class AdminLibrarySettingsRulesTests
     [InlineData("metadata.localized_titles", "", false)]
     public void SelectFieldsAcceptOnlyOfficialValues(string key, string value, bool valid) =>
         Assert.Equal(valid, R.Validate(Values((key, value)), [key]).Count == 0);
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("all", true)]
+    [InlineData("fr", true)]
+    [InlineData("de,pt-BR,zh-Hant", true)]
+    [InlineData("French please", false)]
+    public void SavedLanguagesAreOffAllOrLanguageTags(string value, bool valid) =>
+        Assert.Equal(valid, R.Validate(Values((R.SavedLanguages, value)), [R.SavedLanguages]).Count == 0);
+
+    [Fact]
+    public void SavedLanguagesAreStoredSortedAndOnce()
+    {
+        Assert.Equal("de,fr,pt-BR", R.JoinSavedLanguages(["pt-BR", "fr", "de", "fr"]));
+        Assert.Equal("", R.JoinSavedLanguages([]));
+        Assert.Equal(["de", "fr"], R.ParseSavedLanguages("de,,fr"));
+        Assert.Empty(R.ParseSavedLanguages("all"));
+        Assert.Empty(R.ParseSavedLanguages(""));
+    }
+
+    [Fact]
+    public void AnEmptyListKeepsTheSelectedChoiceOnlyWhileItIsTheStagedValue()
+    {
+        Assert.Equal(AdminSavedLanguagesMode.Off, R.SavedLanguagesMode("", null));
+        Assert.Equal(AdminSavedLanguagesMode.Selected, R.SavedLanguagesMode("", ""));
+        Assert.Equal(AdminSavedLanguagesMode.Off, R.SavedLanguagesMode("", "de"));
+        Assert.Equal(AdminSavedLanguagesMode.Selected, R.SavedLanguagesMode("de", null));
+        Assert.Equal(AdminSavedLanguagesMode.All, R.SavedLanguagesMode("all", ""));
+    }
+
+    [Fact]
+    public void LanguageOptionsAreTheContractSetPlusProfileAndChosenTagsOncePerLanguageSortedByName()
+    {
+        Assert.Equal(46, R.SavedLanguageOptions([], []).Count);
+        var options = R.SavedLanguageOptions(["english", "en-us", "en-AU", "pt-br"], ["sr-Latn", "en-AU"]);
+        Assert.Equal(48, options.Count);
+        Assert.Contains("en-AU", options);
+        Assert.Contains("sr-Latn", options);
+        Assert.DoesNotContain("english", options);
+        Assert.DoesNotContain("en-us", options);
+        var names = options.Select(R.SavedLanguageName).ToArray();
+        Assert.Equal(names.Order(StringComparer.InvariantCulture), names);
+        Assert.Equal("English (Australia)", R.SavedLanguageName("en-AU"));
+        Assert.Equal("English (United States)", R.SavedLanguageName("en-US"));
+    }
+
+    [Fact]
+    public void MetadataKeepsNorwegianAndBokmalSeparateAndUsesTheSelectedWireSpelling()
+    {
+        var norwegian = R.SavedLanguageOptions(["nb"], ["nb"]);
+        Assert.Contains("no", norwegian);
+        Assert.Contains("nb", norwegian);
+        Assert.Contains("Bokmål", R.SavedLanguageName("nb"));
+        Assert.Contains("Nynorsk", R.SavedLanguageName("nn"));
+
+        var options = R.SavedLanguageOptions(["nor", "nob", "pt_BR", "en-US"], ["nb", "pt-br", "eng_US"]);
+        Assert.Equal(47, options.Count);
+        Assert.Contains("no", options);
+        Assert.Contains("nb", options);
+        Assert.Contains("pt-br", options);
+        Assert.DoesNotContain("pt-BR", options);
+        Assert.Contains("eng_US", options);
+        Assert.DoesNotContain("en-US", options);
+        var both = R.SavedLanguageOptions([], ["pt-BR", "pt-br"]);
+        Assert.Contains("pt-BR", both);
+        Assert.Contains("pt-br", both);
+    }
+
+    [Theory]
+    [InlineData("en", "en-US", "English", "United States")]
+    [InlineData("fr", "en-US", "anglais", "États-Unis")]
+    [InlineData("en", "sr-Latn", "Serbian", "Latin")]
+    [InlineData("fr", "sr-Latn", "serbe", "latin")]
+    [InlineData("en", "ca", "Catalan", "Catalan")]
+    [InlineData("fr", "ca", "catalan", "catalan")]
+    public void PickerLabelsAreSearchableInTheInterfaceLanguage(string language, string tag, string name, string qualifier)
+    {
+        using var locale = AppStrings.UseForCurrentFlow(new LocaleService().Create(AppLocaleResolution.Resolve(language, [], "en-US")));
+        var options = R.SavedLanguageOptions([tag], []);
+        IEnumerable<string> Search(string query) => options.Where(value => R.SavedLanguageName(value).Contains(query, StringComparison.CurrentCultureIgnoreCase));
+        Assert.Contains(tag, Search(name));
+        Assert.Contains(tag, Search(qualifier));
+        Assert.Equal("not a tag", R.SavedLanguageName("not a tag"));
+    }
 
     [Theory]
     [InlineData("", true)]
