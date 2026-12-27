@@ -27,6 +27,8 @@ public interface ILiveRelay
 {
     /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
     LiveWindow? Window { get; }
+    /// <summary>The earliest media time still retained, independent of the session's current rewind allowance.</summary>
+    double? RetainedStart => Window?.Start;
     /// <summary>Segments with a picture that mpv has been given whole.</summary>
     long PicturesSent => 0;
     /// <summary>Total EXTINF seconds of distinct picture segments delivered whole.</summary>
@@ -136,6 +138,7 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
 
     /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
     public LiveWindow? Window => _map.Window;
+    public double? RetainedStart => _map.RetainedStart;
     public double PictureSecondsSent => _map.PictureSecondsSent;
     public LivePictureDelivery PictureDelivery => _map.PictureDelivery;
     public bool PictureDeliveryFailed => PictureDelivery.Failed;

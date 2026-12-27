@@ -940,6 +940,9 @@ public sealed class MpvVideoWindow : IDisposable
                 }
                 return IntPtr.Zero;
             }
+            // C is a discrete toggle. Keep the initial keypress on the usual OSC shortcut path.
+            if (isRepeat && vk == 0x43) return IntPtr.Zero;
+
             // Page Up and Down change a live channel. A held key goes as fast as the player can follow
             // and ends when it is let go, so its repeats say what they are.
             if (isRepeat && vk is 0x21 or 0x22)

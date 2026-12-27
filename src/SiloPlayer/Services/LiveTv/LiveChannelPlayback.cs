@@ -40,6 +40,8 @@ public interface ILivePlayerSurface
     void Send(string message, params string[] arguments);
     void Toast(string message, bool isError, int milliseconds = 4000);
     void SetTitle(string title);
+    /// <summary>Draws the captions inside the picture in the profile's subtitle look, or stops drawing them.</summary>
+    void ShowCaptions(bool shown) => Send("osc-live-captions", shown ? "true" : "false");
     /// <summary>A picture is running: the display stays awake.</summary>
     void SetRunning(bool running);
     /// <summary>Leaves the player, as the viewer's Exit does.</summary>
@@ -754,6 +756,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_rejoining) SayRestarted();
         _rejoining = false;
         _surface.SetRunning(!_paused);
+        SettleCaptionsButton();
         Publish();
     }
 
@@ -1337,7 +1340,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     /// <summary>One of <see cref="ExtraButtons"/> was pressed, by its id.</summary>
     public event Action<string>? ExtraPressed;
-    public void PressExtra(string id) => ExtraPressed?.Invoke(id);
+    public void PressExtra(string id)
+    {
+        if (id == CaptionsButton) ToggleCaptions();
+        else ExtraPressed?.Invoke(id);
+    }
 
     public void SetExtraButtons(IReadOnlyList<LiveExtraButton> buttons)
     {
@@ -1361,7 +1368,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         if (_controlsShown == shown) return;
         _controlsShown = shown;
-        if (shown) Publish();
+        if (shown)
+        {
+            SettleCaptionsButton();
+            Publish();
+        }
         else
         {
             _barTimer?.Dispose();
@@ -1477,6 +1488,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         // After the cover: under it the last channel's bar may go.
         PublishBar();
         PublishStall();
+        PublishCaptions();
         var browsing = _browsing ? FormattableString.Invariant($"true {_besideList.Right:0.####} {_besideList.Bottom:0.####}") : "false";
         if (browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = browsing).Split(' '));
         TellDock();
@@ -1533,7 +1545,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["guide_text"] = _deps.ShowInGuide == null ? AppStrings.Get("web.tv.view.onNow", null, "On Now")
                 : AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
             ["channels_text"] = AppStrings.Get("web.tv.player.channels", null, "Channels"),
-            ["buttons"] = ExtraButtons.Select(button => new Dictionary<string, object?>
+            ["buttons"] = Buttons().Select(button => new Dictionary<string, object?>
             {
                 ["id"] = button.Id, ["icon"] = button.Icon, ["on"] = button.On, ["enabled"] = button.Enabled,
             }).ToArray(),
@@ -1543,8 +1555,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     }
 
     /// <summary>
-    /// The timeline: read again while its bar is seen, and said only when it shows something else. With the
-    /// controls hidden, how much the channel holds is not looked at: it grows all the while a playlist fills.
+    /// The timeline: read again while its bar is seen. Hidden controls keep their last available span,
+    /// but captions still need to know when the relay lets go of older segments.
     /// </summary>
     private void PublishBar()
     {
@@ -1556,7 +1568,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         var available = _controlsShown || _saidBar == null ? Math.Round(view.Available, MidpointRounding.AwayFromZero) : _saidBar.Available;
         var seekable = view.Seekable && !OnPlayStartsAnew;
         var bar = new LiveBar(seekable, view.AtLive, _cushion > 0, view.CanBack && seekable, view.CanForward && seekable,
-            behind, behind < 1 ? "" : LiveTimelineView.Clock(behind), available, view.Span);
+            behind, behind < 1 ? "" : LiveTimelineView.Clock(behind), available, view.Span,
+            _captionsWanted && HasCaptions ? _load?.Relay.RetainedStart : null);
         if (bar != _saidBar) _surface.Send("osc-live-bar", JsonSerializer.Serialize(_saidBar = bar, BarJson));
         _barTimer?.Dispose();
         _barTimer = _controlsShown && seekable && HasPicture ? _clock.After(BarMs, PublishBar) : null;
@@ -1567,7 +1580,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     /// <param name="Clock">The same as a clock; empty at live.</param>
     /// <param name="Available">What of the bar can be reached, from its live end.</param>
     /// <param name="Span">All of the bar.</param>
-    private sealed record LiveBar(bool Seekable, bool AtLive, bool CanGoCloser, bool Back, bool Forward, double Behind, string Clock, double Available, double Span);
+    /// <param name="RetainedStart">For caption history only: an absolute media time, not seconds behind live.</param>
+    private sealed record LiveBar(bool Seekable, bool AtLive, bool CanGoCloser, bool Back, bool Forward, double Behind, string Clock, double Available, double Span, double? RetainedStart);
     private static readonly JsonSerializerOptions BarJson = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     /// <summary>What stands in place of the picture until the first one shows, and whenever there is none.</summary>
