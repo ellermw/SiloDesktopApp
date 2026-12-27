@@ -9707,7 +9707,9 @@ public partial class PlayerService : IDisposable
         // Ignore echo-back of host→Lua messages (osc-mouse-move etc.) to avoid flooding.
         if (!args[0].StartsWith("silo-")) return;
 
-        LogToFile("state_trace.txt", $"ScriptMessage received: {args[0]} thread={Environment.CurrentManagedThreadId}");
+        // A dragged marker handle reports many times a second.
+        if (args[0] != "silo-marker-edge")
+            LogToFile("state_trace.txt", $"ScriptMessage received: {args[0]} thread={Environment.CurrentManagedThreadId}");
 
         var dispatch = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
         if (dispatch == null) return;
@@ -9742,6 +9744,11 @@ public partial class PlayerService : IDisposable
             case "silo-companion-back":
             case "silo-companion-back-dismiss":
                 dispatch.TryEnqueue(() => HandleCompanionMessage(args));
+                break;
+            case "silo-marker-edit-toggle":
+            case "silo-marker-edge":
+            case "silo-marker-cursor":
+                dispatch.TryEnqueue(() => HandleMarkerMessage(args));
                 break;
             case "silo-stats-panel-rows":
                 if (args.Length == 3)
@@ -10250,6 +10257,9 @@ public partial class PlayerService : IDisposable
             return;
         }
 
+        // Escape never throws marker edits away: it takes the keyboard to their panel.
+        if (FocusMarkerEditor()) return;
+
         _videoWindow.Hide();
         _ = CloseAsync();
     }
@@ -10690,6 +10700,7 @@ public partial class PlayerService : IDisposable
         RetirePendingSubtitleReadyRefresh();
         RetireNativeMenus();
         DisposeCompanion();
+        RetireMarkerEditor();
         ResetVideoPlaybackRateSession();
         _volumePersistenceDisposed = true;
         try { _volumeSaveTimer?.Stop(); } catch { /* Dispatcher may be shutting down. */ }

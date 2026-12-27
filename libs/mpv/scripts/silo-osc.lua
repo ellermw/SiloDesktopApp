@@ -494,6 +494,13 @@ local state = {
     text_widths = {},
     marker_hold = nil,
 
+    -- The marker editor's draft (osc-set-marker-edit) and the end of its selected region under the pointer.
+    marker_edit = nil,
+    marker_edge_drag = nil,
+    marker_edge_pending = nil,
+    marker_edge_serial = 0,
+    marker_cursor = false,
+
     -- Live AI subtitle translation pauses only long enough for the first cue
     -- batch. This independent overlay mirrors VideoPlayer.tsx and remains
     -- visible while the transport HUD fades.
@@ -1272,12 +1279,12 @@ local function chapter_at_time(seconds)
     return last
 end
 
--- Server #4033: locked Tailwind 4.2.1 300 palette, converted from OKLCH to sRGB/BGR.
+-- Official MARKER_DOT_COLORS: the Tailwind 400 shades of blue, orange, purple and cyan, in sRGB/BGR.
 local marker_regions = {
-    { key = "intro", label = "Intro", color = "FFD474" },
-    { key = "recap", label = "Recap", color = "FFB4C4" },
-    { key = "credits", label = "Credits / Outro", color = "ADA1FF" },
-    { key = "preview", label = "Preview", color = "B5E95E" },
+    { key = "intro", label = "Intro", color = "FFA251" },
+    { key = "recap", label = "Recap", color = "0489FF" },
+    { key = "credits", label = "Credits / Outro", color = "FF7AC2" },
+    { key = "preview", label = "Preview", color = "F2D300" },
 }
 
 local show_osc -- forward declaration; marker editor can open before input setup
@@ -1295,7 +1302,11 @@ end
 
 local function each_marker_range(visit)
     for _, marker in ipairs(marker_regions) do
-        if type(state.marker_segments) == "table" then
+        if state.marker_edit then
+            -- The bar shows the draft; the skip pills keep to the saved markers.
+            local range = state.marker_edit.ranges[marker.key]
+            if range then visit(marker, range.start, range.finish) end
+        elseif type(state.marker_segments) == "table" then
             for _, segment in ipairs(state.marker_segments) do
                 if segment.kind == marker.key then
                     visit(marker, tonumber(segment.start_seconds) or 0, tonumber(segment.end_seconds) or 0)
@@ -1323,6 +1334,144 @@ local function marker_at_time(seconds)
         end
     end)
     return match
+end
+
+-- The marker editor on the seek bar (official SeekBar.tsx). The host owns the draft and its panel
+-- (osc-set-marker-edit); the bar draws the draft and moves the ends of the selected region. An end is
+-- drawn where the pointer has it at once, and the host hears of it once per tick. Its answers carry the
+-- number of the move they are for, so a late one never pulls the end back.
+function state.set_marker_edit(data)
+    local before = state.marker_edit
+    if not data then
+        state.marker_edit, state.marker_edge_drag, state.marker_edge_pending = nil, nil, nil
+        state.point_marker_cursor()
+        if before then show_osc() end
+        return
+    end
+    data.ranges = type(data.ranges) == "table" and data.ranges or {}
+    if not before or before.opening ~= data.opening then
+        state.marker_edge_serial, state.marker_edge_drag, state.marker_edge_pending = 0, nil, nil
+    elseif before.kind == data.kind and (tonumber(data.serial) or 0) < state.marker_edge_serial then
+        data.ranges[data.kind] = before.ranges[data.kind]
+    elseif not data.ranges[data.kind] or before.kind ~= data.kind then
+        state.marker_edge_drag, state.marker_edge_pending = nil, nil
+    end
+    state.marker_edit = data
+    if not before then show_osc() end
+    request_tick()
+end
+
+-- Where a marker time is on the bar. A stored range can run past the end of the file.
+function state.marker_x(seconds)
+    local sb = state.layout.seek_bar
+    return sb.x1 + (sb.x2 - sb.x1) * clamp(seconds / state.duration, 0, 1)
+end
+
+function state.marker_handle_at(mx, my)
+    local edit, sb = state.marker_edit, state.layout.seek_bar
+    local range = edit and edit.ranges[edit.kind]
+    if not range or not sb or state.duration <= 0 or state.osc_disabled then return nil end
+    local sc = ui_scale()
+    if math.abs(my - sb.draw_y) > 10 * sc then return nil end
+    -- Both ends past the file sit at the end of the bar: the start is on top there, so it can be dragged back.
+    local past = range.start >= state.duration
+    local start_away, finish_away = math.abs(mx - state.marker_x(range.start)), math.abs(mx - state.marker_x(range.finish))
+    -- The playhead is drawn over the handles and keeps its own press.
+    local head_x, head_y = mx - state.marker_x(display_time_pos()), my - sb.draw_y
+    if not past and head_x * head_x + head_y * head_y <= (config.seek_thumb_radius * sc) ^ 2 then return nil end
+    if start_away <= 10 * sc and (past or start_away < finish_away) then return "start" end
+    return finish_away <= 10 * sc and "finish" or nil
+end
+
+function state.drag_marker_edge(mx)
+    local edge, edit, sb = state.marker_edge_drag, state.marker_edit, state.layout.seek_bar
+    local range = edge and edit and edit.ranges[edit.kind]
+    if not range or not sb or state.duration <= 0 then return end
+    local seconds = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1) * state.duration
+    -- The host's own rule: the ends stay half a second apart.
+    if edge == "start" then seconds = math.max(0, math.min(seconds, range.finish - 0.5))
+    else seconds = math.min(state.duration, math.max(seconds, range.start + 0.5)) end
+    seconds = math.floor(seconds * 1000 + 0.5) / 1000
+    if seconds == range[edge] then return end
+    range[edge] = seconds
+    state.marker_edge_serial, state.marker_edge_pending = state.marker_edge_serial + 1, edge
+end
+
+function state.send_marker_edge()
+    local edge, edit = state.marker_edge_pending, state.marker_edit
+    state.marker_edge_pending = nil
+    local range = edge and edit and edit.ranges[edit.kind]
+    if not range then return end
+    mp.commandv("script-message", "silo-marker-edge", tostring(edit.opening), edit.kind, edge,
+        string.format("%.3f", range[edge]), tostring(state.marker_edge_serial))
+end
+
+function state.finish_marker_edge()
+    if not state.marker_edge_drag then return end
+    state.send_marker_edge()
+    state.marker_edge_drag = nil
+    request_tick()
+end
+
+-- cursor-ew-resize over a handle and while it is dragged.
+function state.point_marker_cursor()
+    local over = state.marker_edge_drag ~= nil or (state.marker_edit ~= nil and state.current_alpha > 0.1
+        and state.mouse_in_window == true and state.marker_handle_at(state.mouse_x, state.mouse_y) ~= nil)
+    if over == (state.marker_cursor == true) then return end
+    state.marker_cursor = over
+    mp.commandv("script-message", "silo-marker-cursor", over and "true" or "false")
+end
+
+-- One region of the draft: brighter and taller than the bar, the selected one with a fine ring.
+function state.draw_marker_draft(ass, marker, first, last, draw_y, sc, ma)
+    if state.duration <= 0 or not first or not last or last <= first then return end
+    local x1, x2 = state.marker_x(first), state.marker_x(last)
+    if x2 <= x1 then return end
+    x2 = math.max(x2, x1 + 1)
+    local active = marker.key == state.marker_edit.kind
+    local half = (active and 6 or 5) * sc
+    local radius = math.min(half, (x2 - x1) / 2)
+    if active then
+        local ring, r = math.max(1, sc), math.floor(radius)
+        local k = math.floor(r * 0.4477)
+        local l, t, rr, b = math.floor(x1), math.floor(draw_y - half), math.floor(x2), math.floor(draw_y + half)
+        ass:new_event()
+        ass:pos(0, 0)
+        ass:append(string.format("{\\an7\\bord%.2f\\shad0\\1a&HFF&%s\\3a&H%s&\\p1}m %d %d l %d %d b %d %d %d %d %d %d l %d %d "
+            .. "b %d %d %d %d %d %d l %d %d b %d %d %d %d %d %d l %d %d b %d %d %d %d %d %d{\\p0}",
+            ring, ass_bord_color(config.text_color), blend_alpha("33", ma),
+            l + r, t, rr - r, t, rr - k, t, rr, t + k, rr, t + r, rr, b - r,
+            rr, b - k, rr - k, b, rr - r, b, l + r, b, l + k, b, l, b - k, l, b - r,
+            l, t + r, l, t + k, l + k, t, l + r, t))
+    end
+    draw_rounded_rect(ass, x1, draw_y - half, x2, draw_y + half, radius, marker.color, "40", ma)
+end
+
+-- The two handles of the selected region, under the playhead.
+function state.draw_marker_handles(ass, draw_y, sc, ma)
+    local range = state.marker_edit.ranges[state.marker_edit.kind]
+    if not range or state.duration <= 0 then return end
+    for _, edge in ipairs({ "start", "finish" }) do
+        local x = state.marker_x(range[edge])
+        draw_rounded_rect(ass, x - 4 * sc - 1, draw_y - 8 * sc, x + 4 * sc + 1, draw_y + 11 * sc, 4 * sc, "000000", "C6", ma)
+        draw_rounded_rect(ass, x - 3 * sc - 1, draw_y - 8 * sc - 1, x + 3 * sc + 1, draw_y + 8 * sc + 1, 3 * sc + 1, "000000", "99", ma)
+        draw_rounded_rect(ass, x - 3 * sc, draw_y - 8 * sc, x + 3 * sc, draw_y + 8 * sc, 3 * sc, "FFFFFF", "00", ma)
+    end
+end
+
+-- The live time of the handle being dragged, over it.
+function state.draw_marker_time(ass, sb, sc, ma)
+    local edge, edit = state.marker_edge_drag, state.marker_edit
+    local range = edge and edit and edit.ranges[edit.kind]
+    if not range or state.duration <= 0 then return end
+    local label, time = tostring((edit.labels or {})[edge] or ""), format_time(range[edge])
+    local width = math.floor(math.max(i18n.units(label) * 12 * 0.58, i18n.units(time) * 14 * 0.62) * sc + 24 * sc)
+    local x = clamp(state.marker_x(range[edge]), sb.x1 + 28 * sc, sb.x2 - 28 * sc)
+    local bottom = sb.draw_y - math.floor(12 * sc)
+    local top = bottom - math.floor(52 * sc)
+    draw_rounded_rect(ass, x - width / 2, top, x + width / 2, bottom, math.floor(8 * sc), "171717", "0D", ma)
+    draw_text(ass, x, top + 16 * sc, ass_escape_text(label), math.floor(12 * sc), "B3BABD", "00", ma, 5, nil, false, bolder_weight.label)
+    draw_text(ass, x, top + 34 * sc, time, math.floor(14 * sc), config.text_color, "00", ma, 5, nil, true, bolder_weight.label)
 end
 
 -- Next episode icon — filled SkipForward glyph matching the WebUI's
@@ -2343,7 +2492,7 @@ local function hud_input_available()
         or state.native_menu_request or native_dialog_active()
         or state.subtitle_menu_visible or state.audio_menu_visible or state.quality_menu_visible
         or state.chapter_menu_visible or state.compact_menu_visible
-        or state.dragging_seek or state.dragging_volume)
+        or state.dragging_seek or state.dragging_volume or state.marker_edge_drag)
 end
 
 -- Share the open pill's visible bounds between painting and pointer routing.
@@ -2661,17 +2810,18 @@ local function render_osc()
     local seek_draw_y = sb.draw_y
     L.volume_slider = state.volume_slider_rect(L.volume_bar)
     local mx, my = state.mouse_x, state.mouse_y
-    local is_seek_hover = state.mouse_in_bar and not state.dragging_volume and
+    local is_seek_hover = state.mouse_in_bar and not state.dragging_volume and not state.marker_edge_drag and
         point_in_rect(mx, my, sb) and not (pill and point_in_rect(mx, my, pill))
         and not (L.volume_slider and point_in_rect(mx, my, L.volume_slider))
     local current_seek_h = math.max(2, math.floor(
-        (is_seek_hover and config.seek_hover_height or config.seek_height) * sc))
+        ((is_seek_hover or state.marker_edit) and config.seek_hover_height or config.seek_height) * sc))
 
     state.seek_segments = {}
     local cuts = {sb.x1}
     for _, chapter in ipairs(state.chapters or {}) do
         local t = tonumber(chapter.start_seconds) or 0
-        if W >= 640 * sc and t > state.duration * .005 and t < state.duration * .995 then
+        -- While markers are edited the bar is whole: their regions stand out of it.
+        if not state.marker_edit and W >= 640 * sc and t > state.duration * .005 and t < state.duration * .995 then
             table.insert(cuts, sb.x1 + (sb.x2 - sb.x1) * t / state.duration)
         end
     end
@@ -2714,8 +2864,15 @@ local function render_osc()
         end
     end
 
-    -- Marker regions sit below the played fill, matching the WebUI seek rail.
-    -- Hovering a region brightens it and adds a fine white outline.
+    -- Lamp-lit played fill. Chapter gaps below cut every layer of the rail,
+    -- while sb remains one continuous seek/hover target (including the gaps).
+    local progress_x = sb.x1 + (sb.x2 - sb.x1) * seek_ratio
+    if progress_x > sb.x1 + 1 then
+        draw_seek_fill(sb.x1, progress_x, current_seek_h, config.accent_color, "00")
+    end
+
+    -- Marker regions sit over the played fill (official SeekBar.tsx), so one stays
+    -- visible across the part already played. Hovering a region brightens it and adds a fine white outline.
     local hover_time = nil
     local hover_marker = nil
     if is_seek_hover and state.duration > 0 then
@@ -2737,16 +2894,10 @@ local function render_osc()
         end
     end
     each_marker_range(function(marker, marker_start, marker_end)
+        if state.marker_edit then return state.draw_marker_draft(ass, marker, marker_start, marker_end, seek_draw_y, sc, ma) end
         draw_marker_region(marker_start, marker_end, marker.color, "8C",
             hover_marker and hover_marker.label == marker.label and hover_marker.start == marker_start)
     end)
-
-    -- Lamp-lit played fill. Chapter gaps below cut every layer of the rail,
-    -- while sb remains one continuous seek/hover target (including the gaps).
-    local progress_x = sb.x1 + (sb.x2 - sb.x1) * seek_ratio
-    if progress_x > sb.x1 + 1 then
-        draw_seek_fill(sb.x1, progress_x, current_seek_h, config.accent_color, "00")
-    end
 
     state.live_tv.draw_edge(ass, sb, seek_draw_y, current_seek_h, sc, ma)
 
@@ -2759,6 +2910,8 @@ local function render_osc()
         draw_rounded_rect(ass, line_x - sc, seek_draw_y - half_h, line_x + sc, seek_draw_y + half_h,
             sc, config.text_color, "00", ma)
     end
+
+    if state.marker_edit then state.draw_marker_handles(ass, seek_draw_y, sc, ma) end
 
     -- .hud-thumb: a 1rem paper disc with a soft dark ring, always on the bar;
     -- it grows a tenth under the pointer.
@@ -2853,6 +3006,8 @@ local function render_osc()
     else
         remove_chapter_thumbnail_overlay()
     end
+
+    if state.marker_edge_drag then state.draw_marker_time(ass, sb, sc, ma) end
 
     -- Seek drag tooltip (follows thumb during drag)
     if state.dragging_seek and state.duration > 0 then
@@ -3830,7 +3985,7 @@ local function arm_osc_hide(delay)
         local focus_owned = focus and state.layout[focus] and hud_control_enabled(focus)
             and mp.get_time() < state.controller_focus_deadline
             and (focus:sub(1, 9) ~= "overflow_" or state.compact_menu_visible)
-        if state.pause or state.dragging_seek or state.dragging_volume or state.pressed_control or focus_owned
+        if state.pause or state.dragging_seek or state.dragging_volume or state.marker_edit or state.pressed_control or focus_owned
             or (state.live_tv.on and state.live_tv.cover.on)
             or state.native_menu_request or native_dialog_active()
             or (state.compact_menu_visible and state.layout.btn_more)
@@ -3883,7 +4038,7 @@ end
 
 hide_osc = function()
     if state.native_menu_request or native_dialog_active() then return end
-    if state.dragging_seek or state.dragging_volume then return end
+    if state.dragging_seek or state.dragging_volume or state.marker_edit then return end
     if state.pause then return end  -- Stay visible when paused
     -- A transport menu is part of the OSC lifecycle, not an independent
     -- always-on surface. Closing it here prevents a subtitle/audio/quality
@@ -3959,6 +4114,7 @@ local function tick()
         state.current_alpha = state.target_alpha
     end
 
+    state.send_marker_edge()
     -- Once the transport itself is visible it already shows Play.
     if state.pause and render_pause_indicator then render_pause_indicator() end
     -- Render
@@ -4075,6 +4231,8 @@ local function handle_mouse_move()
             mp.commandv("set", "volume", tostring(state.volume_drag_val))
         end
     end
+    state.drag_marker_edge(mx)
+    state.point_marker_cursor()
 end
 
 --------------------------------------------------------------------------------
@@ -6531,6 +6689,8 @@ local function activate_utility_control(name, keyboard)
     elseif name == "btn_report" then
         if not state.report_available then return false end
         mp.commandv("script-message", "silo-report-problem")
+    elseif name == "btn_markers" then
+        mp.commandv("script-message", "silo-marker-edit-toggle", keyboard and "true" or "false")
     else
         return false
     end
@@ -6649,6 +6809,14 @@ function state.press_slider(mx, my, expected)
         show_osc()
         return true, "live"
     end
+    local edge = state.marker_handle_at(mx, my)
+    if edge then
+        if expected and expected ~= "marker" then return true end
+        state.marker_edge_drag = edge
+        consume_video_click()
+        show_osc()
+        return true, "marker"
+    end
     local sb = L.seek_bar
     if sb and point_in_rect(mx, my, sb) then
         if expected and expected ~= "seek" then return true end
@@ -6752,6 +6920,8 @@ local function handle_mouse_down()
             local slider = state.volume_slider_rect(L.volume_inline or (pill and L.volume_pop))
             if sb and point_in_rect(mx, my, sb) and not (pill and point_in_rect(mx, my, pill))
                 and not (slider and point_in_rect(mx, my, slider)) then
+                state.marker_edge_drag = state.marker_handle_at(mx, my)
+                if state.marker_edge_drag then return "marker" end
                 state.dragging_seek = true
                 state.seek_drag_pos = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1)
                 return "seek"
@@ -7110,6 +7280,7 @@ local function handle_mouse_down_right()
 end
 
 local function handle_mouse_up()
+    state.finish_marker_edge()
     local held = state.pressed_control
     state.pressed_control = nil
     request_tick()
@@ -7594,6 +7765,13 @@ local function observe_properties()
 
     mp.register_script_message("osc-hold-marker-line", function(file, jump, replay)
         state.marker_hold = { file = tonumber(file), jump = tonumber(jump), replay = tonumber(replay) }
+    end)
+
+    -- { opening, serial, kind, labels = { start, finish }, ranges = { intro = { start, finish }, ... } } while
+    -- the markers are edited; "null" when they are not, or when the editor's panel is not on the video.
+    mp.register_script_message("osc-set-marker-edit", function(json_str)
+        local ok, data = pcall(require("mp.utils").parse_json, json_str or "null")
+        state.set_marker_edit(ok and type(data) == "table" and data or nil)
     end)
 
     -- { button, open, scale, chip = { full, compact } of { before, sub, after }, back }. The host owns
@@ -9702,7 +9880,7 @@ local function setup_script_messages()
         local controls = {
             audio = "btn_audio", chapters = "btn_chapters", stats = "btn_stats", pip = "btn_pip",
             fill = "btn_fill", ["volume-down"] = "btn_volume_down", ["volume-up"] = "btn_volume_up", mute = "btn_volume",
-            report = "btn_report",
+            report = "btn_report", markers = "btn_markers",
         }
         local control = controls[id]
         if not control then return end
@@ -9854,6 +10032,8 @@ local function setup_script_messages()
                 mp.commandv("set", "volume", tostring(state.volume_drag_val))
             end
         end
+        state.drag_marker_edge(mx)
+        state.point_marker_cursor()
     end)
 
     -- Host app can send mouse button events
@@ -9871,7 +10051,7 @@ local function setup_script_messages()
                 if point_on_floating_action_button(mx, my) or point_on_next_episode_countdown_action(mx, my)
                     or state.watch_party_end_confirm then return end
                 if state.stats_visible and state.stats_panel_rect and point_in_rect(mx, my, state.stats_panel_rect)
-                    and previous ~= "seek" then return end
+                    and previous ~= "seek" and previous ~= "marker" then return end
                 for _, item in ipairs(state.watch_party_actions or {}) do
                     if point_in_rect(mx, my, item) then return end
                 end
@@ -9903,6 +10083,7 @@ local function setup_script_messages()
         state.first_slider = nil
         if state.live_tv.on then state.live_tv.cancel_drag() end
         state.dragging_seek, state.dragging_volume = false, false
+        state.finish_marker_edge()
         handle_mouse_leave()
     end)
 
@@ -10063,6 +10244,7 @@ local function init()
         state.idle = false
         -- Reset drag state from previous session (mpv instance is reused)
         state.first_slider = nil
+        state.finish_marker_edge()
         state.dragging_seek = false
         state.dragging_volume = false
         state.seek_drag_pos = 0

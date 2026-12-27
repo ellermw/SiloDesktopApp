@@ -21,7 +21,7 @@ public sealed partial class MpvOscRuntimeTests
                 table.insert(more_requests, args); return
             end
             if args[1] == 'script-message' and (args[2] == 'silo-volume-changed' or args[2] == 'silo-pause-toggle'
-                or args[2] == 'silo-pip-toggle' or args[2] == 'silo-seek-absolute'
+                or args[2] == 'silo-pip-toggle' or args[2] == 'silo-marker-edit-toggle' or args[2] == 'silo-seek-absolute'
                 or args[2] == 'silo-buffering-lower' or args[2] == 'silo-buffering-restore'
                 or args[2] == 'silo-buffering-keep' or args[2] == 'silo-playback-retry' or args[2] == 'silo-exit') then
                 table.insert(more_intents, args); return
@@ -117,6 +117,7 @@ public sealed partial class MpvOscRuntimeTests
     [InlineData("mute", "true")]
     [InlineData("stats", "true")]
     [InlineData("pip", "silo-pip-toggle")]
+    [InlineData("markers", "silo-marker-edit-toggle|true")]
     public void NativeMoreActionsUseTheExistingLiveControlPolicies(string actionId, string expected)
     {
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
@@ -134,6 +135,7 @@ public sealed partial class MpvOscRuntimeTests
             local observed = '{{actionId}}' == 'fill' and tostring(mp.get_property_number('panscan') > 0)
                 or '{{actionId}}' == 'mute' and tostring(mp.get_property_bool('mute'))
                 or '{{actionId}}' == 'stats' and tostring(s.stats_visible)
+                or '{{actionId}}' == 'markers' and more_intents[1] and more_intents[1][2] .. '|' .. more_intents[1][3]
                 or more_intents[1] and more_intents[1][2] or 'missing'
             mp.set_property('user-data/native-more-result',observed)
             """, rawAss: true, resultProperty: "user-data/native-more-result", beforeScript: NativeMoreProbe,

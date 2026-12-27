@@ -20,7 +20,9 @@ public sealed class UserOnlyClientArchitectureTests
                 || segment.Contains("Impersonation", StringComparison.OrdinalIgnoreCase)
                 || segment.Contains("MarkerEditor", StringComparison.OrdinalIgnoreCase)))
             .Where(path => path is not ("src/SiloPlayer/Views/Dialogs/MarkerEditorDialog.cs" or
-                "src/SiloPlayer/Views/Dialogs/MarkerEditorDialog.Versions.cs"))
+                "src/SiloPlayer/Views/Dialogs/MarkerEditorDialog.Versions.cs" or
+                "src/SiloPlayer/Services/PlayerService.MarkerEditor.cs" or
+                "src/SiloPlayer.Core/Services/PlayerMarkerEditor.cs"))
             .Where(path => !approved.Contains(path)).ToArray();
         Assert.Empty(unexpected);
         Assert.All(approved, path => Assert.True(File.Exists(Path.Combine(root, path)), path));
@@ -62,24 +64,23 @@ public sealed class UserOnlyClientArchitectureTests
     }
 
     [Fact]
-    public void PlayerContainsNoWritableMarkerEditorSurface()
+    public void PlayerEditsMarkersOnlyBehindThePermissionAndOnlyOfTheFileItPlays()
     {
         var root = FindRepositoryRoot();
         var osc = File.ReadAllText(Path.Combine(root, "libs", "mpv", "scripts", "silo-osc.lua"));
         var services = Path.Combine(root, "src", "SiloPlayer", "Services");
+        const string editor = "PlayerService.MarkerEditor.cs";
         var surfaces = Directory.EnumerateFiles(services, "PlayerService*.cs")
             .Concat(Directory.EnumerateFiles(Path.Combine(services, "PlaybackMenus"), "*.cs"))
-            .Select(File.ReadAllText);
+            .Where(path => Path.GetFileName(path) != editor).Select(File.ReadAllText);
 
-        Assert.DoesNotContain("MarkerEditButton", osc, StringComparison.Ordinal);
-        Assert.DoesNotContain("MarkerEditorPanel", osc, StringComparison.Ordinal);
+        // One place saves: the official player's gate and its file route. The controls and the panel only change the draft.
+        var source = File.ReadAllText(Path.Combine(services, editor));
+        Assert.Contains("AuthorizationPolicy.CanEditMarkers(_authService)", source, StringComparison.Ordinal);
+        Assert.Contains(".SetFileMarkersAsync(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain(".SetMarkersAsync(", source, StringComparison.Ordinal);
         Assert.DoesNotContain("silo-marker-save", osc, StringComparison.Ordinal);
-        Assert.All(surfaces, source =>
-        {
-            Assert.DoesNotContain("MarkerEditButton", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("MarkerEditorPanel", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("silo-marker-save", source, StringComparison.Ordinal);
-        });
+        Assert.All(surfaces, other => Assert.DoesNotContain("MediaMarkerApi", other, StringComparison.Ordinal));
     }
 
     [Fact]
