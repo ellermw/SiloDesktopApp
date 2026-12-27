@@ -2895,10 +2895,18 @@ public sealed partial class MainWindow : Window
         _playerService.SaveVolumeState();
     }
 
+    private TextSizeWatch? _viewerTextSize;
+
     private void OnNavigated_ApplyAccessibility(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            () => App.Services.GetRequiredService<AccessibilityService>().ApplySaved(ContentFrame.Content as DependencyObject));
+        // The page being left stops reporting; the arriving one is walked once, then watched for what it loads later.
+        _viewerTextSize?.Stop();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            App.Services.GetRequiredService<AccessibilityService>().ApplySaved(ContentFrame.Content as DependencyObject);
+            (_viewerTextSize ??= new TextSizeWatch(DispatcherQueue))
+                .WatchViewerPage(App.Services.GetRequiredService<AccessibilityService>(), ContentFrame.Content);
+        });
     }
 
     private void OnNavigated_SynchronizeShellChrome(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)

@@ -26,6 +26,21 @@ public sealed partial class ItemDetailPage
     private long _seriesBackdropRevision;
     private Button? _seriesBackToSeries;
 
+    // The hero heading is chosen again on every resize: the profile's text size stays on top of it.
+    private void SizeHeroTitle(double size, double lineHeight)
+        => SizeHeroText(TitleText, size, lineHeight);
+
+    private static void SizeHeroText(TextBlock text, double size, double lineHeight = 0)
+    {
+        if (App.Services.GetService<AccessibilityService>() is { } accessibility)
+        {
+            accessibility.SetLayoutTextSize(text, size, lineHeight);
+            return;
+        }
+        text.FontSize = size;
+        text.LineHeight = lineHeight;
+    }
+
     private void SizeSeriesHero(double width)
     {
         if (width <= 0) return;
@@ -68,13 +83,7 @@ public sealed partial class ItemDetailPage
         // The window chooses this size again on every resize; the profile's text size stays on top of it.
         var titleSize = _isEmbeddedSeason ? 18 : episode ? (narrow ? 24 : 36)
             : narrow ? Math.Clamp(width * .06, 20, 30) : 56;
-        if (App.Services.GetService<AccessibilityService>() is { } accessibility)
-            accessibility.SetLayoutTextSize(TitleText, titleSize, titleSize * 1.15);
-        else
-        {
-            TitleText.FontSize = titleSize;
-            TitleText.LineHeight = titleSize * 1.15;
-        }
+        SizeHeroTitle(titleSize, titleSize * 1.15);
         TitleText.MaxLines = 2;
         HeroLogoImage.Height = HeroLogoImage.MaxHeight = TitleArtPending.Height = narrow ? 56 : 80;
         HeroLogoImage.MaxWidth = TitleArtPending.MaxWidth = narrow ? Math.Min(width * .78, 320) : 480;
