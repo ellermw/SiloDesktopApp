@@ -1334,8 +1334,11 @@ public partial class SiloApiClient
             {
                 var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
                 localizedRead?.EnsureCurrent();
+                var sentUri = response.RequestMessage?.RequestUri ?? request.RequestUri!;
                 if (value is Models.Catalog.CatalogResponse page)
-                    Artwork.RememberPage(page, response.RequestMessage?.RequestUri ?? request.RequestUri!);
+                    Artwork.RememberPage(sentUri, page.Page?.NextCursor, page.Snapshot);
+                else if (value is RecommendationsApi.TasteSeedLineup lineup)
+                    Artwork.RememberPage(sentUri, lineup.Page?.NextCursor);
                 return value!;
             }
             catch (Exception ex) when (!response.IsSuccessStatusCode &&

@@ -61,7 +61,7 @@ public sealed class ArtworkWidthReadTests
         await Sends("/api/v2/recommendations/for-you/rows", row, () => recommendations.GetForYouRowsAsync());
         await Sends("/api/v2/recommendations/discover", row, () => recommendations.GetDiscoverAsync());
         await Sends("/api/v2/recommendations/section/popular", "poster_width=115", () => recommendations.GetSectionAsync("popular", "k"));
-        await Sends("/api/v2/recommendations/taste-seed/items", "poster_width=140", () => recommendations.GetTasteSeedItemsAsync());
+        await Sends("/api/v2/recommendations/taste-seed/items", "poster_width=140", () => recommendations.GetTasteSeedPageAsync(identity, 30, null));
         // Reads that refuse the parameters keep refusing nothing.
         await Sends("/api/v2/home/layout", "", () => home.GetLayoutAsync());
         await Sends("/api/v2/catalog/filters", "", () => catalog.GetFiltersAsync(1));
@@ -224,6 +224,30 @@ public sealed class ArtworkWidthReadTests
         Assert.Equal("", Widths(wire.Requests[4]));
     }
 
+    [Theory]
+    [InlineData(true, false, "poster_width=140")]
+    [InlineData(false, false, "")]
+    [InlineData(true, true, "")]
+    public async Task TasteSeedPagesRepeatTheSuccessfulWidth(bool widthsKnown, bool rejectWidths, string expected)
+    {
+        using var wire = new Wire { RejectWidths = rejectWidths };
+        var client = wire.Client(widthsKnown); var recommendations = new RecommendationsApi(client);
+        var identity = client.CaptureIdentityContext();
+        var first = await recommendations.GetTasteSeedPageAsync(identity, 30, null);
+        Assert.Equal("seed-next", first.NextCursor);
+        if (!widthsKnown || rejectWidths) client.Artwork.SetCapabilities(Server, ArtworkWidthSelectorTests.Capabilities());
+        else client.Artwork.Window = new(1440, 900, 1.5);
+        Assert.NotEqual(expected, client.Artwork.Query(ArtworkSurface.TasteSeed));
+
+        await recommendations.GetTasteSeedPageAsync(identity, 60, first.NextCursor);
+        var reads = wire.Requests.Where(request => request.AbsolutePath == "/api/v2/recommendations/taste-seed/items").ToArray();
+        Assert.Equal(rejectWidths ? 3 : 2, reads.Length);
+        if (rejectWidths) Assert.Equal("poster_width=140", Widths(reads[0]));
+        Assert.Equal(expected, Widths(reads[^2]));
+        Assert.Contains("cursor=seed-next", reads[^1].Query);
+        Assert.Equal(expected, Widths(reads[^1]));
+    }
+
     [Fact]
     public async Task ALargeQueryCarriesTheSameWidthsOnEveryPage()
     {
@@ -345,6 +369,8 @@ public sealed class ArtworkWidthReadTests
                 status = HttpStatusCode.BadRequest;
                 body = """{"error":"bad_request","message":"unsupported width"}""";
             }
+            else if (uri.AbsolutePath == "/api/v2/recommendations/taste-seed/items" && !uri.Query.Contains("cursor="))
+                body = """{"items":[],"page":{"has_more":true,"next_cursor":"seed-next"}}""";
             else if (uri.AbsolutePath is "/api/v2/catalog" or "/api/v2/catalog/query")
             {
                 var items = string.Join(',', Enumerable.Range(0, 100).Select(i => "{\"content_id\":\"m" + i + "\",\"type\":\"movie\",\"title\":\"M\"}"));

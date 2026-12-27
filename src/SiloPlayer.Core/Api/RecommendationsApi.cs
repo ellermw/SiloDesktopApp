@@ -52,8 +52,9 @@ public class RecommendationsApi(SiloApiClient client)
     {
         var path = $"/api/v2/recommendations/taste-seed/items?limit={Math.Clamp(limit, 1, 60)}";
         if (!string.IsNullOrEmpty(cursor)) path += "&cursor=" + Uri.EscapeDataString(cursor);
+        var artwork = client.Artwork.QueryFor(cursor, ArtworkSurface.TasteSeed);
         var page = await client.SendIdentityBoundRequestAsync<TasteSeedLineup>(owner, HttpMethod.Get,
-            client.Artwork.Append(path, ArtworkSurface.TasteSeed), null, ct);
+            ArtworkWidths.Append(path, artwork), null, ct);
         // Reject the whole page before the shared read can cache a partial or unusable lineup.
         if (page.Items == null || page.Items.Any(item => string.IsNullOrWhiteSpace(item?.ContentId)))
             throw new InvalidDataException("Invalid taste seed items");
@@ -93,7 +94,7 @@ public class RecommendationsApi(SiloApiClient client)
     }
 
     // Unlike BrowseCollection, distinguish a missing items field from an empty lineup.
-    private sealed class TasteSeedLineup
+    internal sealed class TasteSeedLineup
     {
         public List<MediaItem>? Items { get; set; }
         public BrowsePage? Page { get; set; }

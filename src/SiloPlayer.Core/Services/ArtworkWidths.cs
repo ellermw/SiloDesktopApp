@@ -107,13 +107,13 @@ public sealed class ArtworkWidths(Func<string> currentServer)
     }
 
     // Bind the successful request, not the proposed widths: a plain retry issues plain cursors.
-    internal void RememberPage(Models.Catalog.CatalogResponse page, Uri uri)
+    internal void RememberPage(Uri uri, string? nextCursor, string? snapshot = null)
     {
-        if (page.Snapshot is null && page.Page?.NextCursor is null) return;
+        if (snapshot is null && nextCursor is null) return;
         var widths = uri.Query.Contains("_width=", StringComparison.Ordinal)
             ? string.Join('&', uri.Query.TrimStart('?').Split('&').Where(IsSlotWidth)) : "";
-        Remember(page.Snapshot, widths);
-        Remember(page.Page?.NextCursor, widths);
+        Remember(snapshot, widths);
+        Remember(nextCursor, widths);
     }
 
     /// <summary>
