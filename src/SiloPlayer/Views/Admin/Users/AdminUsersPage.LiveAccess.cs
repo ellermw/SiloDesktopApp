@@ -28,9 +28,26 @@ public sealed partial class AdminUsersPage
     private readonly List<Button> _liveLocked = [];
 
     private bool LiveSupported => _liveApi != null && _liveGate?.Supported == true;
-    private bool LiveDirty => _liveCard?.Model.Dirty == true;
+    private bool LiveDirty => _liveCard?.Model is { Dirty: true } or { Saving: true };
 
-    private Task ProbeLiveAsync() => _liveGate?.ProbeAsync() ?? Task.CompletedTask;
+    private async Task ProbeLiveAsync(long generation)
+    {
+        if (_liveGate == null || _liveGate.Availability != null) return;
+        await _liveGate.ProbeAsync();
+        if (LiveSupported && CanPublish(generation) && !_loading && _review != null && _preview == null) RenderAt();
+    }
+
+    private void BindLiveWrites(AdminTvAllowancesCard card, ContentDialog? profileDialog = null)
+    {
+        var generation = _generation;
+        var workspace = _workspace;
+        bool Allowed() => ReferenceEquals(workspace, _workspace) && CanPublish(generation) && !_loading &&
+            !workspace.NeedsReloadReview && _review?.User.Text("id") == card.Model.Subject.Id &&
+            (profileDialog != null ? ReferenceEquals(profileDialog, _dialog) && ProfilesManage :
+                ReferenceEquals(card, _liveCard) && DetailTab == "access" && _dialog == null && !_actionBusy);
+        card.Model.WriteAllowed = Allowed;
+        card.Model.TryEnterWrite = () => Allowed() ? workspace.TryEnterLiveWrite(generation) : null;
+    }
 
     /// <summary>
     /// Takes the card out of the tree the page is about to drop. Once that tree has left the screen the card can no longer be asked for its
@@ -67,12 +84,10 @@ public sealed partial class AdminUsersPage
             _liveCard.Changed += LiveAccessChanged;
         }
         DetachLiveCard();
-        // Until the group list is read the card keeps the group it had.
-        if (_rows.ContainsKey("groups"))
-        {
-            var group = user.Text("access_group_id") is { Length: > 0 } member ? Rows("groups").FirstOrDefault(row => row.Text("id") == member) : null;
-            _liveCard.SetGroup(group?.Text("id"), group?.Text("name"));
-        }
+        BindLiveWrites(_liveCard);
+        var groupId = user.Text("access_group_id") is { Length: > 0 } member ? member : null;
+        var name = groupId == null ? null : Rows("groups").FirstOrDefault(row => row.Text("id") == groupId)?.Text("name");
+        _liveCard.SetGroup(groupId, string.IsNullOrWhiteSpace(name) ? groupId : name);
         static bool Zero(JsonNode? value) => value is JsonValue number && number.TryGetValue<long>(out var count) && count == 0;
         _liveCard.SetNoLiveStreams(Zero(user["reserved_live_streams"]) && Zero((user["effective_policy"] as JsonObject)?["conditional_live_streams"]));
         _liveCard.Show();
@@ -81,7 +96,7 @@ public sealed partial class AdminUsersPage
 
     private void LiveAccessChanged()
     {
-        var clean = !LiveDirty;
+        var clean = !LiveDirty && (_liveCard == null || !_actionBusy);
         foreach (var button in _liveLocked) button.IsEnabled = clean;
         if (_liveDelete != null) _liveDelete.IsEnabled = clean;
     }
@@ -91,24 +106,30 @@ public sealed partial class AdminUsersPage
     {
         if (_dialog != null || XamlRoot == null || _liveCard is not { } card || card.Model.Saving) return false;
         var generation = _generation;
+        var unverified = card.Model.NeedsReadback;
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot, Title = T("web.admin.users.detail.common.unsaved.title"),
-            Content = Text(T("web.admin.users.detail.common.unsaved.description", ("count", card.Model.Changes), ("card", LiveText.Label)), 14),
-            PrimaryButtonText = T("web.admin.users.detail.common.unsaved.saveAndContinue"),
-            SecondaryButtonText = T("web.admin.users.detail.common.unsaved.discard"),
+            XamlRoot = XamlRoot, Title = unverified ? LiveText.T("access.card.leaveTitle") : T("web.admin.users.detail.common.unsaved.title"),
+            Content = Text(unverified ? LiveText.T("access.card.leaveWarning") : T("web.admin.users.detail.common.unsaved.description", ("count", card.Model.Changes), ("card", LiveText.Label)), 14),
+            PrimaryButtonText = unverified ? "" : T("web.admin.users.detail.common.unsaved.saveAndContinue"),
+            SecondaryButtonText = unverified ? LiveText.T("access.card.leave") : T("web.admin.users.detail.common.unsaved.discard"),
             CloseButtonText = T("web.admin.users.detail.common.unsaved.keepEditing"), DefaultButton = ContentDialogButton.Close,
         };
         AutomationProperties.SetAutomationId(dialog, "LiveAccessLeave");
         _dialog = dialog;
         ContentDialogResult answer;
         try { answer = await dialog.ShowAsync(); }
-        finally { if (ReferenceEquals(_dialog, dialog)) _dialog = null; }
-        if (!_workspace.IsCurrent(generation) || !ReferenceEquals(_liveCard, card)) return true;
-        if (answer == ContentDialogResult.Primary) return await card.Model.SaveAsync();
+        finally
+        {
+            if (ReferenceEquals(_dialog, dialog)) { _dialog = null; card.Render(); }
+        }
+        if (!_workspace.IsCurrent(generation) || !ReferenceEquals(_liveCard, card)) return !RequiresLeaveConfirmation;
+        if (card.Model.Saving || card.Model.NeedsReadback != unverified) return false;
+        if (answer == ContentDialogResult.Primary && !unverified) return await card.Model.SaveAsync() && !LiveDirty;
         if (answer != ContentDialogResult.Secondary) return false;
+        if (unverified) return card.Model.LeaveUnverified();
         card.Model.Discard();
-        return true;
+        return !LiveDirty;
     }
 
     private async Task NavigateOnceLeftAsync(string? id, string tab, string? level, bool force)
@@ -118,7 +139,7 @@ public sealed partial class AdminUsersPage
 
     private async Task LiveAccessProfileAsync(JsonObject profile)
     {
-        if (_dialog != null || XamlRoot == null || !LiveSupported) return;
+        if (_dialog != null || XamlRoot == null || !LiveSupported || LiveDirty || _loading || !CanPublish(_generation)) return;
         var account = _review!.User.Text("id");
         var id = profile.Text("id");
         using var card = new AdminTvAllowancesCard(_liveApi!, App.Services.GetRequiredService<AdminMonitorAuthority>(),
@@ -128,6 +149,8 @@ public sealed partial class AdminUsersPage
         void Track() => _dialogDirty = card.Model.Dirty;
         card.Changed += Track;
         _dialog = dialog;
+        BindLiveWrites(card, dialog);
+        card.Render();
         try { await dialog.ShowAsync(); }
         finally
         {

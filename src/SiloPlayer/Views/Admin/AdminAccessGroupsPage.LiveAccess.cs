@@ -23,21 +23,47 @@ public sealed partial class AdminAccessGroupsPage
     private readonly AdminTvAccessGate? _liveGate = App.Services.GetService<AdminTvAccessGate>();
     private readonly AdminTvAccessApi? _liveApi = App.Services.GetService<AdminTvAccessApi>();
     private AdminTvAllowancesCard? _liveCard;
+    private long? _liveCardEpoch;
     private AdminTvAccessSettings? _liveSettings;
     private readonly Dictionary<string, string> _liveFacts = new(StringComparer.Ordinal);
 
     private bool LiveSupported => _liveApi != null && _liveGate?.Supported == true;
-    private bool LiveDirty => _liveCard?.Model.Dirty == true;
+    private bool LiveDirty => _liveCard?.Model is { Dirty: true } or { Saving: true };
 
-    private Task ProbeLiveAsync() => _liveGate?.ProbeAsync() ?? Task.CompletedTask;
+    private Border? _liveSlot;
+
+    private async Task LoadLiveAsync(MonitorAuthorityLease owner)
+    {
+        if (_liveGate == null || _liveApi == null) return;
+        if (_route.Segment(0) == null)
+        {
+            var settings = await _liveGate.SettingsAsync(owner);
+            if (!Session.IsCurrent(owner) || settings == null) return;
+            _liveSettings = settings;
+            if (_groups.Count > 0 && settings.Enabled) RenderList();
+        }
+        else
+        {
+            await _liveGate.ProbeAsync();
+            if (Session.IsCurrent(owner)) PlaceLiveCard();
+        }
+    }
+
+    private void PlaceLiveCard()
+    {
+        if (_liveSlot is not { Child: null } slot || _editor == null || LiveAccessCard(_editor.Value.Text("id")) is not { } card) return;
+        slot.Child = card;
+        slot.Visibility = Visibility.Visible;
+    }
 
     /// <summary>The card of the group being edited, placed again in each tree the editor builds.</summary>
     private UIElement? LiveAccessCard(string groupId)
     {
-        if (!LiveSupported) return null;
-        if (_liveCard == null || _liveCard.Model.Subject.Id != groupId)
+        if (!LiveSupported || Session.Owner is not { IsCurrent: true } owner) return null;
+        if (_liveCard == null || _liveCard.Model.Subject.Id != groupId || _liveCardEpoch != owner.Epoch)
         {
             RetireLiveCard();
+            _liveCardEpoch = owner.Epoch;
             _liveCard = new(_liveApi!, App.Services.GetRequiredService<AdminMonitorAuthority>(), AdminTvAccessSubjectRef.Group(groupId));
             _liveCard.Changed += UpdateActions;
         }
@@ -56,19 +82,6 @@ public sealed partial class AdminAccessGroupsPage
         Detach(_liveCard.Root);
         _liveCard.Dispose();
         _liveCard = null;
-    }
-
-    /// <summary>Whether Live is on, and open to everyone or restricted. A failed read leaves the cards without the fact.</summary>
-    private async Task ReadLiveSettingsAsync()
-    {
-        _liveSettings = null;
-        _liveFacts.Clear();
-        if (!LiveSupported) return;
-        _liveSettings = await Session.ReadAsync("live-settings", async owner =>
-        {
-            try { return await _liveApi!.SettingsAsync(owner); }
-            catch (Exception error) when (error is not OperationCanceledException) { return null; }
-        });
     }
 
     /// <summary>

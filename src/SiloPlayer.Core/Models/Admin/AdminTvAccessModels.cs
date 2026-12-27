@@ -53,7 +53,7 @@ public sealed record AdminTvAccessTarget
 public sealed record AdminTvAccessAllowance
 {
     [JsonPropertyName("target")] public AdminTvAccessTarget Target { get; init; } = new();
-    [JsonPropertyName("channels")] public long Channels { get; init; }
+    [JsonRequired, JsonPropertyName("channels")] public long Channels { get; init; }
     [JsonPropertyName("source_name")] public string? SourceName { get; init; }
     [JsonPropertyName("collection_name")] public string? CollectionName { get; init; }
     [JsonPropertyName("granted_at")] public string? GrantedAt { get; init; }

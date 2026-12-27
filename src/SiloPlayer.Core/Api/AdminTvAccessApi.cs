@@ -20,14 +20,23 @@ public sealed class AdminTvAccessApi(SiloApiClient client)
         Read<AdminTvAccessSettings>((await client.AdminResourceSendAsync(lease, HttpMethod.Get, AdminTvAvailability.SettingsPath, ct: ct).ConfigureAwait(false)).Body);
 
     public async Task<AdminTvAccessRead> AccessAsync(MonitorAuthorityLease lease, AdminTvAccessSubjectRef subject, CancellationToken ct = default) =>
-        Allowances(await client.AdminResourceSendAsync(lease, HttpMethod.Get, subject.Path, ct: ct).ConfigureAwait(false));
+        Allowances(await client.AdminResourceSendAsync(lease, HttpMethod.Get, subject.Path, ct: ct).ConfigureAwait(false), subject);
 
     /// <summary>Replaces the subject's whole set of allowances, guarded by the validator its read handed back.</summary>
     public async Task<AdminTvAccessRead> ReplaceAsync(MonitorAuthorityLease lease, AdminTvAccessSubjectRef subject, string? etag,
         IReadOnlyList<AdminTvAccessTarget> targets, CancellationToken ct = default)
     {
         var body = new Dictionary<string, object?> { ["allowances"] = targets.Select(target => target.ToBody()).ToArray() };
-        return Allowances(await client.AdminResourceSendAsync(lease, HttpMethod.Put, subject.Path, body, AdminValidators.RequireStrong(etag), ct).ConfigureAwait(false));
+        var response = await client.AdminResourceSendAsync(lease, HttpMethod.Put, subject.Path, body, AdminValidators.RequireStrong(etag), ct).ConfigureAwait(false);
+        try
+        {
+            var saved = Allowances(response, subject);
+            if (!AdminValidators.IsStrong(saved.ETag) || !targets.Select(t => t.Key).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(saved.Value.Allowances!.Select(item => item.Target.Key)))
+                throw new InvalidDataException("Invalid Live write acknowledgement.");
+            return saved;
+        }
+        catch (InvalidDataException) { throw new AdminResourceOutcomeUnknownException(); }
     }
 
     public async Task<AdminTvAccessExplanation> ExplainAsync(MonitorAuthorityLease lease, string userId, string profileId, string? channelId,
@@ -35,7 +44,20 @@ public sealed class AdminTvAccessApi(SiloApiClient client)
     {
         var path = Root + "/access/explain?user_id=" + Uri.EscapeDataString(userId) + "&profile_id=" + Uri.EscapeDataString(profileId) +
             (string.IsNullOrEmpty(channelId) ? "" : "&channel_id=" + Uri.EscapeDataString(channelId));
-        return Read<AdminTvAccessExplanation>((await client.AdminResourceSendAsync(lease, HttpMethod.Get, path, ct: ct).ConfigureAwait(false)).Body);
+        var body = (await client.AdminResourceSendAsync(lease, HttpMethod.Get, path, ct: ct).ConfigureAwait(false)).Body;
+        var result = Read<AdminTvAccessExplanation>(body);
+        if (body.Member("allowed") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } ||
+            body.Member("channels") is not { ValueKind: JsonValueKind.Number } || result.Channels < 0 ||
+            body.Member("user") is { } user && user.Text("id") != userId ||
+            body.Member("profile") is { } profile && profile.Text("id") != profileId ||
+            !ValidRefs(result.Allowances)) throw new InvalidDataException("Invalid Live access explanation.");
+        if (string.IsNullOrEmpty(channelId) ? result.Channel != null :
+            result.Channel is not { } channel || channel.Id != channelId || string.IsNullOrWhiteSpace(channel.Name) ||
+            body.Member("channel") is not { } detail || detail.Member("visible") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } ||
+            channel.Rules?.Any(rule => rule == null || string.IsNullOrWhiteSpace(rule.Rule) ||
+                string.IsNullOrWhiteSpace(rule.Result) || !ValidRefs(rule.Via)) == true)
+            throw new InvalidDataException("Invalid Live channel explanation.");
+        return result;
     }
 
     /// <summary>Every live source by name. The list is bounded and read whole.</summary>
@@ -92,12 +114,34 @@ public sealed class AdminTvAccessApi(SiloApiClient client)
     private static string? Next(JsonElement body) =>
         body.Member("page") is { } page && page.Flag("has_more") && page.Text("next_cursor") is { Length: > 0 } next ? next : null;
 
-    private static T Read<T>(JsonElement body) where T : class =>
-        body.Deserialize<T>() ?? throw new InvalidDataException("Empty Live access response.");
-
-    private static AdminTvAccessRead Allowances(AdminResourceResponse response)
+    private static T Read<T>(JsonElement body) where T : class
     {
-        if (response.Body.Member("allowances") is not { ValueKind: JsonValueKind.Array }) throw new InvalidDataException("Invalid Live permissions.");
-        return new(Read<AdminTvAccessAllowances>(response.Body), response.ETag);
+        try { return body.Deserialize<T>() ?? throw new InvalidDataException("Empty Live access response."); }
+        catch (JsonException error) { throw new InvalidDataException("Invalid Live access response.", error); }
+    }
+
+    private static bool ValidRefs(IReadOnlyList<AdminTvAccessGrantRef>? refs) => refs == null || refs.All(grant =>
+        grant?.Subject?.Kind is "group" or "user" or "profile" && ValidTarget(grant.Target));
+
+    private static bool Identity(string? value) => !string.IsNullOrWhiteSpace(value) && !value.Contains('\0');
+
+    private static bool ValidTarget(AdminTvAccessTarget? target) => target switch
+    {
+        { Kind: "all", SourceId: null, Group: null, CollectionId: null } => true,
+        { Kind: "source", Group: null, CollectionId: null } => Identity(target.SourceId),
+        { Kind: "source_group", CollectionId: null } => Identity(target.SourceId) && Identity(target.Group),
+        { Kind: "collection", SourceId: null, Group: null } => Identity(target.CollectionId),
+        _ => false,
+    };
+
+    private static AdminTvAccessRead Allowances(AdminResourceResponse response, AdminTvAccessSubjectRef subject)
+    {
+        var value = Read<AdminTvAccessAllowances>(response.Body);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        if (value.Subject?.Kind != subject.Kind || string.IsNullOrWhiteSpace(value.Subject.Name) ||
+            value.Mode is not ("everyone" or "restricted") || value.Allowances == null ||
+            value.Allowances.Any(item => item == null || !ValidTarget(item.Target) || item.Channels < 0 || !keys.Add(item.Target.Key)))
+            throw new InvalidDataException("Invalid Live permissions.");
+        return new(value, response.ETag);
     }
 }

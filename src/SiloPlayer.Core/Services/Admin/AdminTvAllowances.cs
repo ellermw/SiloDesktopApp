@@ -23,7 +23,7 @@ public sealed record AdminTvAccessReload(IReadOnlyList<string> Updated, IReadOnl
 /// One subject's Live allowances: an access group's, an account's or a profile's (official <c>TvAllowancesCard</c>). Each target added or
 /// removed is saved at once, as the whole set, under the validator the read handed back. A save that failed leaves the change as a draft, to
 /// save again or discard. One refused because the set changed elsewhere reads the latest set at once and keeps this administrator's additions
-/// and removals on it, saying what changed. A change of the acting authority drops everything. All members run on the caller's thread.
+/// and removals on it, saying what changed. Retirement can run off-thread and permanently ends this card's authority.
 /// </summary>
 public sealed class AdminTvAllowances : IDisposable
 {
@@ -31,18 +31,23 @@ public sealed class AdminTvAllowances : IDisposable
     public const int Limit = 200;
     private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(30);
 
-    private sealed record Draft(IReadOnlyList<AdminTvAccessItem> Items, AdminTvAccessRead Base);
+    private sealed record Baseline(AdminTvAccessRead Read, MonitorAuthorityLease Owner, AdminTvAccessSubjectRef Subject)
+    {
+        public AdminTvAccessAllowances Value => Read.Value;
+    }
+    private sealed record Draft(IReadOnlyList<AdminTvAccessItem> Items, Baseline Base);
+    private readonly object _gate = new();
 
     private readonly AdminTvAccessApi _api;
     private readonly AdminAuthorityLifetime _lifetime;
     private readonly TimeProvider _time;
-    private AdminTvAccessRead? _read;
+    private Baseline? _read;
     private Draft? _draft;
     private long _readAt, _groupReadAt;
     private Task? _loading, _groupLoading;
     // Raised by every write and retirement: an answer taken before it is older than what is shown.
     private int _version, _groupVersion;
-    private bool _disposed;
+    private bool _disposed, _retired;
 
     public AdminTvAllowances(AdminTvAccessApi api, AdminMonitorAuthority authority, AdminTvAccessSubjectRef subject, TimeProvider? time = null)
     {
@@ -73,7 +78,15 @@ public sealed class AdminTvAllowances : IDisposable
     public int Changes => _draft is { } draft ? Difference(draft.Items, AdminTvAccessItem.From(draft.Base.Value)) : 0;
     public bool Dirty => Changes > 0;
     public bool Saving { get; private set; }
-    /// <summary>The last save did not go through: what is on screen waits for Save or Discard.</summary>
+    public bool OutcomeUnknown { get; private set; }
+    public bool ReviewRequired { get; private set; }
+    public bool NeedsReadback => _draft != null && _read == null;
+    public bool CanWrite => !_disposed && !_retired && !Saving && LoadError == null && _read is { } basis &&
+        AdminValidators.IsStrong(basis.Read.ETag) && basis.Owner.IsCurrent && (WriteAllowed?.Invoke() ?? true);
+    // The Users page also reserves its workspace writer for the PUT and any readback.
+    public Func<bool>? WriteAllowed { get; set; }
+    public Func<IDisposable?>? TryEnterWrite { get; set; }
+    /// <summary>The draft still needs a decision or a readback.</summary>
     public bool Unsaved { get; private set; }
     public bool OverCap => Items.Count > Limit;
     public bool Full => Items.Count >= Limit;
@@ -90,12 +103,15 @@ public sealed class AdminTvAllowances : IDisposable
     /// <summary>The account moved to another group, or to none.</summary>
     public Task SetGroupAsync(string? groupId)
     {
-        if (groupId == GroupId) return Task.CompletedTask;
-        GroupId = groupId;
-        GroupItems = null;
-        GroupError = null;
-        _groupVersion++;
-        _groupLoading = null;
+        lock (_gate)
+        {
+            if (_disposed || _retired || groupId == GroupId) return Task.CompletedTask;
+            GroupId = groupId;
+            GroupItems = null;
+            GroupError = null;
+            _groupVersion++;
+            _groupLoading = null;
+        }
         Raise();
         return LoadGroupAsync(false);
     }
@@ -112,10 +128,18 @@ public sealed class AdminTvAllowances : IDisposable
 
     private Task LoadOwnAsync(bool force)
     {
-        if (_disposed || Saving) return Task.CompletedTask;
-        if (_loading is { IsCompleted: false } pending) return pending;
-        if (!force && _read != null && LoadError == null && _time.GetElapsedTime(_readAt) < StaleAfter) return Task.CompletedTask;
-        return _loading = ReadOwnAsync();
+        lock (_gate)
+        {
+            if (_disposed || _retired || Saving) return Task.CompletedTask;
+            if (_loading is { IsCompleted: false } pending) return pending;
+            if (_draft == null)
+            {
+                if (!force && _read != null && LoadError == null && _time.GetElapsedTime(_readAt) < StaleAfter) return Task.CompletedTask;
+                return _loading = ReadOwnAsync();
+            }
+        }
+        // A normal refresh must not replace a draft's baseline behind its back.
+        return force ? RetryReloadAsync() : Task.CompletedTask;
     }
 
     private async Task ReadOwnAsync()
@@ -129,26 +153,34 @@ public sealed class AdminTvAllowances : IDisposable
             using var lease = Lease();
             await Task.Yield();   // the pending task is stored before the answer can arrive
             var read = await _api.AccessAsync(lease, Subject);
-            if (_disposed || version != _version || !lease.IsCurrent) return;
-            _read = read;
-            _readAt = _time.GetTimestamp();
+            lock (_gate)
+            {
+                if (Stale(version) || !_lifetime.IsCurrent(lease) || _lifetime.Owner is not { } owner) return;
+                Adopt(new(read, owner, Subject));
+            }
         }
         catch (MonitorAuthorityRetiredException) { return; }
         catch (Exception error)
         {
-            if (_disposed || version != _version) return;
-            LoadError = Describe(error, Text.T("access.card.loadFailed"));
+            lock (_gate)
+            {
+                if (Stale(version)) return;
+                LoadError = Describe(error, Text.T("access.card.loadFailed"));
+            }
         }
-        finally { if (version == _version) _loading = null; }
+        finally { lock (_gate) if (version == _version) _loading = null; }
         Raise();
     }
 
     private Task LoadGroupAsync(bool force)
     {
-        if (_disposed || GroupId == null) return Task.CompletedTask;
-        if (_groupLoading is { IsCompleted: false } pending) return pending;
-        if (!force && GroupItems != null && GroupError == null && _time.GetElapsedTime(_groupReadAt) < StaleAfter) return Task.CompletedTask;
-        return _groupLoading = ReadGroupAsync(GroupId);
+        lock (_gate)
+        {
+            if (_disposed || _retired || GroupId == null) return Task.CompletedTask;
+            if (_groupLoading is { IsCompleted: false } pending) return pending;
+            if (!force && GroupItems != null && GroupError == null && _time.GetElapsedTime(_groupReadAt) < StaleAfter) return Task.CompletedTask;
+            return _groupLoading = ReadGroupAsync(GroupId);
+        }
     }
 
     private async Task ReadGroupAsync(string groupId)
@@ -162,123 +194,190 @@ public sealed class AdminTvAllowances : IDisposable
             using var lease = Lease();
             await Task.Yield();
             var read = await _api.AccessAsync(lease, AdminTvAccessSubjectRef.Group(groupId));
-            if (_disposed || version != _groupVersion || !lease.IsCurrent) return;
-            GroupItems = AdminTvAccessItem.From(read.Value);
-            _groupReadAt = _time.GetTimestamp();
+            lock (_gate)
+            {
+                if (_disposed || version != _groupVersion || !_lifetime.IsCurrent(lease)) return;
+                GroupItems = AdminTvAccessItem.From(read.Value);
+                _groupReadAt = _time.GetTimestamp();
+            }
         }
         catch (MonitorAuthorityRetiredException) { return; }
         catch (Exception error)
         {
-            if (_disposed || version != _groupVersion) return;
-            GroupError = Describe(error, Text.T("access.card.loadFailed"));
+            lock (_gate)
+            {
+                if (_disposed || version != _groupVersion) return;
+                GroupItems = null;
+                GroupError = Describe(error, Text.T("access.card.loadFailed"));
+            }
         }
-        finally { if (version == _groupVersion) _groupLoading = null; }
+        finally { lock (_gate) if (version == _groupVersion) _groupLoading = null; }
         Raise();
     }
 
-    public Task AddAsync(AdminTvAccessItem item)
-    {
-        var items = Items;
-        return Full || items.Any(existing => existing.Key == item.Key) ? Task.CompletedTask : EditAsync([.. items, item]);
-    }
+    public Task AddAsync(AdminTvAccessItem item) => EditAsync(items =>
+        items.Count >= Limit || items.Any(existing => existing.Key == item.Key) ? null : [.. items, item]);
 
-    public Task RemoveAsync(string key) => EditAsync(Items.Where(item => item.Key != key).ToArray());
+    public Task RemoveAsync(string key) => EditAsync(items => items.Where(item => item.Key != key).ToArray());
 
-    private Task EditAsync(IReadOnlyList<AdminTvAccessItem> next)
+    private Task EditAsync(Func<IReadOnlyList<AdminTvAccessItem>, IReadOnlyList<AdminTvAccessItem>?> edit)
     {
-        if (_disposed || Saving || (_draft?.Base ?? _read) is not { } basis) return Task.CompletedTask;
-        if (Difference(next, AdminTvAccessItem.From(basis.Value)) == 0)
+        Draft? save = null;
+        lock (_gate)
         {
-            Discard();
-            return Task.CompletedTask;
+            if (!CanWrite || _read is not { } basis || edit(Items) is not { } next) return Task.CompletedTask;
+            if (Difference(next, AdminTvAccessItem.From(basis.Value)) == 0) Drop();
+            else
+            {
+                SaveError = null;
+                Reloaded = null;
+                // Supersede any refresh that started before this edit, even when the draft cannot autosave.
+                _version++;
+                _loading = null;
+                _draft = new(next, basis);
+                Unsaved = true;
+                if (!ReviewRequired && !OverCap) save = _draft;
+            }
         }
-        SaveError = null;
-        _draft = new(next, basis);
-        return SaveAsync();
+        if (save != null) return RunDraftAsync(save, false);
+        Raise();
+        return Task.CompletedTask;
     }
 
-    /// <summary>Writes the draft. A set whose re-read failed is saved only once it is read again: its validator is stale.</summary>
-    public async Task<bool> SaveAsync()
+    public Task<bool> SaveAsync() => RunDraftAsync(_draft, false);
+    public Task RetryReloadAsync() => RunDraftAsync(_draft, true);
+
+    private bool Owns(Draft mine) => ReferenceEquals(_draft, mine) && mine.Base.Subject == Subject &&
+        ReferenceEquals(_lifetime.Owner, mine.Base.Owner) && mine.Base.Owner.IsCurrent;
+
+    private async Task<bool> RunDraftAsync(Draft? mine, bool reloadOnly)
     {
-        if (_disposed || Saving || _draft is not { } mine || mine.Items.Count > Limit || ReloadError != null) return false;
-        Saving = true;
-        SaveError = null;
-        Reloaded = null;
-        _version++;
-        _loading = null;
-        var version = _version;
-        Raise();
+        int version;
+        lock (_gate)
+        {
+            if (mine == null || _disposed || _retired || Saving || !Owns(mine)) return false;
+            if (!reloadOnly && (!CanWrite || !ReferenceEquals(_read, mine.Base) || mine.Items.Count > Limit)) return false;
+            Saving = true;
+            ReloadError = null;
+            Reloaded = null;
+            version = ++_version;
+            _loading = null;
+        }
+        var written = false;
         try
         {
-            using var lease = Lease();
-            var saved = await _api.ReplaceAsync(lease, Subject, mine.Base.ETag, mine.Items.Select(item => item.Target).ToArray());
-            if (Stale(version) || !lease.IsCurrent) return false;
-            Adopt(saved);
-            _draft = null;
-            Unsaved = false;
-            Saving = false;
+            // Never open an owner for a draft, even if capture or a Changed handler retires the card.
+            using var lease = _lifetime.CaptureAction();
+            bool Current() => !Stale(version) && Owns(mine) && lease.Epoch == mine.Base.Owner.Epoch && _lifetime.IsCurrent(lease);
             Raise();
-            Saved?.Invoke();
-            return true;
+            using var admission = reloadOnly ? null : TryEnterWrite?.Invoke();
+            if (!reloadOnly)
+            {
+                try
+                {
+                    Task<AdminTvAccessRead> sending;
+                    lock (_gate)
+                    {
+                        if (!Current() || WriteAllowed?.Invoke() == false || TryEnterWrite != null && admission == null) return false;
+                        SaveError = null;
+                        sending = _api.ReplaceAsync(lease, Subject, mine.Base.Read.ETag, mine.Items.Select(item => item.Target).ToArray());
+                    }
+                    var saved = await sending;
+                    // This model sends only changed sets; a reused strong version cannot confirm that change.
+                    if (saved.ETag == mine.Base.Read.ETag) throw new AdminResourceOutcomeUnknownException();
+                    lock (_gate)
+                    {
+                        if (!Current()) return false;
+                        Adopt(new(saved, mine.Base.Owner, Subject));
+                        Drop();
+                        written = true;
+                        return true;
+                    }
+                }
+                catch (Exception error) when (error is not MonitorAuthorityRetiredException)
+                {
+                    lock (_gate)
+                    {
+                        if (!Current()) return false;
+                        if (error is not (AdminResourceOutcomeUnknownException or ApiException { StatusCode: 412 or 428 }))
+                        {
+                            SaveError = Refusal(error, mine);
+                            return false;
+                        }
+                        OutcomeUnknown = error is AdminResourceOutcomeUnknownException;
+                        ReviewRequired |= OutcomeUnknown || error is ApiException { StatusCode: 428 };
+                        if (OutcomeUnknown) SaveError = Text.T("access.card.saveFailed");
+                    }
+                }
+            }
+            lock (_gate)
+            {
+                if (!Current()) return false;
+                _read = null; // The old snapshot is only a merge base, never a rollback target.
+            }
+            Raise();
+            var read = await _api.AccessAsync(lease, Subject);
+            lock (_gate)
+            {
+                if (!Current()) return false;
+                if (!AdminValidators.IsStrong(read.ETag)) ReloadError = Text.T("access.card.validator");
+                // A GET can overtake a timed-out PUT. The original validator cannot rule out a late commit.
+                else if (OutcomeUnknown && read.ETag == mine.Base.Read.ETag) ReloadError = Text.T("access.card.pending");
+                else Reconcile(mine, new(read, mine.Base.Owner, Subject));
+            }
+            return false;
         }
         catch (MonitorAuthorityRetiredException) { return false; }
         catch (Exception error)
         {
-            if (Stale(version)) return false;
-            Unsaved = true;
-            if (error is ApiException { StatusCode: 412 }) await ReconcileAsync(mine);
-            else SaveError = Refusal(error, mine);
+            lock (_gate)
+            {
+                if (!Stale(version) && Owns(mine)) ReloadError = Describe(error, Text.T("access.card.reloadFailed"));
+            }
             return false;
         }
         finally
         {
-            if (version == _version && Saving) { Saving = false; Raise(); }
-        }
-    }
-
-    /// <summary>Reads the latest set again after that read failed.</summary>
-    public async Task RetryReloadAsync()
-    {
-        if (_disposed || Saving || _draft is not { } mine) return;
-        Saving = true;
-        var version = _version;
-        Raise();
-        try { await ReconcileAsync(mine); }
-        finally
-        {
-            if (version == _version && Saving) { Saving = false; Raise(); }
+            bool publish;
+            lock (_gate)
+            {
+                publish = !Stale(version);
+                if (publish) Saving = false;
+            }
+            if (publish) Raise();
+            if (written && !Stale(version) && mine.Base.Owner.IsCurrent) Saved?.Invoke();
         }
     }
 
     public void Discard()
     {
-        if (_disposed || Saving) return;
-        Drop();
+        lock (_gate)
+        {
+            if (_disposed || Saving || NeedsReadback) return;
+            Drop();
+        }
         Raise();
     }
 
-    /// <summary>
-    /// After a 412: read the latest set and lay this administrator's changes over it. A target they added or removed keeps that choice; every
-    /// other one takes the latest set's, so saving never undoes another administrator's change.
-    /// </summary>
-    private async Task ReconcileAsync(Draft mine)
+    /// <summary>Only after acknowledging the unresolved change on departure. Never display the stale set as saved.</summary>
+    public bool LeaveUnverified()
     {
-        ReloadError = null;
-        var version = _version;
-        AdminTvAccessRead fresh;
-        try
+        lock (_gate)
         {
-            using var lease = Lease();
-            fresh = await _api.AccessAsync(lease, Subject);
-            if (Stale(version) || !lease.IsCurrent) return;
+            if (_disposed || Saving || !NeedsReadback) return false;
+            Drop();
+            LoadError = Text.T("access.card.reloadFailed");
         }
-        catch (MonitorAuthorityRetiredException) { return; }
-        catch (Exception error)
-        {
-            if (!Stale(version)) ReloadError = Describe(error, Text.T("access.card.reloadFailed"));
-            return;
-        }
+        Raise();
+        return true;
+    }
+
+    // Keep this administrator's delta, not their entire old snapshot, on top of the new read.
+    private void Reconcile(Draft mine, Baseline fresh)
+    {
         Adopt(fresh);
+        OutcomeUnknown = false;
+        SaveError = null;
         var before = Keyed(AdminTvAccessItem.From(mine.Base.Value));
         var wanted = Keyed(mine.Items);
         var theirs = Keyed(AdminTvAccessItem.From(fresh.Value));
@@ -306,8 +405,7 @@ public sealed class AdminTvAllowances : IDisposable
         if (Difference(next, AdminTvAccessItem.From(fresh.Value)) > 0) _draft = new(next, fresh);
         else
         {
-            _draft = null;
-            Unsaved = false;
+            Drop();
         }
         Reloaded = new(updated, kept, overwrites);
     }
@@ -331,17 +429,17 @@ public sealed class AdminTvAllowances : IDisposable
     public static string Describe(Exception error, string fallback) =>
         error is ApiException { ProblemDetail: { Length: > 0 } detail } ? detail : fallback;
 
-    private void Adopt(AdminTvAccessRead record)
+    private void Adopt(Baseline record)
     {
         _read = record;
         _readAt = _time.GetTimestamp();
-        LoadError = null;
+        LoadError = AdminValidators.IsStrong(record.Read.ETag) ? null : Text.T("access.card.validator");
     }
 
     private void Drop()
     {
         _draft = null;
-        Unsaved = false;
+        Unsaved = OutcomeUnknown = ReviewRequired = false;
         Reloaded = null;
         ReloadError = null;
         SaveError = null;
@@ -351,21 +449,31 @@ public sealed class AdminTvAllowances : IDisposable
 
     private MonitorAuthorityLease Lease()
     {
-        if (_lifetime.Owner is not { IsCurrent: true }) _lifetime.Open().ThrowIfRetired();
-        return _lifetime.CaptureAction();
+        lock (_gate)
+        {
+            if (_disposed || _retired) throw new MonitorAuthorityRetiredException();
+            if (_lifetime.Owner == null) _lifetime.Open().ThrowIfRetired();
+            if (_retired) throw new MonitorAuthorityRetiredException();
+            return _lifetime.CaptureAction();
+        }
     }
 
     private void Retired()
     {
-        if (_disposed) return;
-        _version++;
-        _groupVersion++;
-        _loading = _groupLoading = null;
-        _read = null;
-        GroupItems = null;
-        LoadError = GroupError = null;
-        Saving = false;
-        Drop();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _retired = true;
+            _version++;
+            _groupVersion++;
+            _loading = _groupLoading = null;
+            _read = null;
+            GroupId = null;
+            GroupItems = null;
+            LoadError = GroupError = null;
+            Saving = false;
+            Drop();
+        }
         Raise();
     }
 
@@ -391,8 +499,11 @@ public sealed class AdminTvAllowances : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         _lifetime.Retired -= Retired;
         _lifetime.Dispose();
         Changed = null;

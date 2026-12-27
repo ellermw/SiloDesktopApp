@@ -113,6 +113,10 @@ public sealed class AdminTvAllowancesTests
         await card.AddAsync(All);
 
         Assert.Equal("Could not load the latest permissions.", card.ReloadError);
+        Assert.True(card.NeedsReadback);
+        card.Discard();
+        await card.RemoveAsync(All.Key);
+        Assert.Single(card.Items);
         Assert.True(card.Dirty);
         Assert.False(await card.SaveAsync());
         Assert.Single(h.Server.Puts);
@@ -143,6 +147,24 @@ public sealed class AdminTvAllowancesTests
 
         Assert.False(card.OverCap);
         Assert.False(card.Dirty);
+        Assert.Equal(2, h.Server.Puts.Count);
+    }
+
+    [Fact]
+    public async Task TrimmingAnOverCapDraftPublishesEvenWhenStillTooLarge()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.Group("2"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        h.Server.Set(GroupPath, Enumerable.Range(0, AdminTvAllowances.Limit).Select(i => Entry("source", "s" + i)).ToArray());
+        await card.AddAsync(Collection("3", "Kids"));
+        Assert.Equal(202, card.Items.Count);
+        var shown = 0;
+        card.Changed += () => shown = card.Items.Count;
+        await card.RemoveAsync(Source("s0").Key);
+        Assert.Equal(201, shown);
         Assert.Equal(2, h.Server.Puts.Count);
     }
 
@@ -226,6 +248,162 @@ public sealed class AdminTvAllowancesTests
         Assert.Equal("Could not save permissions.", card.SaveError);
         Assert.True(card.Dirty);
         Assert.Single(h.Server.Puts);
+        Assert.True(card.OutcomeUnknown);
+        Assert.True(card.NeedsReadback);
+        Assert.Equal(2, h.Server.Reads.Count);
+        card.Discard();
+        await card.RemoveAsync(All.Key);
+        Assert.True(card.Dirty);
+        Assert.False(await card.SaveAsync());
+        Assert.Single(h.Server.Puts);
+        // The first GET overtook the PUT. Its eventual commit must not look discarded.
+        h.Server.Set(GroupPath, Entry("all"));
+        await card.RetryReloadAsync();
+        Assert.False(card.OutcomeUnknown);
+        Assert.False(card.Dirty);
+        Assert.True(card.ReachesAll);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LostOrMalformedReceiptAfterCommitRequiresVerifiedReadback(bool readFails, bool malformed)
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.Group("2"));
+        await card.LoadAsync();
+        h.Server.LoseResponse = !malformed;
+        h.Server.MalformedResponse = malformed;
+        h.Server.ReadFailures = readFails ? 1 : 0;
+        await card.AddAsync(All);
+        if (readFails)
+        {
+            Assert.True(card.OutcomeUnknown);
+            Assert.False(card.CanWrite);
+            card.Discard();
+            await card.RemoveAsync(All.Key);
+            Assert.True(card.Dirty);
+            Assert.False(await card.SaveAsync());
+            await card.RetryReloadAsync();
+        }
+        Assert.Single(h.Server.Puts);
+        Assert.False(card.Dirty);
+        Assert.False(card.OutcomeUnknown);
+        Assert.True(card.ReachesAll);
+        await card.RemoveAsync(All.Key);
+        Assert.Equal("\"v2\"", h.Server.Puts[1].IfMatch);
+    }
+
+    [Fact]
+    public async Task AcknowledgedDepartureAfterFailedReadbackDoesNotRestoreAnOldSnapshot()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.Group("2"));
+        await card.LoadAsync();
+        h.Server.LoseResponse = true;
+        h.Server.ReadFailures = 1;
+        await card.AddAsync(All);
+        Assert.True(card.LeaveUnverified());
+        Assert.False(card.Loaded);
+        Assert.False(card.CanWrite);
+        Assert.False(card.Dirty);
+        await card.LoadAsync();
+        Assert.True(card.ReachesAll);
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(428)]
+    public async Task ReadbackWithRemainingChangesRequiresExplicitSave(int status)
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.Group("2"));
+        await card.LoadAsync();
+        h.Server.Set(GroupPath, Entry("source", "10"));
+        h.Server.PutProblem = (status, "{}");
+        await card.AddAsync(All);
+        Assert.True(card.ReviewRequired);
+        Assert.Equal(2, card.Items.Count);
+        await card.AddAsync(Collection("3", "Kids"));
+        Assert.Single(h.Server.Puts);
+        Assert.True(await card.SaveAsync());
+        Assert.Equal("\"v2\"", h.Server.Puts[1].IfMatch);
+    }
+
+    [Fact]
+    public async Task RetiringInsideTheSavingNotificationCannotReauthorizeADraft()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.Group("2"));
+        await card.LoadAsync();
+        card.Changed += () => { if (card.Saving) h.Authority.Retire(); };
+        await card.AddAsync(All);
+        Assert.True(h.Authority.IsAvailable);
+        Assert.False(card.Dirty);
+        Assert.False(card.Loaded);
+        Assert.Empty(h.Server.Puts);
+    }
+
+    [Fact]
+    public async Task AWorkspaceWriterOrExpiredGenerationCannotAdmitALiveWrite()
+    {
+        using var h = new Harness();
+        using var workspace = new SiloPlayer.Core.Services.Admin.Users.AdminUsersWorkspace(h.Authority);
+        var generation = workspace.Activate();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        card.WriteAllowed = () => workspace.IsCurrent(generation) && !workspace.NeedsReloadReview;
+        card.TryEnterWrite = () => workspace.TryEnterLiveWrite(generation);
+        await card.LoadAsync();
+        using (var writer = workspace.TryEnterLiveWrite(generation))
+        {
+            Assert.NotNull(writer);
+            await card.AddAsync(All);
+            Assert.Empty(h.Server.Puts);
+        }
+        Assert.True(await card.SaveAsync());
+        workspace.Activate();
+        await card.RemoveAsync(All.Key);
+        Assert.Single(h.Server.Puts);
+        Assert.True(card.ReachesAll);
+    }
+
+    [Fact]
+    public async Task AWeakVersionIsReadOnlyUntilReloaded()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.Group("2"));
+        h.Server.WeakVersion = true;
+        await card.LoadAsync();
+        Assert.True(card.Loaded);
+        Assert.False(card.CanWrite);
+        Assert.NotNull(card.LoadError);
+        await card.AddAsync(All);
+        Assert.Empty(h.Server.Puts);
+        h.Server.WeakVersion = false;
+        await card.LoadAsync(force: true);
+        Assert.True(card.CanWrite);
+    }
+
+    [Fact]
+    public async Task AFailedGroupRefreshReplacesOldGrantsWithRetry()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        h.Server.Set(GroupPath, Entry("all"));
+        await card.LoadAsync();
+        await card.SetGroupAsync("2");
+        Assert.Single(card.GroupItems!);
+        h.Clock.Advance(TimeSpan.FromSeconds(31));
+        await card.AddAsync(All);
+        h.Server.ReadFailures = 1;
+        await card.LoadAsync();
+        Assert.Null(card.GroupItems);
+        Assert.NotNull(card.GroupError);
+        h.Server.Set(GroupPath);
+        await card.LoadAsync();
+        Assert.Empty(card.GroupItems!);
+        Assert.Null(card.GroupError);
     }
 
     [Fact]
@@ -344,6 +522,7 @@ public sealed class AdminTvAllowancesTests
         public string Mode { get; set; } = "restricted";
         public bool Child { get; set; }
         public int ReadFailures { get; set; }
+        public bool LoseResponse, MalformedResponse, WeakVersion;
         public (int Status, string Body)? PutProblem { get; set; }
         public int SettingsStatus { get; set; } = 200;
 
@@ -387,6 +566,8 @@ public sealed class AdminTvAllowancesTests
                 return Entry(kind, id, kind == "source" && id == "10" ? "Antenna" : kind == "collection" ? "Kids" : null);
             }).ToArray();
             Set(path, entries);
+            if (LoseResponse) { LoseResponse = false; throw new HttpRequestException(); }
+            if (MalformedResponse) { MalformedResponse = false; return AdminMonitorKit.Json("""{"allowances":[null]}"""); }
             return Answer(path);
         }
 
@@ -405,7 +586,7 @@ public sealed class AdminTvAllowancesTests
                 ["allowances"] = entries.DeepClone(),
             };
             var response = AdminMonitorKit.Json(body.ToJsonString());
-            response.Headers.TryAddWithoutValidation("ETag", $"\"v{version}\"");
+            response.Headers.TryAddWithoutValidation("ETag", (WeakVersion ? "W/" : "") + $"\"v{version}\"");
             return response;
         }
     }

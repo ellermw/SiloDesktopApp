@@ -79,8 +79,10 @@ internal static class AdminTvAccessDialog
         root.Changed += Resized;
 
         var ask = new StackPanel { Spacing = 8 };
-        ask.Children.Add(U.Text(AppStrings.Get("web.shell.unsavedChanges.title", fallback: "Discard unsaved changes?"), 16, medium: true));
-        ask.Children.Add(U.Text(AppStrings.Get("web.shell.unsavedChanges.description", fallback: "This page has edits that were never saved. Leaving now throws them away."), 14, true));
+        var title = U.Text("", 16, medium: true);
+        var warning = U.Text("", 14, true);
+        ask.Children.Add(title);
+        ask.Children.Add(warning);
         var answers = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         var stay = U.Action(AppStrings.Get("common.cancel", fallback: "Cancel"), "LiveAccess_KeepEditing", height: 36);
         var leave = U.Action(AppStrings.Get("web.shell.unsavedChanges.discard", fallback: "Discard"), "LiveAccess_DiscardAndClose", style: "DestructiveButtonStyle", height: 36);
@@ -108,6 +110,7 @@ internal static class AdminTvAccessDialog
         AutomationProperties.SetAutomationId(dialog, "LiveAccessDialog");
 
         var discarding = false;
+        var unverified = false;
         dialog.Closing += (_, args) =>
         {
             if (discarding || !owned(dialog)) return;
@@ -115,6 +118,10 @@ internal static class AdminTvAccessDialog
             else if (card.Model.Dirty)
             {
                 args.Cancel = true;
+                unverified = card.Model.NeedsReadback;
+                title.Text = unverified ? Text.T("access.card.leaveTitle") : AppStrings.Get("web.shell.unsavedChanges.title", fallback: "Discard unsaved changes?");
+                warning.Text = unverified ? Text.T("access.card.leaveWarning") : AppStrings.Get("web.shell.unsavedChanges.description", fallback: "This page has edits that were never saved. Leaving now throws them away.");
+                U.Relabel(leave, unverified ? Text.T("access.card.leave") : Text.T("access.card.discard"));
                 confirm.Visibility = Visibility.Visible;
                 stay.DispatcherQueue.TryEnqueue(() => stay.Focus(FocusState.Programmatic));
             }
@@ -122,6 +129,7 @@ internal static class AdminTvAccessDialog
         stay.Click += (_, _) => confirm.Visibility = Visibility.Collapsed;
         leave.Click += (_, _) =>
         {
+            if (card.Model.Saving || unverified != card.Model.NeedsReadback) return;
             discarding = true;
             dialog.Hide();
         };
@@ -130,7 +138,7 @@ internal static class AdminTvAccessDialog
         {
             check.IsEnabled = !card.Model.Dirty;
             caption.Opacity = check.IsEnabled ? 1 : 0.5;
-            if (!card.Model.Dirty) confirm.Visibility = Visibility.Collapsed;
+            if (!card.Model.Dirty || card.Model.Saving || unverified != card.Model.NeedsReadback) confirm.Visibility = Visibility.Collapsed;
             Fold();
         }
         card.Changed += Changed;

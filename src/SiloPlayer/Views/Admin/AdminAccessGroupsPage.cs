@@ -35,7 +35,13 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         Id(this, "AdminAccessGroupsPage"); _api = App.Services.GetRequiredService<AdminUserResourcesApi>();
         _host = new(this, new(App.Services.GetRequiredService<AdminMonitorAuthority>()), LoadAsync, Clear);
         _host.StateChanged += UpdateActions;
-        _leave = new(() => Session.Owner, () => Dirty || LiveDirty, () => { Discard(); _liveCard?.Model.Discard(); });
+        _leave = new(() => Session.Owner, () => Dirty || LiveDirty, () =>
+        {
+            // Only the guard's owner-checked callback may drop the acknowledged local draft.
+            if (_liveCard?.Model is { NeedsReadback: true } unresolved) unresolved.LeaveUnverified();
+            else _liveCard?.Model.Discard();
+            if (!LiveDirty && Dirty) Discard();
+        });
         Unloaded += (_, _) => RetireLiveCard();
         // The body, not the page: the page spans the shell gutters (IAdminGutterScrollPage).
         _host.Body.SizeChanged += (_, _) =>
@@ -47,7 +53,23 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
     }
     protected override void OnNavigatedTo(NavigationEventArgs e) { base.OnNavigatedTo(e); if (e.Parameter is AdminRouteRequest route) _route = route; }
     public bool RequiresLeaveConfirmation => _leave.RequiresConfirmation;
-    public Task<bool> CanLeaveAsync() => _leave.CanLeaveAsync(async _ => await _host.ConfirmAsync("Discard unsaved changes?", "Your changes have not been saved.", "Discard"));
+    public async Task<bool> CanLeaveAsync()
+    {
+        var allowed = await _leave.CanLeaveAsync(async _ =>
+        {
+            var model = _liveCard?.Model;
+            var unverified = model?.NeedsReadback == true;
+            bool Current() => ReferenceEquals(model, _liveCard?.Model) && model?.Saving != true &&
+                (model?.NeedsReadback == true) == unverified;
+            if (!Current()) return false;
+            var confirmed = unverified
+                ? await _host.ConfirmAsync(AdminTvAccessText.T("access.card.leaveTitle"), AdminTvAccessText.T("access.card.leaveWarning"),
+                    AdminTvAccessText.T("access.card.leave"), stillCurrent: Current)
+                : await _host.ConfirmAsync("Discard unsaved changes?", "Your changes have not been saved.", "Discard", stillCurrent: Current);
+            return confirmed && Current();
+        });
+        return allowed && !RequiresLeaveConfirmation;
+    }
     public void SuspendAdminPage() { _host.Suspend(); RetireLiveCard(); }
     private static string G(string key, params (string Name, object? Value)[] args) => T("web.admin.access.groups." + key, args);
 
@@ -56,7 +78,9 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         _editor = _limit = null; _draft = _baseline = null; _limitDraft = _limitBase = null; _invalid.Clear(); _bitrateText.Clear(); _maxProfilesText = "";
         _downloadSwitches = default; _requestDefaults = default; _limitFailed = false; _memberWrites.Clear();
         _memberQuery = ""; _memberVisible = 10; _listRevision++; _memberNotice = ""; _memberFailures.Clear(); _moveTarget = "";
-        _liveSettings = null; _liveFacts.Clear();
+        if (Session.Owner is not { IsCurrent: true }) RetireLiveCard();
+        else if (_liveSlot != null) _liveSlot.Child = null;
+        _liveSlot = null; _liveSettings = null; _liveFacts.Clear();
         _groups = _libraries = _accounts = []; _selected.Clear(); _addRetry.Clear(); _writes.Clear(); _available = _librariesReady = _accountsReady = _accountsFailed = false;
         _host.Recovery.Children.Clear();
     }
@@ -83,8 +107,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         if (capabilities.ValueKind != JsonValueKind.Object) { ShowLoadFailed(G("loadFailed"), _route.Segment(0) != null); return; }
         _available = capabilities.Flag("access_groups");
         if (!_available) { SetContent(LogsNativeUi.Header(G("title"), G("subtitle")), Text(G("unavailable"))); return; }
-        await ProbeLiveAsync();
-        if (!Session.IsCurrent(pageOwner)) return;
+        if (pageOwner != null) _ = LoadLiveAsync(pageOwner);
         var groups = await Session.ReadAsync("groups", owner => _api.ConfigurationAsync(owner, cursor => _api.ListGroupsAsync(owner, cursor)));
         if (!Session.IsCurrent(pageOwner)) return;
         if (groups == null) { ShowLoadFailed(G("loadFailed"), _route.Segment(0) != null); return; }
@@ -92,8 +115,6 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         var selected = _route.Segment(0);
         if (selected == null)
         {
-            await ReadLiveSettingsAsync();
-            if (!Session.IsCurrent(pageOwner)) return;
             RenderList(); return;
         }
         await LoadEditorAsync(pageOwner, selected);

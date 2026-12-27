@@ -43,15 +43,19 @@ public sealed class AdminTvAccessContractTests
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
-        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json("""
+        kit.Http.Respond = (request, _) => Task.FromResult(AdminMonitorKit.Json(!request.RequestUri!.Query.Contains("channel_id=")
+            ? """{"mode":"restricted","user":{"id":"7"},"profile":{"id":"p 1"},"allowed":true,"channels":1,"allowances":[]}"""
+            : """
             {"mode":"restricted","user":{"id":"7","name":"m","administrator":false},"profile":{"id":"p","name":"A","child":true},"allowed":false,"channels":0,"allowances":[],
              "channel":{"id":"41","name":"Four","number":"4.1","source_id":"10","visible":false,"rules":[{"rule":"child","result":"deny","reason":"not_granted","via":[{"subject":{"kind":"group"},"target":{"kind":"source","source_id":"10"}}]}]}}
             """));
         var api = new AdminTvAccessApi(kit.Client);
         using var lease = authority.Capture();
 
-        var answer = await api.ExplainAsync(lease, "7", "p 1", null);
-        await api.ExplainAsync(lease, "7", "p", "41");
+        var lineup = await api.ExplainAsync(lease, "7", "p 1", null);
+        Assert.True(lineup.Allowed);
+        Assert.Null(lineup.Channel);
+        var answer = await api.ExplainAsync(lease, "7", "p", "41");
 
         Assert.Equal(["GET /api/v2/admin/tv/access/explain?user_id=7&profile_id=p%201", "GET /api/v2/admin/tv/access/explain?user_id=7&profile_id=p&channel_id=41"], kit.Http.Requests);
         var rule = Assert.Single(answer.Channel!.Rules!);
@@ -60,6 +64,42 @@ public sealed class AdminTvAccessContractTests
         Assert.Equal("Child profile", AdminTvAccessText.Rule(rule.Rule));
         Assert.Equal("group", Assert.Single(rule.Via!).Subject.Kind);
         Assert.Equal("a_new_code", AdminTvAccessText.Reason("a_new_code"));
+    }
+
+    [Theory]
+    [InlineData(null, "{}")]
+    [InlineData(null, """{"allowed":false}""")]
+    [InlineData(null, """{"allowed":true,"channels":1,"allowances":[{"subject":null,"target":{"kind":"all"}}]}""")]
+    [InlineData("41", """{"allowed":true,"channels":1}""")]
+    [InlineData("41", """{"allowed":true,"channels":1,"channel":{"id":"42","name":"Other","visible":true}}""")]
+    [InlineData("41", """{"allowed":true,"channels":1,"channel":{"id":"41","name":"Four"}}""")]
+    [InlineData("41", """{"allowed":true,"channels":1,"channel":{"id":"41","name":"Four","visible":true,"rules":[null]}}""")]
+    public async Task IncompleteOrMismatchedExplanationsAreNotVerdicts(string? channel, string body)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
+        await Assert.ThrowsAsync<InvalidDataException>(() => new AdminTvAccessApi(kit.Client).ExplainAsync(lease, "7", "p", channel));
+    }
+
+    [Theory]
+    [InlineData("[null]")]
+    [InlineData("""[{"target":null,"channels":1}]""")]
+    [InlineData("""[{"target":{"kind":"source"},"channels":1}]""")]
+    [InlineData("""[{"target":{"kind":"source_group","source_id":"10"},"channels":1}]""")]
+    [InlineData("""[{"target":{"kind":"all"},"channels":1},{"target":{"kind":"all"},"channels":2}]""")]
+    public async Task InvalidAllowancesNeverReachTheEditor(string entries)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(
+            """{"subject":{"kind":"group","name":"Test"},"mode":"restricted","allowances":ENTRIES}""".Replace("ENTRIES", entries)));
+        using var card = new AdminTvAllowances(new AdminTvAccessApi(kit.Client), authority, AdminTvAccessSubjectRef.Group("2"));
+        await card.LoadAsync();
+        Assert.False(card.Loaded);
+        Assert.NotNull(card.LoadError);
+        Assert.Empty(card.Items);
     }
 
     [Fact]

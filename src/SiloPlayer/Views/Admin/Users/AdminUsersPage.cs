@@ -190,7 +190,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
 
     private async Task LoadLocationAsync(AdminRouteRequest request, bool force)
     {
-        if (!_activePage) return;
+        if (!_activePage || _liveCard?.Model.Saving == true) return;
         if (_workspaceDisposed) { _workspace = CreateWorkspace(); _workspaceDisposed = false; }
         var revision = ++_loadRevision;
         var scroller = (ScrollViewer)Content;
@@ -242,9 +242,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (!force) { AlignVisibleQueries(); RenderAt(); }
             else if (!request.Equals(previous)) { DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice); }
             if (!CanPublish(generation)) return;
-            // Asked before the account is first drawn, so its Live parts neither appear later nor leave.
-            if (account != null) await ProbeLiveAsync();
-            if (!CanPublish(generation)) return;
+            if (account != null && DetailTab is ("access" or "profiles")) _ = ProbeLiveAsync(generation);
             if (_review == null || _data.ReviewedAt is not long readAt || Environment.TickCount64 - readAt >= 30_000)
             {
                 AdminUserReview review;
@@ -678,14 +676,22 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         return async () =>
         {
             if (!enabled || !Current() || _loading || _actionBusy && !nested) return;
-            if (!nested) _actionBusy = true; enable?.Invoke(false);
+            if (!nested) { _actionBusy = true; if (DetailTab == "access") _liveCard?.Render(); }
+            enable?.Invoke(false);
             try { await run(); }
             catch (OperationCanceledException error)
             {
                 if (Current()) ShowError(new TimeoutException(AdminUsersUi.T("admin.native.users.requestUnfinished") + " " + AdminUsersUi.T("admin.native.users.reloadFirst"), error));
             }
             catch (Exception error) { if (Current()) ShowError(error, allowInactiveWorkspace: recovery); }
-            finally { if (Current()) { if (!nested) _actionBusy = false; enable?.Invoke(enabled); } }
+            finally
+            {
+                if (Current())
+                {
+                    enable?.Invoke(enabled);
+                    if (!nested) { _actionBusy = false; if (DetailTab == "access") _liveCard?.Render(); }
+                }
+            }
         };
     }
     private static StackPanel Panel(double spacing = 10) => new() { Spacing = spacing };

@@ -65,8 +65,10 @@ internal static class AdminTvAccessNativeFixture
         private readonly Dictionary<string, (JsonArray Entries, int Version)> _sets = new(StringComparer.Ordinal);
         internal readonly List<(string Path, string Body, string IfMatch)> Puts = [];
         internal string Mode = "restricted";
-        internal bool Absent, LiveEnabled = true, RefuseNext;
-        internal TaskCompletionSource? Hold;
+        internal bool Absent, LiveEnabled = true, RefuseNext, LaterGroup;
+        internal TaskCompletionSource? Hold, HoldPut, HoldGroup, HoldSettings;
+        internal readonly TaskCompletionSource PutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ConflictRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal static JsonObject Entry(string kind, string? id = null, int channels = 12)
         {
@@ -98,9 +100,12 @@ internal static class AdminTvAccessNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (LaterGroup && path == "/api/v2/admin/access-groups")
+                return Json("""{"items":[{"id":"g2","name":"Guests"}],"page":{"has_more":true,"next_cursor":"more"}}""");
             if (!path.StartsWith(Root + "/", StringComparison.Ordinal)) return await base.SendAsync(request, ct);
             if (Absent) return Json("{}", HttpStatusCode.NotFound);
             var query = request.RequestUri.Query;
+            if (path == Root + "/settings" && HoldSettings is { } settings) await settings.Task.WaitAsync(ct);
             if (path == Root + "/settings")
                 return Json(new JsonObject { ["enabled"] = true, ["live_enabled"] = LiveEnabled, ["access_mode"] = Mode, ["timeshift_window_seconds"] = 1800, ["scratch_max_bytes"] = 1 }.ToJsonString(), etag: "\"s1\"");
             if (path == Root + "/sources") return Json("""{"items":[{"id":"10","name":"Rooftop antenna"},{"id":"11","name":"Made-up playlist"}]}""");
@@ -116,6 +121,16 @@ internal static class AdminTvAccessNativeFixture
                     : """{"mode":"restricted","user":{"id":"2","name":"Target","administrator":false},"profile":{"id":"p3","name":"Second","child":true},"allowed":true,"channels":12,"allowances":VIA}""".Replace("VIA", via));
             }
             var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
+            if (request.Method == HttpMethod.Put && HoldPut is { } put)
+            {
+                PutStarted.TrySetResult();
+                await put.Task.WaitAsync(ct);
+            }
+            if (request.Method == HttpMethod.Get && path.Contains("/access/groups/") && HoldGroup is { } group)
+            {
+                ConflictRead.TrySetResult();
+                await group.Task.WaitAsync(ct);
+            }
             if (request.Method == HttpMethod.Get && Hold is { } hold) await hold.Task.WaitAsync(ct);
             lock (_gate)
             {
@@ -341,7 +356,10 @@ internal static class AdminTvAccessNativeFixture
         try
         {
             server.Mode = "everyone";
+            server.HoldSettings = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Check(AdminShellPage.Open(new(AdminRoute.AccessGroups)), "the groups open in the Admin shell");
+            await Until(() => TryFind<Button>(Page(), "GroupCard_2") != null, "groups render before the optional Live probe");
+            server.HoldSettings.SetResult();
             await Until(() => Chip("2").Opacity == 1 && Words("3") == "Live: all channels", "open access on the cards");
             Check(Words("2") == "Live: all channels", "open to everyone: each card says all channels");
             await CaptureAsync(Page(), "live-groups-open-1440.png");
@@ -411,7 +429,15 @@ internal static class AdminTvAccessNativeFixture
             server.Set("groups/3", Tv.Entry("source", "11"));
             var delete = Find<Button>(Page(), "GroupDelete");
             Check(delete.IsEnabled, "Delete group is usable while the card is saved");
+            server.HoldPut = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.HoldGroup = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await Click(add);
+            await Until(() => server.PutStarted.Task.IsCompleted, "the permission PUT starts");
+            Check(Page().RequiresLeaveConfirmation && !await Page().CanLeaveAsync() && Dialog(frame) == null, "no discard while saving");
+            server.HoldPut.SetResult();
+            await Until(() => server.ConflictRead.Task.IsCompleted, "conflict readback starts");
+            Check(Page().RequiresLeaveConfirmation && !await Page().CanLeaveAsync() && Dialog(frame) == null, "no discard while reconciling");
+            server.HoldGroup.SetResult();
             await Until(() => Shown(TryFind<Button>(card, "LiveAccess_group_Save")) && HasText(card, "Unsaved edits kept: All channels."), "the change is laid over the latest set");
             Check(HasText(card, "Reloaded latest values for:") && HasText(card, "All channels in Made-up playlist"), "what the other administrator changed is said");
             Check(!delete.IsEnabled, "Delete group is off while the card has unsaved changes");
@@ -608,6 +634,16 @@ internal static class AdminTvAccessNativeFixture
             CheckInside(card, "the account card at 560");
             await CaptureAsync(card, "live-account-card-560.png");
             await ResizeAsync(window, 1440);
+
+            await LeaveAsync(frame);
+            server.LaterGroup = true;
+            server.Set("groups/g1");
+            server.HoldGroup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Check(AdminShellPage.Open(request), "reopen with membership outside the first page");
+            await Until(() => TryFind<FrameworkElement>(Page(), "LiveAccess_user") is { } live && HasText(live, "From g1") &&
+                HasText(live, "Collection: Evening news") && server.ConflictRead.Task.IsCompleted, "account loaded before inherited permissions");
+            server.HoldGroup.SetResult();
+            await Until(() => HasText(Find<FrameworkElement>(Page(), "LiveAccess_user"), "No permissions added."), "empty group replaces the inherited loading skeleton");
         }
         finally { await LeaveAsync(frame); }
     }

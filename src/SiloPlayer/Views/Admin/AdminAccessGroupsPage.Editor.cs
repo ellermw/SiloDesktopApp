@@ -97,7 +97,9 @@ public sealed partial class AdminAccessGroupsPage
         var downloads = Stack(10); downloads.Children.Add(Text(G("downloads.heading"), 16)); downloads.Children.Add(_downloadsBox); RenderDownloads();
         elements.Add(Panel(downloads));
         // Saved on its own, with its own validator: the group's Save leaves it alone.
-        if (LiveAccessCard(group.Text("id")) is { } live) elements.Add(live);
+        _liveSlot = new Border { Visibility = Visibility.Collapsed };
+        elements.Add(_liveSlot);
+        PlaceLiveCard();
 
         var requests = Stack(12); requests.Children.Add(_requestsBox); RenderRequests();
         elements.Add(Panel(requests));
@@ -322,6 +324,7 @@ public sealed partial class AdminAccessGroupsPage
     // ---------- actions ----------
     private void UpdateActions()
     {
+        _host.Reload.IsEnabled = !Session.Busy && _liveCard?.Model.Saving != true;
         var canWrite = Session.Owner is { IsCurrent: true } && !Session.Busy && !Session.NeedsReview;
         var limitBlocks = _limitDraft is { HasErrors: true } && LimitChanges > 0;
         foreach (var button in _writes.Concat(_memberWrites)) button.IsEnabled = canWrite && (button.Tag is not Func<bool> extra || extra());

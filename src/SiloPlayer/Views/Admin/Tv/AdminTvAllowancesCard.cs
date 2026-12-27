@@ -65,7 +65,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
     private readonly StackPanel _commands = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly Button _save, _discard;
     private readonly Dictionary<string, (string Signature, Grid Row, Button Remove)> _rowElements = new(StringComparer.Ordinal);
-    private string _groupSignature = "";
+    private (string? Group, IReadOnlyList<AdminTvAccessItem>? Items, string? Error) _groupSignature;
     private string? _groupName;
     private Func<Control?>? _focusAfter;
     private (IReadOnlyList<AdminTvAccessOption> Items, long At)? _sources, _collections;
@@ -248,7 +248,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
         Render();
     }
 
-    private void Render()
+    internal void Render()
     {
         if (_disposed) return;
         var loaded = Model.Loaded;
@@ -270,7 +270,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
         RenderGroup();
 
         var items = Model.Items;
-        var locked = Model.Saving;
+        var locked = !Model.CanWrite;
         U.Show(_none, items.Count == 0);
         U.Show(_list, items.Count > 0);
         RenderRows(items, locked);
@@ -313,17 +313,20 @@ internal sealed class AdminTvAllowancesCard : IDisposable
         RenderReload();
         U.Show(_reloadFailed, Model.ReloadError != null && Model.Dirty);
         U.SetText(_reloadFailedText, Model.ReloadError ?? "");
-        _reloadRetry.IsEnabled = !locked;
-        U.Show(_saveError, Model.SaveError != null);
-        U.SetText(_saveError, Model.SaveError ?? "");
+        _reloadRetry.IsEnabled = !Model.Saving;
+        var warning = Model.OutcomeUnknown ? Text.T("access.card.unknown") : Model.SaveError ??
+            (Model.ReviewRequired && !Model.NeedsReadback ? Text.T("access.card.review") : null);
+        U.Show(_saveError, warning != null);
+        U.SetText(_saveError, warning ?? "");
         U.Show(_overCap, Model.OverCap);
         if (Model.OverCap)
             U.SetText(_overCap, Text.Counted("access.card.overCap", items.Count - AdminTvAllowances.Limit, ("max_text", AdminText.FormatNumber(AdminTvAllowances.Limit))));
-        U.Show(_commands, Model.Dirty && Model.Unsaved);
+        U.Show(_commands, Model.Dirty && Model.Unsaved && !Model.Saving);
         _save.IsEnabled = !locked && Model.ReloadError == null && !Model.OverCap;
-        _discard.IsEnabled = !locked;
+        _discard.IsEnabled = !Model.Saving && !Model.NeedsReadback;
 
-        RestoreFocus(focused, locked);
+        if (_focusAfter != null && Model.ReloadError != null) _focusAfter = () => _reloadRetry;
+        RestoreFocus(focused, Model.Saving);
         Changed?.Invoke();
     }
 
@@ -407,21 +410,23 @@ internal sealed class AdminTvAllowancesCard : IDisposable
     /// <summary>What an account has through its access group: read here, changed on the group's page.</summary>
     private void RenderGroup()
     {
-        var shown = _subject.Kind == "user" && Model.GroupId != null;
+        var groupId = Model.GroupId;
+        var shown = _subject.Kind == "user" && groupId != null;
         U.Show(_groupBlock, shown);
         U.Show(_ownTitle, shown);
         if (!shown) return;
-        U.SetText(_groupTitle, Text.T("access.card.fromGroup", ("group", _groupName ?? Model.GroupId)));
-        U.Show(_editGroup, AdminShellPage.CanOpen(AdminRouteRequest.AccessGroup(Model.GroupId!)));
+        U.SetText(_groupTitle, Text.T("access.card.fromGroup", ("group", _groupName ?? groupId)));
+        U.Show(_editGroup, AdminShellPage.CanOpen(AdminRouteRequest.AccessGroup(groupId!)));
         var items = Model.GroupItems;
-        var signature = Model.GroupId + "|" + (items == null ? Model.GroupError ?? "" : string.Join("\n", items.Select(item => item.Describe() + "|" + item.Channels)));
+        var error = Model.GroupError;
+        var signature = (groupId, items, error);
         if (signature == _groupSignature) return;
         _groupSignature = signature;
-        if (items == null && Model.GroupError == null) _groupBody.Content = Skeleton(44);
+        if (items == null && error == null) _groupBody.Content = Skeleton(44);
         else if (items == null)
         {
             var failed = new StackPanel { Spacing = 8 };
-            failed.Children.Add(U.Text(Model.GroupError!));
+            failed.Children.Add(U.Text(error!));
             var retry = U.Action(TryAgain(), _id + "_GroupRetry");
             retry.HorizontalAlignment = HorizontalAlignment.Left;
             retry.Click += (_, _) => _ = Model.LoadAsync();
@@ -476,6 +481,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
 
     private void Add()
     {
+        if (!Model.CanWrite) return;
         var kind = Model.Child ? "collection" : (string)((ComboBoxItem)_kind.SelectedItem).Tag;
         if (Target(kind) is not { } target) return;
         var item = new AdminTvAccessItem(target, target.SourceId == null ? null : _source.Value?.Label,

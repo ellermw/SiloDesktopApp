@@ -71,12 +71,16 @@ internal sealed class AdminTvAccessChecker : IDisposable
         try
         {
             explanation = await _model.ReadAsync((api, lease, token) => api.ExplainAsync(lease, _userId, _profileId, channel, token), reading.Token);
-            // An answer names sources and collections by id only.
+            if (reading.IsCancellationRequested || _disposed) return;
+            // Show the verified result immediately; optional names may take a full request deadline.
+            _result.Content = Explanation(explanation, sources, collections);
             var refs = Refs(explanation);
             if (refs.Any(reference => reference.Target.SourceId != null))
                 sources = await NamesAsync((api, lease, token) => api.SourcesAsync(lease, token), reading.Token);
             if (refs.Any(reference => reference.Target.CollectionId != null))
                 collections = await NamesAsync((api, lease, token) => api.CollectionsAsync(lease, token), reading.Token);
+            if (!reading.IsCancellationRequested && !_disposed && (sources.Count > 0 || collections.Count > 0))
+                _result.Content = Explanation(explanation, sources, collections);
         }
         catch (Exception error) when (!reading.IsCancellationRequested && !_disposed && error is not MonitorAuthorityRetiredException)
         {
@@ -84,8 +88,6 @@ internal sealed class AdminTvAccessChecker : IDisposable
             return;
         }
         catch (Exception) { return; }
-        if (reading.IsCancellationRequested || _disposed) return;
-        _result.Content = Explanation(explanation, sources, collections);
     }
 
     private static IReadOnlyList<AdminTvAccessGrantRef> Refs(AdminTvAccessExplanation explanation) => explanation.Channel is { } channel
@@ -97,7 +99,7 @@ internal sealed class AdminTvAccessChecker : IDisposable
         Func<SiloPlayer.Core.Api.AdminTvAccessApi, MonitorAuthorityLease, CancellationToken, Task<IReadOnlyList<AdminTvAccessOption>>> read, CancellationToken ct)
     {
         try { return await _model.ReadAsync(read, ct); }
-        catch (Exception error) when (error is not OperationCanceledException) { return []; }
+        catch (Exception error) when (!ct.IsCancellationRequested && error is not MonitorAuthorityRetiredException) { return []; }
     }
 
     private async Task ReadSettingsAsync()

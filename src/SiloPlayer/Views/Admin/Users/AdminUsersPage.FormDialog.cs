@@ -18,7 +18,7 @@ public sealed partial class AdminUsersPage
 
     private bool FormBlocked(AdminUsersOperation operation)
     {
-        if (_dialog != null) return true;
+        if (_dialog != null || LiveDirty) return true;
         var account = _location.Segment(0);
         if (!_workspace.NeedsReviewFor(account, operation)) return false;
         RenderAt();
@@ -84,7 +84,7 @@ public sealed partial class AdminUsersPage
     private async Task<AdminUsersDocument?> FormDialogAsync(FormDialogSpec spec, long generation)
     {
         RequireGeneration(generation);
-        if (_dialog != null || !_workspace.IsCurrent(generation) || XamlRoot == null) return null;
+        if (_dialog != null || LiveDirty || !_workspace.IsCurrent(generation) || XamlRoot == null) return null;
         var error = AlertText();
         var conflict = new StackPanel { Spacing = 8 };
         var conflictText = Text(T("web.admin.users.detail.access.card.conflict"), 13);
