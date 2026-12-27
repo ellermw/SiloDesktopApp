@@ -40,7 +40,6 @@ public partial class CatalogApi
         var path = SiloPlayer.Core.Services.ArtworkWidths.Append("/api/v2/not-interested?limit=50", artwork);
         if (!string.IsNullOrEmpty(cursor)) path += "&cursor=" + Uri.EscapeDataString(cursor);
         var page = await client.SendRequestAsync<CatalogResponse>(context, HttpMethod.Get, path, null, ct);
-        client.Artwork.Remember(page.Page?.NextCursor, artwork);
         EnsureNotInterestedContext(context, ct);
         return page;
     }

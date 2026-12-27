@@ -43,7 +43,8 @@ public partial class CatalogApi
             if (!string.IsNullOrWhiteSpace(cursor)) body["cursor"] = cursor;
             else body.Remove("cursor");
             var page = await client.SendRequestAsync<CatalogResponse>(context, HttpMethod.Post, ArtworkWidths.Append("/api/v2/catalog/query", artwork), body, ct);
-            client.Artwork.Remember(page.Snapshot, artwork); client.Artwork.Remember(page.Page?.NextCursor, artwork);
+            if ((page.Snapshot ?? page.Page?.NextCursor) is { Length: > 0 } issued)
+                artwork = client.Artwork.QueryFor(issued, ArtworkSurface.Grid);
             localizedRead?.EnsureCurrent();
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Catalog query context changed.", ct);
             result.Items.AddRange(page.Items); result.Total = page.Total; result.TotalExact = page.TotalExact;

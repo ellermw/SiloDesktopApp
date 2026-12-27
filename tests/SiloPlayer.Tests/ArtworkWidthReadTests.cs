@@ -42,6 +42,7 @@ public sealed class ArtworkWidthReadTests
         await Sends("/api/v2/catalog", "poster_width=115", () => catalog.GetPersonFilmographyAsync("7"));
         await Sends("/api/v2/catalog/items/a", detail, () => catalog.GetItemDetailAsync("a"));
         await Sends("/api/v2/catalog/items/a", detail, () => catalog.GetItemDetailAsync("a", 3));
+        await Sends("/api/v2/catalog/items/a", "poster_width=342", () => catalog.GetItemDetailAsync("a", 3, default, ArtworkSurface.AudiobookPlayer));
         await Sends("/api/v2/catalog/items/a", detail, () => catalog.GetItemDetailAsync(identity, "a", default));
         await Sends("/api/v2/catalog/items/a", detail, () => catalog.GetItemDetailAsync(identity, "a", 3, default));
         await Sends("/api/v2/catalog/series/a/seasons", "poster_width=162", () => catalog.GetSeasonsAsync("a"));
@@ -146,7 +147,50 @@ public sealed class ArtworkWidthReadTests
     {
         using var wire = new Wire { CapabilityStatus = HttpStatusCode.ServiceUnavailable }; var client = wire.Client(widths: true);
         await Assert.ThrowsAsync<ApiException>(() => new ImagesApi(client).ReadCapabilitiesAsync());
+        Assert.Equal(2, wire.Requests.Count);
         Assert.Equal("poster_width=115", client.Artwork.Query(ArtworkSurface.Grid));
+    }
+
+    [Fact]
+    public async Task ATransientCapabilityFailureIsRetried()
+    {
+        using var wire = new Wire { FailFirstCapability = true }; var client = wire.Client(widths: false);
+        await new ImagesApi(client).ReadCapabilitiesAsync();
+        Assert.Equal(2, wire.Requests.Count);
+        Assert.Equal("poster_width=115", client.Artwork.Query(ArtworkSurface.Grid));
+    }
+
+    [Fact]
+    public async Task ARejectedWidthRechecksTheServerAndBindsThePlainRetryCursors()
+    {
+        using var wire = new Wire { RejectWidths = true, CapabilityStatus = HttpStatusCode.NotFound };
+        var client = wire.Client(widths: true); var catalog = new CatalogApi(client);
+        var first = await catalog.GetCatalogAsync(1, q: "a&b");
+        Assert.True(client.Artwork.IsRefused);
+        Assert.Single(wire.Requests, request => request.AbsolutePath == "/api/v2/images/capabilities");
+        var reads = wire.Requests.Where(request => request.AbsolutePath == "/api/v2/catalog").ToArray();
+        Assert.Equal(2, reads.Length);
+        Assert.Equal("poster_width=115", Widths(reads[0]));
+        Assert.Equal(reads[0].Query.Replace("&poster_width=115", ""), reads[1].Query);
+        client.Artwork.SetCapabilities(Server, ArtworkWidthSelectorTests.Capabilities());
+        await catalog.GetCatalogAsync(1, q: "a&b", snapshot: first.Snapshot, offset: 40);
+        await catalog.GetCatalogAsync(1, q: "a&b", nextCursor: first.Page!.NextCursor);
+        Assert.Equal(5, wire.Requests.Count);
+        Assert.Equal("", Widths(wire.Requests[^2]));
+        Assert.Equal("", Widths(wire.Requests[^1]));
+    }
+
+    [Fact]
+    public async Task LibraryMeasurementsAreLocalToTheQueryAndItsPages()
+    {
+        using var wire = new Wire(); var client = wire.Client(widths: true); var catalog = new CatalogApi(client);
+        client.Artwork.Window = new(1440, 900, 1.5);
+        var first = await catalog.GetCatalogAsync(1, gridPosterWidth: 325);
+        await catalog.GetCatalogAsync(1, snapshot: first.Snapshot, offset: 40, gridPosterWidth: 150);
+        await catalog.GetCatalogAsync(null, q: "heat");
+        Assert.Equal("poster_width=464", Widths(wire.Requests[0]));
+        Assert.Equal("poster_width=464", Widths(wire.Requests[1]));
+        Assert.Equal("poster_width=172", Widths(wire.Requests[2]));
     }
 
     [Fact]
@@ -175,6 +219,33 @@ public sealed class ArtworkWidthReadTests
         await new CatalogApi(client).GetCatalogAsync(1, limit: 150, extraRules: rules);
         Assert.True(wire.Requests.Count > 1);
         Assert.All(wire.Requests, request => Assert.Equal("/api/v2/catalog/query", request.AbsolutePath));
+        Assert.All(wire.Requests, request => Assert.Equal("poster_width=115", Widths(request)));
+    }
+
+    [Fact]
+    public async Task RejectedLargeQueryReplaysItsBodyAndContinuesWithoutWidths()
+    {
+        using var wire = new Wire { RejectWidths = true, CapabilityStatus = HttpStatusCode.NotFound };
+        var client = wire.Client(widths: true);
+        var rules = Enumerable.Range(0, 900).Select(i => new QueryRule { Field = "genre", Op = "is", Value = "genre with a long name " + i }).ToArray();
+        await new CatalogApi(client).GetCatalogAsync(1, limit: 150, extraRules: rules);
+        var reads = wire.Requests.Where(request => request.AbsolutePath == "/api/v2/catalog/query").ToArray();
+        Assert.Equal(3, reads.Length);
+        Assert.Equal("poster_width=115", Widths(reads[0]));
+        Assert.All(reads.Skip(1), request => Assert.Equal("", Widths(request)));
+        Assert.Equal(3, wire.QueryBodies.Count);
+        Assert.Equal(wire.QueryBodies[0], wire.QueryBodies[1]);
+    }
+
+    [Fact]
+    public async Task RetainedSearchCursorsOutliveTheRecentValueCache()
+    {
+        using var wire = new Wire(); var client = wire.Client(widths: true); var catalog = new CatalogApi(client);
+        var search = await catalog.GetCatalogAsync(null, q: "heat");
+        for (var i = 0; i < 513; i++) client.Artwork.Remember("other-" + i, "poster_width=200");
+        client.Artwork.Window = new(2560, 1440, 2);
+        await catalog.GetCatalogAsync(null, q: "heat", offset: 40, snapshot: search.Snapshot);
+        await catalog.GetCatalogAsync(null, q: "heat", nextCursor: search.Page!.NextCursor);
         Assert.All(wire.Requests, request => Assert.Equal("poster_width=115", Widths(request)));
     }
 
@@ -217,7 +288,10 @@ public sealed class ArtworkWidthReadTests
     private sealed class Wire : HttpMessageHandler
     {
         public List<Uri> Requests { get; } = [];
+        public List<byte[]> QueryBodies { get; } = [];
         public HttpStatusCode CapabilityStatus { get; init; } = HttpStatusCode.OK;
+        public bool FailFirstCapability { get; init; }
+        public bool RejectWidths { get; init; }
 
         public SiloApiClient Client(bool widths)
         {
@@ -232,14 +306,25 @@ public sealed class ArtworkWidthReadTests
         {
             var uri = request.RequestUri!;
             Requests.Add(uri);
+            if (uri.AbsolutePath == "/api/v2/catalog/query" && request.Method == HttpMethod.Post && request.Content != null)
+            {
+                using var bodyStream = new MemoryStream();
+                request.Content.CopyTo(bodyStream, null, ct);
+                QueryBodies.Add(bodyStream.ToArray());
+            }
             var status = HttpStatusCode.OK;
             string body;
             if (uri.AbsolutePath == "/api/v2/images/capabilities")
             {
-                status = CapabilityStatus;
+                status = FailFirstCapability && Requests.Count == 1 ? HttpStatusCode.ServiceUnavailable : CapabilityStatus;
                 body = status == HttpStatusCode.OK
                     ? """{"state":"available","allowed":true,"slot_width_params":{"poster":"poster_width","backdrop":"backdrop_width"},"widths":{"poster":{"small":300,"medium":500,"large":1000}},"revision":"1"}"""
                     : """{"error":"unavailable","message":"no"}""";
+            }
+            else if (RejectWidths && Widths(uri).Length != 0)
+            {
+                status = HttpStatusCode.BadRequest;
+                body = """{"error":"bad_request","message":"unsupported width"}""";
             }
             else if (uri.AbsolutePath is "/api/v2/catalog" or "/api/v2/catalog/query")
             {

@@ -123,7 +123,8 @@ public partial class CatalogApi(SiloApiClient client)
         string? collectionId = null,
         CancellationToken ct = default,
         int? queryLimit = null,
-        string? nextCursor = null)
+        string? nextCursor = null,
+        double? gridPosterWidth = null)
     {
         var query = $"/api/v2/catalog?limit={Math.Clamp(limit, 1, 200)}";
         if (string.IsNullOrWhiteSpace(nextCursor)) query += $"&seek={Math.Max(0, offset)}";
@@ -142,7 +143,7 @@ public partial class CatalogApi(SiloApiClient client)
         if (!includeTotal) query += "&skip_total=true";
         if (queryLimit is > 0) query += $"&query_limit={queryLimit.Value}";
         var cursor = string.IsNullOrWhiteSpace(nextCursor) ? snapshot : nextCursor;
-        var artwork = client.Artwork.QueryFor(cursor, ArtworkSurface.Grid);
+        var artwork = client.Artwork.QueryFor(cursor, ArtworkSurface.Grid, gridPosterWidth);
         query = ArtworkWidths.Append(query, artwork);
         if (!string.IsNullOrWhiteSpace(cursor)) query += $"&cursor={Uri.EscapeDataString(cursor)}";
 
@@ -165,16 +166,7 @@ public partial class CatalogApi(SiloApiClient client)
                     snapshot, source, scope, sectionId, collectionId, queryLimit, artwork, ct, nextCursor);
             query += "&groups=" + Uri.EscapeDataString(json);
         }
-        return ReadCatalogPageAsync(client.GetAsync<CatalogResponse>(query, ct), artwork);
-    }
-
-    // The page's cursors are bound to its widths, and the pages after it have to repeat them.
-    private async Task<CatalogResponse> ReadCatalogPageAsync(Task<CatalogResponse> read, string artwork)
-    {
-        var page = await read.ConfigureAwait(false);
-        client.Artwork.Remember(page.Snapshot, artwork);
-        client.Artwork.Remember(page.Page?.NextCursor, artwork);
-        return page;
+        return client.GetAsync<CatalogResponse>(query, ct);
     }
 
     public async Task<CatalogFiltersResponse> GetFiltersAsync(

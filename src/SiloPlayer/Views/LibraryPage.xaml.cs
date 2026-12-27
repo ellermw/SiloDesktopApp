@@ -212,6 +212,7 @@ public sealed partial class LibraryPage : Page,
         CatalogToolbarChoices.Apply(BrowseTypeComboBox, SortComboBox, OrderComboBox);
         var savedWidth = App.Services.GetRequiredService<SettingsService>().Load().LibraryPosterWidth;
         _posterWidthOverride = savedWidth is { } width && double.IsFinite(width) ? Math.Clamp(width, 100, 300) : null;
+        ViewModel.GridPosterWidth = _posterWidthOverride;
         _settingPosterSize = true;
         PosterSizeSlider.Value = _posterWidthOverride ?? 180;
         _settingPosterSize = false;
@@ -3386,6 +3387,7 @@ public sealed partial class LibraryPage : Page,
     private void ApplyPosterWidth(double? width)
     {
         _posterWidthOverride = width;
+        ViewModel.GridPosterWidth = width;
         ResizeAudiobookSeriesCards();
         UpdateVirtualGridMetrics();
         QueueRenderVirtualGrid(force: true);
@@ -3409,6 +3411,9 @@ public sealed partial class LibraryPage : Page,
             columns = LibraryPosterSizing.GetColumnCount(availableWidth, posterWidth);
         columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((availableWidth + columnGap) / (SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth + columnGap))));
         var itemWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (availableWidth - columnGap * (columns - 1)) / columns);
+        // Before layout the saved slider target is the best estimate. Once measured, include the space shared by the columns.
+        if (_posterWidthOverride.HasValue && LibraryScroller?.ViewportWidth > 0)
+            ViewModel.GridPosterWidth = itemWidth;
         var isAudiobook = ViewModel.Library?.Type is "audiobook" or "audiobooks";
         var posterHeight = isAudiobook ? itemWidth : itemWidth * 1.5;
         var captionHeight = _uiCustomizationService.CardCaptionHeight;

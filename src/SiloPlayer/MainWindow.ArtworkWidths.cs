@@ -24,11 +24,13 @@ public sealed partial class MainWindow
         if (_apiClient is { } client && client.Artwork.Window != window) client.Artwork.Window = window;
     }
 
-    private async Task LearnArtworkWidthsAsync(CancellationToken ct)
+    private Task LearnArtworkWidthsAsync(CancellationToken ct) => new ImagesApi(_apiClient).ReadCapabilitiesAsync(ct);
+
+    private void OnArtworkCapabilitiesChanged(string server, SiloPlayer.Core.Models.Images.ArtworkLadders? ladders)
     {
-        var (server, ladders) = await new ImagesApi(_apiClient).ReadCapabilitiesAsync(ct);
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_windowClosed) return;
             var settings = _settingsService.Load();
             var saved = settings.ArtworkLadders.GetValueOrDefault(server);
             if (JsonSerializer.Serialize(saved) == JsonSerializer.Serialize(ladders)) return;

@@ -112,6 +112,22 @@ internal static partial class ArtworkMotionNativeFixture
             await Task.Delay(400);
             Check(ReferenceEquals(Active().Source, shown) && !wire.Requests.ContainsKey(new Uri(Address("hero", "w300")).AbsolutePath),
                 "hero keeps the wider backdrop when a refresh brings a narrower one");
+
+            var upgrade = Address("hero", "w1280");
+            var path = new Uri(upgrade).AbsolutePath;
+            void Renew(string signature)
+            {
+                var next = Item("hero", "w1280");
+                next.BackdropUrl = upgrade + "?sig=" + signature;
+                MediaItemCollectionReconciler.Apply(items, [next]);
+            }
+            Renew("expired");
+            await Until(() => wire.Requests.ContainsKey(path) &&
+                typeof(HeroCarousel).GetField("_requestedBackdropUrl", hidden)!.GetValue(hero) == null);
+            Check(ReferenceEquals(Active().Source, shown), "failed hero upgrade leaves the previous backdrop visible");
+            Renew("fresh");
+            await Until(() => wire.Requests[path] >= 2 && !ReferenceEquals(Active().Source, shown) && Settled());
+            Check(Same(bounds, Bounds(hero, row)), "hero retries the same width with a renewed link");
         }
 
         static string Address(string kind, string size) => $"https://artwork-motion.invalid/art/large-poster-wider-{kind}/{size}.r1.webp";

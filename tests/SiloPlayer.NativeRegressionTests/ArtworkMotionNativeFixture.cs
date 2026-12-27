@@ -511,6 +511,8 @@ internal static partial class ArtworkMotionNativeFixture
             {
                 Interlocked.Increment(ref ImageRequests);
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
+                if (request.RequestUri.Query == "?sig=expired")
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
                 var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=");
                 var large = path.StartsWith("/art/large-poster-") ? LargePoster : null;
                 var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(large ?? bytes) };

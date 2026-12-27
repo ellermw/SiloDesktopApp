@@ -1123,6 +1123,33 @@ public partial class SiloApiClient
             }
         }
 
+        // A saved capability can outlive a server rollback. Only replay reads, never writes or
+        // unauthenticated requests. Removing all slot widths makes this fallback single-shot.
+        if (allowTokenRefresh && response.StatusCode == System.Net.HttpStatusCode.BadRequest &&
+            request.Options.TryGetValue(RequestContextGenerationOption, out _) && request.RequestUri is { } uri &&
+            uri.Query.Contains("_width=", StringComparison.Ordinal))
+        {
+            var owner = CaptureContext();
+            if (owner.AuthenticationGeneration != sentAuthenticationGeneration || owner.RequestContextGeneration != sentRequestContextGeneration ||
+                !uri.OriginalString.StartsWith(owner.BaseUrl + "/api/v2/", StringComparison.Ordinal)) return response;
+            var path = uri.OriginalString[owner.BaseUrl.Length..];
+            if (request.Method != HttpMethod.Get &&
+                !(request.Method == HttpMethod.Post && path.StartsWith("/api/v2/catalog/query?", StringComparison.Ordinal))) return response;
+            var plain = Services.ArtworkWidths.WithoutWidths(path);
+            if (plain == path) return response;
+
+            response.Dispose();
+            using var retry = CreateContextBoundRequest(owner, request.Method, plain, null);
+            if (contentBytes != null)
+            {
+                retry.Content = new ByteArrayContent(contentBytes);
+                retry.Content.Headers.ContentType = contentType;
+            }
+            if (Artwork.Reject(owner.BaseUrl)) _ = new ImagesApi(this).RefreshAfterRejectionAsync(owner);
+            response = await SendWithRetryAsync(retry, ct, allowTokenRefresh, transport).ConfigureAwait(false);
+            response.RequestMessage = retry;
+        }
+
         return response;
     }
 
@@ -1257,6 +1284,8 @@ public partial class SiloApiClient
             {
                 var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
                 localizedRead?.EnsureCurrent();
+                if (value is Models.Catalog.CatalogResponse page)
+                    Artwork.RememberPage(page, response.RequestMessage?.RequestUri ?? request.RequestUri!);
                 return value!;
             }
             catch (Exception ex) when (!response.IsSuccessStatusCode &&

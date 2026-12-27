@@ -35,8 +35,22 @@ public sealed class ArtworkWidthSelectorTests
     [InlineData(ArtworkSurface.SearchThumb, 1440, 900, 1, null, "poster_width=38")]
     [InlineData(ArtworkSurface.History, 1440, 900, 1, null, "poster_width=76")]
     [InlineData(ArtworkSurface.TasteSeed, 1440, 900, 1, null, "poster_width=140")]
+    [InlineData(ArtworkSurface.AudiobookPlayer, 1440, 900, 1.25, null, "poster_width=428")]
+    [InlineData(ArtworkSurface.AudiobookPlayer, 1440, 900, 2, null, "poster_width=684")]
     public void EachSurfaceAsksForTheWidthItDraws(ArtworkSurface surface, double width, double height, double scale, string? size, string expected)
         => Assert.Equal(expected, ArtworkWidthSelector.Query(ArtworkWidthSelector.Drawn(surface, new(width, height, scale, size)), Ladders, scale));
+
+    [Theory]
+    [InlineData(1, "poster_width=285")]
+    [InlineData(1.5, "poster_width=428")]
+    [InlineData(2, "poster_width=570")]
+    public void LibrarySliderOnlySizesTheLibraryGrid(double scale, string expected)
+    {
+        var window = new ArtworkWindow(1440, 900, scale);
+        var library = ArtworkWidthSelector.Drawn(ArtworkSurface.Grid, window, gridPosterWidth: 300);
+        Assert.Equal(expected, ArtworkWidthSelector.Query(library, Ladders, scale));
+        Assert.Equal("poster_width=115", ArtworkWidthSelector.Query(ArtworkWidthSelector.Drawn(ArtworkSurface.Grid, window), Ladders, 1));
+    }
 
     [Theory]
     [InlineData(1100, "poster_width=1000")] // the widest size covers 91 %: it stands in for the original

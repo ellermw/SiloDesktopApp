@@ -122,6 +122,7 @@ public sealed partial class MainWindow : Window
         _authService = App.Services.GetRequiredService<AuthService>();
         _authApi = App.Services.GetRequiredService<AuthApi>();
         _apiClient = App.Services.GetRequiredService<SiloApiClient>();
+        _apiClient.Artwork.CapabilitiesChanged += OnArtworkCapabilitiesChanged;
         _settingsApi = App.Services.GetRequiredService<SettingsApi>();
         _catalogApi = App.Services.GetRequiredService<CatalogApi>();
         _catalogApi.PinTitlesChanged += OnPinTitlesChanged;
@@ -658,6 +659,7 @@ public sealed partial class MainWindow : Window
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         _catalogApi.PinTitlesChanged -= OnPinTitlesChanged;
+        _apiClient.Artwork.CapabilitiesChanged -= OnArtworkCapabilitiesChanged;
         _apiClient.LocalizedReads.Invalidated -= OnPinMetadataLanguageChanged;
         _realtimeMediaStateRefresh.Dispose();
         RemoveLiveChannelEntry();
@@ -2085,6 +2087,7 @@ public sealed partial class MainWindow : Window
 
     private void CatchUpHome(HomePage home, ApiRequestContext context)
     {
+        _ = RunShellWorkAsync("home_catchup_artwork_widths", () => LearnArtworkWidthsAsync(_shellHydrationCts?.Token ?? default));
         _ = home.CatchUpAfterReconnectAsync(context);
         if (_hydratedShellKey is { } shellKey &&
             _shellHydrationCts is { IsCancellationRequested: false } owner)
@@ -2199,6 +2202,7 @@ public sealed partial class MainWindow : Window
         // AccessChanged already retires authorized data. Transport-only catch-up
         // keeps the accepted same-identity snapshot until replacement reads succeed.
         _ = RunShellWorkAsync("access_ui_customization", () => LoadSidebarCustomizationAsync(shellKey, token));
+        _ = RunShellWorkAsync("access_artwork_widths", () => LearnArtworkWidthsAsync(token));
         _ = RunShellWorkAsync("access_library_navigation", () => LoadShellNavigationAsync(shellKey, token));
         _ = RunShellWorkAsync("access_navigation_capabilities", () => RefreshUserNavigationCapabilitiesAsync(shellKey, token));
         _ = RunShellWorkAsync("access_profile_display", () => UpdateProfileDisplayAsync(shellKey, token));

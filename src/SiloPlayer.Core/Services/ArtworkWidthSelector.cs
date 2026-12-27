@@ -28,6 +28,8 @@ public enum ArtworkSurface
     History,
     /// <summary>The posters of "Pick what you love".</summary>
     TasteSeed,
+    /// <summary>The square cover in Now Listening.</summary>
+    AudiobookPlayer,
 }
 
 /// <summary>The app window in layout pixels, its display scale and the profile's poster size.</summary>
@@ -77,14 +79,15 @@ public static class ArtworkWidthSelector
     }
 
     /// <summary>The width each slot of <paramref name="surface"/> is drawn at in this window.</summary>
-    public static DrawnArtwork Drawn(ArtworkSurface surface, ArtworkWindow window)
+    public static DrawnArtwork Drawn(ArtworkSurface surface, ArtworkWindow window, double? gridPosterWidth = null)
     {
         var width = window.Width;
         return surface switch
         {
             ArtworkSurface.Row => new(Poster: RowPoster(window.PosterSize, width), Backdrop: width >= 640 ? 315 : 260),
             ArtworkSurface.Hero => new(Backdrop: Cover(width, Math.Clamp(window.Height * (width >= 1024 ? 0.72 : 0.6), 420, 760)), Logo: TitleLogo(width)),
-            ArtworkSurface.Grid => new(Poster: GridPoster(window.PosterSize, width)),
+            ArtworkSurface.Grid => new(Poster: gridPosterWidth ?? GridPoster(window.PosterSize, width)),
+            ArtworkSurface.AudiobookPlayer => new(Poster: 360),
             ArtworkSurface.Detail => new(Poster: width >= 640 ? 220 : 170, Logo: TitleLogo(width), Photo: 110,
                 Backdrop: Cover(width, window.Height * (width >= 1024 ? 0.72 : 0.6))),
             ArtworkSurface.Seasons => new(Poster: width >= 640 ? 170 : 160),

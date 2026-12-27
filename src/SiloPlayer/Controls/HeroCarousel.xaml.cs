@@ -517,7 +517,7 @@ public sealed partial class HeroCarousel : UserControl
     private void OnSlideArtworkChanged(object? sender, EventArgs e)
     {
         if (IsLoaded && ReferenceEquals(sender, _observedSlide) && _observedSlide is { } item
-            && ArtworkRungs.IsWider(_requestedBackdropUrl, item.BackdropUrl)) BeginBackdropLoad(item);
+            && ArtworkRungs.IsWider(_requestedBackdropUrl ?? _lastDisplayedBackdropUrl, item.BackdropUrl)) BeginBackdropLoad(item);
     }
 
     // The same picture in a size no wider than the one on screen is not loaded again.
@@ -595,6 +595,7 @@ public sealed partial class HeroCarousel : UserControl
     private void CancelBackdropLoad(bool clearImages)
     {
         _imageLoadGate.Cancel();
+        _requestedBackdropUrl = null;
         try { _imageCts?.Cancel(); } catch { }
         _imageCts = null;
 
@@ -895,12 +896,14 @@ public sealed partial class HeroCarousel : UserControl
         }
 
         // Load the actual backdrop
-        if (string.IsNullOrEmpty(item.BackdropUrl))
+        var url = item.BackdropUrl;
+        if (string.IsNullOrEmpty(url))
         {
             if (IsCurrentBackdropLoad(version, ct))
             {
                 Crossfade();
-                MarkBackdropDisplayed(item);
+                MarkBackdropDisplayed(item, url);
+                _requestedBackdropUrl = null;
             }
             return;
         }
@@ -911,7 +914,7 @@ public sealed partial class HeroCarousel : UserControl
             var httpClient = App.Services.GetRequiredService<HttpClient>();
 
             var bytes = await imageService.GetImageAsync(
-                item.ContentId, "backdrop", item.BackdropUrl, httpClient, ct);
+                item.ContentId, "backdrop", url, httpClient, ct);
 
             if (!IsCurrentBackdropLoad(version, ct) || bytes == null) return;
 
@@ -936,7 +939,7 @@ public sealed partial class HeroCarousel : UserControl
             {
                 incoming.Source = bitmapImage;
                 Crossfade();
-                MarkBackdropDisplayed(item);
+                MarkBackdropDisplayed(item, url);
             }
             App.SetPerfBreadcrumb("Hero backdrop source end");
         }
@@ -946,16 +949,19 @@ public sealed partial class HeroCarousel : UserControl
         }
         catch
         {
-            // Backdrop load failed, placeholder remains — still crossfade so
-            // at least the gradient moves.
-            if (IsCurrentBackdropLoad(version, ct))
+            // Only a new picture needs a placeholder. Keep a failed upgrade's smaller image visible.
+            if (IsCurrentBackdropLoad(version, ct) && !ArtworkRungs.IsWider(_lastDisplayedBackdropUrl, url))
                 Crossfade();
+        }
+        finally
+        {
+            if (IsCurrentBackdropLoad(version, ct)) _requestedBackdropUrl = null;
         }
     }
 
-    private void MarkBackdropDisplayed(MediaItem item)
+    private void MarkBackdropDisplayed(MediaItem item, string? url)
     {
-        _lastDisplayedBackdropUrl = item.BackdropUrl;
+        _lastDisplayedBackdropUrl = url;
         _lastDisplayedBackdropThumbhash = item.BackdropThumbhash;
     }
 
