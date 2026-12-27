@@ -143,6 +143,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
                 : _cardWidth * 1.5d
             : _cardWidth * 9d / 16d;
         RootGrid.RowDefinitions[0].Height = new GridLength(imageHeight);
+        GrowArtwork();
         DismissButton.Width = DismissButton.Height = UsePosterAspect ? 32 : 36;
         DismissButton.Margin = UsePosterAspect
             ? new Thickness(0, 0, 10, 10)
@@ -213,7 +214,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
 
     private void OnArtworkUrlsChanged(object? sender, EventArgs e)
     {
-        if (!IsLoaded || !ReferenceEquals(sender, MediaItem) || BackdropImage.Source != null) return;
+        if (!IsLoaded || !ReferenceEquals(sender, MediaItem)) return;
+        if (BackdropImage.Source != null) { GrowArtwork(); return; }
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = new CancellationTokenSource();
@@ -529,21 +531,49 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             _loadCts = new();
             _ = LoadImageAsync(item, _loadCts.Token);
         }
+        else if (active) GrowArtwork(); // a larger decode may have been interrupted
     }
 
-    private async Task LoadImageAsync(MediaItem item, CancellationToken ct)
+    // Current WebUI wide cards use backdrop_url first. Section episode
+    // payloads now reserve poster_url for vertical series/season artwork
+    // and backdrop_url for the episode still.
+    private (string? Url, bool Backdrop) ArtworkOf(MediaItem item)
+        => !UsePosterAspect && !string.IsNullOrEmpty(item.BackdropUrl) || string.IsNullOrEmpty(item.PosterUrl) && !string.IsNullOrEmpty(item.BackdropUrl)
+            ? (item.BackdropUrl, true) : (item.PosterUrl, false);
+
+    // Decode what the card draws, with headroom for the 1.04x hover scale and small resizes: the artwork is read at
+    // the drawn width, so twice that only cost memory. Logical, so WinUI multiplies by the display scale. A backdrop
+    // in an upright card is scaled to its height and cropped, so it is drawn far wider than the card.
+    private int ArtworkDecodeWidth(bool backdrop) => UsePosterAspect && backdrop
+        ? (int)Math.Ceiling(_cardWidth * 2)
+        : LibraryPosterBinding.DecodeSize(_cardWidth, 0, backdrop: false).Width;
+
+    private bool IsSharperThanShown(string url, int width)
+        => ArtworkRungs.IsSharper(_decodedArtworkKey?.Url, url, width * (XamlRoot?.RasterizationScale ?? 1));
+
+    // The larger decode on its way, if one is: its width, its address and the load that owns it.
+    private (int Width, string Url, CancellationToken Load)? _growing;
+
+    // The card outgrew its artwork, or a refresh brought the artwork in a wider size: decode again. The picture and
+    // its key stay until the replacement is on screen, so an interrupted decode is simply asked for again.
+    private void GrowArtwork()
+    {
+        if (_artworkSuspended || _decodedArtworkKey is not { } decoded || BackdropImage.Source == null || MediaItem is not { } item) return;
+        var (url, backdrop) = ArtworkOf(item);
+        var width = ArtworkDecodeWidth(backdrop);
+        // A narrower size never replaces the one on screen.
+        if (string.IsNullOrEmpty(url) || ArtworkRungs.IsWider(url, decoded.Url)
+            || width <= decoded.DecodeWidth && !IsSharperThanShown(url, width)) return;
+        if (_growing is { } coming && coming.Width >= width && coming.Url == url && !coming.Load.IsCancellationRequested) return;
+        _loadCts?.Cancel(); _loadCts?.Dispose(); _loadCts = new();
+        _growing = (width, url, _loadCts.Token);
+        _ = LoadImageAsync(item, _loadCts.Token, replacing: true);
+    }
+
+    private async Task LoadImageAsync(MediaItem item, CancellationToken ct, bool replacing = false)
     {
         if (_artworkSuspended || _artworkOwner?.IsCurrent == false) return;
-        // Current WebUI wide cards use backdrop_url first. Section episode
-        // payloads now reserve poster_url for vertical series/season artwork
-        // and backdrop_url for the episode still.
-        var usesBackdrop = !UsePosterAspect && !string.IsNullOrEmpty(item.BackdropUrl);
-        var imageUrl = usesBackdrop ? item.BackdropUrl : item.PosterUrl;
-        if (string.IsNullOrEmpty(imageUrl) && !string.IsNullOrEmpty(item.BackdropUrl))
-        {
-            imageUrl = item.BackdropUrl;
-            usesBackdrop = true;
-        }
+        var (imageUrl, usesBackdrop) = ArtworkOf(item);
         if (string.IsNullOrEmpty(imageUrl)) { await ArtworkFallback.ShowThumbhashAsync(); return; }
 
         try
@@ -555,20 +585,22 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
             if (identity is { } capturedIdentity && !imageClient!.IsCurrentIdentityContext(capturedIdentity)) return;
             var hidden = HideEpisodeArtwork(item);
-            var decodeWidth = (int)Math.Ceiling(_cardWidth * 2);
+            var decodeWidth = ArtworkDecodeWidth(usesBackdrop);
             var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, hidden, scale: DecodedArtworkCache.CardScale(this));
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
+                var superseded = replacing ? _decodedArtworkKey : null;
                 _decodedArtworkKey = key; _spoilerArtworkHidden = hidden;
                 BackdropImage.Source = cached; _reveal.Reveal(decoded: true);
+                DecodedArtworkCache.Forget(superseded, key);
                 return;
             }
             await Task.Delay(300, ct);
             await ArtworkViewport.WaitAsync(this, ct);
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem) || !DecodedArtworkCache.IsCurrent(key)) return;
             // Measure artwork work, not the intentional grace period or initial viewport wait.
-            _reveal.Begin();
+            if (!replacing) _reveal.Begin();
 
             var httpClient = App.Services.GetRequiredService<HttpClient>();
 
@@ -586,13 +618,10 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             await ArtworkViewport.WaitAsync(this, ct);
             if (!DecodedArtworkCache.IsCurrent(key)) return;
-            if (artwork is (null, null)) { await ArtworkFallback.ShowThumbhashAsync(); return; }
+            if (artwork is (null, null)) { if (!replacing) await ArtworkFallback.ShowThumbhashAsync(); return; }
+            // A replacement is decoded from its bytes: it is complete when assigned, so the old picture never blanks.
+            if (replacing && artwork.Path is { } path) artwork = (null, await File.ReadAllBytesAsync(path, ct));
 
-            // Decode at 2x logical width so hi-DPI displays (and the 1.04× hover
-            // scale) keep the source crisp. Logical means WinUI also multiplies
-            // by RasterizationScale, so 560 logical → 1120 physical at 2× DPI.
-            // Any smaller (e.g. 280) and source detail is thrown away before
-            // the rendering pipeline ever scales it up.
             _spoilerPreferences ??= App.Services.GetService<EpisodeSpoilerPreferences>();
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
             var currentHidden = HideEpisodeArtwork(item);
@@ -603,23 +632,27 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             var bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, decodeWidth, currentHidden, ct, gate);
             await ArtworkViewport.WaitAsync(this, ct);
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem) || !DecodedArtworkCache.IsCurrent(key)) return;
+            var outgoing = replacing ? _decodedArtworkKey : null;
             _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
             _spoilerArtworkHidden = currentHidden;
             BackdropImage.Source = bitmapImage;
             DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);
+            DecodedArtworkCache.Forget(outgoing, _decodedArtworkKey);
             // Stream-backed images finished SetSourceAsync before assignment; ImageOpened may not fire.
             // Other artwork reveals at once when quick, or fades in when the card waited for it.
             _reveal.Reveal(decoded: currentHidden || artwork.Bytes != null);
+            GrowArtwork(); // The card may have widened during the decode itself.
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!ct.IsCancellationRequested && ReferenceEquals(item, MediaItem)) await ArtworkFallback.ShowThumbhashAsync();
+            if (!replacing && !ct.IsCancellationRequested && ReferenceEquals(item, MediaItem)) await ArtworkFallback.ShowThumbhashAsync();
             LocalLog.AppendLine(
                 "item_detail_images.txt",
                 $"landscape_image_failed content={item.ContentId} source={item.ItemSource} " +
                 $"error={ex.GetType().Name}: {ex.Message}");
         }
+        finally { if (_growing?.Load == ct) _growing = null; }
     }
 
     // B32: image click → play, text click → details. Mirrors the webui

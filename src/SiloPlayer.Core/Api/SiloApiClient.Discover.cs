@@ -32,7 +32,7 @@ public partial class SiloApiClient
     internal async Task<BrowseCollection<DiscoverRow>> ReadDiscoverAsync(ApiRequestContext owner,
         Action<DiscoverScope?> observe, CancellationToken ct)
     {
-        using var request = CreateContextBoundRequest(owner, HttpMethod.Get, RecommendationsApi.DiscoverPath, null);
+        using var request = CreateContextBoundRequest(owner, HttpMethod.Get, Artwork.Append(RecommendationsApi.DiscoverPath, Services.ArtworkSurface.Row), null);
         using var localizedRead = LocalizedReads.Begin(request, ct);
         ct = localizedRead?.Token ?? ct;
         using var response = await SendWithRetryAsync(request, ct).ConfigureAwait(false);

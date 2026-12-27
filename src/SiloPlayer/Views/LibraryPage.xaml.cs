@@ -3896,7 +3896,7 @@ public sealed partial class LibraryPage : Page,
                 Task? publish = null;
                 try
                 {
-                    var response = await catalogApi.GetLibrarySectionItemsAsync(libraryId, layout.Id, cancellationToken);
+                    var response = await catalogApi.GetLibrarySectionItemsAsync(libraryId, layout.Id, cancellationToken, ReferenceEquals(layout, heroLayout));
                     if (version != _recommendationsVersion || _currentTab != "Recommended") return;
                     var section = response.Section ?? ToLoadingSection(layout);
                     section.LoadCompleted = true;
@@ -3978,6 +3978,7 @@ public sealed partial class LibraryPage : Page,
             if (version != _recommendationsVersion || !_stateSettings.IsCurrentContext(context) || _currentTab != "Recommended")
                 return true;
 
+            var heroLayout = layoutResponse.Sections.FirstOrDefault(section => section.Featured);
             using var gate = new SemaphoreSlim(4, 4);
             var sectionTasks = layoutResponse.Sections.Select(async layout =>
             {
@@ -3987,7 +3988,8 @@ public sealed partial class LibraryPage : Page,
                     var response = await catalogApi.GetLibrarySectionItemsAsync(
                         libraryId,
                         layout.Id,
-                        cancellationToken);
+                        cancellationToken,
+                        ReferenceEquals(layout, heroLayout));
                     return (Layout: layout, Section: response.Section, Failed: false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -4017,7 +4019,6 @@ public sealed partial class LibraryPage : Page,
                 return true;
             }
 
-            var heroLayout = layoutResponse.Sections.FirstOrDefault(section => section.Featured);
             var heroFailed = heroLayout != null && results.Any(result => result.Failed && ReferenceEquals(result.Layout, heroLayout));
             if (confirming)
             {

@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Home;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -15,10 +16,10 @@ public class RecommendationsApi(SiloApiClient client)
 
     public async Task<RecommendationsResponse> GetForYouRowsAsync(ApiRequestContext owner, CancellationToken ct = default)
         => new() { Rows = (await client.SendRequestAsync<BrowseCollection<RecommendationRow>>(owner,
-            HttpMethod.Get, "/api/v2/recommendations/for-you/rows", null, ct)).Items };
+            HttpMethod.Get, client.Artwork.Append("/api/v2/recommendations/for-you/rows", ArtworkSurface.Row), null, ct)).Items };
 
     public Task<SimilarResponse> GetSimilarAsync(string itemId, CancellationToken ct = default)
-        => client.GetAsync<SimilarResponse>($"/api/v2/recommendations/similar/{Uri.EscapeDataString(itemId)}", ct);
+        => client.GetAsync<SimilarResponse>(client.Artwork.Append($"/api/v2/recommendations/similar/{Uri.EscapeDataString(itemId)}", ArtworkSurface.Row), ct);
 
     public Task<TasteProfileResponse> GetTasteProfileAsync(CancellationToken ct = default)
         => client.GetAsync<TasteProfileResponse>("/api/v2/recommendations/taste-profile", ct);
@@ -35,13 +36,13 @@ public class RecommendationsApi(SiloApiClient client)
         var path = $"/api/v2/recommendations/section/{Uri.EscapeDataString(kind)}";
         if (!string.IsNullOrWhiteSpace(key))
             path += $"?key={Uri.EscapeDataString(key)}";
-        return client.GetAsync<RecommendationSectionResponse>(path, ct);
+        return client.GetAsync<RecommendationSectionResponse>(client.Artwork.Append(path, ArtworkSurface.Grid), ct);
     }
 
     public async Task<TasteSeedItemsPage> GetTasteSeedItemsAsync(int limit = 30, int offset = 0,
         CancellationToken ct = default)
     {
-        var page = await BrowseV2.WindowAsync<MediaItem>(client, "/api/v2/recommendations/taste-seed/items", Math.Clamp(limit, 1, 60), offset, ct);
+        var page = await BrowseV2.WindowAsync<MediaItem>(client, client.Artwork.Append("/api/v2/recommendations/taste-seed/items", ArtworkSurface.TasteSeed), Math.Clamp(limit, 1, 60), offset, ct);
         return new() { Items = page.Items, NextOffset = page.Page?.HasMore == true ? Math.Max(0, offset) + page.Items.Count : null };
     }
 

@@ -181,6 +181,7 @@ public sealed partial class HeroCarousel : UserControl
         UpdateThemeGradientColors();
         UpdateHeightFromWindow();
         AttachHeroTitleLogo();
+        OnSlideArtworkChanged(_observedSlide, EventArgs.Empty); // a refresh while Home was away
 
         DetachSizeRoot();
         if (XamlRoot?.Content is FrameworkElement root)
@@ -431,6 +432,7 @@ public sealed partial class HeroCarousel : UserControl
     {
         if (_items == null || _items.Count == 0 || _currentIndex >= _items.Count)
         {
+            ObserveSlide(null);
             CancelBackdropLoad(clearImages: true);
             CancelHeroTranslation();
             ReleaseHeroLogoLoads();
@@ -444,9 +446,10 @@ public sealed partial class HeroCarousel : UserControl
         var item = _items[_currentIndex];
         var isSameVisibleSlide = string.Equals(_lastDisplayedContentId, item.ContentId, StringComparison.Ordinal);
         var isSameBackdrop = isSameVisibleSlide
-            && string.Equals(_lastDisplayedBackdropUrl, item.BackdropUrl, StringComparison.Ordinal)
+            && IsBackdropShown(item.BackdropUrl)
             && string.Equals(_lastDisplayedBackdropThumbhash, item.BackdropThumbhash, StringComparison.Ordinal);
         _lastDisplayedContentId = item.ContentId;
+        ObserveSlide(item);
 
         var ambient = ThumbhashDecoder.GetAmbientColor(item.BackdropThumbhash);
         if (ambient.HasValue)
@@ -485,15 +488,41 @@ public sealed partial class HeroCarousel : UserControl
 
         UpdateDots();
 
-        if (!isSameBackdrop)
-        {
-            // Load backdrop image into the INACTIVE layer, then crossfade.
-            CancelBackdropLoad(clearImages: false);
-            _imageCts = new CancellationTokenSource();
-            var version = _imageLoadGate.BeginNextLoad();
-            _ = LoadBackdropAsync(item, version, _imageCts.Token);
-        }
+        if (!isSameBackdrop) BeginBackdropLoad(item);
     }
+
+    // Load backdrop image into the INACTIVE layer, then crossfade.
+    private void BeginBackdropLoad(MediaItem item)
+    {
+        CancelBackdropLoad(clearImages: false);
+        _requestedBackdropUrl = item.BackdropUrl;
+        _imageCts = new CancellationTokenSource();
+        var version = _imageLoadGate.BeginNextLoad();
+        _ = LoadBackdropAsync(item, version, _imageCts.Token);
+    }
+
+    private MediaItem? _observedSlide;
+    private string? _requestedBackdropUrl;
+
+    private void ObserveSlide(MediaItem? item)
+    {
+        if (ReferenceEquals(_observedSlide, item)) return;
+        if (_observedSlide != null) _observedSlide.ArtworkUrlsChanged -= OnSlideArtworkChanged;
+        _observedSlide = item;
+        if (_observedSlide != null) _observedSlide.ArtworkUrlsChanged += OnSlideArtworkChanged;
+    }
+
+    // A refresh keeps the slide's item and renews its links. A section that has just become the hero was read at card
+    // size before: its backdrop then arrives in a wider size, which fades in over the one on screen.
+    private void OnSlideArtworkChanged(object? sender, EventArgs e)
+    {
+        if (IsLoaded && ReferenceEquals(sender, _observedSlide) && _observedSlide is { } item
+            && ArtworkRungs.IsWider(_requestedBackdropUrl, item.BackdropUrl)) BeginBackdropLoad(item);
+    }
+
+    // The same picture in a size no wider than the one on screen is not loaded again.
+    private bool IsBackdropShown(string? url) => string.Equals(_lastDisplayedBackdropUrl, url, StringComparison.Ordinal)
+        || ArtworkRungs.AreSizesOfOneArtwork(_lastDisplayedBackdropUrl, url) && !ArtworkRungs.IsWider(_lastDisplayedBackdropUrl, url);
 
     private bool HasEpisodeTitle => HeroEpisodeTitleHost.Visibility == Visibility.Visible;
 

@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Models.Home;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -40,8 +41,9 @@ public class HomeApi(SiloApiClient client)
         return client.GetAsync<HomeLayoutResponse>("/api/v2/home/layout", ct);
     }
 
+    /// <summary>All rows with their items, for the finished screen's On Deck cards.</summary>
     public Task<HomeSectionsResponse> GetSectionsAsync(CancellationToken ct = default)
-        => client.GetAsync<HomeSectionsResponse>("/api/v2/home/sections", ct);
+        => client.GetAsync<HomeSectionsResponse>(client.Artwork.Append("/api/v2/home/sections", ArtworkSurface.OnDeck), ct);
 
     public Task<SeasonalThemeCatalog> GetSeasonalThemesAsync(CancellationToken ct = default)
         => client.GetAsync<SeasonalThemeCatalog>("/api/v2/sections/seasonal-themes", ct);
@@ -54,15 +56,17 @@ public class HomeApi(SiloApiClient client)
     public Task<HomeSectionItemsResponse> GetSectionItemsAsync(string sectionId, CancellationToken ct = default)
         => GetSectionItemsAsync(client.CaptureContext(), LanguageGeneration, sectionId, ct);
 
-    public Task<HomeSectionItemsResponse> GetSectionItemsAsync(ApiRequestContext owner, long language, string sectionId, CancellationToken ct = default)
-        => ReadSectionItemsAsync(owner, language, sectionId, null, ct);
+    /// <param name="hero">The section is drawn as the hero, so its backdrops are read at the hero's width.</param>
+    public Task<HomeSectionItemsResponse> GetSectionItemsAsync(ApiRequestContext owner, long language, string sectionId, CancellationToken ct = default,
+        bool hero = false)
+        => ReadSectionItemsAsync(owner, language, sectionId, null, ct, hero);
 
     /// <summary>Completion and expanded refreshes use the original uncapped section read.</summary>
     public Task<HomeSectionItemsResponse> GetWholeSectionItemsAsync(ApiRequestContext owner, long language,
-        string sectionId, int itemLimit, CancellationToken ct = default)
+        string sectionId, int itemLimit, CancellationToken ct = default, bool hero = false)
         // Advertised query ceilings only bound the initial optimization. Reusing
         // one as a whole-row budget makes cards beyond that ceiling unreachable.
-        => ReadSectionItemsAsync(owner, language, sectionId, null, ct);
+        => ReadSectionItemsAsync(owner, language, sectionId, null, ct, hero);
 
     private static int? BoundedItemLimit(HomeCapabilities capabilities, int desired)
         => capabilities.RowItemLimitMax is > 0
@@ -71,11 +75,12 @@ public class HomeApi(SiloApiClient client)
             : null;
 
     private async Task<HomeSectionItemsResponse> ReadSectionItemsAsync(ApiRequestContext owner, long language,
-        string sectionId, int? itemLimit, CancellationToken ct)
+        string sectionId, int? itemLimit, CancellationToken ct, bool hero = false)
     {
         RequireCurrentRead(owner, language, ct);
         var path = $"/api/v2/home/sections/{Uri.EscapeDataString(sectionId)}/items";
         if (itemLimit is > 0) path += $"?item_limit={itemLimit.Value}";
+        path = client.Artwork.Append(path, hero ? ArtworkSurface.Hero : ArtworkSurface.Row);
         var section = await client.SendRequestAsync<HomeSectionWithItems>(owner, HttpMethod.Get,
             path, null, ct).ConfigureAwait(false);
         RequireCurrentRead(owner, language, ct);

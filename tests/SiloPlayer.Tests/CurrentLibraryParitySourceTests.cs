@@ -334,7 +334,7 @@ public sealed class CurrentLibraryParitySourceTests
         Assert.Contains("if (!_recommendationsLoading)", page);
         Assert.Contains("CancelIncompleteRecommendedContent();", page);
         Assert.Contains("GetLibraryLayoutAsync(libraryId, cancellationToken)", page);
-        Assert.Contains("GetLibrarySectionItemsAsync(libraryId, layout.Id, cancellationToken)", page);
+        Assert.Contains("GetLibrarySectionItemsAsync(libraryId, layout.Id, cancellationToken, ReferenceEquals(layout, heroLayout))", page);
         Assert.Contains("if (tag == _currentTab)", page);
         Assert.Contains("_collectionsResizeTimer.Start();", page);
         Assert.DoesNotContain("if (tag == \"Library\")\n            ReleaseRecommendedContent();", page.Replace("\r\n", "\n"));

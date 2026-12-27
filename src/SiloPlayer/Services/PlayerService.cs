@@ -5393,7 +5393,7 @@ public partial class PlayerService : IDisposable
             // Fetch them together so the OSC's previous/next buttons and the
             // post-roll metadata do not wait on up to three serial round trips.
             var episodeTasks = seasonNumbers
-                .Select(seasonNumber => _catalogApi.GetEpisodesAsync(wd.SeriesId, seasonNumber, ActiveLibraryId, ct))
+                .Select(seasonNumber => _catalogApi.GetEpisodesAsync(wd.SeriesId, seasonNumber, ActiveLibraryId, ct, ArtworkSurface.UpNext))
                 .ToArray();
             var episodeResponses = await Task.WhenAll(episodeTasks);
             if (!IsEpisodeNavigationLookupCurrent(ownerManager, ownerContentId, ct)) return;

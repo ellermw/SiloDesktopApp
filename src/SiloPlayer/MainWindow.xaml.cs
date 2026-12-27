@@ -85,7 +85,8 @@ public sealed partial class MainWindow : Window
         PlayingNextOverlay.AddHandler(UIElement.PointerWheelChangedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(PlayingNextFinishedEngaged), true);
         PlayingNextOverlay.AddHandler(UIElement.KeyDownEvent, new Microsoft.UI.Xaml.Input.KeyEventHandler((_, _) => CancelFinishedAutoClose()), true);
         _profileFlyoutBaseStyle = ProfileFooterFlyout.FlyoutPresenterStyle;
-        RootGrid.SizeChanged += (_, _) => ReflowProfileFlyout();
+        RootGrid.SizeChanged += (_, _) => { ReflowProfileFlyout(); ReportArtworkViewport(); };
+        RootGrid.Loaded += (_, _) => ReportArtworkViewport();
         foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>())
         {
             var icon = (item.Tag as string) switch
@@ -2263,6 +2264,7 @@ public sealed partial class MainWindow : Window
                 "card_overlay_settings",
                 () => cardOverlayService.EnsureLoadedAsync(shellToken));
             _ = RunShellWorkAsync("ui_customization", () => LoadSidebarCustomizationAsync(shellKey, shellToken));
+            _ = RunShellWorkAsync("artwork_widths", () => LearnArtworkWidthsAsync(shellToken));
             _ = RunShellWorkAsync("profile_display", () => UpdateProfileDisplayAsync(shellKey, shellToken));
             _ = RunShellWorkAsync(
                 "user_navigation_capabilities",
@@ -3822,6 +3824,7 @@ public sealed partial class MainWindow : Window
 
     private void OnUICustomizationChanged(object? sender, EventArgs e)
     {
+        DispatcherQueue.TryEnqueue(ReportArtworkViewport);
         ApplyPrimaryMenuCustomization();
     }
 

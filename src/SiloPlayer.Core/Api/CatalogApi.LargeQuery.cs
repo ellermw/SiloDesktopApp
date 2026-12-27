@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Collections;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -8,7 +9,7 @@ public partial class CatalogApi
     private async Task<CatalogResponse> GetLargeCatalogQueryAsync(List<QueryGroup> groups, string match,
         int? libraryId, string? sort, string? order, string? genre, string? contentRating, string? yearMin,
         string? yearMax, string? q, string? type, int limit, int offset, bool includeTotal, string? snapshot,
-        string? source, string? scope, string? sectionId, string? collectionId, int? queryLimit, CancellationToken ct, string? nextCursor)
+        string? source, string? scope, string? sectionId, string? collectionId, int? queryLimit, string artwork, CancellationToken ct, string? nextCursor)
     {
         // Plain GET filters combine with the structured expression using AND.
         // Distribute them through OR groups so no original group is flattened
@@ -41,7 +42,8 @@ public partial class CatalogApi
             var cursor = string.IsNullOrWhiteSpace(nextCursor) ? snapshot : nextCursor;
             if (!string.IsNullOrWhiteSpace(cursor)) body["cursor"] = cursor;
             else body.Remove("cursor");
-            var page = await client.SendRequestAsync<CatalogResponse>(context, HttpMethod.Post, "/api/v2/catalog/query", body, ct);
+            var page = await client.SendRequestAsync<CatalogResponse>(context, HttpMethod.Post, ArtworkWidths.Append("/api/v2/catalog/query", artwork), body, ct);
+            client.Artwork.Remember(page.Snapshot, artwork); client.Artwork.Remember(page.Page?.NextCursor, artwork);
             localizedRead?.EnsureCurrent();
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Catalog query context changed.", ct);
             result.Items.AddRange(page.Items); result.Total = page.Total; result.TotalExact = page.TotalExact;

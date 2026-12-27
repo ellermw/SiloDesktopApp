@@ -275,7 +275,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             await _scopeLoadTask;
             if (!IsCurrentSearchOwner(cts, query)) return;
             _ = _boxSets.SearchAsync(query, enabled: _mediaScope != "audiobook", isCurrent: () => IsCurrentSearchOwner(cts, query));
-            var catalogTask = _catalogApi.SearchAsync(query, PreviewLimit, _mediaScope, cts.Token);
+            var catalogTask = _catalogApi.SearchAsync(query, PreviewLimit, _mediaScope, cts.Token, ArtworkSurface.SearchThumb);
             var requestsTask = _requestDiscoveryEnabled && query.Length > 1 ? SearchRequestsAsync(query, cts.Token) : Task.FromResult(new List<RequestMediaResult>());
             var peopleTask = _peopleApi.SearchScopedAsync(query, _mediaScope == "all" ? null : _mediaScope, 4, cts.Token);
             _ = PublishRequestResultsAsync(requestsTask, query, cts);

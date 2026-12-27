@@ -53,6 +53,7 @@ internal static partial class ArtworkMotionNativeFixture
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "artwork-first-mount")
             {
+                await WiderRefreshAsync(parent, wire);
                 await FirstMountCasesAsync(parent, wire, client, spoilers);
                 if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
                 return;
@@ -195,6 +196,7 @@ internal static partial class ArtworkMotionNativeFixture
             await CardPlaceholderCasesAsync(parent, wire, "poster");
             await CardPlaceholderCasesAsync(parent, wire, "landscape");
             await BlurStageCasesAsync(parent, client, spoilers);
+            await WiderRefreshAsync(parent, wire);
             await FirstMountCasesAsync(parent, wire, client, spoilers);
             if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
         }

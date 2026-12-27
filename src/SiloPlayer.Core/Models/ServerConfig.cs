@@ -56,6 +56,9 @@ public class AppSettings
     /// <summary>Per server and profile, where the On Now rows that had cards last time stood on Home
     /// (<see cref="Services.HomeOnNow.HomeOnNowHint"/>). Display only.</summary>
     public Dictionary<string, List<Services.HomeOnNow.HomeOnNowPlace>> HomeOnNowPlaces { get; set; } = [];
+    /// <summary>Per server, the artwork width parameters it takes (<see cref="Services.ArtworkWidths"/>), so the first screen of the next
+    /// start is read at the widths it is drawn at.</summary>
+    public Dictionary<string, Images.ArtworkLadders> ArtworkLadders { get; set; } = [];
     /// <summary>The last explicit interface language a profile applied, used before a profile's settings load
     /// (launch, sign-in, profile picker). Cleared when a profile follows the device. Display only.</summary>
     public string? LastAppLanguageOverride { get; set; }

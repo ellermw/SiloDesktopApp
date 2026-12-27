@@ -363,8 +363,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
     private void OnArtworkUrlsChanged(object? sender, EventArgs e)
     {
-        if (!IsLoaded || !ReferenceEquals(sender, MediaItem) || PosterImage.Source != null
-            || SuppressImageLoading || DeferImageLoading) return;
+        if (!IsLoaded || !ReferenceEquals(sender, MediaItem) || SuppressImageLoading || DeferImageLoading) return;
+        if (PosterImage.Source != null) { GrowArtwork(); return; }
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = new CancellationTokenSource();
@@ -410,8 +410,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     {
         var old = MediaItem;
         _preserveArtworkOnUpdate = old != null && item.Type == "movie" && old.ContentId == item.ContentId && old.Type == item.Type
-            && LibraryPosterBinding.HasSameArtworkUrl(old.PosterUrl, item.PosterUrl) && old.PosterThumbhash == item.PosterThumbhash
-            && LibraryPosterBinding.HasSameArtworkUrl(old.BackdropUrl, item.BackdropUrl) && old.BackdropThumbhash == item.BackdropThumbhash;
+            && LibraryPosterBinding.IsSameArtwork(old.PosterUrl, item.PosterUrl) && old.PosterThumbhash == item.PosterThumbhash
+            && LibraryPosterBinding.IsSameArtwork(old.BackdropUrl, item.BackdropUrl) && old.BackdropThumbhash == item.BackdropThumbhash;
         try { MediaItem = item; }
         finally { _preserveArtworkOnUpdate = false; }
     }
@@ -511,6 +511,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
         if (!_preserveArtworkOnUpdate || (PosterImage.Source == null && !string.IsNullOrEmpty(imageUrl)))
             _ = LoadPosterAsync(item, ct);
+        else GrowArtwork(); // The kept picture may have come back in a wider size.
     }
 
     private void CancelOverlayLoad()
@@ -636,27 +637,34 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         else if (active) GrowArtwork(); // a larger decode may have been interrupted
     }
 
-    // The larger decode on its way, if one is: its width and the load that owns it.
-    private (int Width, CancellationToken Load)? _growing;
+    // The larger decode on its way, if one is: its width, its address and the load that owns it.
+    private (int Width, string Url, CancellationToken Load)? _growing;
 
-    // The card outgrew its artwork: decode again at the next size up. The picture and its key stay until the
-    // replacement is on screen, so an interrupted decode is simply asked for again.
+    // The card outgrew its artwork, or a refresh brought the artwork in a wider size: decode again. The picture and
+    // its key stay until the replacement is on screen, so an interrupted decode is simply asked for again.
     private void GrowArtwork()
     {
         if (_artworkSuspended || _decodedArtworkKey is not { } decoded || PosterImage.Source == null || MediaItem is not { } item) return;
+        var url = !string.IsNullOrEmpty(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
         var width = ArtworkDecodeWidth(item);
-        if (width <= decoded.DecodeWidth || _growing is { } coming && coming.Width >= width && !coming.Load.IsCancellationRequested) return;
+        // A narrower size never replaces the one on screen.
+        if (string.IsNullOrEmpty(url) || ArtworkRungs.IsWider(url, decoded.Url)
+            || width <= decoded.DecodeWidth && !IsSharperThanShown(url, width)) return;
+        if (_growing is { } coming && coming.Width >= width && coming.Url == url && !coming.Load.IsCancellationRequested) return;
         _loadCts?.Cancel(); _loadCts?.Dispose(); _loadCts = new();
-        _growing = (width, _loadCts.Token);
+        _growing = (width, url, _loadCts.Token);
         _ = LoadPosterAsync(item, _loadCts.Token, replacing: true);
     }
 
-    // Posters on a small grid card decode for the card drawn; ordinary cards keep their 200. A backdrop standing
-    // in for a poster is wider than the frame, so it keeps 200 rather than being scaled up.
+    private bool IsSharperThanShown(string url, int width)
+        => ArtworkRungs.IsSharper(_decodedArtworkKey?.Url, url, width * (XamlRoot?.RasterizationScale ?? 1));
+
+    // Posters decode for the card drawn; ordinary cards keep their 200. A backdrop standing in for a poster is
+    // wider than the frame, so it keeps 200 rather than being scaled up.
     private int ArtworkDecodeWidth(MediaItem item)
         => string.IsNullOrEmpty(item.PosterUrl) || !double.IsFinite(Width) || Width <= 0
             ? 200
-            : Math.Min(200, LibraryPosterBinding.DecodeSize(Width, Width * 1.5, backdrop: false).Width);
+            : LibraryPosterBinding.CardDecodeWidth(Width);
 
     private async Task LoadPosterAsync(MediaItem item, CancellationToken ct, bool replacing = false)
     {
@@ -677,8 +685,10 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
+                var replaced = replacing ? _decodedArtworkKey : null;
                 _decodedArtworkKey = key; _spoilerArtworkHidden = hidden;
                 PosterImage.Source = cached; _reveal.Reveal(decoded: true);
+                DecodedArtworkCache.Forget(replaced, key);
                 return;
             }
             // Short grace window: skip transient recycle churn without making
@@ -731,15 +741,17 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
                     var decodeWidth = ArtworkDecodeWidth(item);
                     if (replacing)
                     {
-                        if (_decodedArtworkKey is { } shown && decodeWidth <= shown.DecodeWidth) return;
-                        _growing = (decodeWidth, ct);
+                        if (_decodedArtworkKey is { } shown && decodeWidth <= shown.DecodeWidth && !IsSharperThanShown(imageUrl, decodeWidth)) return;
+                        _growing = (decodeWidth, imageUrl, ct);
                     }
                     bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, decodeWidth, currentHidden, ct, stages);
                     using var presentation = await stages.EnterAsync(ct);
+                    var replaced = replacing ? _decodedArtworkKey : null;
                     _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, imageClient, imageUrl, decodeWidth, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
                     _spoilerArtworkHidden = currentHidden;
                     PosterImage.Source = bitmapImage;
                     DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);
+                    DecodedArtworkCache.Forget(replaced, _decodedArtworkKey);
                     // Stream-backed images finished SetSourceAsync before assignment; ImageOpened may not fire.
                     // Other artwork reveals at once when quick, or fades in when the card waited for it.
                     _reveal.Reveal(decoded: replacing || currentHidden || artwork.Bytes != null);

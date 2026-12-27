@@ -354,6 +354,7 @@ public partial class App : Application
                 var serverUrl = settings.Servers.OrderByDescending(s => s.LastUsed).First().Url;
                 client.SetBaseUrl(serverUrl);
             }
+            client.Artwork.Restore(settings.ArtworkLadders);
 
             return client;
         });

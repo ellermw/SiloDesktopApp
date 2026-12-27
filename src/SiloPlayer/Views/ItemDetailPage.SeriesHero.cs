@@ -274,11 +274,11 @@ public sealed partial class ItemDetailPage
         _ = ReadDetailCompanionAsync(item, token, async current =>
         {
             var selected = art;
-            var bitmap = await ReadSeriesArtAsync(art.ContentId, "backdrop", url, 1920, token);
+            var bitmap = await ReadSeriesArtAsync(art.ContentId, "backdrop", url, SeriesBackdropDecodeWidth, token);
             if (!current() || _seriesBackdropRevision != revision) return false;
             if (bitmap == null && !ReferenceEquals(art, screen.Series) && screen.Series is { BackdropUrl: { Length: > 0 } } parent)
             {
-                bitmap = await ReadSeriesArtAsync(parent.ContentId, "backdrop", parent.BackdropUrl, 1920, token);
+                bitmap = await ReadSeriesArtAsync(parent.ContentId, "backdrop", parent.BackdropUrl, SeriesBackdropDecodeWidth, token);
                 selected = parent;
             }
             if (!current() || _seriesBackdropRevision != revision || bitmap == null) return false;
@@ -288,6 +288,10 @@ public sealed partial class ItemDetailPage
             return true;
         });
     }
+
+    // A window wider than 1920 reads a wider backdrop, so it is not decoded back down to 1920.
+    private static int SeriesBackdropDecodeWidth => (int)Math.Ceiling(Math.Max(1920,
+        App.Services.GetRequiredService<SiloApiClient>().Artwork.Drawn(ArtworkSurface.Detail)?.Backdrop ?? 0));
 
     private static async Task<BitmapImage?> ReadSeriesArtAsync(string contentId, string kind, string url, int width, CancellationToken token)
     {

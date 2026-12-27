@@ -50,6 +50,8 @@ public sealed record ApiResponse<T>(T Body, string? ETag);
 public partial class SiloApiClient
 {
     public Services.LocalizedMediaReads LocalizedReads { get; } = new();
+    /// <summary>The widths this app draws artwork at, for the reads that return it.</summary>
+    public Services.ArtworkWidths Artwork { get; }
     public const string DefaultClientName = "Silo for Windows";
     public const string ClientFamily = "desktop";
     public event Action? ContextInvalidated;
@@ -98,7 +100,7 @@ public partial class SiloApiClient
     private long _refusedRefreshes;
     private (string? Token, long AuthenticationGeneration, long RequestContextGeneration) _refusedRefresh;
 
-    public SiloApiClient(HttpClient http, HttpClient? backupsHttp = null) { _http = http; _backupsHttp = backupsHttp ?? http; }
+    public SiloApiClient(HttpClient http, HttpClient? backupsHttp = null) { _http = http; _backupsHttp = backupsHttp ?? http; Artwork = new(() => BaseUrl); }
 
     public ApiRequestContext CaptureContext()
     {

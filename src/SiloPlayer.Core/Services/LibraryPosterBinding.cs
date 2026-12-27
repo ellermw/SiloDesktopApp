@@ -8,6 +8,10 @@ public static class LibraryPosterBinding
         ImageService.NormalizeImageUrlForCache(previous ?? ""),
         ImageService.NormalizeImageUrlForCache(next ?? ""), StringComparison.Ordinal);
 
+    /// <summary>The same picture: at the same address, or at another of the sizes the server caches it in.</summary>
+    public static bool IsSameArtwork(string? previous, string? next)
+        => HasSameArtworkUrl(previous, next) || ArtworkRungs.AreSizesOfOneArtwork(previous, next);
+
     /// <summary>
     /// The decode size of a card's artwork, filling its frame (UniformToFill) with 25 % headroom for
     /// the hover zoom and small resizes. A poster fills the frame across its width. A backdrop shown
@@ -25,6 +29,13 @@ public static class LibraryPosterBinding
     public static bool NeedsRedecode((int Width, int Height) decoded, double frameWidth, double frameHeight)
         => decoded.Height > 0 ? frameHeight > decoded.Height : frameWidth > decoded.Width;
 
+    /// <summary>
+    /// The decode width of a row or grid card's poster: the size above with its headroom up to 200, which covers
+    /// ordinary cards, and past that the width drawn. The poster is requested at that width, so it is not cut down again.
+    /// </summary>
+    public static int CardDecodeWidth(double cardWidth)
+        => cardWidth <= 200 ? Math.Min(200, Bucket(cardWidth * 1.25)) : Math.Min(640, Bucket(cardWidth));
+
     private static int Bucket(double pixels)
     {
         var wanted = (int)Math.Ceiling(pixels);
@@ -41,7 +52,7 @@ public static class LibraryPosterBinding
         if (previous == null || previous.ContentId != next.ContentId) return true;
         var oldPoster = !string.IsNullOrWhiteSpace(previous.PosterUrl);
         var newPoster = !string.IsNullOrWhiteSpace(next.PosterUrl);
-        return oldPoster != newPoster || !HasSameArtworkUrl(
+        return oldPoster != newPoster || !IsSameArtwork(
             oldPoster ? previous.PosterUrl : previous.BackdropUrl,
             newPoster ? next.PosterUrl : next.BackdropUrl);
     }
