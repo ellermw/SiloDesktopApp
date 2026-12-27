@@ -39,7 +39,7 @@ public partial class CatalogApi
         => new()
         {
             Episodes = (await ReadScopedAsync<Episode>(
-                $"/api/v2/catalog/items/{Uri.EscapeDataString(seasonId)}/unavailable-episodes", libraryId, ct)
+                $"/api/v2/catalog/items/{Uri.EscapeDataString(seasonId)}/unavailable-episodes", libraryId, ct, SiloPlayer.Core.Services.ArtworkSurface.Episodes)
                 .ConfigureAwait(false)).Items,
         };
 

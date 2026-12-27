@@ -36,7 +36,8 @@ public partial class CatalogApi
     public async Task<CatalogResponse> GetNotInterestedAsync(ApiRequestContext context, string? cursor = null, CancellationToken ct = default)
     {
         EnsureNotInterestedContext(context, ct);
-        var path = "/api/v2/not-interested?limit=50";
+        var artwork = client.Artwork.QueryFor(cursor, SiloPlayer.Core.Services.ArtworkSurface.SearchThumb);
+        var path = SiloPlayer.Core.Services.ArtworkWidths.Append("/api/v2/not-interested?limit=50", artwork);
         if (!string.IsNullOrEmpty(cursor)) path += "&cursor=" + Uri.EscapeDataString(cursor);
         var page = await client.SendRequestAsync<CatalogResponse>(context, HttpMethod.Get, path, null, ct);
         EnsureNotInterestedContext(context, ct);

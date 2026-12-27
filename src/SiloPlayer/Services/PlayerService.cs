@@ -2491,7 +2491,8 @@ public partial class PlayerService : IDisposable
         if (!item.Type.Equals("audiobook", StringComparison.OrdinalIgnoreCase))
             return;
 
-        AudiobookPosterUrl = item.PosterUrl;
+        if (!ArtworkRungs.IsWider(item.PosterUrl, AudiobookPosterUrl))
+            AudiobookPosterUrl = item.PosterUrl;
         AudiobookAuthor = JoinPeople(item.Audiobook?.Authors)
             ?? JoinCrew(item.Crew, "author");
         AudiobookNarrator = JoinPeople(item.Audiobook?.Narrators)
@@ -2503,7 +2504,7 @@ public partial class PlayerService : IDisposable
     {
         try
         {
-            var item = await _catalogApi.GetItemDetailAsync(contentId, ActiveLibraryId, ct).ConfigureAwait(false);
+            var item = await _catalogApi.GetItemDetailAsync(contentId, ActiveLibraryId, ct, ArtworkSurface.AudiobookPlayer).ConfigureAwait(false);
             if (!ct.IsCancellationRequested && IsAudiobook &&
                 string.Equals(ContentId, contentId, StringComparison.Ordinal))
             {
@@ -5396,7 +5397,7 @@ public partial class PlayerService : IDisposable
             // Fetch them together so the OSC's previous/next buttons and the
             // post-roll metadata do not wait on up to three serial round trips.
             var episodeTasks = seasonNumbers
-                .Select(seasonNumber => _catalogApi.GetEpisodesAsync(wd.SeriesId, seasonNumber, ActiveLibraryId, ct))
+                .Select(seasonNumber => _catalogApi.GetEpisodesAsync(wd.SeriesId, seasonNumber, ActiveLibraryId, ct, ArtworkSurface.UpNext))
                 .ToArray();
             var episodeResponses = await Task.WhenAll(episodeTasks);
             if (!IsEpisodeNavigationLookupCurrent(ownerManager, ownerContentId, ct)) return;

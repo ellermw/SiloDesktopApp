@@ -2,6 +2,7 @@ using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Collections;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -106,6 +107,9 @@ public partial class CatalogApi(SiloApiClient client)
     public Task<HomeLayoutResponse> GetLibraryLayoutAsync(int libraryId, CancellationToken ct = default)
         => ReadLibraryPinMetadataAsync<HomeLayoutResponse>(libraryId, false, ct);
 
+    public bool NeedsWiderGridPosters(string? snapshot, double? gridPosterWidth)
+        => client.Artwork.NeedsWiderGridPosters(snapshot, gridPosterWidth);
+
     public Task<CatalogResponse> GetCatalogAsync(
         int? libraryId,
         string? sort = null, string? order = null,
@@ -122,7 +126,8 @@ public partial class CatalogApi(SiloApiClient client)
         string? collectionId = null,
         CancellationToken ct = default,
         int? queryLimit = null,
-        string? nextCursor = null)
+        string? nextCursor = null,
+        double? gridPosterWidth = null)
     {
         var query = $"/api/v2/catalog?limit={Math.Clamp(limit, 1, 200)}";
         if (string.IsNullOrWhiteSpace(nextCursor)) query += $"&seek={Math.Max(0, offset)}";
@@ -141,6 +146,8 @@ public partial class CatalogApi(SiloApiClient client)
         if (!includeTotal) query += "&skip_total=true";
         if (queryLimit is > 0) query += $"&query_limit={queryLimit.Value}";
         var cursor = string.IsNullOrWhiteSpace(nextCursor) ? snapshot : nextCursor;
+        var artwork = client.Artwork.QueryFor(cursor, ArtworkSurface.Grid, gridPosterWidth);
+        query = ArtworkWidths.Append(query, artwork);
         if (!string.IsNullOrWhiteSpace(cursor)) query += $"&cursor={Uri.EscapeDataString(cursor)}";
 
         // V2 accepts structured JSON rule groups, not bracketed query keys.
@@ -159,7 +166,7 @@ public partial class CatalogApi(SiloApiClient client)
             if (json.Length > 32768)
                 return GetLargeCatalogQueryAsync(groups, queryGroups != null ? queryGroupsMatch : "all", libraryId,
                     sort, order, genre, contentRating, yearMin, yearMax, q, type, limit, offset, includeTotal,
-                    snapshot, source, scope, sectionId, collectionId, queryLimit, ct, nextCursor);
+                    snapshot, source, scope, sectionId, collectionId, queryLimit, artwork, ct, nextCursor);
             query += "&groups=" + Uri.EscapeDataString(json);
         }
         return client.GetAsync<CatalogResponse>(query, ct);
@@ -235,27 +242,28 @@ public partial class CatalogApi(SiloApiClient client)
         return new() { Groups = page.Items, Total = page.Total, TotalExact = page.TotalExact, HasMore = page.Page?.HasMore == true };
     }
 
-    public Task<CatalogResponse> SearchAsync(string query, int limit = 40, string? type = null, CancellationToken ct = default)
+    public Task<CatalogResponse> SearchAsync(string query, int limit = 40, string? type = null, CancellationToken ct = default,
+        ArtworkSurface artwork = ArtworkSurface.Grid)
     {
         var encoded = Uri.EscapeDataString(query);
         var path = $"/api/v2/catalog?q={encoded}&limit={limit}";
         if (!string.IsNullOrWhiteSpace(type) && type != "all") path += $"&type={Uri.EscapeDataString(type)}";
-        return client.GetAsync<CatalogResponse>(path, ct);
+        return client.GetAsync<CatalogResponse>(client.Artwork.Append(path, artwork), ct);
     }
 
     public Task<MediaItemDetail> GetItemDetailAsync(string contentId, CancellationToken ct = default)
-        => client.GetAsync<MediaItemDetail>($"/api/v2/catalog/items/{Uri.EscapeDataString(contentId)}", ct);
+        => client.GetAsync<MediaItemDetail>(client.Artwork.Append($"/api/v2/catalog/items/{Uri.EscapeDataString(contentId)}", ArtworkSurface.Detail), ct);
 
     public Task<MediaItemDetail> GetItemDetailAsync(ApiIdentityContext owner, string contentId, CancellationToken ct)
         => client.SendIdentityBoundRequestAsync<MediaItemDetail>(owner, HttpMethod.Get,
-            $"/api/v2/catalog/items/{Uri.EscapeDataString(contentId)}", null, ct);
+            client.Artwork.Append($"/api/v2/catalog/items/{Uri.EscapeDataString(contentId)}", ArtworkSurface.Detail), null, ct);
 
     public Task<ItemListResponse> GetFavoritesAsync(CancellationToken ct = default)
         => GetFavoritesAsync(limit: 50, offset: 0, ct);
 
     public async Task<ItemListResponse> GetFavoritesAsync(int limit, int offset, CancellationToken ct = default)
     {
-        var page = await BrowseV2.WindowAsync<MediaItem>(client, "/api/v2/favorites", limit, offset, ct);
+        var page = await BrowseV2.WindowAsync<MediaItem>(client, client.Artwork.Append("/api/v2/favorites", ArtworkSurface.Grid), limit, offset, ct);
         return new() { Items = page.Items, HasMore = page.Page?.HasMore == true };
     }
 
@@ -264,7 +272,7 @@ public partial class CatalogApi(SiloApiClient client)
 
     public async Task<ItemListResponse> GetWatchlistAsync(int limit, int offset, CancellationToken ct = default)
     {
-        var page = await BrowseV2.WindowAsync<MediaItem>(client, "/api/v2/watchlist", limit, offset, ct);
+        var page = await BrowseV2.WindowAsync<MediaItem>(client, client.Artwork.Append("/api/v2/watchlist", ArtworkSurface.Grid), limit, offset, ct);
         return new() { Items = page.Items, HasMore = page.Page?.HasMore == true };
     }
 
@@ -287,10 +295,10 @@ public partial class CatalogApi(SiloApiClient client)
         => client.DeleteAsync($"/api/v2/watchlist/{Uri.EscapeDataString(contentId)}", ct);
 
     public async Task<SeasonsResponse> GetSeasonsAsync(string seriesId, CancellationToken ct = default)
-        => new() { Seasons = (await client.GetAsync<BrowseCollection<Season>>($"/api/v2/catalog/series/{Uri.EscapeDataString(seriesId)}/seasons", ct)).Items };
+        => new() { Seasons = (await client.GetAsync<BrowseCollection<Season>>(client.Artwork.Append($"/api/v2/catalog/series/{Uri.EscapeDataString(seriesId)}/seasons", ArtworkSurface.Seasons), ct)).Items };
 
     public async Task<EpisodesResponse> GetEpisodesAsync(string seriesId, int seasonNumber, CancellationToken ct = default)
-        => new() { Episodes = (await client.GetAsync<BrowseCollection<Episode>>($"/api/v2/catalog/series/{Uri.EscapeDataString(seriesId)}/seasons/{seasonNumber}/episodes", ct)).Items };
+        => new() { Episodes = (await client.GetAsync<BrowseCollection<Episode>>(client.Artwork.Append($"/api/v2/catalog/series/{Uri.EscapeDataString(seriesId)}/seasons/{seasonNumber}/episodes", ArtworkSurface.Episodes), ct)).Items };
 
     /// <summary>
     /// Fetches the episodes that belong to a season item. This is the canonical
@@ -298,7 +306,7 @@ public partial class CatalogApi(SiloApiClient client)
     /// route, also handles Specials (season zero) without discarding them.
     /// </summary>
     public async Task<EpisodesResponse> GetItemEpisodesAsync(string seasonContentId, CancellationToken ct = default)
-        => new() { Episodes = (await client.GetAsync<BrowseCollection<Episode>>($"/api/v2/catalog/items/{Uri.EscapeDataString(seasonContentId)}/episodes", ct)).Items };
+        => new() { Episodes = (await client.GetAsync<BrowseCollection<Episode>>(client.Artwork.Append($"/api/v2/catalog/items/{Uri.EscapeDataString(seasonContentId)}/episodes", ArtworkSurface.Episodes), ct)).Items };
 
     // ===== Watched State =====
 
@@ -335,7 +343,7 @@ public partial class CatalogApi(SiloApiClient client)
     // ===== Recommendations =====
 
     public Task<SimilarResponse> GetSimilarAsync(string contentId, CancellationToken ct = default)
-        => client.GetAsync<SimilarResponse>($"/api/v2/recommendations/similar/{Uri.EscapeDataString(contentId)}?limit=12", ct);
+        => client.GetAsync<SimilarResponse>(client.Artwork.Append($"/api/v2/recommendations/similar/{Uri.EscapeDataString(contentId)}?limit=12", ArtworkSurface.Row), ct);
 
     // ===== Item Versions =====
 
@@ -358,14 +366,15 @@ public partial class CatalogApi(SiloApiClient client)
 
     // ===== Library Sections =====
 
-    public async Task<HomeSectionItemsResponse> GetLibrarySectionItemsAsync(int libraryId, string sectionId, CancellationToken ct = default)
-        => new() { Section = await client.GetAsync<HomeSectionWithItems>($"/api/v2/library/{libraryId}/sections/{Uri.EscapeDataString(sectionId)}/items", ct) };
+    public async Task<HomeSectionItemsResponse> GetLibrarySectionItemsAsync(int libraryId, string sectionId, CancellationToken ct = default, bool hero = false)
+        => new() { Section = await client.GetAsync<HomeSectionWithItems>(client.Artwork.Append(
+            $"/api/v2/library/{libraryId}/sections/{Uri.EscapeDataString(sectionId)}/items", hero ? ArtworkSurface.Hero : ArtworkSurface.Row), ct) };
 
     // ===== History =====
 
     public async Task<HistoryResponse> GetHistoryAsync(int? limit = null, int? offset = null, CancellationToken ct = default)
     {
-        var page = await BrowseV2.WindowAsync<MediaItem>(client, "/api/v2/history", limit ?? 50, offset ?? 0, ct);
+        var page = await BrowseV2.WindowAsync<MediaItem>(client, client.Artwork.Append("/api/v2/history", ArtworkSurface.History), limit ?? 50, offset ?? 0, ct);
         return new() { Items = page.Items, HasMore = page.Page?.HasMore == true };
     }
 
@@ -401,7 +410,7 @@ public partial class CatalogApi(SiloApiClient client)
         var query = $"/api/v2/catalog?source=person&person_id={Uri.EscapeDataString(personId)}&limit={Math.Clamp(limit, 1, 200)}&seek={Math.Max(0, offset)}&sort=-year";
         if (!string.IsNullOrEmpty(type) && type != "all")
             query += $"&type={Uri.EscapeDataString(type)}";
-        return client.GetAsync<CatalogResponse>(query, ct);
+        return client.GetAsync<CatalogResponse>(client.Artwork.Append(query, ArtworkSurface.Grid), ct);
     }
 
     // ===== Collection Browse (B40 + B41) =====

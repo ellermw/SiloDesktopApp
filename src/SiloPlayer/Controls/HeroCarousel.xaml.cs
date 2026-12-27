@@ -182,7 +182,8 @@ public sealed partial class HeroCarousel : UserControl
         AttachHeroTitleLogo();
         AttachScaleRoot();
         // A cached page may have missed a resize, a preference change or the end of a slide load.
-        if (_imageCts == null && _items != null && _currentIndex < _items.Count) ShowBackdrop(_items[_currentIndex]);
+        if (_imageCts == null && _items != null && _currentIndex < _items.Count) ShowSlideBackdrop(_items[_currentIndex]);
+        else OnSlideArtworkChanged(_observedSlide, EventArgs.Empty); // a refresh while Home was away
 
         DetachSizeRoot();
         if (XamlRoot?.Content is FrameworkElement root)
@@ -435,6 +436,7 @@ public sealed partial class HeroCarousel : UserControl
     {
         if (_items == null || _items.Count == 0 || _currentIndex >= _items.Count)
         {
+            ObserveSlide(null);
             CancelBackdropLoad(clearImages: true);
             CancelHeroTranslation();
             ReleaseHeroLogoLoads();
@@ -448,6 +450,7 @@ public sealed partial class HeroCarousel : UserControl
         var item = _items[_currentIndex];
         var isSameVisibleSlide = string.Equals(_lastDisplayedContentId, item.ContentId, StringComparison.Ordinal);
         _lastDisplayedContentId = item.ContentId;
+        ObserveSlide(item);
 
         var ambient = ThumbhashDecoder.GetAmbientColor(item.BackdropThumbhash);
         if (ambient.HasValue)
@@ -486,8 +489,53 @@ public sealed partial class HeroCarousel : UserControl
 
         UpdateDots();
 
-        ShowBackdrop(item);
+        ShowSlideBackdrop(item);
     }
+
+    private void ShowSlideBackdrop(MediaItem item)
+    {
+        if (_shownBackdrop is not { } shown || shown.Item.ContentId != item.ContentId || shown.Hidden != HideBackdrop(item)
+            || !ArtworkRungs.AreSizesOfOneArtwork(_lastDisplayedBackdropUrl, item.BackdropUrl))
+        {
+            ShowBackdrop(item);
+            return;
+        }
+
+        CancelBackdropLoad(clearImages: false);
+        if (ArtworkRungs.IsWider(_lastDisplayedBackdropUrl, item.BackdropUrl))
+            _ = LoadBackdropAsync(item, _imageLoadGate.BeginNextLoad());
+        else
+        {
+            _shownBackdrop = shown with { Item = item };
+            GrowBackdrop();
+        }
+    }
+
+    private MediaItem? _observedSlide;
+    private string? _requestedBackdropUrl;
+    private string? _lastDisplayedBackdropUrl;
+
+    private void ObserveSlide(MediaItem? item)
+    {
+        if (ReferenceEquals(_observedSlide, item)) return;
+        if (_observedSlide != null) _observedSlide.ArtworkUrlsChanged -= OnSlideArtworkChanged;
+        _observedSlide = item;
+        if (_observedSlide != null) _observedSlide.ArtworkUrlsChanged += OnSlideArtworkChanged;
+    }
+
+    // A refresh keeps the slide's item and renews its links. A section that has just become the hero was read at card
+    // size before: its backdrop then arrives in a wider size, which fades in over the one on screen.
+    private void OnSlideArtworkChanged(object? sender, EventArgs e)
+    {
+        if (!IsLoaded || !ReferenceEquals(sender, _observedSlide) || _observedSlide is not { } item) return;
+        // After a failed first load the visible layer may still belong to the previous slide.
+        if (_requestedBackdropUrl is { } pending ? ArtworkRungs.IsWider(pending, item.BackdropUrl) : !IsBackdropShown(item.BackdropUrl))
+            ShowSlideBackdrop(item);
+    }
+
+    // The same picture in a size no wider than the one on screen is not loaded again.
+    private bool IsBackdropShown(string? url) => string.Equals(_lastDisplayedBackdropUrl, url, StringComparison.Ordinal)
+        || ArtworkRungs.AreSizesOfOneArtwork(_lastDisplayedBackdropUrl, url) && !ArtworkRungs.IsWider(_lastDisplayedBackdropUrl, url);
 
     private bool HasEpisodeTitle => HeroEpisodeTitleHost.Visibility == Visibility.Visible;
 
@@ -562,6 +610,7 @@ public sealed partial class HeroCarousel : UserControl
     private void CancelBackdropLoad(bool clearImages)
     {
         _imageLoadGate.Cancel();
+        _requestedBackdropUrl = null;
         try { _imageCts?.Cancel(); } catch { }
         _imageCts = null;
         CancelBackdropGrowth();
@@ -571,6 +620,7 @@ public sealed partial class HeroCarousel : UserControl
 
         FinishBackdropFade();
         _shownBackdrop = null;
+        _lastDisplayedBackdropUrl = null;
         BackdropImageA.ClearValue(BackdropImage.SourceProperty);
         BackdropImageB.ClearValue(BackdropImage.SourceProperty);
         _lastDisplayedContentId = null;
@@ -825,7 +875,8 @@ public sealed partial class HeroCarousel : UserControl
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
             if (!IsCurrentBackdropLoad(version, ct)) return;
             hidden = HideBackdrop(item);
-            if (!string.IsNullOrEmpty(item.BackdropUrl)) bytes = await ReadBackdropAsync(item, hidden, ct);
+            _requestedBackdropUrl = item.BackdropUrl;
+            if (!string.IsNullOrEmpty(_requestedBackdropUrl)) bytes = await ReadBackdropAsync(item, hidden, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception) { /* A failed read or blur uses the same safe fallback as missing artwork. */ }
@@ -860,6 +911,16 @@ public sealed partial class HeroCarousel : UserControl
             return;
         }
 
+        var url = _requestedBackdropUrl;
+        _requestedBackdropUrl = null;
+        // A failed size upgrade must not replace a usable picture with a placeholder.
+        if (picture == null && _shownBackdrop is { } shown && shown.Item.ContentId == item.ContentId
+            && shown.Hidden == hidden && ArtworkRungs.IsWider(_lastDisplayedBackdropUrl, url))
+        {
+            _imageCts = null;
+            return;
+        }
+
         var incoming = _activeIsA ? BackdropImageB : BackdropImageA;
         var placeholder = picture == null && !hidden ? BackdropPlaceholder(item.BackdropThumbhash) : null;
         DependencyObject? owner = this;
@@ -869,6 +930,7 @@ public sealed partial class HeroCarousel : UserControl
             CancelBackdropGrowth();
             _imageCts = null;
             _outgoingBackdrop = _shownBackdrop;
+            _lastDisplayedBackdropUrl = picture == null ? null : url;
             // A fallback owns no decoded picture: never grow it, and retry its URL on the next refresh.
             _shownBackdrop = new(item, incoming, picture, hidden, picture == null ? null : ArtworkKey(item),
                 placeholder == null ? null : item.BackdropThumbhash);

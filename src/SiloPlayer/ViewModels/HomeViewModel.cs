@@ -952,6 +952,7 @@ public partial class HomeViewModel : ObservableObject,
             Whole: ShouldReadWhole(section),
             ConfiguredLimit: WholeItemLimit(section.Id),
             ExpandedLimit: ExpandedItemLimit(section.Id),
+            Hero: IsHero(section.Id),
             Shown: _rawSections.TryGetValue(section.Id, out var cached) ? HomeSectionDedupe.Snapshot(cached) : null));
 
         // This generation retired earlier completions. Refetched rows re-arm
@@ -1003,8 +1004,8 @@ public partial class HomeViewModel : ObservableObject,
                 // Reuse completion's uncapped read for every expanded row,
                 // including rows that have since been promoted to the hero.
                 var resp = await (read.ExpandedLimit is { } limit
-                    ? _homeApi.GetWholeSectionItemsAsync(owner, language, sectionId, limit, ct)
-                    : read.Whole ? _homeApi.GetSectionItemsAsync(owner, language, sectionId, ct)
+                    ? _homeApi.GetWholeSectionItemsAsync(owner, language, sectionId, limit, ct, read.Hero)
+                    : read.Whole ? _homeApi.GetSectionItemsAsync(owner, language, sectionId, ct, read.Hero)
                     : _homeApi.GetInitialSectionItemsAsync(owner, language, sectionId, read.ConfiguredLimit, ct)).ConfigureAwait(false);
                 // Limit network concurrency independently of dispatcher work.
                 // Keep backpressure on live refreshes during an active scroll.
@@ -1079,13 +1080,14 @@ public partial class HomeViewModel : ObservableObject,
         var whole = ShouldReadWhole(current);
         var configuredLimit = WholeItemLimit(sectionId);
         var expandedLimit = ExpandedItemLimit(sectionId);
+        var hero = IsHero(sectionId);
         var shown = _rawSections.TryGetValue(sectionId, out var retryRaw) ? HomeSectionDedupe.Snapshot(retryRaw) : null;
         ReplaceInBoundCollection(CloneSection(current, loadFailed: false, loadCompleted: false));
         try
         {
             var response = await (expandedLimit is { } limit
-                ? _homeApi.GetWholeSectionItemsAsync(owner, language, sectionId, limit, retryToken)
-                : whole ? _homeApi.GetSectionItemsAsync(owner, language, sectionId, retryToken)
+                ? _homeApi.GetWholeSectionItemsAsync(owner, language, sectionId, limit, retryToken, hero)
+                : whole ? _homeApi.GetSectionItemsAsync(owner, language, sectionId, retryToken, hero)
                 : _homeApi.GetInitialSectionItemsAsync(owner, language, sectionId, configuredLimit, retryToken));
             if (!IsCurrentSectionRetry(retryGeneration, retryToken, retryProfileId, sectionId))
                 return;
@@ -1103,6 +1105,9 @@ public partial class HomeViewModel : ObservableObject,
             ReplaceInBoundCollection(CloneSection(current, loadFailed: true, loadCompleted: true));
         }
     }
+
+    // The hero is always read whole, so only those reads ask for hero-sized backdrops.
+    private bool IsHero(string sectionId) => FeaturedSections.Any(section => section.Id == sectionId);
 
     private bool ShouldReadWhole(HomeSectionWithItems section)
         => _layoutOrder.FirstOrDefault(entry => entry.Id == section.Id)?.Featured == true

@@ -216,7 +216,9 @@ public static class MediaItemCollectionReconciler
             && left.BackdropThumbhash == right.BackdropThumbhash);
 
     private static bool SameArtwork(string? left, string? right) =>
-        left == right || StripQueryAndFragment(left ?? "") == StripQueryAndFragment(right ?? "");
+        left == right || StripQueryAndFragment(left ?? "") == StripQueryAndFragment(right ?? "")
+        // The same picture read at another width keeps its card, which takes the wider size in place.
+        || ArtworkRungs.AreSizesOfOneArtwork(left, right);
 
     private static bool SameUserState(UserState? left, UserState? right) =>
         ReferenceEquals(left, right)

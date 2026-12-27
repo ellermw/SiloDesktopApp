@@ -52,6 +52,18 @@ internal static class DecodedArtworkCache
         }
     }
 
+    /// <summary>
+    /// Lets go of the picture a card replaced by the same artwork in another size, so the working set does not keep both.
+    /// </summary>
+    internal static void Forget(Key? replaced, Key? shown)
+    {
+        if (replaced == null || shown == null || replaced.Url == shown.Url || !ArtworkRungs.AreSizesOfOneArtwork(replaced.Url, shown.Url)
+            || _entries == null || !_entries.Remove(replaced, out var node)) return;
+        var set = replaced.Target == Surface.General ? _general! : _library!;
+        set.Recent.Remove(node);
+        set.Bytes -= node.Value.Bytes;
+    }
+
     internal static bool TryGet(Key? key, out BitmapImage? bitmap)
     {
         bitmap = null;

@@ -212,6 +212,7 @@ public sealed partial class LibraryPage : Page,
         CatalogToolbarChoices.Apply(BrowseTypeComboBox, SortComboBox, OrderComboBox);
         var savedWidth = App.Services.GetRequiredService<SettingsService>().Load().LibraryPosterWidth;
         _posterWidthOverride = savedWidth is { } width && double.IsFinite(width) ? Math.Clamp(width, 100, 300) : null;
+        ViewModel.GridPosterWidth = _posterWidthOverride;
         _settingPosterSize = true;
         PosterSizeSlider.Value = _posterWidthOverride ?? 180;
         _settingPosterSize = false;
@@ -3399,11 +3400,17 @@ public sealed partial class LibraryPage : Page,
 
     private void ApplyPosterWidth(double? width)
     {
+        var previousWidth = GetGridLayout().ItemWidth;
         _posterWidthOverride = width;
+        ViewModel.GridPosterWidth = width;
         ResizeAudiobookSeriesCards();
         UpdateVirtualGridMetrics();
         QueueRenderVirtualGrid(force: true);
         ScheduleVisibleRangeLoad(force: true);
+        // A cursor fixes the artwork width for every page. Only an explicit enlargement
+        // past the current size needs a fresh snapshot; keep the mounted cards and scroll.
+        if (GetGridLayout().ItemWidth > previousWidth && ViewModel.NeedsWiderGridPosters)
+            QueueCatalogContentRefresh(_stateSettings.CaptureContext(), ViewModel.Library?.Id);
         var settings = App.Services.GetRequiredService<SettingsService>();
         var saved = settings.Load();
         saved.LibraryPosterWidth = width;
@@ -3423,6 +3430,9 @@ public sealed partial class LibraryPage : Page,
             columns = LibraryPosterSizing.GetColumnCount(availableWidth, posterWidth);
         columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((availableWidth + columnGap) / (SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth + columnGap))));
         var itemWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (availableWidth - columnGap * (columns - 1)) / columns);
+        // Before layout the saved slider target is the best estimate. Once measured, include the space shared by the columns.
+        if (_posterWidthOverride.HasValue && LibraryScroller?.ViewportWidth > 0)
+            ViewModel.GridPosterWidth = itemWidth;
         var isAudiobook = ViewModel.Library?.Type is "audiobook" or "audiobooks";
         var posterHeight = isAudiobook ? itemWidth : itemWidth * 1.5;
         var captionHeight = _uiCustomizationService.CardCaptionHeight;
@@ -3910,7 +3920,7 @@ public sealed partial class LibraryPage : Page,
                 Task? publish = null;
                 try
                 {
-                    var response = await catalogApi.GetLibrarySectionItemsAsync(libraryId, layout.Id, cancellationToken);
+                    var response = await catalogApi.GetLibrarySectionItemsAsync(libraryId, layout.Id, cancellationToken, ReferenceEquals(layout, heroLayout));
                     if (version != _recommendationsVersion || _currentTab != "Recommended") return;
                     var section = response.Section ?? ToLoadingSection(layout);
                     section.LoadCompleted = true;
@@ -3992,6 +4002,7 @@ public sealed partial class LibraryPage : Page,
             if (version != _recommendationsVersion || !_stateSettings.IsCurrentContext(context) || _currentTab != "Recommended")
                 return true;
 
+            var heroLayout = layoutResponse.Sections.FirstOrDefault(section => section.Featured);
             using var gate = new SemaphoreSlim(4, 4);
             var sectionTasks = layoutResponse.Sections.Select(async layout =>
             {
@@ -4001,7 +4012,8 @@ public sealed partial class LibraryPage : Page,
                     var response = await catalogApi.GetLibrarySectionItemsAsync(
                         libraryId,
                         layout.Id,
-                        cancellationToken);
+                        cancellationToken,
+                        ReferenceEquals(layout, heroLayout));
                     return (Layout: layout, Section: response.Section, Failed: false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -4031,7 +4043,6 @@ public sealed partial class LibraryPage : Page,
                 return true;
             }
 
-            var heroLayout = layoutResponse.Sections.FirstOrDefault(section => section.Featured);
             var heroFailed = heroLayout != null && results.Any(result => result.Failed && ReferenceEquals(result.Layout, heroLayout));
             if (confirming)
             {

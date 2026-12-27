@@ -170,6 +170,9 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("isSameVisibleSlide", hero);
         Assert.Contains("if (!isSameVisibleSlide)", hero);
         Assert.Contains("AnimateProgressRail();", hero);
+        Assert.Contains("ShowSlideBackdrop(item);", hero);
+        Assert.Contains("ArtworkRungs.IsWider(_lastDisplayedBackdropUrl, item.BackdropUrl)", hero);
+        Assert.Contains("_lastDisplayedBackdropUrl = picture == null ? null : url;", hero);
         Assert.Contains("ShowBackdrop(item);", hero);
         Assert.Contains("_shownBackdrop = new(item, incoming, picture, hidden,", hero);
 

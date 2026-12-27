@@ -1118,6 +1118,10 @@ public partial class LibraryViewModel : ObservableObject
         SelectedYearMin, SelectedYearMax, SelectedType, rules, groups, AdvancedRulesMatch,
     });
 
+    internal double? GridPosterWidth { get; set; }
+    internal bool NeedsWiderGridPosters => (HasRetainableCatalog || IsLoading) &&
+        _catalogApi.NeedsWiderGridPosters(_snapshot, GridPosterWidth);
+
     private async Task<CatalogResponse> FetchWindowPageAsync(int startIndex, bool includeTotal, string? snapshot, CancellationToken ct, bool publishState = true)
     {
         var trace = SiloPlayer.Core.Services.LibraryPerformanceTrace.Enabled;
@@ -1155,6 +1159,7 @@ public partial class LibraryViewModel : ObservableObject
                     offset: start,
                     includeTotal: totals,
                     snapshot: window,
+                    gridPosterWidth: GridPosterWidth,
                     ct: cancellation,
                     nextCursor: cursor));
         }

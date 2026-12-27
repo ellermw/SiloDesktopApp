@@ -94,6 +94,9 @@ public class SettingsService
         settings.HomeOnNowPlaces ??= [];
         foreach (var key in settings.HomeOnNowPlaces.Where(places => places.Value is null).Select(places => places.Key).ToList())
             settings.HomeOnNowPlaces.Remove(key);
+        settings.ArtworkLadders ??= [];
+        foreach (var key in settings.ArtworkLadders.Where(server => server.Value is not { SlotWidthParams: not null, Widths: not null }).Select(server => server.Key).ToList())
+            settings.ArtworkLadders.Remove(key);
         settings.AudiobookPlaybackRates ??= [];
         foreach (var key in settings.AudiobookPlaybackRates.Where(rate => rate.Value is null).Select(rate => rate.Key).ToList())
             settings.AudiobookPlaybackRates.Remove(key);

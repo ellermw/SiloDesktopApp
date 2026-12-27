@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Home;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -18,10 +19,10 @@ public class RecommendationsApi(SiloApiClient client)
 
     public async Task<RecommendationsResponse> GetForYouRowsAsync(ApiRequestContext owner, CancellationToken ct = default)
         => new() { Rows = (await client.SendRequestAsync<BrowseCollection<RecommendationRow>>(owner,
-            HttpMethod.Get, "/api/v2/recommendations/for-you/rows", null, ct)).Items };
+            HttpMethod.Get, client.Artwork.Append("/api/v2/recommendations/for-you/rows", ArtworkSurface.Row), null, ct)).Items };
 
     public Task<SimilarResponse> GetSimilarAsync(string itemId, CancellationToken ct = default)
-        => client.GetAsync<SimilarResponse>($"/api/v2/recommendations/similar/{Uri.EscapeDataString(itemId)}", ct);
+        => client.GetAsync<SimilarResponse>(client.Artwork.Append($"/api/v2/recommendations/similar/{Uri.EscapeDataString(itemId)}", ArtworkSurface.Row), ct);
 
     public Task<TasteProfileResponse> GetTasteProfileAsync(CancellationToken ct = default)
         => client.GetAsync<TasteProfileResponse>("/api/v2/recommendations/taste-profile", ct);
@@ -38,7 +39,7 @@ public class RecommendationsApi(SiloApiClient client)
         var path = $"/api/v2/recommendations/section/{Uri.EscapeDataString(kind)}";
         if (!string.IsNullOrWhiteSpace(key))
             path += $"?key={Uri.EscapeDataString(key)}";
-        return client.GetAsync<RecommendationSectionResponse>(path, ct);
+        return client.GetAsync<RecommendationSectionResponse>(client.Artwork.Append(path, ArtworkSurface.Grid), ct);
     }
 
     // "Pick what you love". Every read and write is bound to the profile that drew the picker (official #6451).
@@ -51,7 +52,9 @@ public class RecommendationsApi(SiloApiClient client)
     {
         var path = $"/api/v2/recommendations/taste-seed/items?limit={Math.Clamp(limit, 1, 60)}";
         if (!string.IsNullOrEmpty(cursor)) path += "&cursor=" + Uri.EscapeDataString(cursor);
-        var page = await client.SendIdentityBoundRequestAsync<TasteSeedLineup>(owner, HttpMethod.Get, path, null, ct);
+        var artwork = client.Artwork.QueryFor(cursor, ArtworkSurface.TasteSeed);
+        var page = await client.SendIdentityBoundRequestAsync<TasteSeedLineup>(owner, HttpMethod.Get,
+            ArtworkWidths.Append(path, artwork), null, ct);
         // Reject the whole page before the shared read can cache a partial or unusable lineup.
         if (page.Items == null || page.Items.Any(item => string.IsNullOrWhiteSpace(item?.ContentId)))
             throw new InvalidDataException("Invalid taste seed items");
@@ -91,7 +94,7 @@ public class RecommendationsApi(SiloApiClient client)
     }
 
     // Unlike BrowseCollection, distinguish a missing items field from an empty lineup.
-    private sealed class TasteSeedLineup
+    internal sealed class TasteSeedLineup
     {
         public List<MediaItem>? Items { get; set; }
         public BrowsePage? Page { get; set; }
