@@ -71,6 +71,7 @@ internal static partial class ArtworkMotionNativeFixture
                     kind + " keeps the wider size when a refresh brings a narrower one");
             }
             await MediaParityNativeFixture.CaptureAsync(row, "artwork-wider-after.png");
+            await HeroAsync();
         }
         finally
         {
@@ -79,6 +80,38 @@ internal static partial class ArtworkMotionNativeFixture
             foreach (var card in cards) card.Unloaded += (_, _) => detached++;
             parent.Children.Remove(row);
             await Until(() => detached == cards.Length);
+        }
+
+        // A section read at card size that becomes the hero: its backdrop comes again at the hero's width.
+        async Task HeroAsync()
+        {
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            wire.LargePoster = small;
+            var items = new ObservableCollection<MediaItem>([Item("hero", "w100")]);
+            var hero = new HeroCarousel { Width = 900 };
+            var a = (BackdropImage)hero.FindName("BackdropImageA"); var b = (BackdropImage)hero.FindName("BackdropImageB");
+            BackdropImage Active() => (bool)typeof(HeroCarousel).GetField("_activeIsA", hidden)!.GetValue(hero)! ? a : b;
+            bool Settled() => Active() is { Source: Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 }, Opacity: >= 1 };
+            row.Children.Clear(); row.Children.Add(hero);
+            await Until(() => hero.IsLoaded);
+            hero.ItemsSource = items;
+            await Until(Settled);
+            var layer = Active(); var before = layer.Source; var bounds = Bounds(hero, row);
+            wire.LargePoster = wide;
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.Gates[new Uri(Address("hero", "w500")).AbsolutePath] = gate;
+            MediaItemCollectionReconciler.Apply(items, [Item("hero", "w500")]);
+            await Until(() => wire.Requests.ContainsKey(new Uri(Address("hero", "w500")).AbsolutePath));
+            await Task.Delay(200);
+            Check(ReferenceEquals(Active(), layer) && ReferenceEquals(layer.Source, before) && layer.Opacity >= 1, "hero keeps its backdrop while the wider size of it loads");
+            gate.TrySetResult();
+            await Until(() => !ReferenceEquals(Active(), layer) && Settled());
+            Check(Same(bounds, Bounds(hero, row)), "hero fades to the wider backdrop in the same place");
+            var shown = Active().Source;
+            MediaItemCollectionReconciler.Apply(items, [Item("hero", "w300")]);
+            await Task.Delay(400);
+            Check(ReferenceEquals(Active().Source, shown) && !wire.Requests.ContainsKey(new Uri(Address("hero", "w300")).AbsolutePath),
+                "hero keeps the wider backdrop when a refresh brings a narrower one");
         }
 
         static string Address(string kind, string size) => $"https://artwork-motion.invalid/art/large-poster-wider-{kind}/{size}.r1.webp";
