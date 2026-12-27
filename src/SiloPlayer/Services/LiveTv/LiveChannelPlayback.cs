@@ -198,6 +198,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private readonly LiveSessionController _controller;
     private readonly LiveRefill _refill = new();
     private readonly List<Task> _stops = [];
+    private readonly List<Task> _retirementStops = [];
     private readonly List<long> _reloads = [];
 
     private string? _channelId;
@@ -531,8 +532,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     private void Track(Task stopping)
     {
+        // Channel changes only wait for timing. Retirement also needs the outcome,
+        // including failures that completed before another stop was registered.
+        _retirementStops.RemoveAll(stop => stop.IsCompletedSuccessfully);
+        _retirementStops.Add(stopping);
         _stops.RemoveAll(stop => stop.IsCompleted);
-        // Whether it worked makes no difference to the wait.
         _stops.Add(stopping.ContinueWith(static _ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default));
     }
 
@@ -1332,8 +1336,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     // a late start adds its own stop, and a scheduled program may still be posting progress.
     internal async Task DrainRetirementAsync()
     {
-        await _controller.PendingStarts;
-        await Task.WhenAll(_stops);
+        try { await _controller.PendingStarts; }
+        finally { await Task.WhenAll(_retirementStops); }
     }
 
     // --- what is said

@@ -486,17 +486,26 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Watching("c");
             service.SetState(PlayerState.Minimized);
             var stop = "/api/v2/tv/sessions/" + server.Latest.Id;
-            await WithHeldReply("DELETE", stop, () =>
+            await WithHeldReply("POST", "/api/v2/tv/channels/d/session", () => player.OpenAsync(new("d", auth.SelectedProfileId)), async pending =>
             {
-                Call(page, "SignOutButton_Click", page, new RoutedEventArgs());
-                return Task.CompletedTask;
-            }, async _ =>
-            {
-                await player.OpenAsync(new("d", auth.SelectedProfileId));
-                Require(!service.IsLiveTv && auth.SelectedProfileId == "fixture", "Sign-out retired the owner or admitted another start during DELETE.");
+                await pending;
+                service.SetState(PlayerState.Minimized);
+                await WithHeldReply("DELETE", stop, () =>
+                {
+                    Call(page, "SignOutButton_Click", page, new RoutedEventArgs());
+                    return Task.CompletedTask;
+                }, async _ =>
+                {
+                    await player.OpenAsync(new("d", auth.SelectedProfileId));
+                    Require(!service.IsLiveTv && auth.SelectedProfileId == "fixture", "Sign-out retired the owner or admitted another start during DELETE.");
+                });
+                await Task.Delay(5500);
+                Require(auth.SelectedProfileId == "fixture", "Sign-out abandoned the pending live start at the profile-switch deadline.");
             });
             await Until(() => auth.SelectedProfileId == null, "The picker did not finish signing out.");
             Require(server.Count("DELETE", stop) == 1, "Picker sign-out did not send exactly one live stop.");
+            Require(server.Latest.ChannelId == "d" && server.Count("DELETE", "/api/v2/tv/sessions/" + server.Latest.Id) == 1,
+                "Sign-out did not stop the session returned by the late start.");
         }
 
         private Task NothingOfTheLibraryWasAsked()

@@ -53,6 +53,25 @@ public sealed class LiveSessionControllerTests
     }
 
     [Fact]
+    public async Task AStartCanceledAtItsDeadlineDoesNotConfirmRetirement()
+    {
+        var answer = new TaskCompletionSource<TvPlaySession>();
+        var kit = new LiveKit { OnStart = (_, _, ct) =>
+        {
+            ct.Register(() => answer.TrySetCanceled(ct));
+            return answer.Task;
+        } };
+        kit.Controller.Watch("ch-a");
+        kit.Clock.Flush();
+        kit.Controller.Leave();
+        var retirement = kit.Controller.PendingStarts;
+        Assert.False(retirement.IsCompleted);
+        kit.Clock.Advance(LiveSessionRules.StartDeadlineMs);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => retirement.WaitAsync(TimeSpan.FromSeconds(2)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => kit.Controller.PendingStarts);
+    }
+
+    [Fact]
     public void RepeatsAStartWhoseAnswerWasLostWithTheSameAttemptId()
     {
         var kit = new LiveKit();
@@ -61,6 +80,9 @@ public sealed class LiveSessionControllerTests
         kit.Clock.Advance(1_500);
         Assert.Equal("s", kit.Playing.Session.Id);
         Assert.Equal(["id-2", "id-2"], kit.Starts.Select(start => start.Body.AttemptId));
+        kit.Controller.Leave();
+        Assert.True(kit.Controller.PendingStarts.IsCompletedSuccessfully);
+        Assert.Equal(["s"], kit.Stops);
     }
 
     [Fact]

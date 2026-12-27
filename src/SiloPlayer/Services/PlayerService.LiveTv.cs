@@ -246,7 +246,7 @@ public partial class PlayerService
         var stopping = live.StopAsync();
         _liveStopping = Task.WhenAll(_liveStopping, stopping);
         var retirement = live.DrainRetirementAsync();
-        if (_liveRetirement is { Drain.IsCompleted: false } previous && previous.Owner == _liveOwner)
+        if (_liveRetirement is { Drain.IsCompletedSuccessfully: false } previous && previous.Owner == _liveOwner)
             retirement = Task.WhenAll(previous.Drain, retirement);
         _liveRetirement = new(_liveOwner, retirement);
         _liveSurface?.Retire();

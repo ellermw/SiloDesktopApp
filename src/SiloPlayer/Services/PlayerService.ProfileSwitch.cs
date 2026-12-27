@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml.Controls;
+
 namespace SiloPlayer.Services;
 
 public partial class PlayerService
@@ -16,7 +19,7 @@ public partial class PlayerService
         }
     }
 
-    private async Task DrainOutgoingPlaybackAsync()
+    private async Task DrainOutgoingPlaybackAsync(bool signingOut = false)
     {
         var live = _liveRetirement is { } retirement && _localAuthority.ApiClient.IsCurrentIdentityContext(retirement.Owner)
             ? retirement.Drain : Task.CompletedTask;
@@ -25,10 +28,17 @@ public partial class PlayerService
         {
             // An already-issued write may outlive the switch. A late live start or a
             // queued book overwrite still needs the outgoing identity to dispatch.
-            if (!live.IsCompleted) throw;
+            Task dispatch;
             lock (_progressSaveGate)
-                if (_bookWrites.Any(write => !write.Dispatched && _localAuthority.ApiClient.IsCurrentIdentityContext(write.Identity)))
-                    throw;
+                dispatch = Task.WhenAll(_bookWrites.Where(write => _localAuthority.ApiClient.IsCurrentIdentityContext(write.Identity))
+                    .Select(write => write.Sent.Task));
+            if (signingOut)
+            {
+                // Allow the live start deadline plus time for its DELETE. Do not wait
+                // another full request timeout for already dispatched catalog writes.
+                await Task.WhenAll(live, dispatch).WaitAsync(TimeSpan.FromSeconds(40));
+            }
+            else if (!live.IsCompletedSuccessfully || !dispatch.IsCompletedSuccessfully) throw;
             LogToFile("state_trace.txt", $"Final playback writes did not finish before the profile switch: {ex.GetType().Name}");
         }
     }
@@ -41,13 +51,31 @@ public partial class PlayerService
         using var lease = new ProfileSwitch(this);
         try
         {
-            await CloseLocalAsync().WaitAsync(ProfileSwitchDrain);
-            await DrainOutgoingPlaybackAsync();
+            // A timeout cannot stop a player still waiting for its transport gate.
+            await CloseLocalAsync();
         }
         catch (Exception ex)
         {
-            // Explicit sign-out remains possible even when the server is unreachable.
+            LogToFile("state_trace.txt", $"Local close before logout: {ex.GetType().Name}");
+            App.Services.GetService<ToastService>()?.Error("Couldn't stop playback. Try signing out again.");
+            return;
+        }
+        try { await DrainOutgoingPlaybackAsync(signingOut: true); }
+        catch (Exception ex)
+        {
             LogToFile("state_trace.txt", $"Playback cleanup before logout: {ex.GetType().Name}");
+            if (session != auth.SessionGeneration || App.MainWindowInstance?.Content?.XamlRoot is not { } root) return;
+            var dialog = new ContentDialog
+            {
+                XamlRoot = root,
+                Title = "Playback cleanup couldn't be confirmed",
+                Content = "A stream may still be active on the server or your last position may not be saved.",
+                PrimaryButtonText = "Sign out anyway",
+                CloseButtonText = "Stay signed in",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            try { if (await dialog.ShowAsync() != ContentDialogResult.Primary) return; }
+            catch (Exception) { return; } // Another dialog or a closing shell cannot grant consent.
         }
         if (session == auth.SessionGeneration) await auth.LogoutAsync();
     }

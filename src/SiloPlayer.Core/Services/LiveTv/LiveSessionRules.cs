@@ -125,6 +125,16 @@ public sealed class LiveSessionDeps
         Action<Task>? onStopping = null)
     {
         Task<string>? installation = null;
+        async Task StopAsync(string id)
+        {
+            try { await api.StopSessionAsync(owner, id).ConfigureAwait(false); }
+            catch (Exception error) when (LiveSessionRules.IsTransient(error))
+            {
+                // A lost reply is safe to retry: stopping an already gone session succeeds.
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, LiveSessionRules.RetryAfterSeconds(error)))).ConfigureAwait(false);
+                await api.StopSessionAsync(owner, id).ConfigureAwait(false);
+            }
+        }
         return new()
         {
             Start = (channelId, start, ct) => api.StartSessionAsync(owner, channelId, start, ct),
@@ -132,7 +142,7 @@ public sealed class LiveSessionDeps
             Heartbeat = (id, paused, stalls, ct) => api.HeartbeatAsync(owner, id, paused, takesStalls() ? stalls : null, ct),
             Stop = id =>
             {
-                var stopping = api.StopSessionAsync(owner, id);
+                var stopping = StopAsync(id);
                 onStopping?.Invoke(stopping);
                 return stopping;
             },
