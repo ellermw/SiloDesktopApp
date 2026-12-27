@@ -458,6 +458,9 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
         {
             var i = _shownCards.Count;
             _shownCards.Add((element, setShown));
+            // The keyboard and screen readers follow the children, so they stand in the order shown.
+            var at = grid.Children.IndexOf(element);
+            if (at != i) grid.Children.Move((uint)at, (uint)i);
             if (Grid.GetColumn(element) == i % Columns && Grid.GetRow(element) == i / Columns) return;
             Grid.SetColumn(element, i % Columns);
             Grid.SetRow(element, i / Columns);

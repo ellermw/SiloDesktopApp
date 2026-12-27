@@ -121,7 +121,7 @@ public sealed partial class AdminActivityPage
             chip.Padding = new Thickness(4, 2, 4, 2); heading.Children.Add(chip);
         }
         Cell(heading, 0);
-        var from = A.Text(source ?? "", 12, A.Muted, trim: false);
+        var from = A.Text(source ?? "", 12, A.Muted, trim: false); from.VerticalAlignment = VerticalAlignment.Top;
         Cell(from, 1);
         var output = new LogsWrapPanel { Spacing = 6, RowSpacing = 2, VerticalAlignment = VerticalAlignment.Top };
         var to = A.Text(delivered ?? "", 12, header ? A.Muted : A.Foreground, trim: false);
@@ -152,6 +152,8 @@ public sealed partial class AdminActivityPage
     {
         var row = list.RowDefinitions.Count; list.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var label = A.Text(name, 12, A.Muted, trim: false); label.VerticalAlignment = VerticalAlignment.Top;
+        // A value starts on the first line of a label that wraps.
+        if (value is TextBlock text) text.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetRow(label, row); list.Children.Add(label); Grid.SetRow(value, row); Grid.SetColumn(value, 1); list.Children.Add(value);
     }
 
