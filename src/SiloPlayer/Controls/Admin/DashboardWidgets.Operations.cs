@@ -119,7 +119,6 @@ internal static class DashboardSessionBadges
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         var prefix = Text(label, 9, Semibold, foreground, lineHeight: TagLineHeight);
         prefix.MaxLines = 1;
-        prefix.Opacity = 0.7;
         row.Children.Add(prefix);
         var separator = Text("·", 9, Semibold, foreground, lineHeight: TagLineHeight);
         separator.MaxLines = 1;

@@ -316,9 +316,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
                 BadgeText.Text = badgeLabel;
                 BadgeText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"];
                 // The pill's tint keeps the stored accent (bg-primary/20); only the label takes the text variant.
-                var primary = ((Microsoft.UI.Xaml.Media.SolidColorBrush)Application.Current.Resources["AccentBrush"]).Color;
-                BadgePill.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(51, primary.R, primary.G, primary.B));
-                BadgePill.BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(102, primary.R, primary.G, primary.B));
+                BadgePill.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTint20Brush"];
+                BadgePill.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTint40Brush"];
                 BadgePill.Visibility = Visibility.Visible;
             }
             else if (BadgePill != null)

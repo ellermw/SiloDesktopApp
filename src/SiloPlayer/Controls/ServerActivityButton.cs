@@ -51,8 +51,8 @@ public sealed class ServerActivityButton : UserControl
         catch (InvalidOperationException) { }
         _view = ServerActivityPresentation.Build(_snapshot);
 
-        _idleIcon = A.Icon("activity", 18, A.Muted);
-        _activeIcon = A.Icon("activity", 18, A.PrimaryText);
+        _idleIcon = A.Icon("activity", 18, A.Brush("SecondaryTextBrush"));
+        _activeIcon = A.Icon("activity", 18, A.Brush("AccentTextBrush"));
         _activeIcon.Visibility = Visibility.Collapsed;
         // e130f262d (#4703): the count is bg-foreground text-background with a 2px background ring and no pulse (the red pill
         // pulsing its opacity dropped 10px white text below contrast). The ring is an outer border, as box-shadow takes no layout.

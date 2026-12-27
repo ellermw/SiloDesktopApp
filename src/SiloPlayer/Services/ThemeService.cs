@@ -573,6 +573,7 @@ public class ThemeService
             "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver",
             "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver");
         CopyBrushColor(resources, "AccentBrush",
+            "AccentTint15Brush", "AccentTint20Brush", "AccentTint40Brush",
             "SystemControlHighlightAccentBrush",
             "ToggleSwitchFillOn", "ToggleSwitchFillOnPointerOver", "ToggleSwitchFillOnPressed",
             "ToggleSwitchStrokeOn", "ToggleSwitchStrokeOnPointerOver",
@@ -584,6 +585,8 @@ public class ThemeService
         CopyBrushColor(resources, "AccentForegroundBrush", "ToggleSwitchKnobFillOn",
             "ToggleSwitchKnobFillOnPointerOver", "ToggleSwitchKnobFillOnPressed");
         var accent = BrushHex(resources, "AccentBrush");
+        // Precompose the premiere tint on the page so poster pixels never show through the label.
+        UpdateBrush(resources, "PosterPremiereBrush", AccentMarks.MixToward(BrushHex(resources, "AppBackgroundBrush"), accent, .2));
         var primaryHover = DestructiveTheme.Mix(accent, .9, BrushHex(resources, "AppBackgroundBrush"));
         if (DestructiveTheme.Contrast(primaryHover, BrushHex(resources, "AccentForegroundBrush")) < 4.5)
             primaryHover = DestructiveTheme.Mix(accent, .9, DestructiveTheme.ContrastBoost);

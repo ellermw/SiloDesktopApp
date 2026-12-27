@@ -106,6 +106,10 @@
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="AccentMarkBrush" Color="{StaticResource AccentMarkColor}" />
     <SolidColorBrush x:Key="AccentTextBrush" Color="{StaticResource AccentTextColor}" />
+    <SolidColorBrush x:Key="AccentTint15Brush" Color="{StaticResource AccentColor}" Opacity="0.15" />
+    <SolidColorBrush x:Key="AccentTint20Brush" Color="{StaticResource AccentColor}" Opacity="0.2" />
+    <SolidColorBrush x:Key="AccentTint40Brush" Color="{StaticResource AccentColor}" Opacity="0.4" />
+    <SolidColorBrush x:Key="PosterPremiereBrush" Color="#3E3E42" />
     <SolidColorBrush x:Key="AmbientBrush" Color="{StaticResource AmbientColor}" />
     <SolidColorBrush x:Key="AccentForegroundBrush" Color="{StaticResource AccentForegroundColor}" />
 

@@ -743,9 +743,8 @@ public sealed partial class CalendarPage : Page
         if (isPremiere)
         {
             foreground = (Brush)Application.Current.Resources["AccentTextBrush"];
-            var primary = ((SolidColorBrush)Application.Current.Resources["AccentBrush"]).Color;
-            background = new SolidColorBrush(primary) { Opacity = .2 };
-            outline = new SolidColorBrush(primary) { Opacity = .4 };
+            background = (Brush)Application.Current.Resources["PosterPremiereBrush"];
+            outline = (Brush)Application.Current.Resources["AccentTint40Brush"];
         }
         else if (UpcomingBadgePresentation.FixedPalette(badge) is { } palette)
         {

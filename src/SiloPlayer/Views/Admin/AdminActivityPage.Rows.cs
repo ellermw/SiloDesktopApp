@@ -723,11 +723,11 @@ public sealed partial class AdminActivityPage
         var nodes = panel;
         foreach (var node in P.GetSessionRouteNodes(s))
         {
-            var (tone, bg, border) = node.Kind switch
+            var (tone, foreground, bg, border) = node.Kind switch
             {
-                ActivityRouteKind.Transcode => (A.Warning, 0.10, 0.25),
-                ActivityRouteKind.Proxy => (A.ToneColor(ActivityTone.Info), 0.10, 0.25),
-                _ => (A.Primary, 0.05, 0.10),
+                ActivityRouteKind.Transcode => (A.Warning, A.LabelColor(ActivityTone.Warning), 0.10, 0.25),
+                ActivityRouteKind.Proxy => (A.ToneColor(ActivityTone.Info), A.LabelColor(ActivityTone.Info), 0.10, 0.25),
+                _ => (A.Primary, A.PrimaryText, 0.05, 0.10),
             };
             var text = node.Kind is ActivityRouteKind.Transcode or ActivityRouteKind.Proxy
                 ? $"{node.Label} · {node.Name}"
@@ -738,7 +738,7 @@ public sealed partial class AdminActivityPage
                 : !string.IsNullOrEmpty(s.ReportingNode)
                     ? AdminText.T("web.player.routeBadge.apiServerNodeTitle", new { serves, node = s.ReportingNode })
                     : AdminText.T("web.player.routeBadge.apiServerTitle", new { serves });
-            var badge = A.Badge(text, tone, backgroundAlpha: bg, borderAlpha: border);
+            var badge = A.Badge(text, tone, backgroundAlpha: bg, borderAlpha: border, foreground: foreground);
             ToolTipService.SetToolTip(badge, title);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(badge, title);
             nodes.Children.Add(badge);

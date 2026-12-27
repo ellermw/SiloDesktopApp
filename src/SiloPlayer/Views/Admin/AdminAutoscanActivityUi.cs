@@ -23,7 +23,7 @@ internal static class AutoscanUi
     internal static Windows.UI.Color Warning => ToneColor("WarningBrush", Windows.UI.Color.FromArgb(255, 0xEA, 0xB5, 0x32));
     internal static Windows.UI.Color Info => ToneColor("InfoBrush", Windows.UI.Color.FromArgb(255, 0x4B, 0xA3, 0xF7));
     internal static Windows.UI.Color Destructive => Brush("ErrorBrush") is SolidColorBrush error ? error.Color : Windows.UI.Color.FromArgb(255, 239, 68, 68);
-    internal static Windows.UI.Color Primary => Brush("AccentTextBrush") is SolidColorBrush accent ? accent.Color : Info;
+    internal static Windows.UI.Color Primary => ToneColor("AccentBrush", Info);
     internal static Windows.UI.Color Muted => Brush("SecondaryTextBrush") is SolidColorBrush text ? text.Color : Windows.UI.Color.FromArgb(255, 144, 160, 181);
     private static Windows.UI.Color ToneColor(string key, Windows.UI.Color fallback) => Brush(key) is SolidColorBrush tone ? tone.Color : fallback;
 
@@ -101,11 +101,12 @@ internal static class AutoscanUi
     };
 
     /// <summary>The official Badge: rounded, tinted border and background, optional leading icon.</summary>
-    internal static Border ToneBadge(string label, Windows.UI.Color color, string? icon = null, bool secondary = false)
+    internal static Border ToneBadge(string label, Windows.UI.Color color, string? icon = null, bool secondary = false, Brush? foreground = null)
     {
         var row = Inline(4); row.VerticalAlignment = VerticalAlignment.Center;
-        if (icon != null) row.Children.Add(Glyph(icon, 14, secondary ? Solid(color) : LabelOf(color)));
-        var text = Text(A.Safe(label), 12); text.Foreground = secondary ? Brush("PrimaryTextBrush") : LabelOf(color); text.FontWeight = FontWeights.Medium; text.LineHeight = 16;
+        foreground ??= secondary ? Brush("PrimaryTextBrush") : LabelOf(color);
+        if (icon != null) row.Children.Add(Glyph(icon, 14, secondary ? Solid(color) : foreground));
+        var text = Text(A.Safe(label), 12); text.Foreground = foreground; text.FontWeight = FontWeights.Medium; text.LineHeight = 16;
         row.Children.Add(text);
         return new Border
         {
@@ -121,7 +122,7 @@ internal static class AutoscanUi
             "success" => (Success, "circle-check"), "running" => (Primary, "refresh-cw"), "unresolved" => (Warning, "triangle-alert"), _ => (Destructive, "triangle-alert")
         };
         var label = status is "running" or "success" or "unresolved" or "error" ? A.T("pollStatus." + status) : status;
-        var badge = ToneBadge(label, color, icon);
+        var badge = ToneBadge(label, color, icon, foreground: status == "running" ? Brush("AccentTextBrush") : null);
         AutomationProperties.SetName(badge, label);
         return badge;
     }

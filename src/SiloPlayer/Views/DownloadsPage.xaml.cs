@@ -119,7 +119,6 @@ public sealed partial class DownloadsPage : Page
         var metaPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
 
         // Status badge
-        var failed = dl.Status == "failed";
         var statusColor = dl.Status switch
         {
             "ready" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTextBrush"],
@@ -131,11 +130,13 @@ public sealed partial class DownloadsPage : Page
 
         var statusBadge = new Border
         {
-            Background = failed
-                ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorTintBrush"]
-                : statusColor is Microsoft.UI.Xaml.Media.SolidColorBrush solidStatusColor
-                    ? new Microsoft.UI.Xaml.Media.SolidColorBrush(solidStatusColor.Color) { Opacity = 0.15 }
-                    : statusColor,
+            Background = dl.Status switch
+            {
+                "ready" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentTint15Brush"],
+                "failed" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorTintBrush"],
+                _ when statusColor is Microsoft.UI.Xaml.Media.SolidColorBrush solid => new Microsoft.UI.Xaml.Media.SolidColorBrush(solid.Color) { Opacity = 0.15 },
+                _ => statusColor,
+            },
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6, 2, 6, 2),
             Child = new TextBlock
