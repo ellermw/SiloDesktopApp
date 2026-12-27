@@ -187,17 +187,24 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public void ALostCreationAcknowledgementCannotBeRetriedBlindly(bool missingValidator, bool reset)
+    [InlineData(HttpRequestError.Unknown, null)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.ConnectionReset)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.TimedOut)]
+    [InlineData(HttpRequestError.ResponseEnded, null)]
+    [InlineData(null, null)]
+    public void ALostCreationAcknowledgementCannotBeRetriedBlindly(HttpRequestError? error, SocketError? socketError)
     {
         var server = new Server();
         server.Answers[Server.Create] = () =>
         {
             server.Channel = Server.Record("""{"id":"9","name":"New channel"}""");
-            if (reset) throw new HttpRequestException(HttpRequestError.ConnectionError, "Reset.", new SocketException((int)SocketError.ConnectionReset));
-            if (!missingValidator) throw new HttpRequestException("Connection closed.");
+            if (error == HttpRequestError.Unknown) throw new HttpRequestException("Connection closed.");
+            if (error is { } failure)
+            {
+                Exception? cause = socketError is { } code ? new SocketException((int)code) : null;
+                if (socketError == SocketError.TimedOut) cause = new IOException("Read timed out.", cause);
+                throw new HttpRequestException(failure, "Connection lost.", cause);
+            }
             return AdminMonitorKit.Json("""{"id":"9","name":"New channel"}""", System.Net.HttpStatusCode.Created);
         };
         server.Answers["GET channels"] = () => AdminMonitorKit.Json("""{"items":[{"id":"9","name":"New channel"}],"counts":{"matching":1}}""");
@@ -259,9 +266,16 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Theory]
-    [InlineData(HttpRequestError.NameResolutionError)]
-    [InlineData(HttpRequestError.ConnectionError)]
-    public void AFailureToConnectKeepsTheDraftForAnExplicitRetry(HttpRequestError error)
+    [InlineData(HttpRequestError.NameResolutionError, null)]
+    [InlineData(HttpRequestError.SecureConnectionError, null)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.ConnectionRefused)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.NetworkUnreachable)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.HostUnreachable)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.NetworkDown)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.HostDown)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.AddressNotAvailable)]
+    [InlineData(HttpRequestError.ConnectionError, SocketError.TimedOut)]
+    public void AFailureToConnectKeepsTheDraftForAnExplicitRetry(HttpRequestError error, SocketError? socketError)
     {
         var server = new Server();
         Run(server, async bench =>
@@ -275,8 +289,12 @@ public sealed class AdminTvChannelPageControllerTests
             bench.Kit.Http.Respond = (request, ct) =>
             {
                 if (request.Method == HttpMethod.Post && ++attempts == 1)
-                    throw new HttpRequestException(error, "Offline.", error == HttpRequestError.ConnectionError
-                        ? new SocketException((int)SocketError.ConnectionRefused) : null);
+                    throw new HttpRequestException(error, "Offline.", error switch
+                    {
+                        HttpRequestError.ConnectionError => new SocketException((int)socketError!.Value),
+                        HttpRequestError.SecureConnectionError => new System.Security.Authentication.AuthenticationException(),
+                        _ => null,
+                    });
                 return server.RespondAsync(request, ct);
             };
             await page.SaveAsync();

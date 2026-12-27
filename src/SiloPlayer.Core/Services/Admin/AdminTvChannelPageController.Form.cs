@@ -498,12 +498,15 @@ public sealed partial class AdminTvChannelPageController
         if (!live) FocusAsked?.Invoke(AdminTvChannelFocus.Title);
     }
 
-    // A generic connection error can also mean that the acknowledgement was lost. Only retry known failures to connect.
+    // SocketsHttpHandler reports DNS and TLS handshake failures separately. For TCP, match only direct
+    // connect errors: a socket error wrapped in an IOException could mean the acknowledgement was lost.
     private static bool CreationDefinitelyFailed(Exception? error) => error is
         ApiException { StatusCode: >= 400 and < 500 and not 408 }
-        or HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.NameResolutionError }
+        or HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError }
         or HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.ConnectionError,
-            InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused } };
+            InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.NetworkUnreachable
+                or SocketError.HostUnreachable or SocketError.NetworkDown or SocketError.HostDown or SocketError.AddressNotAvailable
+                or SocketError.TimedOut } };
 
     /// <summary>Each write that landed is saved: its part of the form follows it, so that a later refusal leaves only the rest unsaved.</summary>
     private void Land(AdminTvGuardedRecord<AdminTvHeldChannel> record, AdminTvHeldChannel held, AdminTvSaveStep step, IReadOnlyList<string> found)
