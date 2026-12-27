@@ -39,8 +39,8 @@ public sealed partial class AdminAppearanceSettingsPage
     private FrameworkElement _customError = null!;
     private FrameworkElement _customEmpty = null!;
     private FrameworkElement _customFrame = null!;
-    /// <summary>A change was sent: the app's card overlay configuration is read again once this page is left.</summary>
-    private bool _overlayConfigurationStale;
+    /// <summary>Writes are serialized. On departure wait for the last one before refreshing the app's cards.</summary>
+    private Task? _customOverlayWrite;
 
     private AdminSettingsGroup BuildCustomOverlays()
     {
@@ -224,12 +224,12 @@ public sealed partial class AdminAppearanceSettingsPage
         position.SelectionChanged += (_, _) =>
         {
             if (_syncing || (position.SelectedItem as ComboBoxItem)?.Tag is not string value) return;
-            if (CustomOverlay(slug) is { } overlay && overlay.DefaultPosition != value) _ = ChangeCustomOverlayAsync(slug, new(DefaultPosition: value));
+            if (CustomOverlay(slug) is { } overlay && overlay.DefaultPosition != value) _ = ChangeCustomOverlayAsync(overlay, new(DefaultPosition: value));
         };
         show.Toggled += (_, _) =>
         {
             if (_syncing) return;
-            if (CustomOverlay(slug) is { } overlay && overlay.DefaultEnabled != show.IsOn) _ = ChangeCustomOverlayAsync(slug, new(DefaultEnabled: show.IsOn));
+            if (CustomOverlay(slug) is { } overlay && overlay.DefaultEnabled != show.IsOn) _ = ChangeCustomOverlayAsync(overlay, new(DefaultEnabled: show.IsOn));
         };
         delete.Click += async (_, _) =>
         {
@@ -265,14 +265,21 @@ public sealed partial class AdminAppearanceSettingsPage
 
     private AdminCustomOverlay? CustomOverlay(string slug) => _controller?.State.CustomOverlays.Items?.FirstOrDefault(item => item.Slug == slug);
 
-    private async Task ChangeCustomOverlayAsync(string slug, AdminCustomOverlayPatch patch)
+    private async Task ChangeCustomOverlayAsync(AdminCustomOverlay overlay, AdminCustomOverlayPatch? patch)
     {
         var controller = _controller;
-        if (controller == null || !_active) return;
-        _overlayConfigurationStale = true;
-        try { await controller.UpdateCustomOverlayAsync(slug, patch); }
+        if (controller == null || !_active || _customOverlayWrite is { IsCompleted: false }) return;
+        var epoch = _authority.Epoch;
+        bool SameAdmin() => _authority.Epoch == epoch && _authority.IsAvailable;
+        try
+        {
+            var write = patch == null ? controller.DeleteCustomOverlayAsync(overlay) : controller.UpdateCustomOverlayAsync(overlay.Slug, patch);
+            _customOverlayWrite = write;
+            if (await write is { } message && SameAdmin())
+                App.Services.GetService<ToastService>()?.Error(message, isCurrent: SameAdmin);
+        }
         catch (OperationCanceledException) { }
-        finally { QueueRender(); }
+        finally { if (ReferenceEquals(controller, _controller)) QueueRender(); }
     }
 
     /// <summary>The official destructive confirmation; it stays open, with its button busy, until the server has answered.</summary>
@@ -311,24 +318,27 @@ public sealed partial class AdminAppearanceSettingsPage
             };
             shown.Resources["ContentDialogMaxWidth"] = 512d;
             AutomationProperties.SetAutomationId(shown, "AppearanceCustomOverlayDeleteDialog");
-            cancel.Click += (_, _) => shown.Hide();
             var sent = false;
+            cancel.Click += (_, _) => { if (!sent) shown.Hide(); };
+            shown.Closing += (_, args) =>
+            {
+                // HideDialog clears _dialog first on authority loss or page departure.
+                if (sent && ReferenceEquals(_dialog, shown)) args.Cancel = true;
+            };
             confirm.Click += async (_, _) =>
             {
                 if (sent || !_active || !action.IsCurrent || !ReferenceEquals(controller, _controller)) return;
                 sent = true;
+                cancel.IsEnabled = false;
                 var busy = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                 busy.Children.Add(A.Spinner(12, Microsoft.UI.Colors.White, "loader-circle"));
                 busy.Children.Add(new TextBlock { Text = confirmLabel });
                 confirm.Content = busy;
                 confirm.IsEnabled = false;
-                _overlayConfigurationStale = true;
-                try { await controller.DeleteCustomOverlayAsync(overlay); }
-                catch (OperationCanceledException) { }
+                try { await ChangeCustomOverlayAsync(overlay, null); }
                 finally
                 {
-                    if (ReferenceEquals(_dialog, shown)) shown.Hide();
-                    QueueRender();
+                    if (ReferenceEquals(_dialog, shown)) HideDialog();
                 }
             };
             var queue = DispatcherQueue;
@@ -341,18 +351,17 @@ public sealed partial class AdminAppearanceSettingsPage
         finally { if (ReferenceEquals(_dialog, dialog)) _dialog = null; }
     }
 
-    private void OnCustomOverlayFailed(string message) => DispatcherQueue.TryEnqueue(() =>
-    {
-        if (_active) App.Services.GetService<ToastService>()?.Error(message);
-    });
-
     /// <summary>
     /// Cards in the app follow a changed definition. Read once the page is left, so the badge thumbnails and preview here do
     /// not reload for a change they never draw; the overlay service is the whole app's, so leaving does not cancel it.
     /// </summary>
-    private async Task ReloadCardOverlayConfigurationAsync()
+    private async Task ReloadCardOverlayConfigurationAsync(Task write)
     {
-        try { await _overlays.ReloadConfigurationAsync(); }
+        try
+        {
+            await write;
+            await _overlays.ReloadConfigurationAsync();
+        }
         catch { /* The change is already stored; cards follow at the next load. */ }
     }
 }

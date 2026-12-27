@@ -131,7 +131,15 @@ internal static class AdminCustomOverlaysNativeFixture
         await F.Until(() => server.CustomOverlayWrites.Count == writes + 1, "delete sent");
         await F.Until(() => !confirm.IsEnabled && ReferenceEquals(F.Field(page, "_dialog"), dialog), "the dialog waits with its button busy");
         F.Check(server.CustomOverlayWrites[^1] == "DELETE staff-picks \"staff-picks-3\" ", "delete is guarded by the row's tag");
+        var cancel = F.Find<Button>(dialog, "AppearanceCustomOverlayDeleteCancel");
+        F.Check(!cancel.IsEnabled && !cancel.Focus(FocusState.Keyboard), "Cancel is disabled and cannot take focus after sending the delete");
+        // Exercise the same Closing guard as Escape, without going through the page's forced teardown.
+        var blocked = false;
+        dialog.Closing += (_, args) => blocked = args.Cancel;
+        dialog.Hide();
+        await F.Until(() => blocked, "dismissal is refused while deletion is pending");
         await Task.Delay(250);
+        F.Check(dialog.IsLoaded && ReferenceEquals(F.Field(page, "_dialog"), dialog), "the pending delete stays visible");
         await MediaParityNativeFixture.CaptureAsync(dialog, "custom-overlays-deleting-1440.png");
         Release(server);
         await F.Until(() => F.Field(page, "_dialog") == null && !F.Has(page, Delete + "staff-picks"), "deleted row gone and dialog closed");
@@ -178,11 +186,24 @@ internal static class AdminCustomOverlaysNativeFixture
         F.Check(server.CustomOverlayReads == reads && F.Shown(page, "AppearanceTitleArt"), "and is never asked for the list");
 
         // The app's card overlay configuration is read again once the page is left, not while it is shown.
+        server.OffersCustomOverlays = true;
+        var pending = new SyntheticCustomOverlay { Slug = "pending", Name = "Pending" };
+        server.CustomOverlays.Add(pending);
+        await controller.ReloadAsync();
+        await F.Until(() => F.Shown(page, Show + pending.Slug), "overlay ready for a final edit");
+        server.CustomOverlayWriteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        writes = server.CustomOverlayWrites.Count;
         var configReads = server.OverlayConfigReads;
+        Switch(page, pending.Slug).IsOn = false;
+        await F.Until(() => server.CustomOverlayWrites.Count == writes + 1, "final edit sent");
         await Task.Delay(200);
         F.Check(server.OverlayConfigReads == configReads, "no configuration read while the page stays");
         page.SuspendAdminPage();
+        await Task.Delay(200);
+        F.Check(server.OverlayConfigReads == configReads && pending.Enabled, "leaving waits for the sent edit before reloading");
+        Release(server);
         await F.Until(() => server.OverlayConfigReads > configReads, "leaving after an edit reads the card overlay configuration again");
+        F.Check(!pending.Enabled && server.CustomOverlayWrites.Count == writes + 1, "the edit finished once despite page disposal");
     }
 
     private static ComboBox Box(AdminAppearanceSettingsPage page, string slug) => F.Find<ComboBox>(page, Position + slug);

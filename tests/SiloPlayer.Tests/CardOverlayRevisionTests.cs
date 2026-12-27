@@ -27,6 +27,40 @@ public sealed class CardOverlayRevisionTests
     }
 
     [Fact]
+    public async Task ConfigurationReloadKeepsImagesOnReadFailureUntilSupportIsWithdrawn()
+    {
+        var reference = new string('a', 64) + ".webp";
+        using var wire = new OverlayWire(38, "{}") { Images = [new { @ref = reference, width = 120, height = 60 }] };
+        var service = await wire.LoadAsync();
+        Assert.Equal(reference, Assert.Single(service.Images).Ref);
+
+        wire.FailConfig = true;
+        wire.EffectiveSettings = [new { key = "ui.card_quick_actions_enabled", value = false }];
+        await service.ReloadConfigurationAsync();
+        Assert.Equal(reference, Assert.Single(service.Images).Ref);
+        Assert.False(service.QuickActionsEnabled);
+
+        wire.Revision = 24;
+        await service.ReloadConfigurationAsync();
+        Assert.False(service.SupportsImages);
+        Assert.Empty(service.Images);
+    }
+
+    [Fact]
+    public async Task ConfigurationReloadKeepsGeneralPreferencesOnEffectiveReadFailure()
+    {
+        using var wire = new OverlayWire(38, "{}");
+        var service = await wire.LoadAsync();
+        Assert.True(service.GeneralPreferencesAvailable);
+
+        wire.BeforeEffectiveResponse = _ => throw new HttpRequestException("Effective settings unavailable");
+        wire.OverlayEnabled = false;
+        await service.ReloadConfigurationAsync();
+        Assert.True(service.GeneralPreferencesAvailable);
+        Assert.False(service.Enabled);
+    }
+
+    [Fact]
     public async Task FailedManifestRetriesWithoutProbingUnsupportedKeysOrLosingSameOwnerCounts()
     {
         const string key = "ui.card_unstarted_episode_counts";
@@ -766,6 +800,7 @@ public sealed class CardOverlayRevisionTests
         public int Revision = revision;
         public Func<CancellationToken, Task>? BeforeCapabilities;
         public Func<CancellationToken, Task>? BeforeEffectiveResponse;
+        public object[]? Images;
         public object[] EffectiveSettings = [];
         public string EffectiveQuery = "";
         public SiloApiClient Client { get; private set; } = null!;
@@ -795,12 +830,12 @@ public sealed class CardOverlayRevisionTests
                 if (BeforeCapabilities is { } pause) await pause(ct);
                 if (FailCapabilities)
                     return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
-                body = new { api_version = 1, manifest_revision = capturedRevision, supports_batched_effective = true };
+                body = new { api_version = 1, manifest_revision = capturedRevision, supports_batched_effective = true, supports_overlay_images = Images != null };
             }
             else if (path.EndsWith("/overlay-config"))
             {
                 if (FailConfig) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
-                body = new { enabled = OverlayEnabled, defaults = Defaults };
+                body = new { enabled = OverlayEnabled, defaults = Defaults, images = Images };
             }
             else if (path.EndsWith("/values/ui.card_overlays"))
             {

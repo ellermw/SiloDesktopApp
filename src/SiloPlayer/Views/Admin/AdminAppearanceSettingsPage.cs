@@ -265,7 +265,6 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
         _controller = App.Services.GetRequiredService<AdminAppearanceSettingsController>();
         _controller.Changed += QueueRender;
         _controller.Saved += OnSaved;
-        _controller.CustomOverlayFailed += OnCustomOverlayFailed;
         _leave = new(() => _controller?.State.Owner, () => _controller?.State.DirtyKeys.Count > 0, () => _controller?.Discard());
         _authority.AvailabilityChanged += OnAuthorityChanged;
         _ = OpenAsync();
@@ -461,15 +460,14 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
         {
             controller.Changed -= QueueRender;
             controller.Saved -= OnSaved;
-            controller.CustomOverlayFailed -= OnCustomOverlayFailed;
             controller.Dispose();
         }
         _controller = null;
         _leave = null;
-        if (_overlayConfigurationStale)
+        if (_customOverlayWrite is { } write)
         {
-            _overlayConfigurationStale = false;
-            _ = ReloadCardOverlayConfigurationAsync();
+            _customOverlayWrite = null;
+            _ = ReloadCardOverlayConfigurationAsync(write);
         }
     }
 }

@@ -262,6 +262,39 @@ public sealed class AdminAppearanceCustomOverlayTests
         Assert.Single(page.OverlayRequests, request => !request.StartsWith("GET", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingThePageKeepsAnIssuedDeleteBoundToAdminAuthority(bool revokeAccess)
+    {
+        using var page = new Page();
+        await page.OpenAsync();
+        var sent = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.Kit.Http.Respond = (request, token) =>
+        {
+            sent.TrySetResult(token);
+            return response.Task.WaitAsync(token);
+        };
+        var write = page.Controller.DeleteCustomOverlayAsync(page.Custom.Items![0]);
+        var cancellation = await sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        page.Controller.Dispose();
+        Assert.False(cancellation.IsCancellationRequested);
+        if (revokeAccess)
+        {
+            page.Kit.SetRole("user");
+            Assert.True(cancellation.IsCancellationRequested);
+            Assert.Null(await write.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        else
+        {
+            response.SetResult(Problem(HttpStatusCode.PreconditionFailed, "The overlay changed on the server."));
+            Assert.Equal("The overlay changed on the server.", await write);
+        }
+        Assert.Null(page.Custom.Items);
+        Assert.Equal(["GET /api/v2/admin/overlays", "DELETE /api/v2/admin/overlays/top-250"], page.OverlayRequests);
+    }
+
     [Fact]
     public async Task OneEditAtATimeAndItsChoiceShowsWhilePending()
     {

@@ -60,6 +60,7 @@ public sealed partial class AdminAppearanceSettingsController : IDisposable
     private readonly AdminServerSettingsApi _settings;
     private readonly SettingsApi? _contract;
     private readonly CatalogApi? _catalog;
+    private readonly AdminMonitorAuthority _authority;
     private readonly AdminAuthorityLifetime _lifetime;
     private readonly object _gate = new();
     private AdminSettingsForm? _form;
@@ -73,6 +74,7 @@ public sealed partial class AdminAppearanceSettingsController : IDisposable
         _settings = settings;
         _contract = contract;
         _catalog = catalog;
+        _authority = authority;
         _lifetime = new(authority);
         _lifetime.Retired += Clear;
     }

@@ -91,27 +91,29 @@ public sealed partial class AdminAppearanceSettingsController
         }
     }
 
-    public Task UpdateCustomOverlayAsync(string slug, AdminCustomOverlayPatch patch) => WriteCustomOverlayAsync(slug, patch);
+    public Task<string?> UpdateCustomOverlayAsync(string slug, AdminCustomOverlayPatch patch) => WriteCustomOverlayAsync(slug, patch);
 
-    public Task DeleteCustomOverlayAsync(AdminCustomOverlay confirmed) => WriteCustomOverlayAsync(confirmed.Slug, null, confirmed);
+    public Task<string?> DeleteCustomOverlayAsync(AdminCustomOverlay confirmed) => WriteCustomOverlayAsync(confirmed.Slug, null, confirmed);
 
     /// <summary>
     /// One change or delete at a time, sent once under the row's entity tag: a second one sent meanwhile would carry a
-    /// tag the first supersedes. Whatever the outcome, the list is read again.
+    /// tag the first supersedes. Return any failure for the app to report even if the page has closed.
     /// </summary>
-    private async Task WriteCustomOverlayAsync(string slug, AdminCustomOverlayPatch? patch, AdminCustomOverlay? confirmed = null)
+    private async Task<string?> WriteCustomOverlayAsync(string slug, AdminCustomOverlayPatch? patch, AdminCustomOverlay? confirmed = null)
     {
+        // Admission requires the current page owner, but only loss of admin authority retires an admitted write.
+        string? failure = null;
         MonitorAuthorityLease action;
-        try { action = _lifetime.CaptureAction(); }
-        catch (OperationCanceledException) { return; }
+        try { action = _authority.Capture(); }
+        catch (OperationCanceledException) { return null; }
         using (action)
         {
             AdminCustomOverlay row;
             lock (_gate)
             {
                 var custom = _state.CustomOverlays;
-                if (!_lifetime.IsCurrent(action) || !custom.Supported || custom.PendingSlug != null ||
-                    custom.Items?.FirstOrDefault(item => item.Slug == slug) is not { } found) return;
+                if (_disposed || !_lifetime.IsCurrent(action) || !custom.Supported || custom.PendingSlug != null ||
+                    custom.Items?.FirstOrDefault(item => item.Slug == slug) is not { } found) return null;
                 row = found;
                 // A read already on its way is older than this write.
                 _customOverlayRead++;
@@ -151,19 +153,22 @@ public sealed partial class AdminAppearanceSettingsController
                 });
                 if (current) CustomOverlaysWritten?.Invoke();
             }
-            catch (OperationCanceledException) when (!action.IsCurrent) { return; }
+            catch (OperationCanceledException) when (!action.IsCurrent) { return null; }
             catch (Exception error)
             {
+                if (!action.IsCurrent) return null;
+                failure = AdminAppearanceApi.CustomOverlayErrorText(error, patch == null);
                 var current = false;
                 Update(action, () =>
                 {
                     current = true;
                     _state = _state with { CustomOverlays = _state.CustomOverlays with { PendingSlug = null, PendingPatch = null } };
                 });
-                if (current) CustomOverlayFailed?.Invoke(AdminAppearanceApi.CustomOverlayErrorText(error, patch == null));
+                if (current) CustomOverlayFailed?.Invoke(failure);
             }
+            // Only a still-open page needs a new list. The confirmation need not wait for it.
+            if (_lifetime.IsCurrent(action)) _ = RetryCustomOverlaysAsync();
         }
-        // Not awaited: the answer to the write is in, and a confirmation waiting on it closes now.
-        _ = RetryCustomOverlaysAsync();
+        return failure;
     }
 }

@@ -515,6 +515,7 @@ public partial class CardOverlayService
         try
         {
             if (retryManifest ? !_manifestUnavailable || _imageIdentity != owner : _initialized && !reload) return false;
+            if (reload && (!_initialized || _imageIdentity != owner)) return false;
 
             // Invalidation resets these fallbacks; a same-owner retry keeps each successful read.
             var enabled = _enabled;
@@ -522,7 +523,6 @@ public partial class CardOverlayService
             var manifestUnavailable = false;
             var supportsImages = false;
             var supportsCounts = false;
-            IReadOnlyList<OverlayLibraryImage> images = [];
             try
             {
                 var capabilities = await _settingsApi.GetContractCapabilitiesAsync(context, ct);
@@ -537,6 +537,7 @@ public partial class CardOverlayService
                 if (_initialized) return false;
                 manifestUnavailable = true;
             }
+            IReadOnlyList<OverlayLibraryImage> images = reload && supportsImages ? Images : [];
             var serverDefaults = _serverDefaults;
             try
             {
@@ -574,7 +575,7 @@ public partial class CardOverlayService
             var quickEnabled = QuickActionsEnabled;
             var quickMode = QuickActionMode;
             var hasOverride = storedOverride ?? HasProfileOverride;
-            var generalAvailable = false;
+            var generalAvailable = reload && manifestRevision >= 8 && GeneralPreferencesAvailable;
             bool? counts = null;
             try
             {
