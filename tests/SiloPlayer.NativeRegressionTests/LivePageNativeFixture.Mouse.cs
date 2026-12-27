@@ -8,25 +8,55 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Tv;
 using Windows.Foundation;
 
-// The Full Guide under the real mouse (selector live-guide-mouse). Launch only on the dedicated SiloGuideTest
-// Win32 desktop. On shared desktops use live-guide's window-scoped checks instead. Idle time alone is not isolation.
+// A desktop name, focus and idle time do not give the fixture exclusive ownership of physical input.
 internal static partial class LivePageNativeFixture
 {
+    // Only a harness that owns the input session through disposal can supply this service. The harness
+    // must recover an interrupted gesture within its own session, even if the input desktop changes.
+    internal interface IExclusiveGuideInput
+    {
+        ILease Acquire(Window window);
+
+        interface ILease : IDisposable
+        {
+            void Send(uint flags, uint x, uint y, uint data);
+            void RecoverDrag();
+            void RestoreCursor(int x, int y);
+        }
+    }
+
+    private sealed class InterruptedLease : IExclusiveGuideInput.ILease
+    {
+        internal int Recoveries { get; private set; }
+        public void Send(uint flags, uint x, uint y, uint data) => throw new InvalidOperationException("Unexpected input during recovery.");
+        public void RestoreCursor(int x, int y) => throw new InvalidOperationException("Unexpected cursor movement during recovery.");
+        public void RecoverDrag() => Recoveries++;
+        public void Dispose() { }
+    }
+
     private static async Task GuideMouseAsync(IServiceProvider provider)
     {
         // Simulate an interrupted drag without touching the desktop.
-        static void UnexpectedInput() => throw new InvalidOperationException("Mouse cleanup injected input after ownership was lost.");
-        Mouse.Cleanup(false, false, true, UnexpectedInput, UnexpectedInput);
-        var releases = 0;
-        Mouse.Cleanup(true, false, true, () => releases++, UnexpectedInput);
-        Check(releases == 1, "an interrupted drag on the isolated desktop releases exactly once");
+        foreach (var onDesktop in new[] { false, true })
+        {
+            using var interrupted = new InterruptedLease();
+            Mouse.Cleanup(interrupted, onDesktop, false, true, 0, 0);
+            Check(interrupted.Recoveries == 1, "an interrupted drag is recovered exactly once by its owning session");
+        }
+        if (provider.GetService<IExclusiveGuideInput>() is not { } harness)
+        {
+            Program.Log("SKIP: no exclusive input harness; running window-scoped guide checks instead of physical gestures.");
+            await GuideAsync(provider);
+            return;
+        }
         if (!Mouse.OnTestDesktop())
             throw new InvalidOperationException("live-guide-mouse requires the isolated SiloGuideTest Windows desktop. No desktop input was sent.");
         var player = (FakePlayer)provider.GetRequiredService<ILiveChannelPlayer>();
         var settings = provider.GetRequiredService<SettingsService>();
         var guide = await OpenGuideAsync(provider);
         if (!await Mouse.IsFreeAsync()) throw new InvalidOperationException("live-guide-mouse requires an interactive desktop with verifiable idle input for one minute. No mouse checks ran.");
-        using var mouse = new Mouse();
+        using var lease = harness.Acquire(s_window);
+        using var mouse = new Mouse(lease);
         await Task.Delay(400);
         // Unlike the other fixture parts, a failure must stop all further physical input, including after a failed drag.
         async Task MousePart(string name, Func<Task> run)
@@ -213,6 +243,7 @@ internal static partial class LivePageNativeFixture
     /// <summary>This machine's mouse, over the fixture's window, which stands on the screen while this lives.</summary>
     private sealed class Mouse : IDisposable
     {
+        private readonly IExclusiveGuideInput.ILease _lease;
         private readonly nint _handle = WinRT.Interop.WindowNative.GetWindowHandle(s_window);
         private readonly OverlappedPresenter? _presenter = s_window.AppWindow.Presenter as OverlappedPresenter;
         private readonly Windows.Graphics.PointInt32 _position = s_window.AppWindow.Position;
@@ -230,8 +261,9 @@ internal static partial class LivePageNativeFixture
                 && GetUserObjectInformationW(desktop, UoiIo, out int input, sizeof(int), out _) && input != 0;
         }
 
-        internal Mouse()
+        internal Mouse(IExclusiveGuideInput.ILease lease)
         {
+            _lease = lease;
             if (!OnTestDesktop() || !GetCursorPos(out _before) || !Last(out _lastInput) || unchecked((uint)Environment.TickCount - _lastInput) < 60_000)
                 throw new InvalidOperationException("Cannot establish idle mouse ownership.");
             _expected = _before;
@@ -311,7 +343,7 @@ internal static partial class LivePageNativeFixture
         private void Inject(uint flags, uint x = 0, uint y = 0, uint data = 0, bool moving = false)
         {
             Verify(hitTest: !moving || _arrived);
-            mouse_event(flags, x, y, data, 0);
+            _lease.Send(flags, x, y, data);
             if (flags == 2 || flags == 4) _down = flags == 2;
             if (!Last(out _lastInput))
             {
@@ -326,17 +358,16 @@ internal static partial class LivePageNativeFixture
         internal void Wheel(int notches) => Inject(0x0800, data: unchecked((uint)(notches * 120)));
         internal void WheelAcross(int notches) => Inject(0x1000, data: unchecked((uint)(notches * 120)));
 
-        internal static void Cleanup(bool isolated, bool ownsPointer, bool down, Action release, Action restore)
+        internal static void Cleanup(IExclusiveGuideInput.ILease lease, bool onDesktop, bool ownsPointer, bool down, int x, int y)
         {
-            if (!isolated) return;
-            if (down) release();
-            else if (ownsPointer) restore();
+            if (down) lease.RecoverDrag();
+            else if (onDesktop && ownsPointer) lease.RestoreCursor(x, y);
         }
 
         public void Dispose()
         {
-            // Pair our down even if Verify aborted the drag. Only cursor restoration requires continued ownership.
-            try { Cleanup(OnTestDesktop(), OwnsPointer(true), _down, () => mouse_event(4, 0, 0, 0, 0), () => SetCursorPos(_before.X, _before.Y)); }
+            // The lease outlives this object. Recovery belongs to it, never to the active desktop.
+            try { Cleanup(_lease, OnTestDesktop(), OwnsPointer(true), _down, _before.X, _before.Y); }
             finally
             {
                 if (_presenter != null) _presenter.IsAlwaysOnTop = false;
@@ -352,13 +383,11 @@ internal static partial class LivePageNativeFixture
         [DllImport("user32.dll", ExactSpelling = true)] private static extern bool GetUserObjectInformationW(nint handle, int index, out int value, int size, out int needed);
         [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput input);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
-        [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);
         [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
         [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
         [DllImport("user32.dll")] private static extern nint WindowFromPoint(ScreenPoint point);
         [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flag);
-        [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, nuint extra);
     }
 }

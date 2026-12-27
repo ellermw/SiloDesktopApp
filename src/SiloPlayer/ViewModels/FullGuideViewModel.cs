@@ -126,8 +126,9 @@ public sealed class FullGuideViewModel : IDisposable
     public bool IsNarrowed => _search.Length > 0 || Request.Kind != null;
     public bool IsSearching => _search.Length > 0;
     private GuideSheetEngine Engine => IsNarrowed ? _found : _listed;
-    // Until the destination is placed the engine may still hold a different list, including during retry.
-    public GuideSheetState State => !_targetPending ? Engine.Current
+    // Cancelling a destination can leave the old list in _listed until the ordinary opening lookup settles.
+    // A narrowed list is initialized independently of that lookup.
+    public GuideSheetState State => !_targetPending && (_openingKnown || IsNarrowed) ? Engine.Current
         : _opening?.Read.State is { IsFetching: false, Error: { } error } ? new() { Error = error }
         : new() { IsPending = true, IsFetching = true };
     /// <summary>The row the list shown is at: where the viewer was in it.</summary>
@@ -219,6 +220,7 @@ public sealed class FullGuideViewModel : IDisposable
     {
         if (_active || _disposed) return;
         _active = true;
+        _reads.WindowShownChanged += OnWindowShown;
         using var _ = Quietly();
         Now = _reads.Clock.Now;
         _listed.Resume();
@@ -232,6 +234,7 @@ public sealed class FullGuideViewModel : IDisposable
     {
         if (!_active) return;
         _active = false;
+        _reads.WindowShownChanged -= OnWindowShown;
         _listed.Rest();
         _found.Rest();
         Details.IsShown = false;
@@ -316,6 +319,18 @@ public sealed class FullGuideViewModel : IDisposable
         }
     }
 
+    private void OnWindowShown()
+    {
+        if (_reads.WindowShown) OpeningChanged();
+    }
+
+    private void OpeningChanged() => _post(() =>
+    {
+        if (_disposed || _opening == null) return;
+        using var _ = Quietly();
+        Read();
+    });
+
     /// <summary>Where the channel is that the guide opens at: it can be anywhere in a lineup of thousands.</summary>
     private void FindOpening()
     {
@@ -333,18 +348,14 @@ public sealed class FullGuideViewModel : IDisposable
             _opening.Leave();
             _opening = null;
         }
-        _opening ??= place.Watch(() => _post(() =>
-        {
-            if (_disposed || _opening == null) return;
-            using var _ = Quietly();
-            Read();
-        }));
+        _opening ??= place.Watch(OpeningChanged);
         var state = place.State;
         var answer = _targetPending ? place.FreshData : state.Data;
         if (_targetPending && answer == null)
         {
-            // A successful answer can expire while its dispatcher callback waits. Failures wait for Retry.
-            if (state is { IsFetching: false, IsInvalidated: false, Error: null, Data: not null }) _ = place.RefreshIfNeededAsync();
+            // An expired answer or one invalidated in flight while the window went away needs a fresh read.
+            // A failure still waits for Retry.
+            if (_reads.WindowShown && state is { IsFetching: false, Error: null, Data: not null }) _ = place.RefreshIfNeededAsync();
             _dirty = true;
             return;
         }

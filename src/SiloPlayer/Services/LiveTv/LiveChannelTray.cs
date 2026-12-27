@@ -12,6 +12,7 @@ namespace SiloPlayer.Services.LiveTv;
 public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator reads, SettingsService settings) : ITvChannelTray
 {
     private ChannelTrayWindow? _open;
+    private bool _following;
 
     /// <summary>The list on screen, for the tests.</summary>
     internal ChannelTrayWindow? Open => _open;
@@ -31,8 +32,11 @@ public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator read
 
     public void Close() => _open?.Close();
 
+    public string? FollowingGuide => _following ? _open?.Dock?.Browse : null;
+
     public void ChannelChanged(string channelId, LiveBrowse? restore = null)
     {
+        _following = false;
         if (_open?.Dock is not { } dock) Close();
         else if (restore != null) dock.RestoreChannel(channelId, restore);
         else dock.SetChannel(channelId);
@@ -46,6 +50,8 @@ public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator read
         try
         {
             dock = page.CreateDock(current, browse);
+            // A program chosen in search has its own destination, independent of the tune.
+            _following = browse == channel.GuideAddress.ToString();
             Present(new(player, stage, channel, null, dock));
         }
         catch (NotSupportedException) when (dock == null) { return false; }

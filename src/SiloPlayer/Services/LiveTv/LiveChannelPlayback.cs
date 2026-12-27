@@ -58,6 +58,8 @@ public interface ITvChannelTray
     void Toggle(LiveChannelPlayback channel);
     /// <summary>A digit typed while watching: the list opens on that number, or goes on with the one being typed in it.</summary>
     void Type(LiveChannelPlayback channel, string digit);
+    /// <summary>The current address of a guide opened for this tune, not a dock carried over from an earlier tune.</summary>
+    string? FollowingGuide => null;
     void ChannelChanged(string channelId, LiveBrowse? restore = null) => Close();
     void Close();
 }
@@ -192,6 +194,9 @@ public sealed class LiveChannelPlayback : ILiveTransport
 
     private string? _channelId;
     private LiveBrowse? _pendingBrowse;
+    // A session can become ready while the tuner is already looking up the next pick. Keep the
+    // controller's candidate and its held session separate from the viewer's latest pick.
+    private (string ChannelId, LiveBrowse Address)? _startingBrowse, _heldBrowse;
     internal LiveBrowse Browse { get; private set; } = LiveBrowse.Everything;
     // The dock follows ChannelId immediately, but a refused switch still has its old list to return to.
     internal LiveBrowse GuideAddress => (_pendingBrowse ?? Browse).ReopenGuide();
@@ -334,6 +339,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         {
             // Already there. One that did not start is tried again.
             _pendingBrowse = browse;
+            if (_startingBrowse?.ChannelId == channelId) _startingBrowse = (channelId, browse);
             CommitBrowse();
             if (Mine is LiveRefused or LiveEnded) _controller.Retry();
             return;
@@ -344,9 +350,18 @@ public sealed class LiveChannelPlayback : ILiveTransport
     // A refusal returns to the last playing session. Never replace its list with a pending pick's.
     private void CommitBrowse()
     {
-        if (_pendingBrowse == null || Mine is not LivePlaying) return;
-        Browse = _pendingBrowse;
-        _pendingBrowse = null;
+        if (_session is not LivePlaying playing) return;
+        if (_startingBrowse is { } starting && starting.ChannelId == playing.ChannelId)
+        {
+            _heldBrowse = starting;
+            _startingBrowse = null;
+        }
+        if (_channelId == playing.ChannelId && _pendingBrowse != null)
+        {
+            Browse = _pendingBrowse;
+            _heldBrowse = (playing.ChannelId, Browse);
+            _pendingBrowse = null;
+        }
     }
 
     /// <param name="held">The key repeats because it is held.</param>
@@ -358,22 +373,29 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private void Go(string channelId, ChannelMove by, TvPlayChannel? channel = null, LiveBrowse? browse = null)
     {
         if (_stopped) return;
+        LiveBrowse? restore = null;
+        if (by == ChannelMove.Return)
+        {
+            var following = _deps.Tray?.FollowingGuide == GuideAddress.ToString();
+            if (_heldBrowse is { } held && held.ChannelId == channelId) Browse = held.Address;
+            if (following) restore = Browse.ReopenGuide();
+        }
         _pendingBrowse = browse;
         // Said once, when everything is of the new channel: nothing of the last one may show under its name.
         _moving++;
-        try { Move(channelId, by, channel); }
+        try { Move(channelId, by, channel, restore); }
         finally { _moving--; }
         Publish();
     }
 
-    private void Move(string channelId, ChannelMove by, TvPlayChannel? channel)
+    private void Move(string channelId, ChannelMove by, TvPlayChannel? channel, LiveBrowse? restore)
     {
         var go = ++_goes;
         // The list is of the channel it was opened from.
         var previous = _channelId;
         _channelId = channelId;
         if (previous != null && previous != channelId)
-            _deps.Tray?.ChannelChanged(channelId, by == ChannelMove.Return ? GuideAddress : null);
+            _deps.Tray?.ChannelChanged(channelId, restore);
         _picked = channel;
         _restored = _returning = _rejoining = _disabled = false;
         _rememberTimer?.Dispose();
@@ -395,6 +417,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         {
             case TunerLive:
                 Remember(state.ChannelId);
+                _startingBrowse = (state.ChannelId, _pendingBrowse ?? Browse);
                 _controller.Watch(state.ChannelId);
                 // Turned back to before its session was let go: nothing new is said of it, and its picture was dropped.
                 CommitBrowse();

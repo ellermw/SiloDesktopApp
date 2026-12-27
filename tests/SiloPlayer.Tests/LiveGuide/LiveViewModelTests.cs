@@ -160,6 +160,7 @@ public sealed class LiveViewModelTests
     private sealed class DockTray : ITvChannelTray
     {
         public LiveViewModel? Open;
+        public string? FollowingGuide => Open?.Browse.ToString();
         public void Toggle(LiveChannelPlayback channel) => throw new NotSupportedException();
         public void Type(LiveChannelPlayback channel, string digit) => throw new NotSupportedException();
         public void Close() => Open = null;
@@ -200,6 +201,69 @@ public sealed class LiveViewModelTests
         kit.Show();
         Assert.Equal(refused ? ("a", "c1") : ("b", "c2"), (reopened.FollowedChannelId, reopened.Browse.CollectionId));
         Assert.Equal(kit.Player.Browse.CollectionId, reopened.Browse.CollectionId);
+    }
+
+    [Fact]
+    public void ARefusalReturnsToTheCollectionOfTheSessionThatBecameReadyDuringTheNextTune()
+    {
+        var kit = new ChannelKit();
+        var startB = new TaskCompletionSource<TvPlaySession>();
+        var tuneC = new TaskCompletionSource<TvPlayTune>();
+        var tune = kit.OnTune;
+        kit.OnTune = id => id == "c" ? tuneC.Task : tune(id);
+        kit.OnStart = (id, _) => id == "b" ? startB.Task : Task.FromException<TvPlaySession>(Problems.Limit("server"));
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=first"));
+        kit.Player.Pick("b", LiveBrowse.Parse("collection=second"));
+        kit.Clock.Flush();
+        Assert.Equal(["b"], kit.Started);
+        kit.Player.Pick("c", LiveBrowse.Parse("collection=third"));
+        startB.SetResult(kit.Session("s2", "b"));
+        kit.Clock.Flush();
+        Assert.Equal("third", kit.Player.GuideAddress.CollectionId);
+        tuneC.SetResult(new() { Status = "session_required", Mode = "live" });
+        kit.Show();
+        Assert.Equal(["b", "c"], kit.Started);
+        Assert.Equal("b", kit.Player.ChannelId);
+        Assert.Equal("s2", kit.Player.Snapshot().Session?.Id);
+        Assert.Equal("second", kit.Player.GuideAddress.CollectionId);
+    }
+
+    [Theory]
+    [InlineData("view")]
+    [InlineData("collection")]
+    [InlineData("search")]
+    [InlineData("program")]
+    public void ARefusalFollowsThePlayingChannelWithoutReplacingNewerDockNavigation(string navigation)
+    {
+        using var p = new Page();
+        p.Collections += "," + Page.Collection("c3", "Sports");
+        var tray = new DockTray();
+        var kit = new ChannelKit
+        {
+            Tray = tray,
+            ShowInGuide = (id, at) => tray.Open = p.Open(LiveBrowse.Everything.ShowInGuide(id, at).ToString(), docked: "b"),
+        };
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=c1"));
+        kit.Show();
+        var held = new TaskCompletionSource<TvPlaySession>();
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? held.Task : start(id, body);
+        kit.Player.Pick("b", LiveBrowse.Parse("collection=c2"));
+        kit.Clock.Flush();
+        Assert.Equal(["a", "b"], kit.Started);
+        if (navigation == "program") kit.Player.ShowInGuide("c", TvTestClock.Start.AddHours(3));
+        else tray.Open = p.Open(kit.Player.GuideAddress.ToString(), docked: kit.Player.ChannelId);
+        using var dock = tray.Open!;
+        if (navigation == "view") dock.PickView(LiveView.OnNow);
+        if (navigation == "collection") dock.PickCollection("c3");
+        if (navigation == "search") dock.SetSearch("news");
+        var before = (dock.View, dock.Browse);
+        Assert.Equal("b", dock.FollowedChannelId);
+        held.SetException(Problems.Limit("server"));
+        kit.Show();
+        Assert.Equal("a", dock.FollowedChannelId);
+        Assert.Equal(before, (dock.View, dock.Browse));
+        Assert.Equal("c1", kit.Player.GuideAddress.CollectionId);
     }
 
     [Fact]
