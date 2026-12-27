@@ -26,6 +26,30 @@ public static class PlaybackMarkerUpdate
             version.MarkerSegments = accepted;
         }
     }
+    /// <summary>
+    /// The update a save from the player makes to the version it was for (official <c>patchVersionMarkers</c>): the saved kinds
+    /// alone. Where a range is new, what was recorded about the old one goes, and it is that kind's only occurrence.
+    /// </summary>
+    public static JsonElement Saved(FileVersion version, IReadOnlyDictionary<string, MarkerSpan?> ranges)
+    {
+        var payload = new Dictionary<string, object?> { ["file_id"] = version.FileId };
+        var segments = version.MarkerSegments?.Where(segment => segment is not null).ToList();
+        foreach (var (kind, range) in ranges)
+        {
+            var before = kind switch { "intro" => version.Intro, "credits" => version.Credits, "recap" => version.Recap, _ => version.Preview };
+            var same = range is { } saved ? before is not null && before.Start == saved.Start && before.End == saved.End : before is null;
+            var update = range is { } next ? new Dictionary<string, object?> { ["start_seconds"] = next.Start, ["end_seconds"] = next.End } : null;
+            if (update != null && !same)
+                foreach (var origin in new[] { "source", "provider", "confidence", "algorithm" }) update[origin] = null;
+            payload[kind] = update;
+            if (same || segments == null) continue;
+            segments.RemoveAll(segment => segment.Kind == kind);
+            if (range is { } kept) segments.Add(new() { Kind = kind, StartSeconds = kept.Start, EndSeconds = kept.End });
+        }
+        if (segments != null) payload["marker_segments"] = segments;
+        return JsonSerializer.SerializeToElement(payload);
+    }
+
     private static TimeRange? Range(JsonElement value, TimeRange? previous)
     {
         if (value.ValueKind != JsonValueKind.Object) return null;

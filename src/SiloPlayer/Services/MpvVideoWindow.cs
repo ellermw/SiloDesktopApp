@@ -236,6 +236,7 @@ public sealed class MpvVideoWindow : IDisposable
     private const uint TME_LEAVE = 0x00000002;
 
     private static readonly IntPtr IDC_ARROW = new(32512);
+    private static readonly IntPtr IDC_SIZEWE = new(32644);
 
     // Set when TrackMouseEvent is armed; cleared when WM_MOUSELEAVE fires.
     // Ensures we only re-arm after each leave — avoids piling up tracking requests.
@@ -331,7 +332,17 @@ public sealed class MpvVideoWindow : IDisposable
         // SetCursor only takes effect synchronously when we own the
         // message; otherwise the next WM_SETCURSOR will pick up the flag.
         if (_hwnd != IntPtr.Zero)
-            SetCursor(hide ? IntPtr.Zero : LoadCursorW(IntPtr.Zero, IDC_ARROW));
+            SetCursor(hide ? IntPtr.Zero : LoadCursorW(IntPtr.Zero, _sizingCursor ? IDC_SIZEWE : IDC_ARROW));
+    }
+
+    private bool _sizingCursor;
+
+    /// <summary>The pointer is over a marker's handle on the seek bar, or drags one: it shows the two-way arrow.</summary>
+    internal void SetSizingCursor(bool sizing)
+    {
+        if (_sizingCursor == sizing) return;
+        _sizingCursor = sizing;
+        if (_hwnd != IntPtr.Zero && !_cursorHidden) SetCursor(LoadCursorW(IntPtr.Zero, sizing ? IDC_SIZEWE : IDC_ARROW));
     }
 
     public void Create(IntPtr parentHwnd)
@@ -815,6 +826,11 @@ public sealed class MpvVideoWindow : IDisposable
             {
                 SetCursor(IntPtr.Zero);
                 return new IntPtr(1); // TRUE — we handled it
+            }
+            if ((lParam.ToInt64() & 0xFFFF) == 1 && _sizingCursor)
+            {
+                SetCursor(LoadCursorW(IntPtr.Zero, IDC_SIZEWE));
+                return new IntPtr(1);
             }
         }
         else if (msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK)

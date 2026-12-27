@@ -125,13 +125,13 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Theory]
-    [InlineData("intro", "FFD474", "Intro")]
-    [InlineData("recap", "FFB4C4", "Recap")]
-    [InlineData("credits", "ADA1FF", "Credits / Outro")]
-    [InlineData("preview", "B5E95E", "Preview")]
+    [InlineData("intro", "FFA251", "Intro")]
+    [InlineData("recap", "0489FF", "Recap")]
+    [InlineData("credits", "FF7AC2", "Credits / Outro")]
+    [InlineData("preview", "F2D300", "Preview")]
     public void CompletionMarkerRegionsAndHoverUseCurrentKindPalette(string kind, string bgr, string label)
     {
-        // Server #4033 uses the locked Tailwind 4.2.1 300 palette. ASS is sRGB/BGR.
+        // Official MARKER_DOT_COLORS: the Tailwind 400 shades. ASS is sRGB/BGR.
         var result = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
             local s=osc_test_state
             s.osc_disabled,s.current_alpha=false,1
