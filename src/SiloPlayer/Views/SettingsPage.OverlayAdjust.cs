@@ -19,9 +19,12 @@ public sealed partial class SettingsPage
     private const double BadgeAdjustPadding = 16;
     private const double BadgeAdjustChrome = 2 * (BadgeAdjustPadding + 1);
 
-    private Button BuildBadgeAdjust(OverlayDef definition, string badgeLabel)
+    /// <summary>One badge a settings row edits, wherever its settings are kept: the card document's own, or one the server defines.</summary>
+    private sealed record BadgeEdit(string Id, string Label, bool HasIcon, bool HasValueImages, Func<OverlayItemConfig?> Read, Action<OverlayItemConfig> Write);
+
+    private Button BuildBadgeAdjust(BadgeEdit edit)
     {
-        var id = definition.Id;
+        var (id, badgeLabel) = (edit.Id, edit.Label);
         var owner = _cardOverlayService.CaptureImageOwner();
         var presenter = new Style(typeof(FlyoutPresenter))
         {
@@ -82,12 +85,12 @@ public sealed partial class SettingsPage
         {
             flyout.Content = null;
             if (!IsCurrentCardOverlayDraft() || !_cardOverlayService.IsCurrentImageOwner(owner)
-                || _cardOverlayDraft?.Items.GetValueOrDefault(id) is not { Enabled: true } config) return;
+                || edit.Read() is not { Enabled: true } config) return;
 
             void Change(Func<OverlayItemConfig, OverlayItemConfig> change)
             {
-                if (_cardOverlayService.IsCurrentImageOwner(owner) && _cardOverlayDraft?.Items.GetValueOrDefault(id) is { Enabled: true } current)
-                    UpdateCardOverlayItem(id, change(current));
+                if (_cardOverlayService.IsCurrentImageOwner(owner) && edit.Read() is { Enabled: true } current)
+                    edit.Write(change(current));
             }
 
             var hasImages = _cardOverlayService.AdvancedAvailable
@@ -98,7 +101,7 @@ public sealed partial class SettingsPage
             body.Children.Add(title);
             body.Children.Add(BuildBadgePositionDiagram(config.Position, value => Change(item => item with { Position = value })));
             body.Children.Add(BuildBadgeColors(config.AccentColor, value => Change(item => item with { AccentColor = value })));
-            if (OverlaySupportsIcon(id))
+            if (edit.HasIcon)
             {
                 var showIcon = L("web.settings.cardOverlay.showIcon", "Show icon");
                 var presetIcon = OverlayAppearance.Resolve(_cardOverlayDraft!.Preset, null, null).PreferIcon;
@@ -120,7 +123,7 @@ public sealed partial class SettingsPage
                 body.Children.Add(iconRow);
             }
             if (hasImages)
-                body.Children.Add(BuildBadgeImageControls(id, config, owner));
+                body.Children.Add(BuildBadgeImageControls(edit, config, owner));
             var popup = ScrollbarGutter.Reserve(new ScrollViewer
             {
                 Content = body,

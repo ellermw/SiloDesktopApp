@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
 
@@ -10,6 +11,8 @@ public sealed class AdminTvAvailability(SiloApiClient client, AdminMonitorAuthor
     private long _epoch;
     private long _revision;
     private bool? _supported;
+    private long _pendingEpoch;
+    private Task<AdminTvAccessSettings?>? _pending;
 
     public event Action? Changed;
 
@@ -32,31 +35,45 @@ public sealed class AdminTvAvailability(SiloApiClient client, AdminMonitorAuthor
         Changed?.Invoke();
     }
 
-    public async Task ProbeAsync(MonitorAuthorityLease owner)
+    public Task ProbeAsync(MonitorAuthorityLease owner) => SettingsAsync(owner, probeOnly: true);
+
+    internal Task<AdminTvAccessSettings?> SettingsAsync(MonitorAuthorityLease owner, bool probeOnly = false)
     {
-        long revision;
         lock (_gate)
         {
-            if (!owner.IsCurrent || Current != null) return;
-            revision = ++_revision;
+            if (!owner.IsCurrent || !ReferenceEquals(owner.Owner, authority) || Current == false || probeOnly && Current != null)
+                return Task.FromResult<AdminTvAccessSettings?>(null);
+            if (_pendingEpoch == owner.Epoch && _pending is { IsCompleted: false }) return _pending;
+            _pendingEpoch = owner.Epoch;
+            return _pending = ReadAsync(owner.Epoch, ++_revision);
         }
+    }
+
+    private async Task<AdminTvAccessSettings?> ReadAsync(long epoch, long revision)
+    {
+        // Publish the shared task first. No single caller owns another page's request.
+        await Task.Yield();
+        AdminTvAccessSettings? settings = null;
         bool supported;
         try
         {
-            await client.AdminCollectionSendAsync(owner, HttpMethod.Get, SettingsPath).ConfigureAwait(false);
+            using var lease = authority.Capture();
+            if (lease.Epoch != epoch) return null;
+            settings = await new AdminTvAccessApi(client).SettingsAsync(lease).ConfigureAwait(false);
             supported = true;
         }
         catch (Exception error)
         {
-            if (!owner.IsCurrent) return;
             supported = error is not ApiException { StatusCode: 404 or 405 or 501 };
         }
         lock (_gate)
         {
-            if (!owner.IsCurrent || revision != _revision || (_epoch == owner.Epoch && _supported == supported)) return;
-            _epoch = owner.Epoch;
+            if (epoch != authority.Epoch || !authority.IsAvailable || revision != _revision) return null;
+            if (_epoch == epoch && _supported == supported) return settings;
+            _epoch = epoch;
             _supported = supported;
         }
         Changed?.Invoke();
+        return settings;
     }
 }

@@ -20,6 +20,7 @@ internal sealed class LiveOverlay
     private readonly XamlRoot _root;
     private readonly Action<Border, double, double> _fit;
     private readonly DependencyObject? _opener;
+    private Action? _uncover;
     private bool _closed;
 
     /// <param name="fit">Sizes and places the surface for the window's width and height.</param>
@@ -42,6 +43,7 @@ internal sealed class LiveOverlay
         _scrim.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
         Localized.SetDirection(_scrim, true);
         _popup = new Popup { XamlRoot = root, Child = _scrim, IsLightDismissEnabled = false };
+        _popup.Closed += (_, _) => Close();
         Fit();
         root.Changed += OnRootChanged;
     }
@@ -54,7 +56,10 @@ internal sealed class LiveOverlay
 
     internal void Open(Func<Control?>? focus = null)
     {
-        _popup.IsOpen = true;
+        if (_closed || _popup.IsOpen) return;
+        _uncover = App.MainWindowInstance?.CoverLiveDockPicture(_root);
+        try { _popup.IsOpen = true; }
+        catch { Close(); throw; }
         var content = (FrameworkElement)_surface.Child;
         void Settle(object sender, RoutedEventArgs args)
         {
@@ -71,10 +76,18 @@ internal sealed class LiveOverlay
         if (_closed) return;
         _closed = true;
         _root.Changed -= OnRootChanged;
-        _popup.IsOpen = false;
-        _surface.Child = null;
-        _popup.Child = null;
-        Closed?.Invoke();
+        try
+        {
+            _popup.IsOpen = false;
+            _surface.Child = null;
+            _popup.Child = null;
+            Closed?.Invoke();
+        }
+        finally
+        {
+            _uncover?.Invoke();
+            _uncover = null;
+        }
         // Once the page has laid out what the dialog changed: the control that has the focus next may have just come.
         LiveUi.FocusSoon(() => _opener is Control { IsLoaded: true, IsEnabled: true, Visibility: Visibility.Visible } opener ? opener : ReturnFocus?.Invoke());
     }

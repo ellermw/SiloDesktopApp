@@ -38,7 +38,7 @@ public sealed partial class AdminHomeSectionsPage
             // An unknown or malformed ?page= opens Home, so a stale or hand-edited link still lands somewhere.
             var requested = _route.Get("page"); var desired = requested != null && _libraries.Any(library => library.Id == requested) ? new AdminHomeSectionScope("library", requested) : AdminHomeSectionScope.Home;
             _pages.Set(PageEntries(), desired);
-            if (_scope != desired) { _scope = desired; CloseEditor(); await _controller!.OpenAsync(_scope); }
+            if (_scope != desired) { _scope = desired; CloseEditor(); await OpenRowsAsync(_controller!); }
             await LoadCollectionNamesAsync();
         }
         catch (Exception) { if (_active && owner.IsCurrent) { _librariesFailed = true; Render(); } }
@@ -74,14 +74,14 @@ public sealed partial class AdminHomeSectionsPage
     private async void PageChosen(object key)
     {
         if (key is not AdminHomeSectionScope scope || scope == _scope || _controller == null) return;
-        if (_controller.State.Busy || !await CanLeaveAsync()) { _pages.Select(_scope); return; }
+        if (_controller.State.Busy || OnNowBusy || !await CanLeaveAsync()) { _pages.Select(_scope); return; }
         _pages.Select(scope);
         CloseEditor(); _dialogRevision++; _dialog?.Hide(); _scope = scope; _selection.Clear(); _selectMode = false; _collectionsLoaded = false; _collectionNames.Clear();
         var query = AdminHomeSectionsLinks.WithoutLinks(_route.Query) ?? new Dictionary<string, string>();
         query["page"] = scope.LibraryId ?? "home";
         _route = new(AdminRoute.HomeSections, query); AdminShellPage.TryReplace(this, _route);
         var controller = _controller;
-        await controller.OpenAsync(scope);
+        await OpenRowsAsync(controller);
         if (_active && ReferenceEquals(controller, _controller)) { await LoadCollectionNamesAsync(); await LoadDefaultsAsync(); }
     }
 
@@ -147,7 +147,7 @@ public sealed partial class AdminHomeSectionsPage
     /// </summary>
     private void AfterLinkedAdd(string? id, string? back)
     {
-        var rows = _controller?.State.Snapshot?.Rows ?? [];
+        var rows = _controller?.State.Snapshot is { } snapshot ? MergedRows(snapshot) : [];
         var at = id == null ? -1 : rows.ToList().FindIndex(row => row.Id == id);
         if (id == null) { if (back != null) AdminShellPage.TryOpenHref(back); return; }
         var position = at == -1 ? rows.Count : at + 1; var total = rows.Count;

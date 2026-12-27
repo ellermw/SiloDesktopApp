@@ -39,6 +39,9 @@ internal sealed class LiveTvTransportStream
         _parameters = [.. Unit(0x67, SequenceParameters()), .. Unit(0x68, PictureParameters())];
     }
 
+    /// <summary>The captions inside its pictures; none unless there are some.</summary>
+    internal LiveTvCaptions? Captions { get; init; }
+
     /// <summary>One segment of this many pictures, the first shown at <paramref name="first"/>.</summary>
     /// <param name="restart">The source came back: a new encoder, whose clocks and counters begin anew.</param>
     internal byte[] Segment(long first, int pictures, bool restart = false)
@@ -51,12 +54,14 @@ internal sealed class LiveTvTransportStream
         using var packets = new MemoryStream();
         Tables(packets);
         _keyframe++;
+        Captions?.Begin();
         for (var picture = 0; picture < pictures; picture++)
         {
             var shown = first + picture * (long)PictureTicks;
+            byte[] captions = Captions == null ? [] : Unit(0x06, Captions.Next());
             byte[] unit = picture == 0
-                ? [.. Unit(0x09, [0xF0]), .. _parameters, .. Unit(0x65, Keyframe())]
-                : [.. Unit(0x09, [0xF0]), .. Unit(0x41, Change(picture))];
+                ? [.. Unit(0x09, [0xF0]), .. _parameters, .. captions, .. Unit(0x65, Keyframe())]
+                : [.. Unit(0x09, [0xF0]), .. captions, .. Unit(0x41, Change(picture))];
             Packets(packets, VideoPid, Piece(0xE0, shown, unit, bounded: false), clock: shown - Lead, random: picture == 0);
             for (; _soundAt < shown + PictureTicks; _soundAt += SoundTicks)
                 Packets(packets, AudioPid, Piece(0xC0, _soundAt, Silence, bounded: true));

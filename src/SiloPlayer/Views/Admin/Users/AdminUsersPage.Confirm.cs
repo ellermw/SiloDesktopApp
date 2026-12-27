@@ -127,6 +127,7 @@ public sealed partial class AdminUsersPage
         await CheckListCapabilityAsync(write.Operation, generation);
         write = await GuardedAsync(write, generation);
         RequireGeneration(generation);
+        if (FormBlocked(write.Operation)) return;
         var account = review.User.Text("id");
         bool Unconfirmed() => _workspace.OutcomeUnknownFor(account, write.Operation) || _workspace.NeedsReviewFor(account, write.Operation);
         string? notice = null;

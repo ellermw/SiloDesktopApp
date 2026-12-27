@@ -147,6 +147,8 @@ public sealed partial class AdminUserResourcesApi(SiloApiClient client)
         if (string.IsNullOrWhiteSpace(body.Text("name")) || body.Text("name").Length > 512) throw new ArgumentException("Enter a group name.");
         foreach (var key in new[] { "max_streams", "max_transcodes", "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps" })
             if (body.Member(key) != null && body.Number(key, -1) < 0) throw new ArgumentException("Limits must be whole numbers of at least zero.");
+        // Standard live streams count -1 as unlimited and 0 as none.
+        if (body.Member("conditional_live_streams") != null && body.Number("conditional_live_streams", -2) < -1) throw new ArgumentException("Standard live streams must be -1 (unlimited) or a whole number of at least zero.");
         if (body.Member("max_profiles") != null && body.Number("max_profiles") < 1) throw new ArgumentException("At least one profile is required.");
         if (body.Member("library_ids") is { ValueKind: JsonValueKind.Array } ids) foreach (var id in ids.EnumerateArray()) NumericId(id.GetString() ?? "");
     }

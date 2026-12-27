@@ -77,12 +77,15 @@ public sealed partial class AdminShellPage : Page
     private readonly IReadOnlyList<IAdminNavBadgeSource> _badgeSources;
     private readonly AdminIssueSettingsAvailability? _issueSettingsAvailability;
     private readonly AdminTvAvailability? _tvAvailability;
+    private readonly AdminLiveViewersStore? _liveViewers;
     private readonly AdminIssueCountStore? _issueCounts;
     private bool? _issueSettingsSupported;
     private bool? _issueQueueSupported;
     private bool? _tvSupported;
     private MonitorAuthorityLease? _lease;
     private IDisposable? _reads;
+    /// <summary>The one demand for the live viewers: Activity and the Dashboard, shown in this shell, share its reads.</summary>
+    private IDisposable? _liveReads;
     private AdminRoute _route = AdminRoute.Dashboard;
     private AdminRouteRequest _request = new(AdminRoute.Dashboard);
     private AdminIndicatorBuildInfo? _build;
@@ -120,6 +123,7 @@ public sealed partial class AdminShellPage : Page
             _accessibility = App.Services.GetService<AccessibilityService>();
             _issueSettingsAvailability = App.Services.GetService<AdminIssueSettingsAvailability>();
             _tvAvailability = App.Services.GetService<AdminTvAvailability>();
+            _liveViewers = App.Services.GetService<AdminLiveViewersStore>();
             _issueCounts = App.Services.GetService<AdminIssueCountStore>();
         }
         catch (InvalidOperationException) { }
@@ -388,6 +392,7 @@ public sealed partial class AdminShellPage : Page
         if (App.MainWindowInstance is { } window) SetActivityButtonSuppressed(window.IsAdminActivitySuppressed);
         _authority.AvailabilityChanged += OnAvailabilityChanged;
         if (_store != null) _store.Changed += OnStoreChanged;
+        if (_liveViewers != null) _liveViewers.Changed += OnStreamsChanged;
         foreach (var source in _badgeSources) source.Changed += OnBadgeChanged;
         if (_theme != null) _theme.PaletteChanged += OnPaletteChanged;
         if (_accessibility != null) _accessibility.TextScaleChanged += OnTextScaleChanged;
@@ -462,6 +467,7 @@ public sealed partial class AdminShellPage : Page
         _active = false;
         if (_authority != null) _authority.AvailabilityChanged -= OnAvailabilityChanged;
         if (_store != null) _store.Changed -= OnStoreChanged;
+        if (_liveViewers != null) _liveViewers.Changed -= OnStreamsChanged;
         foreach (var source in _badgeSources) source.Changed -= OnBadgeChanged;
         if (_theme != null) _theme.PaletteChanged -= OnPaletteChanged;
         if (_accessibility != null) _accessibility.TextScaleChanged -= OnTextScaleChanged;
@@ -484,6 +490,8 @@ public sealed partial class AdminShellPage : Page
         _restartBannerHost.Visibility = Visibility.Collapsed;
         _reads?.Dispose();
         _reads = null;
+        _liveReads?.Dispose();
+        _liveReads = null;
         _lease?.Dispose();
         _lease = null;
         _build = null;
@@ -520,7 +528,7 @@ public sealed partial class AdminShellPage : Page
         SynchronizeActivityReads();
         _desktopActivity.Eligible = true;
         _narrowActivity.Eligible = true;
-        if (_store != null) _sessionCount = _store.Current.Sessions.Count;
+        _sessionCount = CountStreams();
         _ = LoadBuildAsync(_lease);
         _ = LoadBrandingAsync(_lease);
         _ = LoadServerStatusAsync(_lease, force: true);
@@ -589,13 +597,24 @@ public sealed partial class AdminShellPage : Page
         });
     }
 
-    private void OnStoreChanged(ServerActivitySnapshot snapshot) => DispatcherQueue?.TryEnqueue(() =>
+    private void OnStoreChanged(ServerActivitySnapshot snapshot) => OnStreamsChanged();
+
+    private void OnStreamsChanged() => DispatcherQueue?.TryEnqueue(() =>
     {
-        snapshot = _store?.Current ?? ServerActivitySnapshot.Empty;
-        if (!_active || _lease?.IsCurrent != true || snapshot.Epoch != _lease.Epoch || snapshot.Sessions.Count == _sessionCount) return;
-        _sessionCount = snapshot.Sessions.Count;
+        if (!_active || _lease?.IsCurrent != true) return;
+        var count = CountStreams();
+        if (count == _sessionCount) return;
+        _sessionCount = count;
         RefreshSidebars();
     });
+
+    /// <summary>How many streams run now, from the library and live, as Activity counts them (WebUI <c>useStreamCount</c>).</summary>
+    private int CountStreams()
+    {
+        var library = _store?.Current;
+        var live = _liveViewers?.Current;
+        return (library?.Epoch == _lease?.Epoch ? library?.Sessions.Count ?? 0 : 0) + (live?.Epoch == _lease?.Epoch ? live?.Entries.Count ?? 0 : 0);
+    }
 
     public void Navigate(AdminRouteRequest request) => Navigate(request, initialMount: false);
 
@@ -647,6 +666,8 @@ public sealed partial class AdminShellPage : Page
         AttachRestartBanner();
         AttachLoggingHealth();
         ApplyTextSize();
+        // Live channels may have been turned on or off there.
+        if (_route == AdminRoute.LiveTvSettings && route != _route) _ = _liveViewers?.SettingsChangedAsync();
         _route = route;
         _topics.Arrive(AdminNavigation.TopicOf(route));
         ApplyRouteTitles();
@@ -1006,11 +1027,16 @@ public sealed partial class AdminShellPage : Page
     {
         // The sidebar's live session badge is also hidden when the host is suppressed.
         if (_active && !_activityButtonSuppressed && _lease?.IsCurrent == true)
+        {
             _reads ??= _store?.AcquireReads();
+            _liveReads ??= _liveViewers?.AcquireReads();
+        }
         else
         {
             _reads?.Dispose();
             _reads = null;
+            _liveReads?.Dispose();
+            _liveReads = null;
         }
     }
 

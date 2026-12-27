@@ -73,6 +73,19 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void AProgramReturnsItsStatsAfterBrowsingEvenWithoutAnotherSample() => Assert.Equal("passed", Scheduled("""
+        on_air()
+        handlers['osc-toggle-stats']()
+        assert(s.stats_panel_rect and s.stats_rows_sent, 'no program stats')
+        sent = {}
+        handlers['osc-live-browsing']('true', '0', '0')
+        handlers['osc-live-browsing']('true', '0.4', '0') shown(1)
+        assert(not s.stats_panel_rect and not has(table.concat(sent, '|'), 'silo-stats-panel-rows'), 'hidden program stats were sent')
+        handlers['osc-live-browsing']('false')
+        assert(s.stats_panel_rect and has(table.concat(sent, '|'), 'silo-stats-panel-rows update'), 'the program did not return its rows')
+        """));
+
+    [Fact]
     public void ClosingTheListReturnsFocusToChannelsOnLiveAndScheduledChannels() => Assert.Equal("passed", Scheduled("""
         local function check()
             hud({channels=true}) cover({on=false}) shown(1)

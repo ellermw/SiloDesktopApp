@@ -20,8 +20,10 @@ public sealed class AdminActivityListState
     public string Search { get; set; } = "";
     public string? MethodFilter { get; set; }
     public string? NodeFilter { get; set; }
-    /// <summary>"movie" or "episode" (e130f262d: the Series chip selects episodes, keeping show-level "series" rows).</summary>
+    /// <summary>"movie", "episode" (e130f262d: the Series chip selects episodes, keeping show-level "series" rows) or <see cref="LiveType"/>.</summary>
     public string? TypeFilter { get; set; }
+    /// <summary>People watching a live channel, and no library session.</summary>
+    public const string LiveType = "live";
     public ActivitySortField SortField { get; private set; } = ActivitySortField.Started;
     public bool SortAscending { get; private set; }
 
@@ -53,8 +55,9 @@ public sealed class AdminActivityListState
         SiloDirectOnly = false;
     }
 
-    public static IReadOnlyList<ActivityMethodCount> MethodCounts(IEnumerable<AdminActivitySession> sessions) =>
-        sessions.GroupBy(AdminActivityPresentation.ClassifyActivityMethod)
+    /// <param name="live">People watching live channels, counted with the library's sessions.</param>
+    public static IReadOnlyList<ActivityMethodCount> MethodCounts(IEnumerable<AdminActivitySession> sessions, IEnumerable<AdminLiveEntry>? live = null) =>
+        sessions.Select(AdminActivityPresentation.ClassifyActivityMethod).Concat((live ?? []).Select(entry => entry.Method)).GroupBy(method => method)
             .OrderBy(group => group.Key, Comparer<string>.Create(AdminActivityPresentation.CompareActivityMethods))
             .Select(group => new ActivityMethodCount(AdminActivityPresentation.MethodMeta(group.Key), group.Count()))
             .ToArray();
@@ -93,6 +96,15 @@ public sealed class AdminActivityListState
             return cmp != 0 ? cmp : a.index.CompareTo(b.index);
         });
         return indexed.Select(item => item.session).ToArray();
+    }
+
+    /// <summary>The live entries the search and filters keep. They have no library routing nodes and never travel over Silo Direct.</summary>
+    public IReadOnlyList<AdminLiveEntry> ApplyLive(IReadOnlyList<AdminLiveEntry> entries)
+    {
+        if (NodeFilter != null || SiloDirectOnly || TypeFilter is not (null or LiveType)) return [];
+        return entries.Where(entry => (MethodFilter == null || MethodFilter == entry.Method) &&
+            (Search.Length == 0 || Contains(entry.UserName, Search) || Contains(entry.Viewer.ProfileName, Search) || Contains(entry.Channel, Search) ||
+                Contains(entry.Viewer.ProgramTitle, Search) || Contains(AdminLiveActivityPresentation.ClientAndPlatform(entry.Viewer), Search))).ToArray();
     }
 
     private static bool Contains(string? value, string q) =>

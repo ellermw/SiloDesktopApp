@@ -67,6 +67,7 @@ public sealed partial class SettingsPage : Page
     private CardOverlayPrefs? _cardOverlayDraft;
     private string _cardOverlayPreviewVariant = "movie";
     private CancellationTokenSource? _overlaySaveCts;
+    private Task _overlaySaveTask = Task.CompletedTask;
     private bool _rememberLibraryPagesLoaded;
     private bool _pageInitialized;
     private bool _selectingInitialSettingsSection;
@@ -636,6 +637,8 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_settingsVisit;
+        if (App.Services.GetService<NavigationService>() is { IsRefreshingCurrentEntry: false } navigation)
+            ++navigation.SettingsProfileUseRevision;
         _deviceApproval = null;
         ViewModel.CancelLibraryCardRead();
         _watchProviderRead?.Cancel();
@@ -2122,6 +2125,8 @@ _webhookPlexAuthCts?.Cancel();
     }
 
     private int _overlayLoadGeneration;
+    private bool _restoringOverlays;
+    private Button? _restoreOverlayDefaults;
     private IReadOnlySet<string> _overlayShownRatings = new HashSet<string>();
     private bool OverlayOffered(string id) => id switch
     {
@@ -2135,28 +2140,27 @@ _webhookPlexAuthCts?.Cancel();
     };
     private async Task LoadCardOverlaySettingsAsync()
     {
+        if (_restoringOverlays) return;
         var generation = ++_overlayLoadGeneration;
         var client = App.Services.GetRequiredService<SiloApiClient>(); var context = client.CaptureContext();
         // The draft belongs to the profile; reconnect catch-up retires only the request context.
         var draftOwner = client.CaptureIdentityContext();
         try
         {
-            var retryCounts = _cardOverlayService.CountsReadFailed;
-            await _cardOverlayService.EnsureLoadedAsync();
-            if (retryCounts && _cardOverlayService.CountsReadFailed && client.IsCurrentContext(context))
-                await _cardOverlayService.RefreshUnstartedCountsAsync();
+            await _cardOverlayService.LoadForSettingsAsync();
             var catalog = App.Services.GetRequiredService<CatalogApi>();
             IReadOnlySet<string> shown;
             try { shown = await catalog.GetShownRatingSourcesAsync(); }
             catch { shown = catalog.CachedShownRatingSources; }
-            if (generation != _overlayLoadGeneration || !client.IsCurrentContext(context)) return;
+            if (generation != _overlayLoadGeneration || !client.IsCurrentContext(context) || !_cardOverlayService.IsLoadedFor(draftOwner)) return;
             _overlayShownRatings = shown;
             _cardOverlayDraft = _cardOverlayService.GetDocument();
+            _customOverlayDraft = _cardOverlayService.CanEditCustomOverlays ? _cardOverlayService.CustomPreferences : null;
             _cardOverlayDraftOwner = draftOwner;
             CardOverlaysDisabledBanner.Visibility = _cardOverlayService.Enabled
                 ? Visibility.Collapsed
                 : Visibility.Visible;
-            var editable = _cardOverlayService.Enabled && _cardOverlayService.ProfileBadgesEnabled;
+            var editable = _cardOverlayService.Enabled && _cardOverlayService.ProfileBadgesEnabled && _cardOverlayService.OverlayDocumentAvailable;
             CardOverlaysContentHost.Opacity = editable ? 1 : 0.5;
             CardOverlaysContentHost.IsHitTestVisible = editable;
             BuildCardOverlayGeneralControls();
@@ -2165,11 +2169,42 @@ _webhookPlexAuthCts?.Cancel();
             BuildCardOverlayPresetCards();
             UpdateCardOverlayPreview();
             SetSettingsEnabled(CardOverlaysContentHost, editable);
+            // Choices that could not be read are not offered for editing: a save would replace them unseen.
+            if (_customOverlayGroup is not null && !_cardOverlayService.CanEditCustomOverlays) SetSettingsEnabled(_customOverlayGroup, false);
         }
         catch (Exception ex)
         {
             if (generation == _overlayLoadGeneration && client.IsCurrentContext(context)) ViewModel.ErrorMessage = $"Failed to load card overlays: {ex.DisplayMessage()}";
         }
+    }
+
+    private void UpdateRestoreOverlayVisibility()
+    {
+        if (_restoreOverlayDefaults is not null)
+            _restoreOverlayDefaults.Visibility = _cardOverlayService.HasProfileOverride || _cardOverlayService.HasCustomOverride
+                ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task RestoreCardOverlaysAsync(ApiIdentityContext owner)
+    {
+        if (!_cardOverlayService.IsCurrentImageOwner(owner) || !IsCurrentCardOverlayDraft()) return;
+        _restoringOverlays = true;
+        ++_overlayLoadGeneration;
+        // Cancel the delays, not dispatched PUTs. The service drains those before deleting.
+        Interlocked.Exchange(ref _overlaySaveCts, null)?.Cancel();
+        Interlocked.Exchange(ref _customOverlaySaveCts, null)?.Cancel();
+        SetSettingsEnabled(CardOverlaysGeneralHost, false);
+        SetSettingsEnabled(CardOverlaysContentHost, false);
+        _cardOverlayDraft = null;
+        _customOverlayDraft = null;
+        string? error = null;
+        try { await _cardOverlayService.RestoreServerDefaultsAsync(owner); }
+        catch (Exception ex) { error = $"Couldn't restore all badge settings: {ex.DisplayMessage()}"; }
+        finally { _restoringOverlays = false; }
+        // Even a failed second DELETE leaves the built-in document cleared.
+        if (!_cardOverlayService.IsCurrentImageOwner(owner)) return;
+        await LoadCardOverlaySettingsAsync();
+        if (error is not null && _cardOverlayService.IsCurrentImageOwner(owner)) ViewModel.ErrorMessage = error;
     }
 
     private void BuildCardOverlayGeneralControls()
@@ -2198,18 +2233,18 @@ _webhookPlexAuthCts?.Cancel();
         var badgeRow = SettingsRow("Card overlay badges", "Show overlay badges on media cards for this profile.", out var badgeControl);
         badgeControl.Children.Add(badges); body.Children.Add(badgeRow);
         var afterBadges = body.Children.Count;
-        if (_cardOverlayService.HasProfileOverride)
+        _restoreOverlayDefaults = new Button { Content = "Restore default server settings", HorizontalAlignment = HorizontalAlignment.Left };
+        UpdateRestoreOverlayVisibility();
+        _restoreOverlayDefaults.Click += async (_, _) =>
         {
-            var restore = new Button { Content = "Restore default server settings", HorizontalAlignment = HorizontalAlignment.Left };
-            restore.Click += async (_, _) =>
-            {
-                if (!await ConfirmAsync("Restore default server settings", "Discard your badge customizations and follow the server defaults again, including later administrator changes?")) return;
-                restore.IsEnabled = false;
-                try { await _cardOverlayService.RestoreServerDefaultsAsync(); await LoadCardOverlaySettingsAsync(); }
-                catch (Exception ex) { ViewModel.ErrorMessage = ex.DisplayMessage(); restore.IsEnabled = true; }
-            };
-            body.Children.Add(restore);
-        }
+            var owner = _cardOverlayDraftOwner ?? _cardOverlayService.CaptureImageOwner();
+            if (!IsCurrentCardOverlayDraft()) return;
+            if (!await ConfirmAsync("Restore default server settings", "Discard your badge customizations and follow the server defaults again, including later administrator changes?")) return;
+            await RestoreCardOverlaysAsync(owner);
+        };
+        body.Children.Add(_restoreOverlayDefaults);
+        if (!_cardOverlayService.OverlayDocumentAvailable || (_cardOverlayService.SupportsCustomOverlays && !_cardOverlayService.CanEditCustomOverlays && _cardOverlayService.CustomOverlays.Count == 0))
+            body.Children.Add(SecondaryText("Couldn't load all badge settings. Reopen this page to retry."));
         if (!_cardOverlayService.GeneralPreferencesAvailable)
         {
             body.Children.Add(SecondaryText("These controls need a compatible server and successfully loaded profile settings. Reopen this page to retry."));
@@ -2345,6 +2380,7 @@ _webhookPlexAuthCts?.Cancel();
             card.Child = stack;
             CardOverlayControlsContainer.Children.Add(card);
         }
+        if (BuildCustomOverlayGroup() is { } custom) CardOverlayControlsContainer.Children.Add(custom);
     }
 
     private void CardOverlaySectionTab_Click(object sender, RoutedEventArgs e)
@@ -2368,26 +2404,36 @@ _webhookPlexAuthCts?.Cancel();
 
     private FrameworkElement BuildCardOverlayRow(OverlayDef definition, OverlayItemConfig initial)
     {
-        var grid = new Grid { ColumnSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var label = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         var badgeKey = Regex.Replace(definition.Id, "_([a-z])", match => match.Groups[1].Value.ToUpperInvariant());
         var badgeLabel = definition.Id == "availability" ? L("web.settings.overlays.badge.availability.label", definition.Label)
             : L($"web.settings.overlays.badge.{badgeKey}.label", definition.Label);
-        label.Children.Add(new TextBlock { Text = badgeLabel, FontSize = 14, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap });
-        label.Children.Add(new TextBlock
-        {
-            Text = OverlayDescription(definition.Id),
-            FontSize = 11,
-            Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
-            TextWrapping = TextWrapping.Wrap,
-        });
         var suppressed = initial.Enabled && _cardOverlayDraft is not null &&
             _cardOverlayService.SuppressesStandalone(definition.Id, _cardOverlayDraft.Items);
         var hint = suppressed
             ? "Hidden while a combined badge is enabled."
             : OverlayAvailabilityNote(definition.Id);
+        return BuildBadgeRow(new(definition.Id, badgeLabel, OverlaySupportsIcon(definition.Id), OverlaySupportsValueImages(definition.Id),
+            () => _cardOverlayDraft?.Items.GetValueOrDefault(definition.Id), config => UpdateCardOverlayItem(definition.Id, config)),
+            OverlayDescription(definition.Id), hint, initial);
+    }
+
+    private FrameworkElement BuildBadgeRow(BadgeEdit edit, string? description, string? hint, OverlayItemConfig initial)
+    {
+        var grid = new Grid { ColumnSpacing = 16 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var label = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        label.Children.Add(new TextBlock { Text = edit.Label, FontSize = 14, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            label.Children.Add(new TextBlock
+            {
+                Text = description,
+                FontSize = 11,
+                Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
         if (!string.IsNullOrWhiteSpace(hint))
         {
             label.Children.Add(new TextBlock
@@ -2402,15 +2448,17 @@ _webhookPlexAuthCts?.Cancel();
         grid.Children.Add(label);
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var adjust = BuildBadgeAdjust(definition, badgeLabel);
+        var adjust = BuildBadgeAdjust(edit);
         adjust.Visibility = initial.Enabled ? Visibility.Visible : Visibility.Collapsed;
         var enabled = new ToggleSwitch { IsOn = initial.Enabled, OnContent = "", OffContent = "", MinWidth = 0 };
-        AutomationProperties.SetName(enabled, badgeLabel);
+        AutomationProperties.SetName(enabled, edit.Label);
         enabled.Toggled += (_, _) =>
         {
-            if (_cardOverlayDraft?.Items.GetValueOrDefault(definition.Id) is not { } current || current.Enabled == enabled.IsOn) return;
+            if (edit.Read() is not { } current || current.Enabled == enabled.IsOn) return;
+            edit.Write(current with { Enabled = enabled.IsOn });
+            // A reload or an owner change can make the row read-only while it is mounted.
+            enabled.IsOn = edit.Read()?.Enabled ?? current.Enabled;
             adjust.Visibility = enabled.IsOn ? Visibility.Visible : Visibility.Collapsed;
-            UpdateCardOverlayItem(definition.Id, current with { Enabled = enabled.IsOn });
         };
         controls.Children.Add(adjust);
         controls.Children.Add(enabled);
@@ -2433,6 +2481,9 @@ _webhookPlexAuthCts?.Cancel();
 
     private static bool OverlaySupportsIcon(string id) => id is not
         ("year" or "container" or "release_type" or "edition" or "rating_imdb" or "rating_tmdb" or "rating_rt" or "rating_rt_audience");
+
+    private static bool OverlaySupportsValueImages(string id) => id is "resolution" or "hdr" or "resolution_hdr" or "resolution_hdr_audio" or "audio" or "audio_channels" or "video_codec"
+        or "container" or "aspect_ratio" or "release_type" or "edition" or "content_rating" or "original_language" or "studio" or "network" or "show_status";
 
     private static readonly (string Id, string Label, string Description)[] CardOverlayPresets =
     [
@@ -2522,16 +2573,18 @@ _webhookPlexAuthCts?.Cancel();
         var previous = Interlocked.Exchange(ref _overlaySaveCts, cts);
         previous?.Cancel();
         previous?.Dispose();
-        _ = SaveCardOverlayAfterDelayAsync(snapshot, cts, owner);
+        _overlaySaveTask = SaveCardOverlayAfterDelayAsync(snapshot, cts, owner, _overlaySaveTask);
     }
 
-    private async Task SaveCardOverlayAfterDelayAsync(CardOverlayPrefs snapshot, CancellationTokenSource ownerCts, ApiIdentityContext owner)
+    private async Task SaveCardOverlayAfterDelayAsync(CardOverlayPrefs snapshot, CancellationTokenSource ownerCts, ApiIdentityContext owner, Task previousSave)
     {
         try
         {
-            await Task.Delay(250, ownerCts.Token);
-            if (!_cardOverlayService.IsCurrentImageOwner(owner)) return;
-            await _cardOverlayService.SaveAsync(snapshot, ownerCts.Token);
+            // A successful built-in PUT advances the load generation. Start the next save only afterwards.
+            await Task.WhenAll(previousSave, Task.Delay(250, ownerCts.Token));
+            if (!ReferenceEquals(_overlaySaveCts, ownerCts) || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
+            await _cardOverlayService.SaveAsync(snapshot);
+            if (_cardOverlayService.IsCurrentImageOwner(owner) && !_restoringOverlays) UpdateRestoreOverlayVisibility();
             if (ReferenceEquals(_overlaySaveCts, ownerCts)) ViewModel.StatusMessage = "Setting saved";
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested) { }
@@ -2548,7 +2601,7 @@ _webhookPlexAuthCts?.Cancel();
 
     private global::SiloPlayer.Controls.CardBadgeHosts? _cardPreviewHosts;
     private ApiIdentityContext? _cardOverlayDraftOwner;
-    private bool IsCurrentCardOverlayDraft() => _cardOverlayDraftOwner is not { } owner || _cardOverlayService.IsCurrentImageOwner(owner);
+    private bool IsCurrentCardOverlayDraft() => !_restoringOverlays && (_cardOverlayDraftOwner is not { } owner || _cardOverlayService.IsCurrentImageOwner(owner));
     private void UpdateCardOverlayPreview()
     {
         if (_cardOverlayDraft is null || !IsCurrentCardOverlayDraft()) return;
@@ -6628,11 +6681,19 @@ _webhookPlexAuthCts?.Cancel();
             _ => L("web.profiles.helpers.access.anyQuality", "Any quality"),
         };
         var age = profile.MaxAdvisoryAge.HasValue ? $"Advisory age {profile.MaxAdvisoryAge} and under{(profile.RequireAdvisoryAge ? "; rated titles only" : "")}" : null;
-        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests") }.Where(value => value != null));
+        var tagCount = profile.ExcludedTags?.Count ?? 0;
+        var hiddenTags = tagCount == 0 ? null : L("web.profiles.helpers.access.hiddenTags", tagCount == 1 ? "Hides 1 tag" : $"Hides {tagCount} tags",
+            Args(("count", tagCount), ("count_text", tagCount.ToString("N0", AppStrings.FormatCulture))));
+        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests"), hiddenTags }.Where(value => value != null));
     }
 
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
     {
+        var navigation = App.Services.GetRequiredService<NavigationService>();
+        var chosen = ++navigation.SettingsProfileUseRevision;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var current = client.CaptureIdentityContext();
+        bool StillChosen() => chosen == navigation.SettingsProfileUseRevision;
         string? profileToken = null;
         if (profile.HasPin)
         {
@@ -6718,17 +6779,21 @@ _webhookPlexAuthCts?.Cancel();
             };
 
             await dialog.ShowAsync();
-            if (!verified) return;
+            if (!verified || !StillChosen() || !client.IsCurrentIdentityContext(current)) return;
         }
 
         var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-        auth.SelectProfile(profile.Id, profileToken, profile);
+        if (App.Services.GetService<PlayerService>() is { } player && !await player.CloseBeforeProfileSwitchAsync(profile.Id)) return;
+        if (!StillChosen() || !client.IsCurrentIdentityContext(current)) return;
+        auth.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
         App.Services.GetRequiredService<CatalogApi>().InvalidateLibraryCache();
         var settingsService = App.Services.GetRequiredService<SiloPlayer.Core.Services.SettingsService>();
         var settings = settingsService.Load();
         settings.LastProfileId = profile.Id;
         settingsService.Save(settings);
-        await LoadProfilesAsync();
+        var selected = client.CaptureIdentityContext();
+        if (navigation.Frame?.Content is SettingsPage settingsPage) await settingsPage.LoadProfilesAsync();
+        if (!StillChosen() || !client.IsCurrentIdentityContext(selected)) return;
         App.MainWindowInstance?.NavigateToHome();
     }
 
@@ -7096,46 +7161,14 @@ _webhookPlexAuthCts?.Cancel();
         try
         {
             var result = await Dialogs.ProfileEditorDialog.ShowWithContextAsync(XamlRoot, profile);
-            var saved = result.Profile;
-            if (saved == null) return;
-
-            var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-            if (string.Equals(saved.Id, auth.SelectedProfileId, StringComparison.Ordinal))
+            if (result.ProfileMissing)
             {
-                var profileToken = App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>().ProfileToken;
-                if (string.IsNullOrWhiteSpace(profileToken) &&
-                    !string.IsNullOrWhiteSpace(result.Pin) &&
-                    saved.HasPin)
-                {
-                    try
-                    {
-                        var verification = await App.Services.GetRequiredService<SiloPlayer.Core.Api.AuthApi>()
-                            .VerifyPinAsync(saved.Id, result.Pin);
-                        if (verification.Valid && !string.IsNullOrWhiteSpace(verification.ProfileToken))
-                        {
-                            profileToken = verification.ProfileToken;
-                        }
-                        else
-                        {
-                            App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
-                                .Error(L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
-                            await LoadProfilesAsync();
-                            return;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
-                            .Error(ProfilePinFeedback.Lockout(ex) is { } lockout
-                                ? L("web.settings.profiles.savedWithLockout", $"Profile saved. {lockout}", Args(("lockout", lockout))) : L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
-                        await LoadProfilesAsync();
-                        return;
-                    }
-                }
-
-                auth.SelectProfile(saved.Id, profileToken, saved);
+                App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                    .Warning(L("web.settings.profiles.unavailable", "This profile is no longer available."));
+                await LoadProfilesAsync();
+                return;
             }
-            await LoadProfilesAsync();
+            if (result.Profile is { } saved) await ApplyEditedProfileAsync(saved, result.Pin);
         }
         catch (Exception ex)
         {
@@ -7148,5 +7181,44 @@ _webhookPlexAuthCts?.Cancel();
             };
             await errDialog.ShowAsync();
         }
+    }
+
+    private async Task ApplyEditedProfileAsync(Profile saved, string? pin)
+    {
+        var auth = App.Services.GetRequiredService<AuthService>();
+        if (string.Equals(saved.Id, auth.SelectedProfileId, StringComparison.Ordinal))
+        {
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var owner = client.CaptureIdentityContext();
+            var profileToken = client.ProfileToken;
+            if (string.IsNullOrWhiteSpace(profileToken) && !string.IsNullOrWhiteSpace(pin) && saved.HasPin)
+            {
+                try
+                {
+                    var verification = await App.Services.GetRequiredService<AuthApi>().VerifyPinAsync(saved.Id, pin);
+                    if (verification.Valid && !string.IsNullOrWhiteSpace(verification.ProfileToken))
+                        profileToken = verification.ProfileToken;
+                    else
+                    {
+                        App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                            .Error(L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
+                        await LoadProfilesAsync();
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                        .Error(ProfilePinFeedback.Lockout(ex) is { } lockout
+                            ? L("web.settings.profiles.savedWithLockout", $"Profile saved. {lockout}", Args(("lockout", lockout))) : L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
+                    await LoadProfilesAsync();
+                    return;
+                }
+            }
+
+            if (!client.IsCurrentIdentityContext(owner)) return;
+            auth.SelectProfile(saved.Id, profileToken, saved, keepIdentity: true);
+        }
+        await LoadProfilesAsync();
     }
 }
