@@ -19,7 +19,11 @@ public static class OnScreenLogoRules
         [(0, 0), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 
     /// <summary>It is on and says where and how to stand in words that are known here. Anything else draws nothing.</summary>
-    public static bool CanDraw(TvPlayOnScreenLogo logo) => logo.Enabled && logo.WidthPercent > 0 && logo.OpacityPercent > 0
+    public static bool CanDraw(TvPlayOnScreenLogo logo) => logo.Enabled
+        && logo.WidthPercent is >= 1 and <= 100 && logo.OpacityPercent is > 0 and <= 100
+        && logo.MarginXPercent is >= 0 and <= 100 && logo.MarginYPercent is >= 0 and <= 100
+        && double.IsFinite(logo.EverySeconds) && logo.EverySeconds >= 0
+        && double.IsFinite(logo.ShowSeconds) && logo.ShowSeconds >= 0
         && logo.Corner is "top_left" or "top_right" or "bottom_left" or "bottom_right"
         && logo.Anchor is "picture" or "screen"
         && logo.Style is "color" or "white";
@@ -68,7 +72,8 @@ public static class OnScreenLogoRules
         if (logo.EverySeconds <= 0) return true;
         var due = Math.Floor(position / logo.EverySeconds) * logo.EverySeconds;
         var start = AfterQuiet(due, quiet);
-        return position >= start && position < start + logo.ShowSeconds;
+        return position >= start && position < start + logo.ShowSeconds
+            && !quiet.Any(span => span.Start > start && span.Start <= position);
     }
 
     /// <summary>

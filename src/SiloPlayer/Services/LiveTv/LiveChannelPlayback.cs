@@ -36,9 +36,10 @@ public interface ILivePlayerSurface
     void Send(string message, params string[] arguments);
     /// <summary>
     /// Gets the image of a scheduled channel's on-screen logo, which the controls then ask for at the size
-    /// they draw it. Answers whether it could be had.
+    /// they draw it. Completes when the first requested bitmap is published or the image fails.
     /// </summary>
     Task<bool> PrepareScreenLogoAsync(ScreenLogoImage image) => Task.FromResult(false);
+    void ClearScreenLogo() { }
     void Toast(string message, bool isError, int milliseconds = 4000);
     void SetTitle(string title);
     /// <summary>A picture is running: the display stays awake.</summary>

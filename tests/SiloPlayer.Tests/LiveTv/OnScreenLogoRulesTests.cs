@@ -47,6 +47,10 @@ public sealed class OnScreenLogoRulesTests
     }
 
     [Fact]
+    public void AShortMarkerEndsEvenAShowingDelayedByAnotherMarker()
+        => Assert.Equal([0, 5, 604, 610], Showings(Every10For20, 650, new(5, 8), new(599, 604), new(610, 612)));
+
+    [Fact]
     public void WithNoPeriodItStaysUpButForQuietSpans()
         => Assert.Equal([0, 50, 60], Showings(Every10For20 with { EverySeconds = 0 }, 200, new LogoQuietSpan(50, 60)));
 
@@ -144,10 +148,66 @@ public sealed class OnScreenLogoRulesTests
         Assert.Equal(1920 * 0.0015, OnScreenLogoBitmap.ShadowSigma((int)(1920 * 0.09), 9), 1);
     }
 
+    [Fact]
+    public void LogoGeometryAndWorkAreBoundedIndependently()
+    {
+        Assert.False(OnScreenLogoRules.CanDraw(Every10For20 with { MarginYPercent = double.NaN }));
+        Assert.False(OnScreenLogoRules.CanDraw(Every10For20 with { WidthPercent = double.PositiveInfinity }));
+        Assert.False(OnScreenLogoRules.CanDraw(Every10For20 with { OpacityPercent = 101 }));
+        Assert.InRange(OnScreenLogoBitmap.ShadowSigma(200, 0.01), 0, 12);
+        Assert.Throws<ArgumentOutOfRangeException>(() => OnScreenLogoBitmap.Compose(new byte[4], 1, 1, false, 3000, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => OnScreenLogoBitmap.Compose(new byte[1200 * 1200 * 4], 1200, 1200, false, 0, 1));
+        Assert.True(OnScreenLogoSource.Fits(400, 160));
+        Assert.False(OnScreenLogoSource.Fits(4097, 1));
+        Assert.False(OnScreenLogoSource.Fits(4096, 4096));
+    }
+
+    [Fact]
+    public async Task ATransientWriteFailureRetriesTheSameBitmapWithoutAnotherSizeRequest()
+    {
+        var attempts = 0;
+        var sizes = new List<(int, int)>();
+        await OnScreenLogoBitmap.PublishWithRetryAsync(() =>
+        {
+            sizes.Add(OnScreenLogoBitmap.FitSize(130, 400, 160));
+            return ++attempts == 1 ? Task.FromException(new IOException("busy")) : Task.CompletedTask;
+        }, CancellationToken.None);
+        Assert.Equal([(130, 52), (130, 52)], sizes);
+    }
+
     private sealed class Server(string body) : HttpMessageHandler
     {
+        public Uri? Requested { get; private set; }
+        public bool OmitLength { get; init; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+        {
+            Requested = request.RequestUri;
+            var content = new StringContent(body, Encoding.UTF8, "application/json");
+            if (OmitLength) content.Headers.ContentLength = null;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    [Fact]
+    public async Task SignedArtworkStaysOnThePlaybackOrigin()
+    {
+        const string origin = "https://fixture.invalid";
+        var server = new Server("art");
+        using var http = new HttpClient(server);
+        foreach (var address in new[] { "//other.invalid/art", "https://other.invalid/art", "http://fixture.invalid/art", "https://fixture.invalid:444/art", "file:///art" })
+            await Assert.ThrowsAsync<InvalidDataException>(() => OnScreenLogoSource.ReadAsync(http, origin, address, CancellationToken.None));
+        Assert.Null(server.Requested);
+        await OnScreenLogoSource.ReadAsync(http, origin, "/art?sig=1", CancellationToken.None);
+        Assert.Equal(new Uri(origin + "/art?sig=1"), server.Requested);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALogoCannotExceedItsByteBudgetEvenWithoutALength(bool omitLength)
+    {
+        using var http = new HttpClient(new Server(new string('x', 4 * 1024 * 1024 + 1)) { OmitLength = omitLength });
+        await Assert.ThrowsAsync<InvalidDataException>(() => OnScreenLogoSource.ReadAsync(http, "https://fixture.invalid", "/art", CancellationToken.None));
     }
 
     [Fact]

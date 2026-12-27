@@ -21,6 +21,8 @@ public sealed partial class LiveChannelPlayback
     private long _logosFailedOn = -1;
     private int _logosRead;
     private string? _logoKey;
+    // The same Lua VM can outlive this player and still receive a retired player's bitmap.
+    private static int _nextLogoSerial;
     private int _logoSerial;
     private bool _logoReady;
     // The address an image could not be had from: one signed anew is tried again.
@@ -64,7 +66,7 @@ public sealed partial class LiveChannelPlayback
     private (TvPlayOnScreenLogo Logo, string Address)? ScreenLogo()
     {
         var read = _nowPlaying.View.Channel is { } own && own.Id == _channelId ? own : null;
-        var channel = read?.OnScreenLogoUrl is { Length: > 0 } ? read : Known ?? _picked;
+        var channel = read ?? Known ?? _picked;
         return channel is { OnScreenLogo: { } logo, OnScreenLogoUrl: { Length: > 0 } address } && OnScreenLogoRules.CanDraw(logo)
             ? (logo, address) : null;
     }
@@ -73,22 +75,40 @@ public sealed partial class LiveChannelPlayback
     {
         var query = address.IndexOf('?');
         // Signed anew with every read; the path is the picture.
-        var key = FormattableString.Invariant($"{(query < 0 ? address : address[..query])}|{logo.Style}|{logo.WidthPercent}|{logo.OpacityPercent}");
+        var key = FormattableString.Invariant($"{_goes}|{(query < 0 ? address : address[..query])}|{logo.Style}|{logo.WidthPercent}|{logo.OpacityPercent}");
         if (key == _logoKey && (_logoRefused == null || _logoRefused == address)) return;
         _logoKey = key;
         _logoRefused = null;
         _logoReady = false;
-        var serial = ++_logoSerial;
+        var serial = _logoSerial = Interlocked.Increment(ref _nextLogoSerial);
         var image = new ScreenLogoImage(serial, address, logo.Style == "white", logo.WidthPercent, logo.OpacityPercent);
         _clock.Observe(() => _surface.PrepareScreenLogoAsync(image), had => Had(had), _ => Had(false));
         void Had(bool had)
         {
-            if (_stopped || serial != _logoSerial) return;
-            if (had) _logoReady = true;
-            else _logoRefused = address;
+            if (_stopped || serial != _logoSerial || _logoRefused != null) return;
+            _logoReady = had;
+            if (!had) _logoRefused = address;
             PublishLogo();
         }
     }
+
+    // A resize can fail even after the first bitmap was published.
+    public void ScreenLogoFailed(ScreenLogoImage image) => _clock.Post(() =>
+    {
+        if (_stopped || image.Serial != _logoSerial) return;
+        _logoReady = false;
+        _logoRefused = image.Address;
+        PublishLogo();
+    });
+
+    // Only the renderer knows that the cover, subtitles and information panel are out of the way.
+    public void ScreenLogoShown(int serial) => _clock.Post(() =>
+    {
+        if (_stopped || serial != _logoSerial || !_logoReady || !_logoUp || _tuneShowing?.Go == _goes
+            || ScreenLogo() is not { } screen || !screen.Logo.ShowOnTune) return;
+        _tuneShowing = (_goes, _clock.NowMs + (long)(screen.Logo.ShowSeconds * 1000));
+        PublishLogo();
+    });
 
     private void PublishLogo()
     {
@@ -106,6 +126,7 @@ public sealed partial class LiveChannelPlayback
             return;
         }
         PrepareLogo(logo, address);
+        var awaitingTune = false;
         if (!programs.HasPicture) _logoUp = false;
         // While mpv seeks or waits there is no position to go by: the logo stays as it was.
         else if (_deps.Scheduled?.Picture is { } picture)
@@ -114,10 +135,8 @@ public sealed partial class LiveChannelPlayback
             var tuned = false;
             if (logo.ShowOnTune && picture.Playing && !OnScreenLogoRules.InQuietSpan(picture.Position, quiet))
             {
-                // It begins once the logo can be seen: the controls that open with a channel would use it up.
-                if (_tuneShowing?.Go != _goes && !_controlsShown && _logoReady)
-                    _tuneShowing = (_goes, _clock.NowMs + (long)(logo.ShowSeconds * 1000));
-                tuned = _tuneShowing is { } showing && showing.Go == _goes && _clock.NowMs < showing.EndsAtMs;
+                awaitingTune = _tuneShowing?.Go != _goes && !_controlsShown && logo.ShowSeconds > 0;
+                tuned = awaitingTune || (_tuneShowing is { } showing && showing.Go == _goes && _clock.NowMs < showing.EndsAtMs);
             }
             _logoUp = tuned || OnScreenLogoRules.IsUp(logo, picture.Position, quiet);
         }
@@ -126,6 +145,7 @@ public sealed partial class LiveChannelPlayback
         {
             ["serial"] = _logoSerial,
             ["up"] = _logoUp && _logoReady,
+            ["tune"] = awaitingTune && _logoReady,
             ["corner"] = logo.Corner,
             ["anchor"] = logo.Anchor,
             ["width"] = logo.WidthPercent,
@@ -139,6 +159,13 @@ public sealed partial class LiveChannelPlayback
     private void SayNoLogo()
     {
         _logoUp = false;
+        if (_logoKey != null)
+        {
+            _logoKey = null;
+            _logoSerial = 0;
+            _logoReady = false;
+            _surface.ClearScreenLogo();
+        }
         // A channel without a logo is told nothing at all.
         if (_saidLogo.Length > 0) SayLogo(new Dictionary<string, object?> { ["up"] = false });
     }

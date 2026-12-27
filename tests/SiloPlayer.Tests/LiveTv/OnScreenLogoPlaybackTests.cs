@@ -175,7 +175,10 @@ public sealed class OnScreenLogoPlaybackTests
         // Between two of its regular showings, so only tuning in can bring it up.
         var kit = new Kit(logo => logo with { ShowOnTune = true }) { At = 100 }.Open().Play(30);
         Assert.False(kit.Up);
-        kit.Controls(false).Play(19.5);
+        kit.Controls(false).Play(0.5);
+        Assert.True(kit.Said.GetProperty("tune").GetBoolean());
+        kit.Player.ScreenLogoShown(kit.Said.GetProperty("serial").GetInt32());
+        kit.Play(19.5);
         Assert.True(kit.Up);
         // And it is over after its seconds.
         kit.Play(1.5);
@@ -195,6 +198,108 @@ public sealed class OnScreenLogoPlaybackTests
         kit.Player.Pick("m");
         kit.Channels.Clock.Flush();
         kit.Show().Play(1);
+        Assert.True(kit.Up);
+    }
+
+    [Fact]
+    public void DelayedBitmapAndAnObstructionDoNotUseUpTheTuneShowing()
+    {
+        var published = new TaskCompletionSource<bool>();
+        var kit = new Kit(logo => logo with { ShowOnTune = true }) { At = 100 };
+        kit.Channels.Screen.PublishLogo = _ => published.Task;
+        kit.Open().Controls(false).Play(25);
+        Assert.False(kit.Up);
+        published.SetResult(true);
+        kit.Play(25); // A subtitle still prevents the renderer from acknowledging the image.
+        Assert.True(kit.Up);
+        var serial = kit.Said.GetProperty("serial").GetInt32();
+        kit.Player.ScreenLogoShown(serial);
+        kit.Play(19);
+        Assert.True(kit.Up);
+        kit.Player.ScreenLogoShown(serial);
+        kit.Play(2);
+        Assert.False(kit.Up);
+    }
+
+    [Fact]
+    public void ANewPlayerDoesNotReuseTheRetiredImagesSerial()
+    {
+        var first = new Kit().Open();
+        var serial = first.Said.GetProperty("serial").GetInt32();
+        _ = first.Player.StopAsync();
+        var next = new Kit(logo => logo with { ShowOnTune = true }) { At = 100 }.Open().Controls(false).Play(1);
+        Assert.NotEqual(serial, next.Said.GetProperty("serial").GetInt32());
+        next.Player.ScreenLogoShown(serial);
+        next.Play(25);
+        Assert.True(next.Up);
+    }
+
+    [Fact]
+    public void TheChannelsPeriodicReadRemovesArtworkStillInTheLineup()
+    {
+        var kit = new Kit(logo => logo with { EverySeconds = 0 }).Open();
+        Assert.True(kit.Up);
+        var cached = kit.Channels.Lineup.Single(channel => channel.Id == "m");
+        var removed = cached with { OnScreenLogo = null, OnScreenLogoUrl = null };
+        kit.Channels.OnNow = _ => Task.FromResult(new TvPlayOnNow { Items = [new() { Channel = removed }] });
+        kit.Play(31);
+        Assert.False(kit.Up);
+        Assert.NotNull(cached.OnScreenLogoUrl);
+        Assert.Single(kit.Channels.Screen.Logos);
+    }
+
+    [Fact]
+    public void AnExtremelySmallReplacementCannotReuseTheOldBox()
+    {
+        var kit = new Kit().Open();
+        Assert.True(kit.Up);
+        var cached = kit.Channels.Lineup.Single(channel => channel.Id == "m");
+        var tiny = cached with { OnScreenLogo = cached.OnScreenLogo! with { WidthPercent = 0.01 } };
+        kit.Channels.OnNow = _ => Task.FromResult(new TvPlayOnNow { Items = [new() { Channel = tiny }] });
+        kit.Player.GuideChanged(null);
+        kit.Play(1);
+        Assert.False(kit.Up);
+        Assert.Single(kit.Channels.Screen.Logos);
+    }
+
+    [Fact]
+    public void ADelayedPixelDecodeFailureRetriesAnAlreadyRenewedAddress()
+    {
+        var first = new TaskCompletionSource<bool>();
+        var kit = new Kit();
+        kit.Channels.Screen.PublishLogo = image => image.Address.EndsWith("sig=1", StringComparison.Ordinal)
+            ? first.Task : Task.FromResult(true);
+        kit.Open();
+        var cached = kit.Channels.Lineup.Single(channel => channel.Id == "m");
+        var fresh = cached with { OnScreenLogoUrl = "/art/logo.webp?sig=2" };
+        kit.Channels.OnNow = _ => Task.FromResult(new TvPlayOnNow { Items = [new() { Channel = fresh }] });
+        kit.Player.GuideChanged(null);
+        kit.Play(1);
+        Assert.False(kit.Up);
+        Assert.Single(kit.Channels.Screen.Logos);
+        first.SetException(new InvalidDataException("Pixel decode failed"));
+        kit.Play(1);
+        Assert.True(kit.Up);
+        Assert.Equal(fresh.OnScreenLogoUrl, kit.Channels.Screen.Logos[^1].Address);
+    }
+
+    [Fact]
+    public void AFailedResizeCanRecoverFromANewSignatureOnTheSamePath()
+    {
+        var kit = new Kit().Open();
+        var failed = Assert.Single(kit.Channels.Screen.Logos);
+        kit.Player.ScreenLogoFailed(failed);
+        kit.Play(1);
+        Assert.False(kit.Up);
+        var cached = kit.Channels.Lineup.Single(channel => channel.Id == "m");
+        var fresh = cached with { OnScreenLogoUrl = "/art/logo.webp?sig=2" };
+        kit.Channels.OnNow = _ => Task.FromResult(new TvPlayOnNow { Items = [new() { Channel = fresh }] });
+        kit.Player.GuideChanged(null);
+        kit.Play(1);
+        Assert.True(kit.Up);
+        Assert.Equal(fresh.OnScreenLogoUrl, kit.Channels.Screen.Logos[^1].Address);
+        kit.Player.ScreenLogoFailed(failed);
+        kit.Play(1);
         Assert.True(kit.Up);
     }
 

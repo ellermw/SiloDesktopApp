@@ -9700,11 +9700,15 @@ function state.define_screen_logo()
     local logo = { alpha = 0, last = 0, x = 0, y = 0, quiet_until = 0 }
     live.screen_logo = logo
 
-    function logo.remove()
-        logo.alpha = 0
+    local function hide_bitmap()
         if not logo.shown then return end
         pcall(mp.command_native, { name = "overlay-remove", id = 23 })
         logo.shown = nil
+    end
+
+    function logo.remove()
+        logo.alpha = 0
+        hide_bitmap()
     end
 
     -- What the corners are of: the fitted picture, once its shape is known, or the whole player.
@@ -9734,6 +9738,8 @@ function state.define_screen_logo()
         local lines = mp.get_property_native("sub-text/ass")
         if type(lines) ~= "string" or lines == "" then return usual == half end
         for line in lines:gmatch("[^\n]+") do
+            -- Alignment is only the anchor of a positioned event. Its ASS canvas is not known here.
+            if line:find("\\pos%s*%(") or line:find("\\move%s*%(") then return true end
             local at = tonumber(line:match("\\an(%d)"))
             local where = not at and usual or (at >= 7 and "top") or (at <= 3 and "bottom")
             if where == half then return true end
@@ -9753,10 +9759,11 @@ function state.define_screen_logo()
         local image = logo.image
         if image and image.of ~= data.serial then image = nil end
         -- Asked for as soon as the size is known, so that it is there when it is first wanted.
-        local asked = data.serial .. "/" .. box
-        if logo.asked ~= asked and not (image and image.box == box) then
+        local size = math.min(box, 1024)
+        local asked = data.serial .. "/" .. size
+        if logo.asked ~= asked then
             logo.asked = asked
-            mp.commandv("script-message", "silo-live-logo-box", tostring(box))
+            mp.commandv("script-message", "silo-live-logo-box", tostring(size), string.format("%d", data.serial))
         end
         if not image or (not data.up and logo.alpha <= 0) then return logo.remove() end
 
@@ -9775,13 +9782,7 @@ function state.define_screen_logo()
         else logo.x, logo.y = logo.x + clamp(x - logo.x, -dt, dt), logo.y + clamp(y - logo.y, -dt, dt) end
 
         local step = math.floor(logo.alpha * image.steps + 0.5)
-        if step <= 0 then
-            if logo.shown then
-                pcall(mp.command_native, { name = "overlay-remove", id = 23 })
-                logo.shown = nil
-            end
-            return
-        end
+        if step <= 0 then return hide_bitmap() end
         -- Until the bitmap of this size is here, the one there is is scaled to it.
         local scale = box / image.box
         local corner = tostring(data.corner)
@@ -9794,12 +9795,24 @@ function state.define_screen_logo()
         top = math.floor(top + logo.y * area.w * 0.002 - image.pad * scale + 0.5)
         local width, height = math.floor(image.w * scale + 0.5), math.floor(image.h * scale + 0.5)
         local signature = table.concat({ image.file, image.serial, step, left, top, width, height }, "|")
-        if logo.shown == signature then return end
-        local ok = pcall(mp.command_native, {
-            name = "overlay-add", id = 23, x = left, y = top, file = image.file, offset = (step - 1) * image.stride * image.h,
-            fmt = "bgra", w = image.w, h = image.h, stride = image.stride, dw = width, dh = height,
-        })
-        logo.shown = ok and signature or nil
+        if logo.shown ~= signature then
+            if image.failures >= 3 or now < image.retry_at then return end
+            local ok, _, err = pcall(mp.command_native, {
+                name = "overlay-add", id = 23, x = left, y = top, file = image.file, offset = (step - 1) * image.stride * image.h,
+                fmt = "bgra", w = image.w, h = image.h, stride = image.stride, dw = width, dh = height,
+            })
+            if not ok or err then
+                hide_bitmap()
+                image.failures = image.failures + 1
+                image.retry_at = now + 0.25 * image.failures
+                return
+            end
+            image.failures, logo.shown = 0, signature
+        end
+        if wanted and data.tune and not logo.acknowledged then
+            logo.acknowledged = true
+            mp.commandv("script-message", "silo-live-logo-shown", string.format("%d", data.serial))
+        end
     end
 
     -- Whatever takes the channel's drawings off the screen takes this one too.
@@ -9822,11 +9835,17 @@ function state.define_screen_logo()
         mp.register_script_message("osc-live-logo", function(json)
             local ok, data = pcall(utils.parse_json, json)
             if not ok or type(data) ~= "table" then return end
+            if not logo.data or logo.data.serial ~= data.serial then
+                logo.remove()
+                logo.image, logo.asked, logo.acknowledged = nil, nil, nil
+            end
+            if not data.tune then logo.acknowledged = nil end
             logo.data = data
             request_tick()
         end)
         mp.register_script_message("osc-live-logo-image", function(of, file, w, h, stride, pad, draw_w, draw_h, box, steps, serial)
-            local image = { of = tonumber(of), file = file, w = tonumber(w), h = tonumber(h), stride = tonumber(stride), pad = tonumber(pad),
+            if not logo.data or logo.data.serial ~= tonumber(of) then return end
+            local image = { of = tonumber(of), failures = 0, retry_at = 0, file = file, w = tonumber(w), h = tonumber(h), stride = tonumber(stride), pad = tonumber(pad),
                 draw_w = tonumber(draw_w), draw_h = tonumber(draw_h), box = tonumber(box), steps = tonumber(steps), serial = serial or "" }
             if not (image.of and file and image.w and image.h and image.stride and image.pad and image.draw_w and image.draw_h
                 and image.box and image.box > 0 and image.steps and image.steps >= 1) then return end

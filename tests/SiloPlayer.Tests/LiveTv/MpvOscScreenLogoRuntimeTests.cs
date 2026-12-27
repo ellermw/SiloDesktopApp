@@ -112,6 +112,65 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void TheTuneAcknowledgmentWaitsForTheBitmapAndAnUnobstructedCorner() => Assert.Equal("passed", Logo("""
+        started() sent = {}
+        logo({tune=true}) pass(1.2)
+        assert(not has(table.concat(sent, '|'), 'logo-shown'), 'acknowledged without a bitmap')
+        subs['sub-text'] = 'Still speaking'
+        image() pass(1.2)
+        assert(not bitmaps[23] and not has(table.concat(sent, '|'), 'logo-shown'), 'acknowledged under a subtitle')
+        subs = {} pass(0.6)
+        assert(not has(table.concat(sent, '|'), 'logo-shown'), 'acknowledged between lines')
+        pass(1.6)
+        assert(step() == 10 and has(table.concat(sent, '|'), 'silo-live-logo-shown 1'), 'never acknowledged')
+        sent = {} pass(1)
+        assert(not has(table.concat(sent, '|'), 'logo-shown'), 'acknowledged twice')
+        """));
+
+    [Fact]
+    public void AReturnedOverlayErrorIsNotASuccessAndTheSameStepIsRetried() => Assert.Equal("passed", Logo("""
+        started() logo() image()
+        local native, attempts = mp.command_native, 0
+        mp.command_native = function(cmd)
+            if cmd.name == 'overlay-add' and cmd.id == 23 and cmd.offset == 9 * 536 * 70 then
+                attempts = attempts + 1
+                if attempts == 1 then return nil, 'cannot map bitmap' end
+            end
+            return native(cmd)
+        end
+        pass(1)
+        assert(attempts == 1 and not live.screen_logo.shown and not bitmaps[23], 'cached a failed overlay')
+        pass(0.6)
+        assert(attempts == 2 and step() == 10 and live.screen_logo.shown, 'did not retry the final step')
+        """));
+
+    [Fact]
+    public void AClosedPlayersLateBitmapCannotReplaceTheNewOneAtTheSameSize() => Assert.Equal("passed", Logo("""
+        started() logo() pass(0.1)
+        handlers['osc-live-clear']()
+        image()
+        assert(not live.screen_logo.image, 'retained a retired image after clear')
+        started() sent = {}
+        logo({serial=2}) image() pass(0.2)
+        assert(not bitmaps[23] and has(table.concat(sent, '|'), 'silo-live-logo-box 130 2'), 'missing new size request')
+        image(130, '2') pass(1.2)
+        image() pass(0.2)
+        assert(step() == 10 and live.screen_logo.image.of == 2, 'late bitmap replaced current image')
+        """));
+
+    [Fact]
+    public void ExplicitSubtitlePositionsCanDisagreeWithTheirAnchors() => Assert.Equal("passed", Logo("""
+        started() logo({corner='top_left'}) image() pass(1.2)
+        assert(step() == 10)
+        subs['sub-text'], subs['sub-text/ass'] = 'Sign', '{\\an1\\pos(50,80)}Sign'
+        pass(0.5)
+        assert(not bitmaps[23], 'covered a positioned top sign')
+        subs['sub-text/ass'] = '{\\an1\\move(50,80,200,90)}Sign'
+        pass(2.5)
+        assert(not bitmaps[23], 'covered a moving top sign')
+        """));
+
+    [Fact]
     public void ItFollowsThePictureTheScreenAndTheChannelList() => Assert.Equal("passed", Logo("""
         started() logo() image() pass(1.2)
         -- A narrower picture: the bitmap there is is scaled while the new size is made.

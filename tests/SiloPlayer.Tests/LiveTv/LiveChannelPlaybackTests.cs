@@ -67,7 +67,12 @@ internal sealed class ChannelKit
         /// <summary>The on-screen logos asked for, and whether each could be had.</summary>
         public List<ScreenLogoImage> Logos { get; } = [];
         public Func<ScreenLogoImage, bool> HasLogo { get; set; } = _ => true;
-        public Task<bool> PrepareScreenLogoAsync(ScreenLogoImage image) { Logos.Add(image); return Task.FromResult(HasLogo(image)); }
+        public Func<ScreenLogoImage, Task<bool>>? PublishLogo { get; set; }
+        public Task<bool> PrepareScreenLogoAsync(ScreenLogoImage image)
+        {
+            Logos.Add(image);
+            return PublishLogo?.Invoke(image) ?? Task.FromResult(HasLogo(image));
+        }
     }
 
     public FakeLiveClock Clock { get; } = new();

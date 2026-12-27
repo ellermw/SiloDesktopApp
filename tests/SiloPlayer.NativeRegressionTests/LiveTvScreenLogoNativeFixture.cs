@@ -118,7 +118,15 @@ internal static partial class LiveTvPlaybackNativeFixture
             var area = Fitted(shown.Width, FrameHeight());
             RequireCorner(at, area.Left, area.Top, area.Width, area.Height, "bottom_right");
             await Task.Delay(300);
-            await screen.CaptureAsync("screen-logo-wide.png");
+            var (pixels, width, height) = await Task.Run(screen.Shot);
+            await Screen.SaveAsync("screen-logo-wide.png", pixels, width, height);
+            // Sample inside the amber ring and the upper white bar of ScreenArtAsync, not the script's intent.
+            int Pixel(double x, double y) => ((int)(at.Y + at.H * y) * width + (int)(at.X + at.W * x)) * 4;
+            var ring = Pixel(0.10, 0.50);
+            var bar = Pixel(0.70, 0.33);
+            Require(pixels[ring + 2] > 175 && pixels[ring + 1] > 110 && pixels[ring] < 125
+                && pixels[bar] > 175 && pixels[bar + 1] > 175 && pixels[bar + 2] > 175,
+                "The displayed frame does not contain the logo's amber ring and white bar.");
             Program.Log($"PASS: a scheduled channel's logo waits while the controls are up and then comes up in the fitted picture's bottom right corner ({at.W:0}x{at.H:0} at {at.X:0},{at.Y:0}).");
         }
 

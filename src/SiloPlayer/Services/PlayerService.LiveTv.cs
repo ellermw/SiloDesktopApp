@@ -242,9 +242,10 @@ public partial class PlayerService
         if (!ReferenceEquals(live, _channel)) return;
         _liveEvents?.Dispose();
         _liveEvents = null;
+        // Invalidate background bitmap publication before StopAsync sends osc-live-clear.
+        _liveSurface?.Retire();
         var stopping = live.StopAsync();
         _liveStopping = Task.WhenAll(_liveStopping, stopping);
-        _liveSurface?.Retire();
         _liveSurface = null;
         // The outgoing file's end is still the channel's to ignore; the next title is not.
         if (_mpv is { } mpv)
@@ -441,7 +442,10 @@ public partial class PlayerService
             case "silo-live-button" when args.Length > 1: live.PressExtra(args[1]); break;
             case "silo-live-controls" when args.Length > 1: live.SetControlsShown(args[1] == "true"); break;
             case "silo-live-layout": _liveSurface?.SetLayout(args); break;
-            case "silo-live-logo-box" when args.Length > 1: _liveSurface?.SetScreenLogoBox(args[1]); break;
+            case "silo-live-logo-box" when args.Length > 2: _liveSurface?.SetScreenLogoBox(args[1], args[2]); break;
+            case "silo-live-logo-shown" when args.Length > 1 && int.TryParse(args[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var serial):
+                live.ScreenLogoShown(serial);
+                break;
         }
     }
 }
