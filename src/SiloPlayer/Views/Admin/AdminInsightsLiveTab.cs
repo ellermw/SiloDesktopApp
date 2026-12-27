@@ -48,10 +48,10 @@ internal sealed class AdminInsightsLiveTab : AdminInsightsTabBase<AdminLiveInsig
         }
 
         static string Sessions(double count) => AdminInsightsRules.SessionCount((long)count);
-        _channels = new ListCard("Channels", L("topChannels"), L("empty"), 0, P.WatchTime);
-        _methods = new ListCard("Methods", L("methods"), L("empty"), 1, Sessions);
-        _reasons = new ListCard("Reasons", L("reasons"), L("noReasons"), 2, Sessions);
-        _failures = new ListCard("Failures", L("failures"), L("noFailures"), 3, Sessions);
+        _channels = new ListCard("Channels", L("topChannels"), 0, P.WatchTime);
+        _methods = new ListCard("Methods", L("methods"), 1, Sessions);
+        _reasons = new ListCard("Reasons", L("reasons"), 2, Sessions);
+        _failures = new ListCard("Failures", L("failures"), 3, Sessions);
         var cards = new AdminInsightsGrid(20, (AdminInsightsGrid.Xl, 2))
             .Add(_channels.View).Add(_methods.View).Add(_reasons.View).Add(_failures.View);
 
@@ -139,10 +139,10 @@ internal sealed class AdminInsightsLiveTab : AdminInsightsTabBase<AdminLiveInsig
         var totals = report?.Totals;
         var kpis = totals == null ? null : P.Kpis(totals);
         for (var index = 0; index < _tiles.Length; index++) _tiles[index].Show(kpis?[index]);
-        _channels.Show(totals == null ? null : P.TopChannels(totals));
-        _methods.Show(totals == null ? null : P.PlayMethods(totals));
-        _reasons.Show(totals == null ? null : P.Reasons(totals));
-        _failures.Show(totals == null ? null : P.Failures(totals));
+        _channels.Show(totals == null ? null : P.TopChannels(totals), L("empty"));
+        _methods.Show(totals == null ? null : P.PlayMethods(totals), P.PlayMethodsEmptyText(totals?.Sessions ?? 0));
+        _reasons.Show(totals == null ? null : P.Reasons(totals), L("noReasons"));
+        _failures.Show(totals == null ? null : P.Failures(totals), L("noFailures"));
 
         IReadOnlyList<AdminLiveHistoryRow> rows = [];
         if (report != null)
@@ -213,21 +213,20 @@ internal sealed class AdminInsightsLiveTab : AdminInsightsTabBase<AdminLiveInsig
         }
     }
 
-    /// <summary>One bar list card. It is drawn again only when its rows differ.</summary>
+    /// <summary>One bar list card. It is drawn again only when its rows or empty message differ.</summary>
     private sealed class ListCard
     {
         // The room of five bar rows, held while loading and by a shorter list, so the cards below do not move when the rows arrive.
         private const double RowHeight = 32, RowGap = 4;
         private const int HeldRows = 5;
 
-        private readonly string _empty;
+        private string _empty = "";
         private readonly int _series;
         private readonly Func<double, string> _format;
         private IReadOnlyList<AdminInsightsBarRow>? _rows;
 
-        internal ListCard(string id, string title, string empty, int series, Func<double, string> format)
+        internal ListCard(string id, string title, int series, Func<double, string> format)
         {
-            _empty = empty;
             _series = series;
             _format = format;
             View = new AdminInsightsCard(title, null, null, Body);
@@ -236,9 +235,10 @@ internal sealed class AdminInsightsLiveTab : AdminInsightsTabBase<AdminLiveInsig
 
         internal AdminInsightsCard View { get; }
 
-        internal void Show(IReadOnlyList<AdminInsightsBarRow>? rows)
+        internal void Show(IReadOnlyList<AdminInsightsBarRow>? rows, string empty)
         {
-            if (rows == null ? _rows == null : _rows != null && rows.SequenceEqual(_rows)) return;
+            if (rows == null ? _rows == null : _rows != null && empty == _empty && rows.SequenceEqual(_rows)) return;
+            _empty = empty;
             _rows = rows;
             View.Rebuild();
         }

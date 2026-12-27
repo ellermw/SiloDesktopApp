@@ -24,26 +24,14 @@ public sealed class AdminLiveInsightsApi(SiloApiClient client, TimeSpan? readDea
         BasePath + "/history" + Query(window) + "&limit=" + HistoryPageSize.ToString(CultureInfo.InvariantCulture) +
         (string.IsNullOrEmpty(cursor) ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
 
-    public async Task<AdminLiveInsights> GetSummaryAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, CancellationToken ct = default)
-    {
-        var body = await ReadAsync<AdminLiveInsights>(lease, SummaryPath(window), ct).ConfigureAwait(false);
-        Require(body.TopChannels);
-        Require(body.PlayMethods);
-        Require(body.TranscodeReasons);
-        Require(body.Failures);
-        return body;
-    }
+    public Task<AdminLiveInsights> GetSummaryAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, CancellationToken ct = default)
+        => ReadAsync<AdminLiveInsights>(lease, SummaryPath(window), ct);
 
     public async Task<AdminLiveHistoryPage> GetHistoryAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, string? cursor = null,
         CancellationToken ct = default)
     {
         var body = await ReadAsync<AdminLiveHistoryPage>(lease, HistoryPath(window, cursor), ct).ConfigureAwait(false);
-        Require(body.Items);
-        foreach (var item in body.Items)
-        {
-            Require(item.Programs);
-            Require(item.Reasons);
-        }
+        if (body.Items.Exists(item => string.IsNullOrWhiteSpace(item.SessionId))) throw Unusable();
         return body;
     }
 
@@ -93,13 +81,11 @@ public sealed class AdminLiveInsightsApi(SiloApiClient client, TimeSpan? readDea
         }
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
-        return body ?? throw Unusable();
-    }
-
-    // JsonRequired checks that a list is present, not that it or its rows are not null.
-    private static void Require<T>(List<T>? rows) where T : class
-    {
-        if (rows == null || rows.Any(row => row == null)) throw Unusable();
+        if (body == null) throw Unusable();
+        AdminInsightsApi.ValidateResponse(body, Unusable);
+        lease.ThrowIfRetired();
+        ct.ThrowIfCancellationRequested();
+        return body;
     }
 
     private static InvalidDataException Unusable() => new("The server sent an unusable Live insights response.");

@@ -104,6 +104,8 @@ public sealed class AdminLiveInsightsTests
     [InlineData("""{"sessions":1}""")]
     [InlineData("""{"sessions":1,"failed":0,"watched_seconds":1,"viewers":1,"top_channels":null,"play_methods":[],"transcode_reasons":[],"failures":[]}""")]
     [InlineData("""{"sessions":1,"failed":0,"watched_seconds":1,"viewers":1,"top_channels":[],"play_methods":[null],"transcode_reasons":[],"failures":[]}""")]
+    [InlineData("""{"sessions":1,"failed":1,"watched_seconds":0,"viewers":1,"top_channels":[],"play_methods":[],"transcode_reasons":[],"failures":[{"code":null,"count":1}]}""")]
+    [InlineData("""{"sessions":1,"failed":0,"watched_seconds":1,"viewers":1,"top_channels":[],"play_methods":[],"transcode_reasons":[{"code":null,"count":1}],"failures":[]}""")]
     public async Task AnUnusableAnswerIsAnError(string body)
     {
         using var kit = AdminMonitorKit.Create();
@@ -112,6 +114,27 @@ public sealed class AdminLiveInsightsTests
         kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
         using var lease = authority.Capture();
         await Assert.ThrowsAsync<InvalidDataException>(() => api.GetSummaryAsync(lease, new AdminInsightsWindow()));
+    }
+
+    [Theory]
+    [InlineData("\"session_id\":\"s1\"", "\"session_id\":null")]
+    [InlineData("\"session_id\":\"s1\"", "\"session_id\":\" \"")]
+    [InlineData("\"end_reason\":\"upstream_lost\"", "\"end_reason\":null")]
+    [InlineData("\"reasons\":[]", "\"reasons\":[{\"code\":null}]")]
+    [InlineData("\"programs\":[]", "\"programs\":[{\"title\":null}]")]
+    public async Task UnusableHistoryMembersFailOnlyTheList(string original, string replacement)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var api = new AdminLiveInsightsApi(kit.Client);
+        var body = History(null, Entry("s1").Replace(original, replacement, StringComparison.Ordinal));
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
+        using var lease = authority.Capture();
+        var report = await AdminLiveInsightsReport.ReadAsync(_ => Task.FromResult(new AdminLiveInsights { Sessions = 1 }),
+            (cursor, ct) => api.GetHistoryAsync(lease, new AdminInsightsWindow(), cursor, ct));
+        Assert.IsType<InvalidDataException>(report.HistoryError);
+        Assert.Equal((1L, 0), (report.Totals.Sessions, report.PageCount));
+        Assert.Empty(report.Rows);
     }
 
     // ── Words (liveTvText.test.ts, LiveTvTab.test.tsx) ───────
@@ -184,6 +207,15 @@ public sealed class AdminLiveInsightsTests
         Assert.Equal("The video is interlaced, so it is deinterlaced\nSource stream limit reached", refused.Why);
     }
 
+    [Fact]
+    public void RefusedStartsCanHaveSessionsButNoPlayMethods()
+    {
+        var totals = new AdminLiveInsights { Sessions = 1, Failed = 1, Failures = [new() { Code = "limit_source", Count = 1 }] };
+        Assert.Empty(P.PlayMethods(totals));
+        Assert.Equal("No play methods recorded.", P.PlayMethodsEmptyText(totals.Sessions));
+        Assert.Equal("No Live sessions in this period.", P.PlayMethodsEmptyText(0));
+    }
+
     // ── Sessions, a page at a time ───────────────────────────
 
     private static AdminLiveHistoryPage Page(string? next, params string[] ids) =>
@@ -217,6 +249,95 @@ public sealed class AdminLiveInsightsTests
         Assert.False(report.HasMore);
         Assert.False(await report.LoadMoreAsync());
         Assert.Equal([null, null, "next", "next"], cursors);
+    }
+
+    [Fact]
+    public async Task MalformedPagesLeaveTheRowsAndRetryCursorUntouched()
+    {
+        var response = Page("p2", "c");
+        var report = await AdminLiveInsightsReport.ReadAsync(_ => Task.FromResult(new AdminLiveInsights()),
+            (cursor, _) => Task.FromResult(cursor switch
+            {
+                null => Page("p2", "a"),
+                "p2" => Page("p3", "b"),
+                "p3" => response,
+                _ => throw new InvalidOperationException(),
+            }), pages: 2);
+
+        async Task Reject(AdminListProblem problem)
+        {
+            Assert.False(await report.LoadMoreAsync());
+            Assert.Equal(problem, Assert.IsType<AdminListInconsistentException>(report.HistoryError).Problem);
+            Assert.Equal(["a", "b"], report.Rows.Select(row => row.SessionId));
+            Assert.Equal((2, true), (report.PageCount, report.HasMore));
+        }
+
+        await Reject(AdminListProblem.RepeatedContinuation); // p2 -> p3 -> p2
+        response = Page("p3", "c");
+        await Reject(AdminListProblem.RepeatedContinuation);
+        foreach (var cursor in new string?[] { null, "", " ", new('x', AdminPaging.MaxCursorLength + 1) })
+        {
+            response = Page(cursor, "c");
+            response.Page!.HasMore = true;
+            await Reject(AdminListProblem.MissingContinuation);
+        }
+        response = Page("p4", Enumerable.Repeat("c", AdminLiveInsightsApi.HistoryPageSize + 1).ToArray());
+        await Reject(AdminListProblem.OversizedPage);
+        response = Page("p4", "c", " ");
+        await Reject(AdminListProblem.MissingIdentity);
+        response = Page("p4");
+        await Reject(AdminListProblem.InvalidPage);
+        response = Page("p4", "a", "b");
+        await Reject(AdminListProblem.InvalidPage);
+        response = Page("p4", "c");
+        response.Page!.HasMore = false;
+        await Reject(AdminListProblem.InvalidPage);
+        response = Page("p4", "b", "c");
+        Assert.True(await report.LoadMoreAsync());
+        Assert.Null(report.HistoryError);
+        Assert.Equal(["a", "b", "c"], report.Rows.Select(row => row.SessionId));
+        Assert.Equal(3, report.PageCount);
+    }
+
+    [Fact]
+    public async Task AMalformedRefreshDoesNotReplaceTheCommittedPages()
+    {
+        var second = Page("p3", "b");
+        var report = await AdminLiveInsightsReport.ReadAsync(_ => Task.FromResult(new AdminLiveInsights()),
+            (cursor, _) => Task.FromResult(cursor == null ? Page("p2", "a") : second), pages: 2);
+        second = Page("p2", "changed");
+        var error = await Assert.ThrowsAsync<AdminListInconsistentException>(() => report.ReloadAsync(default));
+        Assert.Equal(AdminListProblem.RepeatedContinuation, error.Problem);
+        Assert.Equal(["a", "b"], report.Rows.Select(row => row.SessionId));
+        Assert.Equal((2, true), (report.PageCount, report.HasMore));
+    }
+
+    [Fact]
+    public async Task AFailedSummaryCancelsAndJoinsTheHeldHistoryRefresh()
+    {
+        var failure = new InvalidDataException("summary failed");
+        var held = new TaskCompletionSource<AdminLiveHistoryPage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fail = false;
+        var historyToken = default(CancellationToken);
+        var reads = new List<string?>();
+        var report = await AdminLiveInsightsReport.ReadAsync(
+            _ => fail ? Task.FromException<AdminLiveInsights>(failure) : Task.FromResult(new AdminLiveInsights()),
+            (cursor, ct) =>
+            {
+                reads.Add(cursor);
+                historyToken = ct;
+                if (fail && cursor == null) return held.Task;
+                return Task.FromResult(cursor == null ? Page("p2", "a") : Page(null, "b"));
+            }, pages: 2);
+
+        fail = true;
+        var refresh = report.ReloadAsync(default);
+        Assert.True(historyToken.IsCancellationRequested);
+        Assert.False(refresh.IsCompleted);
+        held.SetResult(Page("p2", "stale"));
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidDataException>(() => refresh));
+        Assert.Equal([null, "p2", null], reads);
+        Assert.Equal(["a", "b"], report.Rows.Select(row => row.SessionId));
     }
 
     [Fact]

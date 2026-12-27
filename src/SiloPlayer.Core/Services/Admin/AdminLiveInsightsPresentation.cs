@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 
@@ -17,6 +18,7 @@ public sealed class AdminLiveInsightsReport
 {
     private readonly List<AdminLiveHistoryEntry> _rows = [];
     private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _cursors = new(StringComparer.Ordinal);
     private readonly Func<CancellationToken, Task<AdminLiveInsights>> _totals;
     private readonly Func<string?, CancellationToken, Task<AdminLiveHistoryPage>> _history;
     private string? _next;
@@ -51,8 +53,19 @@ public sealed class AdminLiveInsightsReport
         Func<string?, CancellationToken, Task<AdminLiveHistoryPage>> history, int pages = 1, CancellationToken ct = default)
     {
         var result = new AdminLiveInsightsReport(totals, history);
-        var list = result.ReadPagesAsync(pages, ct);
-        result.Totals = await totals(ct);
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var list = result.ReadPagesAsync(pages, read.Token);
+        try
+        {
+            result.Totals = await totals(read.Token);
+        }
+        catch
+        {
+            // The report cannot be published. Stop and join the history walk before releasing the read.
+            read.Cancel();
+            await list;
+            throw;
+        }
         await list;
         ct.ThrowIfCancellationRequested();
         return result;
@@ -96,14 +109,10 @@ public sealed class AdminLiveInsightsReport
     {
         try
         {
+            ct.ThrowIfCancellationRequested();
             var page = await _history(cursor, ct);
             if (ct.IsCancellationRequested) return false;
-            foreach (var item in page.Items)
-                if (_ids.Add(item.SessionId)) _rows.Add(item);
-            // A cursor that does not move would be read for ever.
-            var next = page.Page is { HasMore: true, NextCursor: { Length: > 0 } value } && value != cursor ? value : null;
-            _next = next;
-            PageCount++;
+            Add(page);
             HistoryError = null;
             return true;
         }
@@ -112,6 +121,30 @@ public sealed class AdminLiveInsightsReport
             if (!ct.IsCancellationRequested) HistoryError = error;
             return false;
         }
+    }
+
+    private void Add(AdminLiveHistoryPage page)
+    {
+        if (page.Items.Count > AdminLiveInsightsApi.HistoryPageSize)
+            throw new AdminListInconsistentException(AdminListProblem.OversizedPage);
+        if (page.Items.Exists(item => string.IsNullOrWhiteSpace(item?.SessionId)))
+            throw new AdminListInconsistentException(AdminListProblem.MissingIdentity);
+        string? next = null;
+        if (page.Page is { HasMore: true } info)
+        {
+            next = info.NextCursor;
+            if (string.IsNullOrWhiteSpace(next) || !AdminPaging.IsValidCursor(next))
+                throw new AdminListInconsistentException(AdminListProblem.MissingContinuation);
+            if (!page.Items.Exists(item => !_ids.Contains(item.SessionId)))
+                throw new AdminListInconsistentException(AdminListProblem.InvalidPage);
+            if (!_cursors.Add(next)) throw new AdminListInconsistentException(AdminListProblem.RepeatedContinuation);
+        }
+        else if (!string.IsNullOrEmpty(page.Page?.NextCursor))
+            throw new AdminListInconsistentException(AdminListProblem.InvalidPage);
+        foreach (var item in page.Items)
+            if (_ids.Add(item.SessionId)) _rows.Add(item);
+        _next = next;
+        PageCount++;
     }
 }
 
@@ -150,6 +183,8 @@ public static class AdminLiveInsightsPresentation
 
     public static IReadOnlyList<AdminInsightsBarRow> PlayMethods(AdminLiveInsights data) =>
         Counts(data.PlayMethods, (code, _) => AdminLiveInsightsText.MethodText(code));
+
+    public static string PlayMethodsEmptyText(long sessions) => T(sessions == 0 ? "empty" : "noMethods");
 
     public static IReadOnlyList<AdminInsightsBarRow> Reasons(AdminLiveInsights data) =>
         Counts(data.TranscodeReasons, AdminLiveInsightsText.ReasonLabel);

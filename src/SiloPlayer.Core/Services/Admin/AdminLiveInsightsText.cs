@@ -42,6 +42,7 @@ public static class AdminLiveInsightsText
         [Prefix + "methods"] = "Play methods",
         [Prefix + "more"] = "Show more",
         [Prefix + "noFailures"] = "No failed sessions.",
+        [Prefix + "noMethods"] = "No play methods recorded.",
         [Prefix + "noReasons"] = "No streams converted.",
         [Prefix + "reason.audioChannels"] = "More than 2 audio channels",
         [Prefix + "reason.audioChannelsUnknown"] = "Unknown audio channel count",
