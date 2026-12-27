@@ -89,10 +89,82 @@ public sealed class ImageServiceTests
             const string fresh = "https://cdn.example.test/p.jpg?X-Amz-Signature=new";
             var path = await service.GetImageDiskPathAsync("movie", "poster", old, http);
             Assert.NotNull(path);
-            service.RejectImageDecode("movie", "poster", old);
+            var cached = await service.GetImageForDecodeAsync("movie", "poster", fresh, http);
+            Assert.True(cached.FromCache);
+            Assert.Equal(path, cached.Path);
+            Assert.Equal(1, requests);
+            service.RejectImageDecode(cached);
             Assert.Equal(path, await service.GetImageDiskPathAsync("movie", "poster", fresh, http));
             Assert.Equal(new byte[] { 2 }, await File.ReadAllBytesAsync(path));
             Assert.Equal(path, await service.GetImageDiskPathAsync("movie", "poster", fresh, http));
+            Assert.Equal(2, requests);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LateDecodeFailureDoesNotRejectAReplacement(bool memoryOnly)
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            var directory = memoryOnly ? Path.Combine(cacheDir, "not-a-directory") : cacheDir;
+            if (memoryOnly) File.WriteAllText(directory, "occupied");
+            using var service = new ImageService(directory, TimeProvider.System, automaticMaintenance: false);
+            var requests = 0;
+            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
+            })));
+            Task<ImageService.ArtworkSource> Read(string signature) => service.GetImageForDecodeAsync("movie", "poster",
+                "https://cdn.example.test/movie.jpg?X-Amz-Signature=" + signature, http);
+            var first = await Read("old");
+            var late = await Read("old");
+            Assert.False(first.FromCache);
+            Assert.True(late.FromCache);
+            Assert.Equal(memoryOnly, first.Bytes != null);
+            service.RejectImageDecode(first);
+            var replacement = await Read("new");
+            Assert.False(replacement.FromCache);
+            service.RejectImageDecode(late);
+            if (!memoryOnly) await service.DiskCache.MaintainAsync();
+            var current = await Read("new");
+            Assert.True(current.FromCache);
+            Assert.Equal(new byte[] { 2 }, current.Bytes ?? await File.ReadAllBytesAsync(current.Path!));
+            Assert.Equal(2, requests);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
+    [Fact]
+    public async Task ReopenedRejectedFileIsACacheHitNotADownloadOfTheRenewedAddress()
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            const string url = "https://cdn.example.test/movie.jpg?X-Amz-Signature=";
+            var requests = 0;
+            using var http = new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([(byte)Interlocked.Increment(ref requests)])
+            })));
+            using (var original = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false))
+            {
+                var first = await original.GetImageForDecodeAsync("movie", "poster", url + "old", http);
+                await original.DiskCache.MaintainAsync();
+                original.RejectImageDecode(first);
+            }
+            using var reopened = new ImageService(cacheDir, TimeProvider.System, automaticMaintenance: false);
+            await reopened.DiskCache.MaintainAsync();
+            var stale = await reopened.GetImageForDecodeAsync("movie", "poster", url + "new", http);
+            Assert.True(stale.FromCache);
+            Assert.Equal(1, requests);
+            reopened.RejectImageDecode(stale);
+            var fresh = await reopened.GetImageForDecodeAsync("movie", "poster", url + "new", http);
+            Assert.False(fresh.FromCache);
+            Assert.Equal(new byte[] { 2 }, await File.ReadAllBytesAsync(fresh.Path!));
             Assert.Equal(2, requests);
         }
         finally { DeleteTempCacheDir(cacheDir); }

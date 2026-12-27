@@ -19,6 +19,7 @@ public partial class LibraryViewModel
     private int _catalogRefreshVersion = -1;
     private (int Start, CatalogResponse Response)? _confirmedRefreshViewport;
     private int _confirmedRefreshViewportVersion = -1;
+    private int? _confirmedRefreshEnd;
     // The range the running catch-up publishes, and a newer one a joining caller scrolled to.
     private (int Start, int Count)? _refreshViewportTarget;
     private (int Start, int Count)? _refreshRequestedViewport;
@@ -71,6 +72,9 @@ public partial class LibraryViewModel
         if (_catalogContext != _catalogApi.CaptureContext()) return null;
         if (RenderableViewport is { } viewport)
         {
+            // A terminal read confirms the absence of rows too. Do not expose the
+            // old tail while more distant windows are still being refreshed.
+            if (_confirmedRefreshEnd is int end && index >= end) return null;
             var relative = index - viewport.Start;
             if (relative >= 0 && relative < viewport.Response.Items.Count && index < TotalCount)
                 return Renderable(viewport.Response.Items[relative]);
@@ -213,9 +217,11 @@ public partial class LibraryViewModel
     }
 
     /// <summary>Publishes fresh viewport rows, joining a confirmed range they touch or replacing one the viewport left.</summary>
-    private void PublishConfirmedRows(int start, List<MediaItem> rows, string snapshot, int version)
+    private void PublishConfirmedRows(int start, List<MediaItem> rows, string snapshot, int version, int? terminal = null)
     {
         var end = start + rows.Count;
+        if (_confirmedRefreshViewport?.Response.Snapshot != snapshot) _confirmedRefreshEnd = null;
+        if (terminal is int bound) _confirmedRefreshEnd = Math.Min(_confirmedRefreshEnd ?? int.MaxValue, bound);
         // A retried attempt's first rows replace, never join, an earlier snapshot's viewport.
         if (_confirmedRefreshViewport is { } confirmed && confirmed.Response.Snapshot == snapshot &&
             start <= confirmed.Start + confirmed.Response.Items.Count && end >= confirmed.Start)
@@ -230,6 +236,14 @@ public partial class LibraryViewModel
         else
             _confirmedRefreshViewport = (start, new CatalogResponse { Items = rows, Snapshot = snapshot });
         _confirmedRefreshViewportVersion = version;
+        // Publish the rows first: even a synchronous TotalCount observer must see
+        // the old last card at its new position. The exact count still follows.
+        if (_catalogRefreshRetainsRows && rows.Count > 0 && end > TotalCount)
+        {
+            _hasExactTotal = false;
+            TotalCount = _estimatedTotalItems = end;
+            Items.SetCount(end);
+        }
         WindowLoaded?.Invoke();
     }
 
@@ -245,6 +259,7 @@ public partial class LibraryViewModel
         if (IsLetterJumpInProgress) return CatalogRefreshResult.Deferred;
         var retainRows = kind == CatalogRefreshKind.ContentChanged &&
             _catalogContext == _catalogApi.CaptureContext() && !RequiresCatalogConfirmation;
+        var previousExtent = TotalCount;
         var chunks = PlanRefreshChunks(visibleStart, Math.Max(1, visibleCount));
         var original = (Start: chunks[0].Start,
             Count: Math.Clamp(Math.Max(1, visibleCount), 1, Math.Max(1, TotalCount - chunks[0].Start)));
@@ -278,8 +293,10 @@ public partial class LibraryViewModel
         var replacements = new List<(int Start, int Count, CatalogResponse Response)>();
         var pending = new List<(int Start, int Count, bool Viewport)>();
         var viewportRows = new List<MediaItem>();
-        void PublishViewportChunk(int start, int count, IEnumerable<MediaItem> rows)
+        int? viewportEnd = null;
+        void PublishViewportChunk(int start, int count, int readStart, CatalogResponse response)
         {
+            var rows = response.Items.Skip(start - readStart);
             // Transport recovery has no old rows to mix in. A content reread must move
             // titles across page boundaries in one render, before recycling any card.
             if (!_catalogRefreshRetainsRows)
@@ -288,11 +305,17 @@ public partial class LibraryViewModel
                 return;
             }
             if (_refreshViewportTarget is not { } target || _refreshRequestedViewport != null) return;
-            if (start == target.Start) viewportRows.Clear(); // New viewport or snapshot retry.
-            if (start == target.Start + viewportRows.Count) viewportRows.AddRange(rows.Take(count));
+            if (start == target.Start) // New viewport or snapshot retry.
+            {
+                viewportRows.Clear();
+                viewportEnd = null;
+            }
+            if (!response.HasMore) viewportEnd ??= readStart + response.Items.Count;
+            if (start == target.Start + viewportRows.Count)
+                viewportRows.AddRange(start + count == previousExtent ? rows : rows.Take(count));
             if (start + count == target.Start + target.Count)
             {
-                PublishConfirmedRows(target.Start, viewportRows, snapshot!, version);
+                PublishConfirmedRows(target.Start, viewportRows, snapshot!, version, viewportEnd);
                 viewportRows = [];
             }
         }
@@ -391,12 +414,16 @@ public partial class LibraryViewModel
                             if (viewportChunk)
                             {
                                 var earlier = replacements[covering];
-                                PublishViewportChunk(start, count, earlier.Response.Items.Skip(start - earlier.Start));
+                                PublishViewportChunk(start, count, earlier.Start, earlier.Response);
                             }
                             continue;
                         }
                         CatalogResponse? replacement = null;
-                        await FetchWindowAsync(start, count, false, response => replacement = response, snapshot, ct,
+                        // A short final chunk already gets the rest of its server page. If it
+                        // fills the page exactly, follow HasMore once for a displaced last card.
+                        var terminalViewport = viewportChunk && _catalogRefreshRetainsRows && start + count == previousExtent;
+                        var readCount = terminalViewport && count == CatalogWindowPageSize ? count + 1 : count;
+                        await FetchWindowAsync(start, readCount, false, response => replacement = response, snapshot, ct,
                             publishState: false);
                         if (!Current()) return CatalogRefreshResult.Deferred;
                         if (mutationRevision != CatalogMutationRevision) break;
@@ -409,11 +436,13 @@ public partial class LibraryViewModel
                             break;
                         }
                         MediaItemCollectionReconciler.KeepUnchanged(held, replacement.Items);
-                        replacements.Add((start, count, replacement));
+                        var mergeCount = _catalogRefreshRetainsRows && start + count == previousExtent
+                            ? Math.Max(count, replacement.Items.Count) : count;
+                        replacements.Add((start, mergeCount, replacement));
                         refreshed++;
                         // The viewport need not wait for distant held windows.
                         if (viewportChunk)
-                            PublishViewportChunk(start, count, replacement.Items);
+                            PublishViewportChunk(start, count, start, replacement);
                     }
                 }
                 catch (ApiException ex) when (ex.StatusCode == 400 && ex.ErrorCode == "invalid_cursor" && Current())
@@ -465,7 +494,7 @@ public partial class LibraryViewModel
         _catalogEndTotal = null;
         foreach (var (start, count, response) in replacements)
         {
-            MergeHeldRange(start, response.Items.Take(count).ToList());
+            MergeHeldRange(start, response.Items.Take(count).ToList(), previousExtent);
             _observedCatalogEnd = Math.Max(_observedCatalogEnd, start + response.Items.Count);
             if (!response.HasMore)
                 _catalogEndTotal = Math.Min(_catalogEndTotal ?? int.MaxValue, start + response.Items.Count);
@@ -583,7 +612,7 @@ public partial class LibraryViewModel
     /// removal shifts titles into their new positions). The grid moves surviving
     /// cards with their titles and rebinds only changed items.
     /// </summary>
-    private void MergeHeldRange(int start, IReadOnlyList<MediaItem> replacement)
+    private void MergeHeldRange(int start, IReadOnlyList<MediaItem> replacement, int previousExtent)
     {
         if (replacement.Count == 0) return;
         var end = start + replacement.Count;
@@ -595,6 +624,8 @@ public partial class LibraryViewModel
         {
             // A new array: the old list may still be shared with a cached window.
             var active = _windowItems.ToArray();
+            if (WindowStartIndex + active.Length == previousExtent && end > previousExtent && end - WindowStartIndex <= 1200)
+                Array.Resize(ref active, end - WindowStartIndex);
             for (var index = Math.Max(start, WindowStartIndex); index < Math.Min(end, WindowStartIndex + active.Length); index++)
                 active[index - WindowStartIndex] = replacement[index - start];
             _windowItems = active;
@@ -602,6 +633,9 @@ public partial class LibraryViewModel
         foreach (var window in _recentWindows)
         {
             var items = window.Response.Items;
+            if (window.Start + items.Count == previousExtent && start < previousExtent && end > previousExtent &&
+                _recentWindows.Sum(held => held.Response.Items.Count) + end - previousExtent <= 1200)
+                items.AddRange(replacement.Skip(previousExtent - start));
             for (var index = Math.Max(start, window.Start); index < Math.Min(end, window.Start + items.Count); index++)
                 items[index - window.Start] = replacement[index - start];
         }

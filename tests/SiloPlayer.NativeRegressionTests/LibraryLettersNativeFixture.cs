@@ -47,7 +47,7 @@ internal static class LibraryLettersNativeFixture
         try
         {
             var runs = verifyScanRefresh
-                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
+                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "terminal"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
                 : verifySecondBoundary
                 ? new[] { ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "query"), ("movie", 1280, 1000, "manual"), ("movie", 1280, 1000, "visit") }
                 : verifyCursorRecovery ? new[] { ("movie", 1280, 1000, "success"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "manual") }
@@ -545,6 +545,40 @@ internal static class LibraryLettersNativeFixture
             Program.Log(scenario == "empty"
                 ? "PASS: a content event populates an empty mounted catalog without navigation or reconnect."
                 : "PASS: a later content event populates an empty catalog after a failed reload and its bounded retry.");
+            return;
+        }
+        if (scenario == "terminal")
+        {
+            var canvas = (Canvas)page.FindName("VirtualGridCanvas");
+            LibraryGridCard? LastCard() => canvas.Children.OfType<LibraryGridCard>().FirstOrDefault(c =>
+                c.Visibility == Visibility.Visible && c.MediaItem?.ContentId == "item-2");
+            wire.CatalogSize = 3;
+            page.ViewModel.SelectedSort = "added_at";
+            await page.ViewModel.LoadCommand.ExecuteAsync(null);
+            await Until(() => page.ViewModel.TotalCount == 3 && !page.ViewModel.IsExactCountLoading && Equals(LastCard()?.Tag, 2)
+                && ReferenceEquals(LastCard()?.MediaItem, page.ViewModel.GetRenderableWindowItem(2)));
+            var last = LastCard()!;
+            var original = last.MediaItem;
+            var action = (Button)typeof(LibraryGridCard).GetField("_moreButton", Private)!.GetValue(last)!;
+            Check(action.Focus(FocusState.Keyboard), "the final card could not take focus");
+            wire.CountGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.CatalogSize = 4;
+            wire.CatalogIndexShift--;
+            try
+            {
+                Check(await page.ViewModel.RefreshInPlaceAsync(0, 3, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged)
+                    == LibraryViewModel.CatalogRefreshResult.Completed, "terminal insertion failed");
+                Call("RenderVirtualGrid", true);
+                await Until(() => Equals(LastCard()?.Tag, 3));
+                Check(page.ViewModel.IsExactCountLoading && ReferenceEquals(last, LastCard()) && ReferenceEquals(original, last.MediaItem)
+                    && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action), "terminal insertion recycled the focused action");
+            }
+            finally
+            {
+                wire.CatalogIndexShift++;
+                wire.CountGate.TrySetResult();
+                wire.CountGate = null;
+            }
             return;
         }
         if (scenario == "boundary")
@@ -1553,7 +1587,10 @@ internal static class LibraryLettersNativeFixture
     private static async Task Until(Func<bool> ready, int attempts = 300)
     { for (var i = 0; i < attempts; i++) { if (ready()) return; await Task.Delay(20); } throw new TimeoutException("Library letter native state did not settle."); }
     private sealed class Services(IServiceProvider fallback, Dictionary<Type, object> values, Func<LibraryViewModel> model) : IServiceProvider
-    { public object? GetService(Type type) => type == typeof(LibraryViewModel) ? model() : values.TryGetValue(type, out var value) ? value : fallback.GetService(type); }
+    {
+        public object? GetService(Type type) => type == typeof(LibraryViewModel) ? model() : values.TryGetValue(type, out var value) ? value : fallback.GetService(type);
+        internal ImageService Images { get => (ImageService)values[typeof(ImageService)]; set => values[typeof(ImageService)] = value; }
+    }
     private static async Task VerifyPosterRenewalAsync(LibraryPage page, LibraryGridCard card, Wire wire)
     {
         const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -1565,8 +1602,8 @@ internal static class LibraryLettersNativeFixture
         wire.PosterRead = query =>
         {
             requests.Enqueue(query);
-            if (query == "?v=1&sig=old") return old.Task;
-            if (query == "?v=3&sig=broken") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3, 4]) });
+            if (query == "?v=1&X-Amz-Signature=old") return old.Task;
+            if (query.EndsWith("=broken", StringComparison.Ordinal)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3, 4]) });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
@@ -1581,34 +1618,68 @@ internal static class LibraryLettersNativeFixture
         }
         try
         {
-            await Refresh("?v=1&sig=old");
-            await Until(() => requests.Contains("?v=1&sig=old") && typeof(LibraryGridCard).GetField("_posterLoadCts", fields)!.GetValue(card) != null);
+            await Refresh("?v=1&X-Amz-Signature=old");
+            await Until(() => requests.Contains("?v=1&X-Amz-Signature=old") && typeof(LibraryGridCard).GetField("_posterLoadCts", fields)!.GetValue(card) != null);
             title.Text = "unbound";
-            await Refresh("?v=1&sig=new");
+            await Refresh("?v=1&X-Amz-Signature=new");
             old.TrySetResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-            await Until(() => requests.Contains("?v=1&sig=new") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+            await Until(() => requests.Contains("?v=1&X-Amz-Signature=new") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
             var decoded = poster.Source;
-            await Refresh("?v=1&sig=latest");
+            await Refresh("?v=1&X-Amz-Signature=latest");
             if (title.Text != "unbound" || !ReferenceEquals(decoded, poster.Source)) throw new InvalidOperationException("Signature renewal rebound the card");
-            await Refresh("?v=2&sig=latest");
-            await Until(() => requests.Contains("?v=2&sig=latest") && poster.Source != null && !ReferenceEquals(decoded, poster.Source));
+            await Refresh("?v=2&X-Amz-Signature=latest");
+            await Until(() => requests.Contains("?v=2&X-Amz-Signature=latest") && poster.Source != null && !ReferenceEquals(decoded, poster.Source));
             // A 200 response can pass the download checks but fail later, when WinUI opens the file.
             var callback = poster.RegisterPropertyChangedCallback(Image.SourceProperty, (_, _) =>
             {
-                if (poster.Source == null || card.MediaItem is not { } current || current.PosterUrl != url + "?v=3&sig=broken") return;
+                if (poster.Source == null || card.MediaItem is not { } current || current.PosterUrl != url + "?v=3&X-Amz-Signature=broken") return;
                 title.Text = "unbound";
                 var renewed = JsonSerializer.Deserialize<SiloPlayer.Core.Models.Home.MediaItem>(JsonSerializer.Serialize(current))!;
-                renewed.PosterUrl = wire.PosterUrl = url + "?v=3&sig=recovered";
+                renewed.PosterUrl = wire.PosterUrl = url + "?v=3&X-Amz-Signature=recovered";
                 MediaItemCollectionReconciler.KeepUnchanged(new Dictionary<string, SiloPlayer.Core.Models.Home.MediaItem> { [current.ContentId] = current }, [renewed]);
             });
             try
             {
-                await Refresh("?v=3&sig=broken");
-                await Until(() => requests.Contains("?v=3&sig=recovered") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+                await Refresh("?v=3&X-Amz-Signature=broken");
+                await Until(() => requests.Contains("?v=3&X-Amz-Signature=recovered") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
             }
             finally { poster.UnregisterPropertyChangedCallback(Image.SourceProperty, callback); }
-            if (title.Text != "unbound" || requests.Count(query => query == "?v=3&sig=recovered") != 1)
+            if (title.Text != "unbound" || requests.Count(query => query == "?v=3&X-Amz-Signature=recovered") != 1)
                 throw new InvalidOperationException("A failed native decode did not retry the renewed address exactly once in place");
+
+            var services = (Services)SiloPlayer.App.Services;
+            var images = services.Images;
+            var http = (HttpClient)services.GetService(typeof(HttpClient))!;
+            if (await images.GetImageDiskPathAsync(card.MediaItem!.ContentId, "poster", url + "?v=4&X-Amz-Signature=broken", http) == null)
+                throw new InvalidOperationException("Read-ahead did not cache the broken poster");
+            await Refresh("?v=4&X-Amz-Signature=renewed");
+            await Until(() => requests.Contains("?v=4&X-Amz-Signature=renewed") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+            if (requests.Count(query => query == "?v=4&X-Amz-Signature=renewed") != 1)
+                throw new InvalidOperationException("A read-ahead failure did not fetch the mounted address exactly once");
+
+            var blocked = Path.Combine(Program.ResultDirectory, Guid.NewGuid().ToString("N"));
+            File.WriteAllText(blocked, "not a directory");
+            try
+            {
+                using var memory = new ImageService(blocked);
+                services.Images = memory;
+                await Refresh("?v=5&X-Amz-Signature=broken");
+                await Until(() => requests.Contains("?v=5&X-Amz-Signature=broken") && poster.Source == null &&
+                    typeof(LibraryGridCard).GetField("_posterLoadCts", fields)!.GetValue(card) == null);
+                title.Text = "unbound";
+                await Refresh("?v=5&X-Amz-Signature=renewed");
+                await Until(() => requests.Contains("?v=5&X-Amz-Signature=renewed") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+                if (title.Text != "unbound" || requests.Count(query => query == "?v=5&X-Amz-Signature=broken") != 1)
+                    throw new InvalidOperationException("A stream decode failure retried the original download or rebound the card");
+            }
+            finally { services.Images = images; File.Delete(blocked); }
+
+            await Refresh("?v=6&sig=small");
+            await Until(() => requests.Contains("?v=6&sig=small") && poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
+            var small = poster.Source;
+            await Refresh("?v=6&sig=large");
+            await Until(() => requests.Contains("?v=6&sig=large") && !ReferenceEquals(small, poster.Source) &&
+                poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 });
         }
         finally
         {
@@ -1658,6 +1729,7 @@ internal static class LibraryLettersNativeFixture
         internal bool RejectNextCursor;
         internal int CurrentLibraryId;
         internal int CatalogIndexShift;
+        internal int CatalogSize = 1000;
         internal int? BookIndex;
         internal string CurrentType = "movie";
         internal string? LastOrder, LastGenre;
@@ -1702,7 +1774,7 @@ internal static class LibraryLettersNativeFixture
             foreach (var gate in scanGates) gate.Release.TrySetResult();
             scanGates.Clear();
             ReadScanOwner = null;
-            EmptyCatalog = false; AddedAt = null; RenamedItem = null;
+            EmptyCatalog = false; CatalogSize = 1000; AddedAt = null; RenamedItem = null;
         }
         internal List<int> Seeks { get; } = [];
         internal List<int> WindowSeeks { get; } = [];
@@ -1765,7 +1837,7 @@ internal static class LibraryLettersNativeFixture
                     if (!query.ContainsKey("seek")) offset = int.Parse(scope[2]);
                 }
                 else if (RejectFresh) return Reply(new { detail = "Synthetic failed fresh scope" }, HttpStatusCode.ServiceUnavailable);
-                var total = EmptyCatalog ? 0 : 1000;
+                var total = EmptyCatalog ? 0 : CatalogSize;
                 var count = Math.Max(0, Math.Min(limit, total - offset));
                 var skipTotal = query.ContainsKey("skip_total");
                 WindowReadGate? held = null;

@@ -97,6 +97,66 @@ public sealed class LibraryBackgroundRefreshTests
         }
     }
 
+    [Theory]
+    [InlineData(900)]
+    [InlineData(999)]
+    public async Task TerminalViewportHidesRemovedTailBeforeDistantWindowsLand(int removed)
+    {
+        var (wire, model, _) = Scrolled(900);
+        using (wire)
+        {
+            await wire.Idle();
+            Assert.Equal("item-999", model.GetRenderableWindowItem(999)?.ContentId);
+            wire.Titles.RemoveAt(removed);
+            wire.HoldWindowAt = 0;
+            var refresh = model.RefreshInPlaceAsync(900, 100, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged);
+            try
+            {
+                await wire.ChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(wire.Titles[998].Id, model.GetRenderableWindowItem(998)?.ContentId);
+                Assert.Null(model.GetRenderableWindowItem(999));
+            }
+            finally { wire.ReleaseChunk.TrySetResult(); }
+            Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed, await refresh);
+            Assert.Null(model.GetWindowItem(999));
+        }
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(100)]
+    public async Task TerminalInsertionPublishesTheSurvivorWithItsNewExtentBeforeTheCount(int size)
+    {
+        using var wire = new Catalog();
+        wire.Titles.RemoveRange(size, wire.Titles.Count - size);
+        var model = new LibraryViewModel(new CatalogApi(wire.Client))
+            { Library = new Library { Id = 1, Type = "movie" }, SelectedSort = "added_at" };
+        await model.LoadCommand.ExecuteAsync(null);
+        await wire.Idle();
+        var survivor = model.GetRenderableWindowItem(size - 1);
+        Assert.NotNull(survivor);
+        wire.Titles.Insert(0, ("new", "New"));
+        wire.HoldCount = true;
+        var publications = new List<bool>();
+        model.WindowLoaded += () =>
+        {
+            if (model.GetRenderableWindowItem(0)?.ContentId == "new")
+                publications.Add(model.TotalCount == size + 1 && ReferenceEquals(survivor, model.GetRenderableWindowItem(size)));
+        };
+        try
+        {
+            Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed,
+                await model.RefreshInPlaceAsync(0, size, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged));
+            await wire.CountStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.NotEmpty(publications);
+            Assert.All(publications, kept => Assert.True(kept));
+            Assert.Same(survivor, model.GetWindowItem(size));
+        }
+        finally { wire.ReleaseCount.TrySetResult(); }
+        await wire.Idle();
+        Assert.Same(survivor, model.GetRenderableWindowItem(size));
+    }
+
     [Fact]
     public async Task MalformedRowsDoNotAbortTheRefreshOrShiftNeighboringTitles()
     {

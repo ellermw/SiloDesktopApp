@@ -76,6 +76,22 @@ public sealed class MediaItemCollectionReconcilerTests
     }
 
     [Theory]
+    [InlineData("sig")]
+    [InlineData("token")]
+    [InlineData("se")]
+    [InlineData("sp")]
+    [InlineData("spr")]
+    [InlineData("sr")]
+    [InlineData("sv")]
+    [InlineData("Signature")]
+    [InlineData("Expires")]
+    public void UnknownArtworkQueryFieldsCanSelectDifferentPictures(string field)
+    {
+        var url = "https://cdn.example.test/poster.jpg?" + field + "=";
+        LibraryArtworkUsesTheSameIdentityAsTheBitmap(url + "small", url + "large", false);
+    }
+
+    [Theory]
     [InlineData("https://fixture.invalid/one.jpg?st=old", "https://fixture.invalid/one.jpg?st=new", false)]
     [InlineData("https://cdn.example.test/api/v2/artwork/a?exp=1&sig=a", "https://cdn.example.test/api/v2/artwork/a?exp=2&sig=b", false)]
     [InlineData("/api/v2/artwork/a?st=1&exp=1&sig=a", "/api/v2/artwork/a?st=2&exp=2&sig=b", false)]

@@ -42,7 +42,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     private CancellationTokenSource? _posterLoadCts;
     private CancellationTokenSource? _playbackPrefetchCts;
     private int _posterLoadVersion;
-    private (BitmapImage Bitmap, int Version, string Url, string ImageType, ImageService Images)? _openingPoster;
+    private (BitmapImage Bitmap, int Version, string Url, ImageService Images, ImageService.ArtworkSource Source, bool CanRetry)? _openingPoster;
     private double _posterHeight;
     private bool _quickActionPending;
     private bool _offerWatched, _offerFavorite;
@@ -319,7 +319,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (!preservePoster) CancelPosterLoad(clearImage: true);
         CancelPlaybackPrefetch();
 
-        SetLayout(Width, PosterHeightFor(item, Width), Height);
+        var itemPosterHeight = PosterHeightFor(item, Width);
+        SetLayout(Width, itemPosterHeight, Height);
 
         MediaItem = item;
         SortKey = sortKey;
@@ -482,7 +483,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
 
     // The card outgrew its artwork: decode again at the next size up. The picture and its key stay until the
     // replacement is on screen, so a suspended or cancelled decode is simply asked for again.
-    private void GrowArtwork()
+    private void GrowArtwork(bool canRetry = true)
     {
         if (_artworkSuspended || _posterImage.Source == null || !ArtworkOutgrown() || MediaItem is not { } item) return;
         if (_growing is { } coming && _posterLoadCts != null && coming.Version == _posterLoadVersion
@@ -493,25 +494,26 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _posterLoadCts = new CancellationTokenSource();
         var version = ++_posterLoadVersion;
         _growing = (LibraryPosterBinding.DecodeSize(Width, _posterHeight, string.IsNullOrWhiteSpace(item.PosterUrl)), version);
-        _ = LoadPosterAsync(item, url, version, _posterLoadCts.Token, replacing: true);
+        _ = LoadPosterAsync(item, url, version, _posterLoadCts.Token, replacing: true, canRetry: canRetry);
     }
 
-    private void RestartArtwork()
+    private void RestartArtwork(bool canRetry = true)
     {
         if (_artworkOwner?.IsCurrent == false) { CancelPosterLoad(clearImage: true); return; }
-        if (_posterImage.Source != null) { GrowArtwork(); return; }
+        if (_posterImage.Source != null) { GrowArtwork(canRetry); return; }
         if (_artworkSuspended || MediaItem is not { } item || _posterLoadCts != null) return;
         var url = PosterAddress(item);
         if (string.IsNullOrWhiteSpace(url)) { _ = _artworkFallback.ShowThumbhashAsync(); return; }
         // Unloading invalidates an unfinished blur; request it again for the current generation.
         _artworkFallback.ShowLoadingThumbhash();
         _posterLoadCts = new CancellationTokenSource();
-        _ = LoadPosterAsync(item, url, ++_posterLoadVersion, _posterLoadCts.Token);
+        _ = LoadPosterAsync(item, url, ++_posterLoadVersion, _posterLoadCts.Token, canRetry: canRetry);
     }
 
-    private async Task LoadPosterAsync(MediaItem item, string imageUrl, int version, CancellationToken ct, bool replacing = false)
+    private async Task LoadPosterAsync(MediaItem item, string imageUrl, int version, CancellationToken ct, bool replacing = false, bool canRetry = true)
     {
         if (_artworkOwner?.IsCurrent == false) return;
+        bool? retryCacheHit = null;
         _posterLoadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
@@ -547,16 +549,16 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             var httpClient = App.Services.GetRequiredService<HttpClient>();
             // The throttle invokes queued work off the UI thread: no XAML control here.
             var artwork = await s_imageLoadThrottle.RunAsync(token => DecodedArtworkCache.IsCurrent(identity)
-                ? imageService.GetImageDiskPathOrBytesAsync(item.ContentId, imageType, imageUrl, httpClient, token, waitForSharedDownload: true)
-                : Task.FromResult<(string? Path, byte[]? Bytes)>(default), ct);
+                ? imageService.GetImageForDecodeAsync(item.ContentId, imageType, imageUrl, httpClient, token, waitForSharedDownload: true)
+                : Task.FromResult(default(ImageService.ArtworkSource)), ct);
 
             if (!IsCurrentPosterLoad(item, version, ct))
                 return;
             await ArtworkViewport.WaitAsync(this, ct, ArtworkMotion);
             if (!DecodedArtworkCache.IsCurrent(identity)) return;
-            if (artwork is (null, null)) { if (!replacing) await _artworkFallback.ShowThumbhashAsync(); return; }
-            // A replacement is decoded from its bytes: it is complete when assigned, so the old picture never blanks.
-            if (replacing && artwork.Path is { } cachedFile) artwork = (null, await File.ReadAllBytesAsync(cachedFile, ct));
+            if (artwork is { Path: null, Bytes: null }) { if (!replacing) await _artworkFallback.ShowThumbhashAsync(); return; }
+            // Keep the file revision even when decoding a replacement from bytes.
+            var bytes = replacing && artwork.Path is { } cachedFile ? await File.ReadAllBytesAsync(cachedFile, ct) : artwork.Bytes;
 
             await ArtworkViewport.EnterDecodeAsync(this, s_bitmapCreateLock, ct, ArtworkMotion);
             try
@@ -571,7 +573,19 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                     DecodePixelHeight = decode.Height,
                     DecodePixelType = DecodePixelType.Logical,
                 };
-                if (artwork.Path == null) await EpisodeSpoilerArtwork.SetSourceAsync(bitmapImage, artwork.Bytes!, ct);
+                if (bytes != null)
+                {
+                    try { await EpisodeSpoilerArtwork.SetSourceAsync(bitmapImage, bytes, ct); }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        if (IsCurrentPosterLoad(item, version, ct) && DecodedArtworkCache.IsCurrent(identity))
+                        {
+                            imageService.RejectImageDecode(artwork);
+                            retryCacheHit = canRetry && artwork.FromCache;
+                        }
+                        throw;
+                    }
+                }
 
                 if (!IsCurrentPosterLoad(item, version, ct) || !DecodedArtworkCache.IsCurrent(identity))
                     return;
@@ -582,22 +596,22 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                 {
                     DecodeWidth = decode.Width, DecodeHeight = decode.Height, Scale = XamlRoot?.RasterizationScale ?? 0
                 };
-                if (artwork.Path != null)
+                if (bytes == null)
                 {
                     // UriSource starts a native decode that outlives this request. Observe this
                     // bitmap, not the Image control that may have been recycled by then.
-                    _openingPoster = (bitmapImage, version, imageUrl, imageType, imageService);
+                    _openingPoster = (bitmapImage, version, imageUrl, imageService, artwork, canRetry && artwork.FromCache);
                     bitmapImage.ImageOpened += PosterOpened;
                     bitmapImage.ImageFailed += PosterFailed;
                 }
                 _posterImage.Source = bitmapImage;
-                if (artwork.Path is { } path)
+                if (bytes == null && artwork.Path is { } path)
                 {
                     try { bitmapImage.UriSource = new Uri(path); }
                     catch { PosterFailed(bitmapImage, null!); }
                 }
                 else if (replacing && _posterImage.Opacity >= 1) DecodedArtworkCache.Remember(_decodedPoster, bitmapImage, this);
-                else if (artwork.Bytes != null) RevealPoster();
+                else RevealPoster();
             }
             finally
             {
@@ -612,12 +626,18 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             {
                 _posterLoadCts?.Dispose();
                 _posterLoadCts = null;
-                // A refresh can renew the retained item's signature while this request owns the slot.
-                // Keep a successful decode; on failure try only a newer address, never the failed one.
-                if (IsLoaded && _posterImage.Source == null && MediaItem is { } current && PosterAddress(current) != imageUrl)
-                    RestartArtwork();
+                if (_posterImage.Source == null || retryCacheHit.HasValue) RetryFailedPoster(imageUrl, retryCacheHit == true);
             }
         }
+    }
+
+    // Read-ahead (or a previous session) can supply bad bytes without ever requesting
+    // this address. Retry it once after rejection. A renewed address gets its own attempt.
+    private void RetryFailedPoster(string url, bool retryCacheHit)
+    {
+        if (!IsLoaded || MediaItem is not { } item) return;
+        var renewed = PosterAddress(item) != url;
+        if (renewed || retryCacheHit) RestartArtwork(canRetry: renewed);
     }
 
     private bool IsCurrentPosterLoad(MediaItem item, int version, CancellationToken ct)
@@ -646,14 +666,13 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     {
         if (_openingPoster is not { } opening || !ReferenceEquals(sender, opening.Bitmap)) return;
         DetachOpeningPoster();
-        if (opening.Version != _posterLoadVersion || !ReferenceEquals(sender, _posterImage.Source) || MediaItem is not { } item) return;
-        opening.Images.RejectImageDecode(item.ContentId, opening.ImageType, opening.Url);
-        _decodedPoster = null;
-        _posterImage.Source = null;
-        HidePoster();
+        if (opening.Version != _posterLoadVersion || !ReferenceEquals(sender, _posterImage.Source) || MediaItem == null) return;
+        opening.Images.RejectImageDecode(opening.Source);
+        // UriSource can also fail synchronously, before LoadPosterAsync releases its slot.
+        CancelPosterLoad(clearImage: true);
         _artworkFallback.Visibility = Visibility.Visible;
         _ = _artworkFallback.ShowThumbhashAsync();
-        if (IsLoaded && PosterAddress(item) != opening.Url) RestartArtwork();
+        RetryFailedPoster(opening.Url, opening.CanRetry);
     }
 
     private void CancelPosterLoad(bool clearImage)

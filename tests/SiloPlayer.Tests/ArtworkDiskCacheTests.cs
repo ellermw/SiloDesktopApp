@@ -103,7 +103,7 @@ public sealed class ArtworkDiskCacheTests : IDisposable
         var kept = new List<string>();
         foreach (var id in new[] { "continue", "next", "other-next" })
         {
-            cache.ProtectProgressArtwork(id, "poster", Url(id) + "?signature=home");
+            cache.ProtectProgressArtwork(id, "poster", Url(id) + "?X-Amz-Signature=home");
             kept.Add(await Download(cache, id));
             _clock.Advance(TimeSpan.FromMinutes(1));
         }
