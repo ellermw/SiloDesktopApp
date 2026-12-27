@@ -1,8 +1,63 @@
 using System.Text.Json;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Services.LiveTv;
 
 namespace SiloPlayer.Services.PlaybackMenus;
 
 internal sealed record PlaybackStatsRow(string Id, string Section, string Label, string Value);
+
+/// <summary>One open panel. The OSC sends changes only, so the final counter sample needs its own deadline.</summary>
+internal sealed class PlaybackStatsAnnouncements(ILiveClock clock, IReadOnlyList<PlaybackStatsRow> opening,
+    Action<IReadOnlyList<PlaybackStatsRow>> announce) : IDisposable
+{
+    private const long IntervalMs = 15_000;
+    private readonly Dictionary<string, string> _spoken = opening.ToDictionary(row => row.Id, row => row.Value, StringComparer.Ordinal);
+    private long _lastCounter = clock.NowMs;
+    private IReadOnlyList<PlaybackStatsRow>? _pending;
+    private IDisposable? _timer;
+
+    internal void Update(IReadOnlyList<PlaybackStatsRow> rows)
+    {
+        var now = clock.NowMs;
+        var due = now - _lastCounter >= IntervalMs;
+        var changed = PlaybackStatsSnapshot.ChangedRows(rows, _spoken, due);
+        if (changed.Any(row => PlaybackStatsSnapshot.IsLiveCounter(row.Id)))
+        {
+            _lastCounter = now;
+            Cancel();
+        }
+        // ChangedRows records everything except counters deferred by the throttle.
+        if (rows.Any(row => _spoken[row.Id] != row.Value))
+        {
+            _pending = rows;
+            _timer ??= clock.After(Math.Min(IntervalMs, IntervalMs - (now - _lastCounter)), Flush);
+        }
+        else Cancel();
+        if (changed.Count > 0) announce(changed);
+    }
+
+    private void Flush()
+    {
+        if (_pending is not { } rows) return;
+        Cancel();
+        var changed = PlaybackStatsSnapshot.ChangedRows(rows, _spoken, liveDue: true);
+        if (changed.Count == 0) return;
+        _lastCounter = clock.NowMs;
+        announce(changed);
+    }
+
+    private void Cancel()
+    {
+        _timer?.Dispose();
+        _timer = null;
+        _pending = null;
+    }
+
+    // Keep the last spoken values and throttle until the OSC sends the newly displayed rows.
+    internal void Suspend() => Cancel();
+
+    public void Dispose() => Cancel();
+}
 
 /// <summary>Bounded display data from the active OSC's existing visible-only diagnostic collector.</summary>
 internal static class PlaybackStatsSnapshot
@@ -10,6 +65,8 @@ internal static class PlaybackStatsSnapshot
     internal static bool IsLiveCounter(string id) => id is
         "video.display-area" or "video.droppedFrames" or
         "stream.video-bitrate-measured" or "stream.audio-bitrate-measured" or
+        "live.player.bufferAhead" or "live.player.behindLive" or "live.player.stalls" or "live.player.dropped" or
+        "live.stream.bitrate" or "live.health.speed" or "live.health.encoder" or
         // Legacy English OSC payloads did not carry explicit row ids.
         "VIDEO INFO\nDisplay area" or "VIDEO INFO\nDropped frames" or
         "PLAYBACK STREAM INFO\nVideo bitrate (measured)" or "PLAYBACK STREAM INFO\nAudio bitrate (measured)";
@@ -50,6 +107,9 @@ internal static class PlaybackStatsSnapshot
             {
                 if (!Text(section, "header", 128, out var header) ||
                     !section.TryGetProperty("rows", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() > 128) return null;
+                // A cached or queued live snapshot must not establish the new language's spoken baseline.
+                if (section.TryGetProperty("locale_generation", out var locale) &&
+                    (locale.ValueKind != JsonValueKind.Number || !locale.TryGetDouble(out var generation) || generation != AppStrings.Current.PresentationGeneration)) return null;
                 foreach (var row in items.EnumerateArray())
                 {
                     if (!Text(row, "label", 256, out var label) || !Text(row, "value", 2048, out var value)) return null;

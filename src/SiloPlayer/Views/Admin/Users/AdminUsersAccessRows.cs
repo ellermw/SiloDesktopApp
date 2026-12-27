@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
 using static SiloPlayer.Views.Admin.AdminUsersFormKit;
 using static SiloPlayer.Views.Admin.AdminUsersUi;
@@ -25,7 +26,7 @@ internal abstract class AccessRow
     protected Action Raise { get; init; } = () => { };
     protected AdminUsersFormKit.DefaultCustomSegment Segment { get; set; } = null!;
 
-    internal bool Custom => Segment.Custom;
+    internal bool Custom => Segment?.Custom == true;
     internal void SetDefaultText(string? text) => Segment.SetDefaultText(text);
 }
 
@@ -127,6 +128,8 @@ internal sealed class NumberAccessRow : AccessRow
     }
 
     internal void Focus() => _input.Focus(FocusState.Programmatic);
+    /// <summary>The custom number typed, or <paramref name="inherited"/> while Default; null while nothing valid is typed.</summary>
+    internal long? Value(long? inherited) => Segment.Custom ? AdminUserCreatePolicy.ParseLimit(_input.Text, _min) : inherited;
     internal override bool Valid => !Segment.Custom || AdminUserCreatePolicy.ParseLimit(_input.Text, _min) != null;
     internal override JsonNode?[] Values() => [Segment.Custom && AdminUserCreatePolicy.ParseLimit(_input.Text, _min) is { } value ? JsonValue.Create(value) : null];
 }
@@ -139,6 +142,8 @@ internal sealed class VideoAccessRow : AccessRow
     private readonly JsonObject _start;
     private AdminUserVideoTranscoding? _inherited;
     private string? _tag;
+    private long? _total;
+    private readonly TextBlock _note = Text("", 12, true);
 
     internal VideoAccessRow(string label, string id, JsonObject start, AdminUserVideoTranscoding? inherited, Action raise, bool enabled = true)
     {
@@ -163,10 +168,14 @@ internal sealed class VideoAccessRow : AccessRow
         var pair = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         pair.Children.Add(_mode); pair.Children.Add(_max);
         _mode.IsEnabled = _max.IsEnabled = enabled;
-        Segment = new(label, id, inherited == null ? null : Format(inherited), initial != null, custom =>
+        _note.TextAlignment = TextAlignment.Right; _note.MaxWidth = 320; _note.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(_note, id + "Note");
+        var custom = new StackPanel { Spacing = 4 };
+        custom.Children.Add(pair); custom.Children.Add(_note);
+        Segment = new(label, id, inherited == null ? null : Format(inherited), initial != null, picked =>
         {
-            Show(custom ? _inherited : null); Raise();
-        }, pair, enabled);
+            Show(picked ? _inherited : null); Raise();
+        }, custom, enabled);
         Row = EditRow(label, null, Segment.Content, id: id + "Row");
     }
 
@@ -176,6 +185,18 @@ internal sealed class VideoAccessRow : AccessRow
         AdminUserVideoTranscoding.Unlimited => T("web.admin.users.detail.access.value.unlimited"),
         _ => T("web.admin.users.detail.access.value.upToAtATime", ("max", value.Max)),
     };
+
+    /// <summary>The total of all streams this limit is a part of (0 or null is none): Default says what it comes to, and a larger custom limit is named.</summary>
+    internal void SetTotal(long? total)
+    {
+        _total = total;
+        SetDefaultText(_inherited == null ? null : Format(AdminLiveStreamLimits.WithinTotal(_inherited, total ?? 0)));
+        var limit = _tag == AdminUserVideoTranscoding.Unlimited ? long.MaxValue
+            : _tag == AdminUserVideoTranscoding.Limit ? AdminUserCreatePolicy.ParseLimit(_max.Text, 1) : null;
+        var above = AdminLiveStreamLimits.AboveTotal(limit, _total);
+        _note.Text = above ? AdminLiveStreamLimitsText.AboveTotal(_total!.Value) : "";
+        _note.Visibility = above ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void Show(AdminUserVideoTranscoding? value)
     {

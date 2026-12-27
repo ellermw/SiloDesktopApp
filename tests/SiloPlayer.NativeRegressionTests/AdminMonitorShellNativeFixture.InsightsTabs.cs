@@ -29,10 +29,18 @@ internal static partial class AdminMonitorShellNativeFixture
         public bool Fail, FailTitle, FailNextAccounts, Unsupported, Empty, RejectSaves, FullCoverage, NoRemoteNodes, ServeUsers;
         /// <summary>AI usage: a server whose other reads work but has no <c>/ai</c> route (404), and a counting day in the middle of the window.</summary>
         public bool AiAbsent, AiTrackingLate;
+        /// <summary>Downloads (official #6964): the capability, a failing read or next page, a held read, and a changed row for a re-read.</summary>
+        public bool HasDownloads, FailDownloads, FailDownloadsNext;
+        public TaskCompletionSource? HoldDownloads, HoldDownloadsCancellation;
+        public int DownloadsRevision;
+        /// <summary>Live (official #7062): whether the server has TV administration, failing and empty reads, held reads, and a changed row for a re-read.</summary>
+        public bool HasLiveTv, LiveEmpty, FailLive, FailLiveHistory, FailLiveHistoryNext;
+        public TaskCompletionSource? HoldTvSettings, HoldLive, HoldLiveHistory;
+        public int LiveRevision;
         public int AccountCount;
         public string? Layout;
         public string ETag = "\"L0\"";
-        public TaskCompletionSource? HoldTitles, HoldSave, HoldPeople;
+        public TaskCompletionSource? HoldTitles, HoldSave, HoldPeople, HoldAccounts;
         /// <summary>
         /// Problems: the capabilities route answers only when it serves the flag or <see cref="ServeCapabilities"/> asks for one without it;
         /// otherwise it is missing, as on a server older than it.
@@ -91,6 +99,7 @@ internal static partial class AdminMonitorShellNativeFixture
                     state.FailNextAccounts = false;
                     return Problem(HttpStatusCode.BadRequest, "fixture_account_read_failed");
                 }
+                if (state.HoldAccounts is { } accounts) await accounts.Task.WaitAsync(ct);
                 if (state.ServeUsers && request.Method == HttpMethod.Get) return Json(InsightsPeopleData.UsersPage());
                 var start = int.TryParse(Regex.Match(query, "[?&]cursor=page-([0-9]+)").Groups[1].Value, out var offset) ? offset : 0;
                 var count = Math.Clamp(state.AccountCount - start, 0, 200);
@@ -119,6 +128,37 @@ internal static partial class AdminMonitorShellNativeFixture
                 lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
                 return Json("{\"items\":[],\"page\":{\"has_more\":false}}");
             }
+            if (path == "/api/v2/admin/tv/settings")
+            {
+                if (state.HoldTvSettings is { } heldSettings) await heldSettings.Task.WaitAsync(ct);
+                return state.HasLiveTv ? Json("{\"enabled\":true,\"live_enabled\":true}") : Problem(HttpStatusCode.NotFound, "not_found");
+            }
+            if (path is "/api/v2/admin/tv/live/insights" or "/api/v2/admin/tv/live/history")
+            {
+                lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
+                var list = path.EndsWith("/history", StringComparison.Ordinal);
+                if (!list && state.HoldLive is { } heldLive) await heldLive.Task.WaitAsync(ct);
+                if (list && state.HoldLiveHistory is { } heldHistory) await heldHistory.Task.WaitAsync(ct);
+                if (!list && state.FailLive || list && (state.FailLiveHistory || state.FailLiveHistoryNext && query.Contains("cursor=", StringComparison.Ordinal)))
+                    return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+                return Json(list ? InsightsLiveData.History(query, state) : InsightsLiveData.Summary(state));
+            }
+            if (path == "/api/v2/admin/media-transfers")
+            {
+                lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
+                if (state.HoldDownloads is { } heldDownloads)
+                {
+                    try { await heldDownloads.Task.WaitAsync(ct); }
+                    catch (OperationCanceledException) when (state.HoldDownloadsCancellation is { } delay)
+                    {
+                        await delay.Task;
+                        throw;
+                    }
+                }
+                if (state.FailDownloads || state.FailDownloadsNext && query.Contains("cursor=", StringComparison.Ordinal))
+                    return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+                return Json(InsightsDownloadsData.Page(query, state));
+            }
             if (!path.StartsWith("/api/v2/admin/insights/", StringComparison.Ordinal)) return null;
             lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
             if (state.Unsupported) return Problem(HttpStatusCode.NotImplemented, "capability_unsupported");
@@ -130,7 +170,7 @@ internal static partial class AdminMonitorShellNativeFixture
                 if (state.FailCapabilities) return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
                 if (!state.HasProblems && !state.ServeCapabilities) return Problem(HttpStatusCode.NotFound, "not_found");
                 return Json("{\"allowed\":true,\"available\":true,\"ai_usage\":true,\"breakdowns\":true,\"library\":true,\"node_egress_daily\":true,\"profile_filter\":true," +
-                    (state.HasProblems ? "\"problems\":true," : "") + (state.HasProblemPages ? "\"problems_page\":true,\"client_build\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
+                    (state.HasProblems ? "\"problems\":true," : "") + (state.HasDownloads ? "\"downloads\":true," : "") + (state.HasProblemPages ? "\"problems_page\":true,\"client_build\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
             }
             if (path.EndsWith("/problems/page", StringComparison.Ordinal))
             {

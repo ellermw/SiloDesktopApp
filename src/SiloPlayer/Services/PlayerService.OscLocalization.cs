@@ -159,7 +159,7 @@ public partial class PlayerService
             ArgumentNullException.ThrowIfNull(locale);
             var args = new List<string>(Texts.Count * 2 + 400)
             {
-                locale.Generation.ToString(CultureInfo.InvariantCulture),
+                locale.PresentationGeneration.ToString(CultureInfo.InvariantCulture),
                 locale.Language,
                 locale.IsRightToLeft ? "rtl" : "ltr",
             };

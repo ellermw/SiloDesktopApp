@@ -129,8 +129,9 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _ = LoadLocationAsync(args.Parameter as AdminRouteRequest ?? new(AdminRoute.Users), force: false);
     }
     protected override void OnNavigatedFrom(NavigationEventArgs args) { SuspendAdminPage(); base.OnNavigatedFrom(args); }
-    public bool RequiresLeaveConfirmation => _dialogDirty && _workspace.IsCurrent(_generation);
-    public Task<bool> CanLeaveAsync() => Task.FromResult(!RequiresLeaveConfirmation);
+    public bool RequiresLeaveConfirmation => (_dialogDirty || LiveDirty) && _workspace.IsCurrent(_generation);
+    public Task<bool> CanLeaveAsync() => !RequiresLeaveConfirmation ? Task.FromResult(true)
+        : _dialogDirty ? Task.FromResult(false) : ConfirmLeaveLiveAsync();
     public void SuspendAdminPage()
     {
         _activePage = false;
@@ -163,6 +164,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         _livePositions.Stop();
         RetirePageActions();
+        RetireLiveCard();
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
         _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
@@ -188,7 +190,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
 
     private async Task LoadLocationAsync(AdminRouteRequest request, bool force)
     {
-        if (!_activePage) return;
+        if (!_activePage || _liveCard?.Model.Saving == true) return;
         if (_workspaceDisposed) { _workspace = CreateWorkspace(); _workspaceDisposed = false; }
         var revision = ++_loadRevision;
         var scroller = (ScrollViewer)Content;
@@ -213,6 +215,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (account != null && _detailAccount != account)
             {
                 _detailData = new(); _detailAccount = account;
+                RetireLiveCard();
                 _historyProfileDraft = _historyProfile = ""; _historyDaysDraft = _historyDays = "30";
                 _downloadDevice = ""; _downloadProfile = ""; _downloadStatus = ""; _settingIdentity = null;
             }
@@ -231,13 +234,15 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             {
                 _listData.Fresh.Clear(); _listData.ReviewedAt = null;
                 _detailData.Fresh.Clear(); _detailData.ReviewedAt = null;
+                if (account != null) _ = _liveCard?.Model.LoadAsync(force: true);
             }
             _notice.Text = _review == null ? "Loading Users…" : "";
             _initialOffset = changedIdentity ? 0 : changedTab ? account == null && request.Get("tab") is not ("invitations" or "invite-codes") ? _listOffset : 0
                 : scroller.VerticalOffset;
             if (!force) { AlignVisibleQueries(); RenderAt(); }
-            else if (!request.Equals(previous)) { _body.Children.Clear(); _body.Children.Add(_notice); }
+            else if (!request.Equals(previous)) { DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice); }
             if (!CanPublish(generation)) return;
+            if (account != null && DetailTab is ("access" or "profiles")) _ = ProbeLiveAsync(generation);
             if (_review == null || _data.ReviewedAt is not long readAt || Environment.TickCount64 - readAt >= 30_000)
             {
                 AdminUserReview review;
@@ -348,7 +353,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _data = _location.Segment(0) == null ? _listData : _detailData;
         _rows = _data.Rows; _review = null;
         _filters.Clear(); _usersResults = null;
-        _body.Children.Clear(); _body.Children.Add(_notice);
+        DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice);
     }
     private void AlignVisibleQueries()
     {
@@ -603,7 +608,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         UpdateWidth();
         AdminUsersUi.Gutter = _phone ? 16 : 20;
         AdminUsersUi.CellPad = _tight ? 8 : 12;
-        _body.Children.Clear(); _body.Children.Add(_notice);
+        DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice);
         if (_review == null) return;
         if (_location.Segment(0) == null) RenderList(); else RenderDetail();
     }
@@ -620,6 +625,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private void Navigate(string? id, string tab, string? level = null, bool force = false)
     {
         if (id != null) _ = AdminUsersApi.UserPath(id);
+        if (LiveDirty && (id != _location.Segment(0) || tab != DetailTab)) { _ = NavigateOnceLeftAsync(id, tab, level, force); return; }
         var query = new Dictionary<string, string> { ["tab"] = tab };
         if (level != null) query["level"] = level;
         if (id == null && tab == "users" && _listIdentity != null) query["identity"] = _listIdentity;
@@ -670,14 +676,22 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         return async () =>
         {
             if (!enabled || !Current() || _loading || _actionBusy && !nested) return;
-            if (!nested) _actionBusy = true; enable?.Invoke(false);
+            if (!nested) { _actionBusy = true; if (DetailTab == "access") _liveCard?.Render(); }
+            enable?.Invoke(false);
             try { await run(); }
             catch (OperationCanceledException error)
             {
                 if (Current()) ShowError(new TimeoutException(AdminUsersUi.T("admin.native.users.requestUnfinished") + " " + AdminUsersUi.T("admin.native.users.reloadFirst"), error));
             }
             catch (Exception error) { if (Current()) ShowError(error, allowInactiveWorkspace: recovery); }
-            finally { if (Current()) { if (!nested) _actionBusy = false; enable?.Invoke(enabled); } }
+            finally
+            {
+                if (Current())
+                {
+                    enable?.Invoke(enabled);
+                    if (!nested) { _actionBusy = false; if (DetailTab == "access") _liveCard?.Render(); }
+                }
+            }
         };
     }
     private static StackPanel Panel(double spacing = 10) => new() { Spacing = spacing };

@@ -570,6 +570,9 @@ internal static partial class AdminDashboardNativeFixture
             if (tiles.FirstOrDefault(tile => tile.Id == "stat-egress-now").Element is { } egress)
             {
                 if (width == 1024) await CaptureAsync(egress, $"stat-egress-now-{width}x{height}-step{resizeStep}.png");
+                // The page's 30-second clock draws this tile again, and with it another value than the one held below. It waits until that one was read.
+                var clock = (Microsoft.UI.Dispatching.DispatcherQueueTimer?)typeof(AdminDashboardPage).GetField("_labelTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page);
+                clock?.Stop();
                 // An unusually long value shrinks only to its floor, then ends in an ellipsis inside the tile, with all of it in a tooltip.
                 var value = Descendants(egress).OfType<TextBlock>().Single(text => text.FontSize >= 27);
                 var kept = value.Text;
@@ -586,6 +589,7 @@ internal static partial class AdminDashboardNativeFixture
                 value.Text = kept;
                 await Task.Delay(200);
                 Check(!value.IsTextTrimmed && ToolTipService.GetToolTip(value) == null, $"{width}px step{resizeStep} drops the tooltip with the long value");
+                clock?.Start();
             }
             else Check(false, $"{width}px step{resizeStep} has the Egress tile");
             // The header's actions, hidden-notices chip to Scan All Libraries, stay inside the header; its end inset is the activity button's.

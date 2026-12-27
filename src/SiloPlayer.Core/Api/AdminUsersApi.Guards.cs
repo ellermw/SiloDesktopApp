@@ -116,7 +116,7 @@ public sealed partial class AdminUsersApi
         {
             var flags = await Read("/api/v2/profiles");
             if (body?.ContainsKey("avatar") == true) Require(AdminUsersRules.Feature(fresh.Capabilities, "profile_avatars") && flags.Flag("farm_avatars_supported"));
-            foreach (var flag in new[] { "max_advisory_age", "require_advisory_age", "requests_allowed" })
+            foreach (var flag in new[] { "max_advisory_age", "require_advisory_age", "requests_allowed", "excluded_tags" })
                 if (body?.ContainsKey(flag) == true) Require(flags.Flag(flag + "_supported"));
             if (operation == AdminUsersOperation.CreateProfile)
             {

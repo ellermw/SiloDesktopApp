@@ -10,6 +10,7 @@ using SiloPlayer.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
 using SiloPlayer.Helpers;
 using static SiloPlayer.Views.Admin.AdminUsersFormKit;
@@ -19,7 +20,7 @@ namespace SiloPlayer.Views.Admin;
 
 /// <summary>What the Create user form needs from the page: the viewer, what the server supports and the groups and libraries it can pick from.</summary>
 internal sealed record AdminUsersCreateContext(bool ViewerIsOwner, bool DefaultProfileAvailable, bool GroupsSupported, bool ProfileLimitsSupported,
-    IReadOnlyList<JsonObject> Groups, IReadOnlyList<JsonObject> Libraries, PasswordPolicy PasswordPolicy);
+    IReadOnlyList<JsonObject> Groups, IReadOnlyList<JsonObject> Libraries, PasswordPolicy PasswordPolicy, bool LiveStreamsSupported = false);
 
 /// <summary>
 /// The Create user form, after the official <c>CreateUserForm.tsx</c> and <c>UserPolicyFields.tsx</c>: a default-profile checkbox over Account,
@@ -28,7 +29,7 @@ internal sealed record AdminUsersCreateContext(bool ViewerIsOwner, bool DefaultP
 /// transcoding gates, the quality ceiling and the profile limit. A policy field that is not overridden inherits from the group (or the admin or
 /// server default) and is not sent.
 /// </summary>
-internal sealed class AdminUsersCreateForm
+internal sealed partial class AdminUsersCreateForm
 {
     private const string Inherit = "inherit";
     private readonly AdminUsersCreateContext _context;
@@ -288,25 +289,24 @@ internal sealed class AdminUsersCreateForm
     private FrameworkElement LimitsTab()
     {
         var panel = new StackPanel { Spacing = 16 };
-        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-        UIElement[] fields =
-        [
-            LimitField("maxStreams", S("web.profiles.userPolicy.maxStreams", "Max Streams"), 0, () => _policy.MaxStreams, value => _policy.MaxStreams = value, hints => hints?.MaxStreams),
-            LimitField("maxTranscodes", S("web.profiles.userPolicy.maxTranscodes", "Max Transcodes"), 0, () => _policy.MaxTranscodes, value => _policy.MaxTranscodes = value, hints => hints?.MaxTranscodes),
-            BitrateField("maxRemoteBitrate", S("web.profiles.userPolicy.maxRemoteBitrate", "Max remote stream bitrate"), () => _policy.MaxRemoteStreamBitrateKbps, value => _policy.MaxRemoteStreamBitrateKbps = value, hints => hints?.MaxRemoteStreamBitrateKbps),
-            BitrateField("maxLocalBitrate", S("web.profiles.userPolicy.maxLocalBitrate", "Max local stream bitrate"), () => _policy.MaxLocalStreamBitrateKbps, value => _policy.MaxLocalStreamBitrateKbps = value, hints => hints?.MaxLocalStreamBitrateKbps),
-        ];
-        foreach (var field in fields) grid.Children.Add(field);
-        AdaptiveColumns(grid);
-        panel.Children.Add(grid);
-
-        var gates = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
-        gates.Children.Add(BooleanRow("CreateUserVideoTranscoding", S("web.profiles.userPolicy.videoTranscoding", "Video Transcoding"), null, () => _policy.TranscodeAllowed, value => _policy.TranscodeAllowed = value, hints => hints?.TranscodeAllowed));
-        gates.Children.Add(BooleanRow("CreateUserAudioTranscoding", S("web.profiles.userPolicy.audioTranscoding", "Audio Transcoding"), S("web.profiles.userPolicy.audioTranscodingHint", "Audio conversion without video encoding."),
+        // The total of streams with the kinds that count toward it under it, then quality and bitrate.
+        var streams = new StackPanel { Spacing = 12 };
+        streams.Children.Add(LimitField("maxStreams", AdminLiveStreamLimitsText.T("total"), 0, () => _policy.MaxStreams,
+            value => { _policy.MaxStreams = value; RefreshHints(); }, hints => hints?.MaxStreams));
+        if (_context.LiveStreamsSupported) streams.Children.Add(LiveStreamBlock());
+        streams.Children.Add(BooleanRow("CreateUserVideoTranscoding", S("web.profiles.userPolicy.videoTranscoding", "Video Transcoding"), null, () => _policy.TranscodeAllowed, value => _policy.TranscodeAllowed = value, hints => hints?.TranscodeAllowed));
+        streams.Children.Add(LimitField("maxTranscodes", AdminLiveStreamLimitsText.T("video"), 0, () => _policy.MaxTranscodes, value => _policy.MaxTranscodes = value, hints => hints?.MaxTranscodes,
+            total: () => _policy.MaxStreams ?? Hints()?.MaxStreams));
+        streams.Children.Add(BooleanRow("CreateUserAudioTranscoding", S("web.profiles.userPolicy.audioTranscoding", "Audio Transcoding"), S("web.profiles.userPolicy.audioTranscodingHint", "Audio conversion without video encoding."),
             () => _policy.AudioTranscodeAllowed, value => _policy.AudioTranscodeAllowed = value, hints => hints?.AudioTranscodeAllowed));
-        AdaptiveColumns(gates);
-        panel.Children.Add(gates);
+        panel.Children.Add(streams);
         panel.Children.Add(QualityField());
+
+        var bitrates = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        bitrates.Children.Add(BitrateField("maxRemoteBitrate", S("web.profiles.userPolicy.maxRemoteBitrate", "Max remote stream bitrate"), () => _policy.MaxRemoteStreamBitrateKbps, value => _policy.MaxRemoteStreamBitrateKbps = value, hints => hints?.MaxRemoteStreamBitrateKbps));
+        bitrates.Children.Add(BitrateField("maxLocalBitrate", S("web.profiles.userPolicy.maxLocalBitrate", "Max local stream bitrate"), () => _policy.MaxLocalStreamBitrateKbps, value => _policy.MaxLocalStreamBitrateKbps = value, hints => hints?.MaxLocalStreamBitrateKbps));
+        AdaptiveColumns(bitrates);
+        panel.Children.Add(bitrates);
         if (_context.ProfileLimitsSupported)
             panel.Children.Add(LimitField("maxProfiles", S("web.profiles.userPolicy.maxProfiles", "Max Profiles"), 1, () => _policy.MaxProfiles, value => _policy.MaxProfiles = value, hints => hints?.MaxProfiles));
         return panel;
@@ -403,7 +403,7 @@ internal sealed class AdminUsersCreateForm
         return field;
     }
 
-    private FrameworkElement LimitField(string key, string label, long min, Func<long?> get, Action<long?> set, Func<UserPolicyHints?, long?> effective)
+    private FrameworkElement LimitField(string key, string label, long min, Func<long?> get, Action<long?> set, Func<UserPolicyHints?, long?> effective, Func<long?>? total = null)
     {
         var id = "CreateUser_" + key;
         var input = new TextBox { InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } }, Text = get()?.ToString() ?? "" };
@@ -414,7 +414,9 @@ internal sealed class AdminUsersCreateForm
         void Update()
         {
             var draftValue = AdminUserCreatePolicy.ParseLimit(input.Text, min);
-            help.Text = draftValue == null ? (min > 0 ? SourceLimitHelpMin(Source, min) : SourceText(Source, "limitHelp")) : min == 0 ? S("web.profiles.userPolicy.zeroUnlimited", "0 = unlimited") : "";
+            help.Text = draftValue == null ? (min > 0 ? SourceLimitHelpMin(Source, min) : SourceText(Source, "limitHelp")) : min > 0 ? ""
+                : total?.Invoke() is > 0 and var cap ? draftValue > cap ? AdminLiveStreamLimitsText.AboveTotal(cap) : AdminLiveStreamLimitsText.T("zeroTotal")
+                : S("web.profiles.userPolicy.zeroUnlimited", "0 = unlimited");
             help.Visibility = help.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         _hintRefreshers.Add(Update);
@@ -427,7 +429,13 @@ internal sealed class AdminUsersCreateForm
             set(seeded);
             if (seeded == null) _invalidDrafts[key] = ""; else _invalidDrafts.Remove(key);
             Update();
-        }, hints => effective(hints) is { } value ? value == 0 ? S("web.profiles.userPolicy.unlimited", "Unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture) : null, body, out _, out var toggle);
+        }, hints =>
+        {
+            if (effective(hints) is not { } value) return null;
+            // No more of one kind can play at once than the total allows.
+            if (total?.Invoke() is > 0 and var cap && (value == 0 || value > cap)) value = cap;
+            return value == 0 ? S("web.profiles.userPolicy.unlimited", "Unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }, body, out _, out var toggle);
         input.TextChanged += (_, _) =>
         {
             // Clearing the hidden box can raise TextChanged after the toggle callback returns.

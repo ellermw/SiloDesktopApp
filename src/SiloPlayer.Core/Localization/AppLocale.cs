@@ -62,6 +62,7 @@ public sealed class AppLocale
         _catalog = catalog;
         _english = english;
         Generation = generation;
+        PresentationGeneration = generation;
         Language = catalog?.Language ?? "en";
         IsRightToLeft = catalog != null && resolution.IsRightToLeft;
         // The device's own culture object keeps the person's Windows format overrides
@@ -93,6 +94,9 @@ public sealed class AppLocale
 
     /// <summary>Increases with every applied locale; retained views compare it to skip redundant refreshes.</summary>
     public long Generation { get; }
+
+    /// <summary>Stays the same across equivalent locale refreshes that do not notify views.</summary>
+    public long PresentationGeneration { get; internal set; }
 
     public bool IsEnglish => Language == "en";
 

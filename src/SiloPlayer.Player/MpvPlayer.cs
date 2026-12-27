@@ -836,21 +836,24 @@ public sealed partial class MpvPlayer : IDisposable
     }
 
     /// <summary>Sends a script message to loaded Lua scripts.</summary>
-    public void SendScriptMessage(params string[] args)
+    public void SendScriptMessage(params string[] args) => TrySendScriptMessage(args);
+
+    /// <summary>True if mpv accepted the command, not necessarily if Lua received it.</summary>
+    public bool TrySendScriptMessage(params string[] args)
     {
-        if (_mpvHandle == IntPtr.Zero) return;
+        if (_mpvHandle == IntPtr.Zero) return false;
         var fullArgs = new string[args.Length + 1];
         fullArgs[0] = "script-message";
         Array.Copy(args, 0, fullArgs, 1, args.Length);
-        SendInputAsync(fullArgs);
+        return SendInputAsync(fullArgs);
     }
 
-    private void SendInputAsync(params string[] args)
+    private bool SendInputAsync(params string[] args)
     {
         int error;
         using (var lease = EnterNative())
         {
-            if (!lease.Active) return;
+            if (!lease.Active) return false;
             // mpv copies the UTF-8 arguments on submission. ID zero is
             // reserved for input and never owns an async subtitle request.
             var pointers = new IntPtr[args.Length + 1];
@@ -868,6 +871,7 @@ public sealed partial class MpvPlayer : IDisposable
         }
         if (error < 0)
             ReportErrorSafely($"mpv_command_async({args[0]}) failed: {GetErrorString(error)}");
+        return error >= 0;
     }
 
     /// <summary>Shows text on mpv's OSD.</summary>
@@ -1163,7 +1167,7 @@ public sealed partial class MpvPlayer : IDisposable
                             {
                                 var errMsg = GetErrorString(endFile.Error);
                                 if (OwnedInputGeneration(endFile.PlaylistEntryId) is { } generation)
-                                    InvokeSafely(OwnedInputFailed, (generation, PlaybackRouteFailureClassifier.FromMpvError(errMsg)), nameof(OwnedInputFailed));
+                                    InvokeSafely(OwnedInputFailed, (generation, PlaybackRouteFailureClassifier.FromMpvError(endFile.Error)), nameof(OwnedInputFailed));
                                 InvokeSafely(
                                     PlaybackError,
                                     $"Playback failed: {errMsg}",

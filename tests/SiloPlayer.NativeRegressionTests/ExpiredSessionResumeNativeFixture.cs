@@ -19,6 +19,7 @@ using SiloPlayer.Messaging;
 using SiloPlayer.Player;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
+using SiloPlayer.Views;
 
 /// <summary>
 /// Official silo-server #5512 (60ee51229) on the real shell, PlayerService and libmpv: a playback session that expired on
@@ -51,7 +52,8 @@ internal static class ExpiredSessionResumeNativeFixture
         auth.SetCurrentUser(new() { Id = "fixture", Username = "Fixture", Role = "user" });
         auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Fixture", IsPrimary = true });
         var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "local"));
-        var local = settings.Load(); local.SiloCastEnabled = false; settings.Save(local);
+        var local = settings.Load(); local.SiloCastEnabled = false;
+        local.TasteSeedDismissedProfileIds.AddRange(["fixture", "second"]); settings.Save(local);
         var slot = typeof(App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var main = typeof(App).GetProperty(nameof(App.MainWindowInstance))!;
         var original = slot.GetValue(null); var originalMain = main.GetValue(null);
@@ -65,7 +67,10 @@ internal static class ExpiredSessionResumeNativeFixture
             .AddSingleton<EpisodeSpoilerPreferences>().AddSingleton<PlayerService>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "images")))
-            .AddSingleton<ItemDetailPrefetchCache>().BuildServiceProvider();
+            .AddSingleton<ItemDetailPrefetchCache>()
+            .AddTransient<ProfileSelectViewModel>().AddTransient<ServerSelectViewModel>().AddSingleton<HomeApi>().AddSingleton<HomeViewModel>().AddSingleton<AdminMonitorAuthority>()
+            .AddSingleton(_ => new IssuesApi(api)).AddSingleton(sp => new IssueStatusStore(sp.GetRequiredService<IssuesApi>(), api, auth))
+            .BuildServiceProvider();
         slot.SetValue(null, provider);
         var service = provider.GetRequiredService<PlayerService>();
         MainWindow? window = null;
@@ -78,6 +83,11 @@ internal static class ExpiredSessionResumeNativeFixture
             window.AppWindow.Move(new(-20000, -20000)); window.AppWindow.ResizeClient(new(1280, 720)); window.AppWindow.Show(false);
             await Task.Delay(120);
             var fixture = new Fixture(service, provider, auth, api, wire, origin, proxy, root);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-switch-playback")
+            {
+                await fixture.ProfileSwitchAsync(window);
+                return;
+            }
 
             // A stale load must not steal the viewer's pause from the next
             // switch. A terminal failure must still receive it after release.
@@ -1471,6 +1481,216 @@ internal static class ExpiredSessionResumeNativeFixture
             return start.RootElement.GetProperty("start_position").GetDouble();
         }
 
+        /// <summary>
+        /// Official #6608 on the real picker and Settings: choosing another profile ends the book or the video, its last
+        /// position and its stop go out as the profile that was playing, and the same profile chosen again keeps playing.
+        /// Dispatch SILO_NATIVE_TEST_ONLY=profile-switch-playback.
+        /// </summary>
+        internal async Task ProfileSwitchAsync(MainWindow window)
+        {
+            wire.Household = true;
+            var navigation = provider.GetRequiredService<NavigationService>();
+            var nav = (NavigationView)root.FindName("NavView");
+            static IEnumerable<Button> Cards(ProfileSelectPage page) => Descendants(page).OfType<Button>()
+                .Where(button => button.Tag is SiloPlayer.Core.Models.Auth.Profile && button.Visibility == Visibility.Visible);
+            async Task<ProfileSelectPage> OpenPickerAsync()
+            {
+                Call(window, "SwitchProfile_Click", window, new RoutedEventArgs());
+                await Until(() => navigation.Frame?.Content is ProfileSelectPage { IsLoaded: true } page && !page.ViewModel.IsLoading && Cards(page).Count() == 2,
+                    10, "The profile picker did not show both profiles.");
+                return (ProfileSelectPage)navigation.Frame!.Content;
+            }
+            static void Choose(ProfileSelectPage page, string id)
+            {
+                var card = Cards(page).Single(button => ((SiloPlayer.Core.Models.Auth.Profile)button.Tag).Id == id);
+                InvokeButton(card);
+            }
+            static void InvokeButton(Button button) =>
+                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)
+                    .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+            void RefreshSettings()
+            {
+                var previous = navigation.Frame!.Content;
+                Check(navigation.RefreshCurrentEntry() && navigation.Frame.Content is SettingsPage && !ReferenceEquals(previous, navigation.Frame.Content),
+                    "The automatic refresh did not remount Settings.");
+            }
+            async Task HomeAsync(string id) => await Until(() => auth.SelectedProfileId == id && navigation.Frame?.Content is HomePage { IsLoaded: true } && nav.IsPaneVisible,
+                15, $"Choosing {id} did not open its Home.");
+
+            await BeginBookAsync();
+            var book = service.Manager!; var session = book.SessionId!; var starts = wire.Starts;
+            service.SetState(PlayerState.Minimized);
+            Choose(await OpenPickerAsync(), "fixture");
+            await HomeAsync("fixture");
+            Check(ReferenceEquals(service.Manager, book) && book.SessionId == session && service.State == PlayerState.Minimized &&
+                service.IsAudiobook && !service.IsPaused && wire.Starts == starts, "Choosing the same profile again disturbed the book.");
+            var sent = wire.Writes.Count;
+            Set(service, "_lastAudiobookProgressReportTicks", 0L);
+            await Until(() => wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "The book stopped saving after its profile was chosen again.");
+            await book.ReportProgressNowAsync(service.Position, false);
+            Check(wire.Writes.Skip(sent).Contains(("progress", "fixture")), "The session stopped reporting after its profile was chosen again.");
+            Program.Log("PASS: the same profile chosen again keeps the book playing and saving.");
+
+            var picker = await OpenPickerAsync();
+            var bounds = Cards(picker).Select(card => card.TransformToVisual(picker).TransformBounds(new(0, 0, card.ActualWidth, card.ActualHeight))).ToArray();
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var paneShown = false;
+            var watch = nav.RegisterPropertyChangedCallback(NavigationView.IsPaneVisibleProperty,
+                (_, _) => paneShown |= nav.IsPaneVisible && navigation.Frame?.Content is ProfileSelectPage);
+            sent = wire.Writes.Count;
+            wire.BeforeSync = ct => release.Task.WaitAsync(ct);
+            try
+            {
+                Choose(picker, "second");
+                await Until(() => wire.Writes.Skip(sent).Contains(("book", "fixture")) && wire.Writes.Skip(sent).Contains(("stop", "fixture")),
+                    5, "The book's last position and stop did not go out as the profile that was listening.");
+                Check(auth.SelectedProfileId == "fixture" && ReferenceEquals(navigation.Frame!.Content, picker) && !picker.ViewModel.CanUseProfileCards,
+                    "The picker did not wait for the book's last position.");
+                var signOut = (Button)picker.FindName("SignOutButton");
+                Check(!signOut.IsEnabled, "The picker allowed sign-out while ending playback.");
+                Call(picker, "SignOutButton_Click", signOut, new RoutedEventArgs());
+                Check(auth.SelectedProfileId == "fixture", "A queued sign-out retired the book's profile during its save.");
+                Check(service.State == PlayerState.Idle && service.ContentId == null && service.Title == "" && !service.IsAudiobook,
+                    "The pending book save kept the old player visible.");
+                Check(bounds.SequenceEqual(Cards(picker).Select(card => card.TransformToVisual(picker).TransformBounds(new(0, 0, card.ActualWidth, card.ActualHeight)))),
+                    "The cards moved while the book ended.");
+                await MediaParityNativeFixture.CaptureAsync(picker, "profile-switch-ending.png");
+                await Until(() => auth.SelectedProfileId == "second", 8, "The remote save held the picker after local playback ended.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); }
+            await HomeAsync("second");
+            nav.UnregisterPropertyChangedCallback(NavigationView.IsPaneVisibleProperty, watch);
+            Check(!paneShown, "The ended book brought the sidebar back over the picker.");
+            Check(service.State == PlayerState.Idle && service.Manager == null && !service.IsAudiobook, "The book kept playing for the next profile.");
+            await Task.Delay(800);
+            Check(!wire.Writes.Any(write => write.Profile == "second"), "The next profile was given the book's position.");
+            Program.Log("PASS: choosing another profile ends the book, saved and stopped by the profile that was listening.");
+
+            await service.PlayAsync("fixture-episode", fromStart: true);
+            await Until(() => service.ContentId == "fixture-episode" && !service.IsLoading && (bool)Field(service, "_transportHasFirstOutput")!, 10, "The video did not start.");
+            service.SetState(PlayerState.Minimized);
+            sent = wire.Writes.Count;
+            var stops = wire.Stops;
+            navigation.Navigate<SettingsPage>("Profiles");
+            await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not open.");
+            // Each phase fits its own bound, but a single five-second budget would expire before the DELETE.
+            var restart = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+            Check(await restart.WaitAsync(TimeSpan.FromSeconds(5)), "Could not delay local teardown.");
+            Task videoSwitch;
+            try
+            {
+                videoSwitch = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Fixture", IsPrimary = true })!;
+                await Task.Delay(3000);
+                wire.BeforeProgress = ct => Task.Delay(2500, ct);
+            }
+            finally { restart.Release(); }
+            try { await videoSwitch.WaitAsync(TimeSpan.FromSeconds(10)); }
+            finally { wire.BeforeProgress = null; }
+            await HomeAsync("fixture");
+            Check(service.State == PlayerState.Idle && service.Manager == null && wire.Stops == stops + 1 &&
+                wire.Writes.Skip(sent).Contains(("stop", "second")) && wire.Writes.Skip(sent).All(write => write.Profile == "second"),
+                "Switching in Settings did not end the minimized video as the profile that was watching.");
+            Program.Log("PASS: switching in Settings ends a minimized video, stopped by the profile that was watching.");
+
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            navigation.Navigate<SettingsPage>("Profiles");
+            await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not reopen.");
+            Check(await restart.WaitAsync(TimeSpan.FromSeconds(5)), "Could not hold the restart gate for the profile switch.");
+            try
+            {
+                var second = new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" };
+                var switching = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", second)!;
+                await switching.WaitAsync(TimeSpan.FromSeconds(10));
+                Check((bool)Field(service, "_closing")! && service.IsAudiobook && auth.SelectedProfileId == "fixture" &&
+                    navigation.Frame?.Content is SettingsPage, "Settings selected another profile while the restart gate held local teardown.");
+            }
+            finally { restart.Release(); }
+            await service.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Check(service.State == PlayerState.Idle && auth.SelectedProfileId == "fixture", "A late close committed the timed-out switch.");
+
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            var owner = api.CaptureIdentityContext();
+            var edited = new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Renamed", IsPrimary = true };
+            await (Task)Call(navigation.Frame!.Content, "ApplyEditedProfileAsync", edited, "")!;
+            Check(api.IsCurrentIdentityContext(owner) && auth.SelectedProfile?.Name == edited.Name, "Editing the active profile replaced the book's owner.");
+            sent = wire.Writes.Count;
+            Set(service, "_lastAudiobookProgressReportTicks", 0L);
+            await Until(() => wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "The book stopped saving after the profile edit.");
+
+            sent = wire.Writes.Count;
+            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => release.Task.WaitAsync(ct);
+            Task abandoned;
+            try
+            {
+                abandoned = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })!;
+                await Until(() => service.State == PlayerState.Idle && wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "Settings did not start the final save.");
+                RefreshSettings();
+                picker = await OpenPickerAsync();
+                Check(!abandoned.IsCompleted, "The Settings choice didn't wait for the save.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); }
+            await abandoned.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(auth.SelectedProfileId == "fixture" && ReferenceEquals(navigation.Frame!.Content, picker), "A departed Settings page selected a profile or redirected to Home.");
+            Choose(picker, "fixture");
+            await HomeAsync("fixture");
+
+            // A remount alone must not abandon the choice while the last position is in flight.
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            navigation.Navigate<SettingsPage>("Profiles");
+            await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not open for the save refresh.");
+            sent = wire.Writes.Count;
+            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => release.Task.WaitAsync(ct);
+            Task saving;
+            try
+            {
+                saving = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })!;
+                await Until(() => service.State == PlayerState.Idle && wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "The final save did not start.");
+                RefreshSettings();
+                Check(!saving.IsCompleted && auth.SelectedProfileId == "fixture", "The refresh bypassed the final save.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); }
+            await saving.WaitAsync(TimeSpan.FromSeconds(10));
+            await HomeAsync("second");
+
+            wire.FixtureHasPin = true;
+            navigation.Navigate<SettingsPage>("Profiles");
+            await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not open for the PIN refresh.");
+            var locked = new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Fixture", IsPrimary = true, HasPin = true };
+            var verifying = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", locked)!;
+            ContentDialog? PinDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)
+                .SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault(d => NativeDialogs.IsRealized(d));
+            await Until(() => PinDialog() != null, 5, "The Settings PIN dialog did not open.");
+            var dialog = PinDialog()!;
+            Descendants(dialog).OfType<PasswordBox>().Single().Password = "1234";
+            RefreshSettings();
+            var confirm = Descendants(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton");
+            await Until(() => confirm.IsEnabled, 5, "The PIN could not be confirmed after refresh.");
+            InvokeButton(confirm);
+            await verifying.WaitAsync(TimeSpan.FromSeconds(10));
+            await HomeAsync("fixture");
+            Check(api.ProfileToken == "fixture-proof", "The remounted Settings lost the accepted PIN proof.");
+
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            sent = wire.Writes.Count;
+            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => release.Task.WaitAsync(ct);
+            try
+            {
+                Call(window, "Logout_Click", window, new RoutedEventArgs());
+                await Until(() => service.State == PlayerState.Idle && wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "Sign-out did not close the player and send the final save.");
+                await Task.Delay(200);
+                Check(auth.SelectedProfileId == "fixture" && api.AccessToken != null, "Sign-out revoked the session before the final save finished.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); }
+            await Until(() => api.AccessToken == null && auth.SelectedProfileId == null, 5, "Sign-out did not finish after the final save.");
+        }
+
         private async Task EndAsync(Case run)
         {
             if (service.State != PlayerState.Idle) await service.CloseAsync();
@@ -1632,7 +1852,12 @@ internal static class ExpiredSessionResumeNativeFixture
         internal ConcurrentQueue<string> StartBodies { get; } = new();
         internal ConcurrentQueue<long> BookPositions { get; } = new();
         internal ConcurrentQueue<string> SyncBodies { get; } = new();
+        internal bool Household;
+        internal bool FixtureHasPin;
+        /// <summary>Every playback write with the profile it was sent as.</summary>
+        internal ConcurrentQueue<(string Kind, string Profile)> Writes { get; } = new();
         internal Func<CancellationToken, Task>? BeforeSync;
+        internal Func<CancellationToken, Task>? BeforeProgress;
         internal TaskCompletionSource StartHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReplanHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1658,6 +1883,18 @@ internal static class ExpiredSessionResumeNativeFixture
         {
             Check(request.RequestUri!.Host == Host, "Unexpected fixture origin.");
             var path = request.RequestUri.AbsolutePath;
+            var kind = request.Method == HttpMethod.Delete ? "stop" : request.Method != HttpMethod.Post ? null :
+                path.EndsWith("/sync/progress") ? "book" : path.EndsWith("/progress") ? "progress" : null;
+            if (kind != null) Writes.Enqueue((kind, request.Headers.TryGetValues("X-Profile-Id", out var profile) ? profile.Single() : ""));
+            if (Household && path == "/api/v2/profiles")
+                return Json(new { items = new[] { new { id = "fixture", name = "Fixture", is_primary = true, has_pin = FixtureHasPin }, new { id = "second", name = "Second", is_primary = false, has_pin = false } } });
+            if (Household && request.Method == HttpMethod.Post && path == "/api/v2/profiles/fixture/verify-pin")
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Check(body.RootElement.GetProperty("pin").GetString() == "1234", "The PIN changed during refresh.");
+                return Json(new { valid = true, profile_token = "fixture-proof", expires_at = (string?)null });
+            }
+            if (Household && path == "/api/v2/auth/me") return Json(new { id = "fixture", username = "Fixture", role = "user" });
             if (request.Method == HttpMethod.Get && path == "/api/v2/watch/fixture-book")
                 return Json(new { content_id = "fixture-book", type = "audiobook", versions = new[] {
                     new { file_id = 41, duration = 300, codec_audio = "aac" }, new { file_id = 42, duration = 1200, codec_audio = "aac" } } });
@@ -1699,6 +1936,7 @@ internal static class ExpiredSessionResumeNativeFixture
             }
             if (request.Method == HttpMethod.Post && path.EndsWith("/progress"))
             {
+                if (BeforeProgress is { } beforeProgress) await beforeProgress(ct);
                 var (status, response) = Answer(id, _control.GetValueOrDefault(id));
                 _progress.GetOrAdd(id, _ => new()).Enqueue(status);
                 return response ?? Json(new { outcome = "applied" });

@@ -99,8 +99,9 @@ public sealed partial class MpvOscRuntimeTests
     public void LocalizedPlaybackInfoLiveCountersKeepTheirIdentityAndThrottle(string language)
     {
         var locale = PlaybackLocale(language);
+        using var applied = AppStrings.UseForCurrentFlow(locale);
         var headers = new[] { "web.player.info.section.video", "web.player.info.section.stream" };
-        var payload = CatalogPayload(language, 7, [.. headers, "web.player.info.droppedFrames"])
+        var payload = CatalogPayload(language, locale.PresentationGeneration, [.. headers, "web.player.info.droppedFrames"])
             .Concat(headers.SelectMany(key => new[] { "upper:" + key, locale.Get(key).ToUpper(locale.FormatCulture) }));
         var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: HudSetup + $$"""
             handlers['osc-set-locale'](unpack({{LuaStrings(payload)}}))

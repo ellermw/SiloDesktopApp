@@ -50,7 +50,7 @@ public static class AdminUserAccountEdit
     /// <summary>The wire fields that can inherit (official <c>POLICY_FIELDS</c>).</summary>
     public static readonly string[] PolicyFields =
     [
-        "library_ids", "max_playback_quality", "max_streams", "max_transcodes", "transcode_allowed", "audio_transcode_allowed",
+        "library_ids", "max_playback_quality", "max_streams", "conditional_live_streams", "max_transcodes", "transcode_allowed", "audio_transcode_allowed",
         "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps", "download_allowed", "download_transcode_allowed", "requests_allowed", "max_profiles",
     ];
 

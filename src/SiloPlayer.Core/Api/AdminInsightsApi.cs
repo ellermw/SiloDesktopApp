@@ -39,6 +39,10 @@ public sealed class AdminInsightsUnsupportedException(string path) : Exception("
 public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadline = null)
 {
     public const string BasePath = "/api/v2/admin/insights";
+    /// <summary>The downloads list is not under <see cref="BasePath"/> (official 8007b626d).</summary>
+    public const string DownloadsBasePath = "/api/v2/admin/media-transfers";
+    /// <summary>Rows per Downloads page (<c>INSIGHTS_DOWNLOADS_PAGE_SIZE</c>).</summary>
+    public const int DownloadsPageSize = 50;
 
     /// <summary>The whole-call deadline of one read (retries included); a constructor argument replaces it, which is for tests.</summary>
     public static readonly TimeSpan ReadDeadline = TimeSpan.FromSeconds(90);
@@ -113,6 +117,22 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
     /// </summary>
     public static string ProblemsPath(AdminInsightsWindow window, AdminInsightsProblemsView? view = null, bool refresh = false)
         => Build("/problems", window, Scope.Account, refresh, (view ?? new AdminInsightsProblemsView()).Query().ToArray());
+
+    /// <summary>
+    /// Files sent outside a playback session (official <c>useAdminInsightsDownloads</c>, 8007b626d): the window and the account, the view's
+    /// filter, the page size and the cursor. The route refuses anything else, so it takes no library, profile or refresh flag.
+    /// </summary>
+    public static string DownloadsPath(AdminInsightsWindow window, bool active = false, bool atPlaybackSpeed = false, string? cursor = null)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        var extra = new List<(string, string)>(5);
+        if (PositiveId(window.UserId, "account") is { } user) extra.Add(("user_id", user));
+        if (active) extra.Add(("active", "true"));
+        if (atPlaybackSpeed) extra.Add(("at_playback_speed", "true"));
+        extra.Add(("limit", DownloadsPageSize.ToString(CultureInfo.InvariantCulture)));
+        if (!string.IsNullOrEmpty(cursor)) extra.Add(("cursor", cursor));
+        return DownloadsBasePath + Build("", window, Scope.None, refresh: false, extra.ToArray())[BasePath.Length..];
+    }
 
     // ── Reads ────────────────────────────────────────────────
 
@@ -205,6 +225,11 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
         CancellationToken ct = default)
         => ReadAsync<AdminInsightsAI>(lease, AiPath(window, refresh), ct);
 
+    /// <summary>One page of the downloads list, only for a server whose capabilities report <c>downloads</c>.</summary>
+    public Task<AdminMediaTransferPage> GetDownloadsAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool active = false,
+        bool atPlaybackSpeed = false, string? cursor = null, CancellationToken ct = default)
+        => ReadAsync<AdminMediaTransferPage>(lease, DownloadsPath(window, active, atPlaybackSpeed, cursor), ct);
+
     // ── Transport ────────────────────────────────────────────
 
     private sealed class TitleNotFoundSignal : Exception;
@@ -245,7 +270,7 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
         if (body == null) throw new InvalidDataException("The server sent an empty Insights response.");
-        ValidateResponse(body);
+        ValidateResponse(body, static () => new InvalidDataException("The server sent an unusable Insights response."));
         lease.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
         return body;
@@ -255,12 +280,12 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
 
     // JsonRequired checks presence, not explicit null. Use the Insights DTOs' nullability for members;
     // their collections never allow null elements, including optional breakdowns when supplied.
-    private static void ValidateResponse(object value)
+    internal static void ValidateResponse(object value, Func<InvalidDataException> unusable)
     {
         if (value is IList list)
         {
             foreach (var element in list)
-                ValidateResponse(element ?? throw new InvalidDataException("The server sent an unusable Insights response."));
+                ValidateResponse(element ?? throw unusable(), unusable);
             return;
         }
         var type = value.GetType();
@@ -272,8 +297,8 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
                 .Select(property => (property, nullability.Create(property).ReadState == NullabilityState.Nullable)).ToArray();
         }))
         {
-            if (property.GetValue(value) is { } member) ValidateResponse(member);
-            else if (!allowsNull) throw new InvalidDataException("The server sent an unusable Insights response.");
+            if (property.GetValue(value) is { } member) ValidateResponse(member, unusable);
+            else if (!allowsNull) throw unusable();
         }
     }
 
