@@ -18,8 +18,8 @@ public sealed partial class MpvOscRuntimeTests
             for key, value in pairs(more or {}) do data[key] = value end
             handlers['osc-live-logo'](json.format_json(data))
         end
-        local function image(box, of)
-            handlers['osc-live-logo-image'](of or '1', 'C:/logo.bgra', '134', '70', '536', '2', '130', '66', tostring(box or 130), '10', '0')
+        local function image(box, of, revision)
+            handlers['osc-live-logo-image'](of or '1', 'C:/logo.bgra', '134', '70', '536', '2', '130', '66', tostring(box or 130), '10', revision or '0')
         end
         -- Time goes by, with the controls away unless they are asked for.
         local function pass(seconds, controls)
@@ -142,6 +142,37 @@ public sealed partial class MpvOscRuntimeTests
         assert(attempts == 1 and not live.screen_logo.shown and not bitmaps[23], 'cached a failed overlay')
         pass(0.6)
         assert(attempts == 2 and step() == 10 and live.screen_logo.shown, 'did not retry the final step')
+        """));
+
+    [Fact]
+    public void ThreeFailedDrawsRecoverAtTheSameSizeAfterACooldown() => Assert.Equal("passed", Logo("""
+        started() logo() pass(0.1)
+        sent = {} image()
+        local native, attempts = mp.command_native, 0
+        mp.command_native = function(cmd)
+            if cmd.name == 'overlay-add' and cmd.id == 23 then
+                attempts = attempts + 1
+                if attempts <= 3 then return nil, 'cannot map bitmap' end
+            end
+            return native(cmd)
+        end
+        pass(1.2)
+        assert(attempts == 3 and not bitmaps[23], 'did not back off after three failures')
+        pass(1.2)
+        assert(attempts == 4 and step() == 10, 'did not recover the current image')
+        assert(not has(table.concat(sent, '|'), 'logo-box'), 'requested another bitmap')
+        """));
+
+    [Fact]
+    public void ReceiptIsIndependentOfVisibilityAndCanBeRepeatedWithoutReplacingTheBitmap() => Assert.Equal("passed", Logo("""
+        started() logo({up=false}) pass(0.1)
+        sent = {} image(130, '1', '3')
+        local accepted = live.screen_logo.image
+        assert(accepted and has(table.concat(sent, '|'), 'silo-live-logo-received 1 130 3'), 'missing receipt while hidden')
+        sent = {} image(130, '1', '3')
+        assert(live.screen_logo.image == accepted and has(table.concat(sent, '|'), 'silo-live-logo-received 1 130 3'), 'lost receipt could not be retried')
+        sent = {} image(65, '1', '2') image(130, '2', '4')
+        assert(live.screen_logo.image == accepted and not has(table.concat(sent, '|'), 'logo-received'), 'accepted a stale bitmap')
         """));
 
     [Fact]

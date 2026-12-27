@@ -15,6 +15,7 @@ public static class OnScreenLogoSource
         if (target.Scheme is not ("http" or "https") || target.Scheme != origin.Scheme || target.IdnHost != origin.IdnHost
             || target.Port != origin.Port || target.UserInfo.Length != 0)
             throw new InvalidDataException("Channel logo is not on the playback server.");
+        NativeApiRetirement.RequireCurrentResource(target.AbsoluteUri);
 
         // The playback client does not follow redirects. Bound the body even without Content-Length.
         using var response = await http.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);

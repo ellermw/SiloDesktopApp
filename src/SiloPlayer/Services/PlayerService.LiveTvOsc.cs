@@ -53,7 +53,7 @@ public partial class PlayerService
         // Files are written under this one: the UI thread never waits for it.
         private readonly object _fileGate = new();
         private readonly CancellationTokenSource _over = new();
-        private readonly Dictionary<string, (string[] Files, int Next)> _files = [];
+        private readonly Dictionary<string, LiveBitmapFiles> _files = [];
         private Task _line = Task.CompletedTask;
         private Layout? _layout;
         private MpvVideoFrame? _picture;
@@ -244,21 +244,12 @@ public partial class PlayerService
                 if (!current()) return false;
                 var directory = PlaybackArtworkDirectory("LiveTv");
                 Directory.CreateDirectory(directory);
-                if (!_files.TryGetValue(kind, out var files))
+                if (!_files.TryGetValue(kind, out var files)) _files[kind] = files = new(directory);
+                return files.TryPublish(steps, (path, serial) =>
                 {
-                    var name = Guid.NewGuid().ToString("N");
-                    files = ([Path.Combine(directory, name + "-0.bgra"), Path.Combine(directory, name + "-1.bgra")], 0);
-                }
-                var serial = files.Next;
-                var path = files.Files[serial % 2];
-                _files[kind] = (files.Files, serial + 1);
-                File.WriteAllBytes(path, steps);
-                lock (_gate)
-                {
-                    if (!current() || player._mpv is not { } mpv) return false;
-                    mpv.SendScriptMessage(message(path, Text(serial)));
-                    return true;
-                }
+                    lock (_gate)
+                        return current() && player._mpv is { } mpv && mpv.TrySendScriptMessage(message(path, Text(serial)));
+                });
             }
         }
 

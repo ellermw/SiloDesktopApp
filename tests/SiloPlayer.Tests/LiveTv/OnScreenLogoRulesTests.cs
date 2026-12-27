@@ -175,6 +175,48 @@ public sealed class OnScreenLogoRulesTests
         Assert.Equal([(130, 52), (130, 52)], sizes);
     }
 
+    [Fact]
+    public async Task ARejectedReplacementRetriesTheInactiveFileWithoutResizing()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var files = new LiveBitmapFiles(directory.FullName);
+            Assert.True(files.TryPublish([1], (_, _) => true));
+            var attempts = new List<(string Path, int Revision)>();
+            await OnScreenLogoBitmap.PublishWithRetryAsync(() =>
+            {
+                if (!files.TryPublish([2], (path, revision) =>
+                {
+                    attempts.Add((path, revision));
+                    return attempts.Count > 1;
+                })) throw new IOException("Command rejected");
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+            Assert.Equal([(files.Files[1], 1), (files.Files[1], 1)], attempts);
+            Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(files.Files[0]));
+            Assert.Equal(new byte[] { 2 }, File.ReadAllBytes(files.Files[1]));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void AFailedReplacementWriteDoesNotConsumeTheInactiveFile()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var files = new LiveBitmapFiles(directory.FullName);
+            Assert.True(files.TryPublish([1], (_, _) => true));
+            using (File.Open(files.Files[1], FileMode.Create, FileAccess.Write, FileShare.None))
+                Assert.Throws<IOException>(() => files.TryPublish([2], (_, _) => true));
+            Assert.True(files.TryPublish([3], (_, _) => true));
+            Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(files.Files[0]));
+            Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(files.Files[1]));
+        }
+        finally { directory.Delete(true); }
+    }
+
     private sealed class Server(string body) : HttpMessageHandler
     {
         public Uri? Requested { get; private set; }
@@ -199,6 +241,20 @@ public sealed class OnScreenLogoRulesTests
         Assert.Null(server.Requested);
         await OnScreenLogoSource.ReadAsync(http, origin, "/art?sig=1", CancellationToken.None);
         Assert.Equal(new Uri(origin + "/art?sig=1"), server.Requested);
+    }
+
+    [Fact]
+    public async Task RetiredArtworkIsRejectedBeforeSendingButCurrentSignaturesArePreserved()
+    {
+        const string origin = "https://fixture.invalid/deployment/";
+        var server = new Server("art");
+        using var http = new HttpClient(server);
+        foreach (var address in new[] { "/api/v1/artwork/logo.png", "api%2Fv1/artwork/logo.png", origin + "API/V1/artwork/logo.png?sig=1" })
+            await Assert.ThrowsAsync<InvalidDataException>(() => OnScreenLogoSource.ReadAsync(http, origin, address, CancellationToken.None));
+        Assert.Null(server.Requested);
+        const string signed = "api/v2/artwork/logo.png?sig=a%2Fb%3D";
+        await OnScreenLogoSource.ReadAsync(http, origin, signed, CancellationToken.None);
+        Assert.Equal(origin + signed, server.Requested!.AbsoluteUri);
     }
 
     [Theory]

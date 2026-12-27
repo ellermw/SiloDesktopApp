@@ -39,6 +39,12 @@ public partial class PlayerService
             public TaskCompletionSource<bool> Published { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public byte[]? Encoded { get; set; }
             public int Box { get; set; }
+            public LogoDelivery? Pending { get; set; }
+        }
+
+        private sealed record LogoDelivery(string Revision, string[] Message)
+        {
+            public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         // Under _gate. A resize supersedes the pixel work, but not the download for this image.
@@ -83,11 +89,23 @@ public partial class PlayerService
             }
         }
 
+        // Receipt means Lua has the bitmap, even if the logo is not due to be shown yet.
+        public void ScreenLogoReceived(string serial, string box, string revision)
+        {
+            lock (_gate)
+            {
+                if (!Mine || _screenLogo is not { Pending: { } pending } logo || _scalingLogo?.IsCancellationRequested != false
+                    || Text(logo.Image.Serial) != serial || Text(logo.Box) != box || pending.Revision != revision) return;
+                pending.Received.TrySetResult();
+            }
+        }
+
         // Called under _gate. Only the exiting worker starts its successor, using the latest box.
         private void ComposeScreenLogo()
         {
             if (!Mine || _screenLogo is not { Box: > 0 } logo) return;
             var box = logo.Box;
+            logo.Pending = null;
             var token = (_scalingLogo = new()).Token;
             if (logo.Encoded == null) _logoDownload = new(TimeSpan.FromSeconds(15));
             var download = _logoDownload;
@@ -101,7 +119,7 @@ public partial class PlayerService
                             _logoServer, logo.Image.Address, download.Token).ConfigureAwait(false);
                     // Let a burst of window layout changes settle before decoding.
                     await Task.Delay(60, token).ConfigureAwait(false);
-                    await OnScreenLogoBitmap.PublishWithRetryAsync(async () =>
+                    async Task SubmitAsync()
                     {
                         using var stream = await StreamOfAsync(logo.Encoded!).ConfigureAwait(false);
                         var decoder = await BitmapDecoder.CreateAsync(stream);
@@ -112,11 +130,39 @@ public partial class PlayerService
                         if (!Current()) return;
                         var bitmap = OnScreenLogoBitmap.Compose(pixels, width, height, logo.Image.White,
                             OnScreenLogoBitmap.ShadowSigma(box, logo.Image.WidthPercent), logo.Image.OpacityPercent / 100, token);
-                        if (Publish("screen-logo", bitmap.Pixels, bitmap.Width, bitmap.Height, Current, (path, serial) =>
-                            ["osc-live-logo-image", Text(logo.Image.Serial), path, Text(bitmap.Width), Text(bitmap.Height), Text(bitmap.Width * 4),
-                                Text(bitmap.Pad), Text(width), Text(height), Text(box), Text(LogoSteps), serial], LogoSteps))
-                            logo.Published.TrySetResult(true);
-                        else if (Current()) throw new IOException("Logo bitmap was not published.");
+                        string[] Message(string path, string revision)
+                        {
+                            // Publish calls this under _gate, before a receipt can arrive.
+                            logo.Pending = new(revision, ["osc-live-logo-image", Text(logo.Image.Serial), path, Text(bitmap.Width),
+                                Text(bitmap.Height), Text(bitmap.Width * 4), Text(bitmap.Pad), Text(width), Text(height), Text(box), Text(LogoSteps), revision]);
+                            return logo.Pending.Message;
+                        }
+                        if (!Publish("screen-logo", bitmap.Pixels, bitmap.Width, bitmap.Height, Current, Message, LogoSteps))
+                            throw new IOException("Logo bitmap was not submitted.");
+                    }
+
+                    LogoDelivery? submitted = null;
+                    await OnScreenLogoBitmap.PublishWithRetryAsync(async () =>
+                    {
+                        if (submitted == null)
+                        {
+                            await SubmitAsync().ConfigureAwait(false);
+                            if (!Current()) return;
+                            submitted = logo.Pending!;
+                        }
+                        else
+                        {
+                            // A missing receipt does not tell us which file Lua is using. Resend without rewriting either.
+                            lock (_gate)
+                            {
+                                if (!Current()) return;
+                                if (!submitted.Received.Task.IsCompleted && player._mpv?.TrySendScriptMessage(submitted.Message) != true)
+                                    throw new IOException("Logo bitmap was not resubmitted.");
+                            }
+                        }
+                        await submitted.Received.Task.WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                        lock (_gate)
+                            if (Current()) logo.Published.TrySetResult(true);
                     }, token).ConfigureAwait(false);
                 }
                 catch (Exception error)

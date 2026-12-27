@@ -9796,15 +9796,16 @@ function state.define_screen_logo()
         local width, height = math.floor(image.w * scale + 0.5), math.floor(image.h * scale + 0.5)
         local signature = table.concat({ image.file, image.serial, step, left, top, width, height }, "|")
         if logo.shown ~= signature then
-            if image.failures >= 3 or now < image.retry_at then return end
+            if now < image.retry_at then return end
             local ok, _, err = pcall(mp.command_native, {
                 name = "overlay-add", id = 23, x = left, y = top, file = image.file, offset = (step - 1) * image.stride * image.h,
                 fmt = "bgra", w = image.w, h = image.h, stride = image.stride, dw = width, dh = height,
             })
             if not ok or err then
                 hide_bitmap()
-                image.failures = image.failures + 1
-                image.retry_at = now + 0.25 * image.failures
+                -- A temporary mapping failure can outlast the fade, even at a fixed size.
+                image.failures = math.min(image.failures + 1, 5)
+                image.retry_at = now + 0.25 * 2 ^ (image.failures - 1)
                 return
             end
             image.failures, logo.shown = 0, signature
@@ -9849,7 +9850,11 @@ function state.define_screen_logo()
                 draw_w = tonumber(draw_w), draw_h = tonumber(draw_h), box = tonumber(box), steps = tonumber(steps), serial = serial or "" }
             if not (image.of and file and image.w and image.h and image.stride and image.pad and image.draw_w and image.draw_h
                 and image.box and image.box > 0 and image.steps and image.steps >= 1) then return end
-            logo.image = image
+            local revision = tonumber(serial)
+            if not revision or (logo.image and revision < tonumber(logo.image.serial)) then return end
+            -- A lost receipt can cause a resend. Preserve the fade and any mapping cooldown.
+            if not logo.image or logo.image.serial ~= serial then logo.image = image end
+            mp.commandv("script-message", "silo-live-logo-received", of, box, serial)
             request_tick()
         end)
     end
