@@ -215,7 +215,8 @@ public partial class ProfileSelectViewModel : ObservableObject
         SelectedProfile = profile;
         ErrorMessage = null;
 
-        if (profile.HasPin)
+        // View as opens a locked profile without its PIN; the server allows it too.
+        if (profile.HasPin && !_authService.IsViewingAs)
         {
             IsPinRequired = true;
             Pin = "";

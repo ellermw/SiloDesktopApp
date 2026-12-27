@@ -67,6 +67,8 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddTransient<CollectionEditorViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             serviceCollection.AddSingleton<PeopleApi>().AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
+        if (ViewAsShellNativeFixture.Selected)
+            serviceCollection.AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
             serviceCollection.AddTransient<WatchlistViewModel>().AddTransient<FavoritesViewModel>().AddTransient<CollectionsViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
@@ -99,6 +101,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             {
                 await HistoryAsync(window, auth, navigation, wire);
+                return;
+            }
+            if (ViewAsShellNativeFixture.Selected)
+            {
+                await ViewAsShellNativeFixture.RunAsync(window, provider);
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
@@ -657,7 +664,9 @@ internal static class ProfileMenuNavigationNativeFixture
             await ReleasePicture.Task.ConfigureAwait(false);
             return ProfilePictureProbe.Answer(request)!;
         }
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            ViewAsShellNativeFixture.Selected && await ViewAsShellNativeFixture.RespondAsync(request) is { } answer ? answer : await RespondAsync(request, ct);
+        private Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.Host != "profile-menu.fixture.invalid") throw new InvalidOperationException("External network access blocked.");
             var path = request.RequestUri.AbsolutePath;

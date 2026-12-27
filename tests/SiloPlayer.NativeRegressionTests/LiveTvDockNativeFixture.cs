@@ -63,6 +63,15 @@ internal static partial class LiveTvPlaybackNativeFixture
         private string BarChannel => Part<TextBlock>("ChannelText").Text;
         private string Line => Part<TextBlock>("LineText").Text;
         private LiveDockLayout Expected => LiveDockLayout.For(Root.ActualWidth, Root.ActualHeight);
+        private FrameworkElement ViewAsBanner => (FrameworkElement)Root.FindName("ViewAsBannerControl");
+
+        private void CheckActivityBelowBanner(double dockHeight)
+        {
+            var activity = (FrameworkElement)Root.FindName("MainServerActivityButton");
+            Require(ViewAsBanner.Visibility == Visibility.Visible && ViewAsBanner.ActualHeight > 0 &&
+                Math.Abs(activity.Margin.Top - 24 - ViewAsBanner.ActualHeight - dockHeight) < 1,
+                $"Server Activity at {activity.Margin.Top} did not clear the banner ({ViewAsBanner.ActualHeight}) and dock ({dockHeight}).");
+        }
 
         private Windows.Foundation.Rect Bounds(FrameworkElement element)
             => element.TransformToVisual(null).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
@@ -305,9 +314,15 @@ internal static partial class LiveTvPlaybackNativeFixture
             window.AppWindow.ResizeClient(new((int)Math.Round(1200 * Scale), (int)Math.Round(800 * Scale)));
             bool Inline() => nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left && nav.IsPaneOpen && PictureInSlot();
             await Until(Inline, "The open pane went inline without restoring the picture.");
+            ViewAsBanner.Visibility = Visibility.Visible;
+            await Until(() => ViewAsBanner.ActualHeight > 0 && PictureInSlot(), "The View as banner did not settle above the dock.");
+            var bannerWidth = ViewAsBanner.ActualWidth;
             Call(window, "RememberDesktopSidebarState", false);
             Call(window, "SynchronizeDesktopPaneState");
             await Until(() => nav.PaneDisplayMode == NavigationViewPaneDisplayMode.LeftCompact && !nav.IsPaneOpen && PictureInSlot(), "The rail did not settle.");
+            await Until(() => ViewAsBanner.ActualWidth > bannerWidth, "The banner did not widen beside the rail.");
+            CheckActivityBelowBanner(Expected.Height);
+            ViewAsBanner.Visibility = Visibility.Collapsed;
             Call(window, "RememberDesktopSidebarState", true);
             nav.IsPaneOpen = true;
             await Until(Inline, "Expanding the icon rail left the picture hidden.");
@@ -398,13 +413,18 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(((FrameworkElement)Root.FindName("MainServerActivityButton")).Margin.Top == 24, "Server Activity stayed where the bar was.");
             await Until(() => server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1, "Stop left the session running.");
 
+            ViewAsBanner.Visibility = Visibility.Visible;
+            await Until(() => ViewAsBanner.ActualHeight > 0, "The View as banner did not appear before docking.");
             await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("a", auth.SelectedProfileId));
             await Watching("a");
             var page = Pages.Content;
             Press(NKey);
             await DockedAsync();
+            CheckActivityBelowBanner(Expected.Height);
             Invoke(StopIt);
             await Until(() => service.State == PlayerState.Idle && !service.IsLiveTv && Bar == null, "Stop did not close the docked channel.");
+            CheckActivityBelowBanner(0);
+            ViewAsBanner.Visibility = Visibility.Collapsed;
             Require(ReferenceEquals(Pages.Content, page) && !IsWindowVisible(screen.Video.Hwnd), "Stop without the guide went somewhere.");
             Program.Log("PASS: Stop closes the channel and its session, for the Live page where the guide stood beside it, and in place otherwise.");
         }

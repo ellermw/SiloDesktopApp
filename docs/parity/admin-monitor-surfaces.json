@@ -791,7 +791,6 @@
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserHomeSections.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserPreferences.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUserRequestTerms.cs",
-    "src/SiloPlayer.Core/Services/Admin/Users/AdminUserViewAs.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUsersContract.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUsersGroupManagement.cs",
     "src/SiloPlayer.Core/Services/Admin/Users/AdminUsersPresentation.cs",

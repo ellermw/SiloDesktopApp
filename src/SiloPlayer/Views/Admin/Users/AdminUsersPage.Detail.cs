@@ -185,8 +185,8 @@ public sealed partial class AdminUsersPage
 
         // Actions: View as user, Reset / Set password, and the More menu
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
-        var canViewAs = AdminUsersRules.CanViewAs(user, _review.Viewer.Text("id"), _review.Viewer.Flag("is_owner"));
-        var viewAs = Wire(ActionButton(T("web.admin.users.detail.header.viewAs")), BeginViewAsAsync,
+        var canViewAs = CanViewAs(user);
+        var viewAs = Wire(ActionButton(T("web.admin.users.detail.header.viewAs")), () => BeginViewAsAsync(id),
             canViewAs && !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs));
         if (!canViewAs)
             ToolTipService.SetToolTip(viewAs, T(!user.Flag("enabled") ? "web.admin.users.detail.header.viewAsReason.enableFirst"
@@ -309,14 +309,6 @@ public sealed partial class AdminUsersPage
         foreach (var element in right) second.Children.Add(element);
         Grid.SetColumn(second, 1); grid.Children.Add(first); grid.Children.Add(second);
         return grid;
-    }
-
-    private void ObjectCard(string title, JsonObject? row, IEnumerable<string>? keys = null)
-    {
-        var panel = Panel();
-        if (row == null) panel.Children.Add(Text("Not supported or not loaded."));
-        else foreach (var key in keys ?? row.Select(pair => pair.Key)) panel.Children.Add(Text(Label(key) + ": " + row[key].Display()));
-        _body.Children.Add(Card(title, panel));
     }
 
     // ── Overview ───────────────────────────────────────────────────────────────────────────────────────
