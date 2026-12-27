@@ -169,6 +169,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         /// <summary>mpv has been given the address.</summary>
         public bool Submitted { get; set; }
         public bool FileLoaded { get; set; }
+        public long? NoVideoSinceMs { get; set; }
         /// <summary>The first picture has shown.</summary>
         public bool Started { get; set; }
         /// <summary>Its stream is over under a paused picture, which stays until Play.</summary>
@@ -790,6 +791,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         }
         if (_paused || load.Over)
         {
+            load.NoVideoSinceMs = null;
             load.LastAdvanceMs = now;
             return;
         }
@@ -835,9 +837,16 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         }
         if (load.Hevc && load.FileLoaded && !_surface.HasVideo)
         {
+            // mpv can drop the track while the relay is still sending the first segment.
+            if (load.Relay.PicturesSent == 0 && !load.Relay.PictureDeliveryFailed)
+            {
+                load.NoVideoSinceMs ??= now;
+                if (now - load.NoVideoSinceMs.Value < PictureMissingMs) return;
+            }
             Fail(load, noPicture: load.PictureDelivered);
             return;
         }
+        load.NoVideoSinceMs = null;
         if (PictureMissing(load, now))
         {
             Fail(load, noPicture: true);

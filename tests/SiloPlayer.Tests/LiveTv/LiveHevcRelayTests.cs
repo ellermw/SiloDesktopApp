@@ -187,6 +187,32 @@ public sealed class LiveHevcRelayTests
         Assert.Single(channel.Starts);
     }
 
+    [Theory]
+    [InlineData(6_000, true)]
+    [InlineData(8_500, false)]
+    public async Task AlternatingSegmentLengthsRevealASilentDecoderUnlessDeliveryStops(int gapMs, bool fallback)
+    {
+        const string playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init_000001.mp4\"\n"
+            + "#EXTINF:2,\nseg_000000.m4s\n#EXTINF:6,\nseg_000001.m4s\n#EXTINF:2,\nseg_000002.m4s\n"
+            + "#EXTINF:6,\nseg_000003.m4s\n#EXTINF:2,\nseg_000004.m4s\n";
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new()
+        {
+            Instead = name => name == "index.m3u8" ? new(HttpStatusCode.OK) { Content = new StringContent(playlist) } : null,
+        }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        for (var i = 0; i < 3; i++) await kit.BytesAsync($"seg/{i}.m4s");
+        Assert.Equal(10, kit.Proxy.PictureDelivery.Seconds);
+        channel.Clock.Advance(gapMs);
+        await kit.BytesAsync("seg/3.m4s");
+        channel.Clock.Advance(2_000);
+        Assert.Single(channel.Starts);
+        await kit.BytesAsync("seg/4.m4s");
+        channel.Clock.Advance(500);
+        Assert.Equal(fallback ? 2 : 1, channel.Starts.Count);
+        if (fallback) Assert.Empty(channel.Starts[1].Body.ClientCapabilities);
+    }
+
     [Fact]
     public async Task EightBufferedSecondsCannotCoverAGapBeforeTheNextShortSegment()
     {
@@ -401,9 +427,28 @@ public sealed class LiveHevcRelayTests
         Assert.Equal(0, kit.Proxy.PicturesSent);
         channel.Screen.HasVideo = false;
         channel.Player.OnFileLoaded();
-        channel.Clock.Advance(2_000);
+        channel.Clock.Advance(wrongTrack ? 2_000 : 10_000);
         Assert.Equal(["s1"], channel.Reads);
         Assert.NotEmpty(Assert.Single(channel.Starts).Body.ClientCapabilities);
+    }
+
+    [Fact]
+    public async Task AVideoTrackDroppedBeforeTheFirstPictureCompletesFallsBackOnceItArrives()
+    {
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("init/1.mp4");
+        channel.Screen.HasVideo = false;
+        channel.Player.OnFileLoaded();
+        channel.Clock.Advance(500);
+        Assert.Equal(0, kit.Proxy.PicturesSent);
+        Assert.Single(channel.Starts);
+        await kit.BytesAsync("seg/0.m4s");
+        channel.Clock.Advance(500);
+        Assert.Empty(channel.Reads);
+        Assert.Equal(2, channel.Starts.Count);
+        Assert.Empty(channel.Starts[1].Body.ClientCapabilities);
     }
 
     [Theory]
