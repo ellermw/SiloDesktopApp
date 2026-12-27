@@ -146,6 +146,7 @@ public sealed class AdminTvAllowances : IDisposable
     private async Task ReadOwnAsync()
     {
         var version = _version;
+        var basis = _read;
         var failed = LoadError;
         LoadError = null;
         if (failed != null) Raise();
@@ -165,8 +166,9 @@ public sealed class AdminTvAllowances : IDisposable
         {
             lock (_gate)
             {
-                if (Stale(version)) return;
-                InvalidateIfDenied(error);
+                // An edit supersedes the snapshot, but not a denial against the baseline it retained.
+                var denied = InvalidateIfDenied(error, basis);
+                if (Stale(version) && !denied) return;
                 LoadError = Describe(error, Text.T("access.card.loadFailed"));
             }
         }
@@ -249,8 +251,9 @@ public sealed class AdminTvAllowances : IDisposable
     public Task<bool> SaveAsync() => RunDraftAsync(_draft, false);
     public Task RetryReloadAsync() => RunDraftAsync(_draft, true);
 
-    private bool Owns(Draft mine) => ReferenceEquals(_draft, mine) && mine.Base.Subject == Subject &&
-        ReferenceEquals(_lifetime.Owner, mine.Base.Owner) && mine.Base.Owner.IsCurrent;
+    private bool Owns(Draft mine) => ReferenceEquals(_draft, mine) && Owns(mine.Base);
+    private bool Owns(Baseline basis) => basis.Subject == Subject &&
+        ReferenceEquals(_lifetime.Owner, basis.Owner) && basis.Owner.IsCurrent;
 
     private async Task<bool> RunDraftAsync(Draft? mine, bool reloadOnly)
     {
@@ -280,7 +283,8 @@ public sealed class AdminTvAllowances : IDisposable
                     Task<AdminTvAccessRead> sending;
                     lock (_gate)
                     {
-                        if (!Current() || WriteAllowed?.Invoke() == false || TryEnterWrite != null && admission == null) return false;
+                        if (!Current() || !ReferenceEquals(_read, mine.Base) || WriteAllowed?.Invoke() == false ||
+                            TryEnterWrite != null && admission == null) return false;
                         SaveError = null;
                         sending = _api.ReplaceAsync(lease, Subject, mine.Base.Read.ETag, mine.Items.Select(item => item.Target).ToArray());
                     }
@@ -303,6 +307,7 @@ public sealed class AdminTvAllowances : IDisposable
                         if (!Current()) return false;
                         if (error is not (AdminResourceOutcomeUnknownException or ApiException { StatusCode: 412 or 428 }))
                         {
+                            if (InvalidateIfDenied(error, mine.Base)) ReloadError = Text.T("access.card.validator");
                             SaveError = Refusal(error, mine);
                             return false;
                         }
@@ -345,7 +350,7 @@ public sealed class AdminTvAllowances : IDisposable
             {
                 if (!Stale(version) && Owns(mine))
                 {
-                    InvalidateIfDenied(error);
+                    InvalidateIfDenied(error, _read);
                     ReloadError = Describe(error, Text.T("access.card.reloadFailed"));
                 }
             }
@@ -445,11 +450,13 @@ public sealed class AdminTvAllowances : IDisposable
     public static string Describe(Exception error, string fallback) =>
         error is ApiException { ProblemDetail: { Length: > 0 } detail } ? detail : fallback;
 
-    private void InvalidateIfDenied(Exception error)
+    private bool InvalidateIfDenied(Exception error, Baseline? basis)
     {
         // A failed authorization check invalidates write access even if the resource version hasn't changed.
-        if (error is ApiException { StatusCode: 401 or 403 } && _read is { } confirmed)
-            _read = confirmed with { Read = confirmed.Read with { ETag = null } };
+        if (error is not ApiException { StatusCode: 401 or 403 } || _disposed || basis == null ||
+            !ReferenceEquals(_read, basis) || !Owns(basis)) return false;
+        _read = basis with { Read = basis.Read with { ETag = null } };
+        return true;
     }
 
     private void Adopt(Baseline record)

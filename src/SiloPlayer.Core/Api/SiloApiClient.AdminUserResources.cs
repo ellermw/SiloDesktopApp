@@ -38,15 +38,24 @@ public partial class SiloApiClient
         {
             using var response = await SendWithRetryAsync(request, deadline.Token, allowTokenRefresh: method == HttpMethod.Get).ConfigureAwait(false);
             lease.ThrowIfRetired();
-            var bytes = await MonitorLogsReadBoundedAsync(response.Content, lease, 2 * 1024 * 1024, deadline.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            byte[] bytes;
+            try
             {
-                // Only a timeout or a server fault after sending leaves a write's outcome unknown; any other 4xx is a definite refusal.
-                if (write && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout))
-                    throw new AdminResourceOutcomeUnknownException();
-                response.Content.Dispose(); response.Content = new ByteArrayContent(bytes);
-                try { await ThrowApiException(response, request, deadline.Token).ConfigureAwait(false); }
-                catch (ApiException error) { throw SafeAdminResourceRefusal(error); }
+                bytes = await MonitorLogsReadBoundedAsync(response.Content, lease, 2 * 1024 * 1024, deadline.Token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    // Only a timeout or a server fault after sending leaves a write's outcome unknown; any other 4xx is a definite refusal.
+                    if (write && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout))
+                        throw new AdminResourceOutcomeUnknownException();
+                    response.Content.Dispose(); response.Content = new ByteArrayContent(bytes);
+                    await ThrowApiException(response, request, deadline.Token).ConfigureAwait(false);
+                }
+            }
+            catch (ApiException error) { throw SafeAdminResourceRefusal(error); }
+            catch (Exception) when (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                // Losing the optional problem body cannot undo a definitive authorization refusal.
+                throw new ApiException("unknown", "The administrator request was rejected.", (int)response.StatusCode);
             }
             deadline.Token.ThrowIfCancellationRequested(); lease.ThrowIfRetired();
             using var document = JsonDocument.Parse(bytes.Length == 0 ? "{}"u8.ToArray() : bytes);

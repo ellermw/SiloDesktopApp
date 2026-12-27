@@ -283,8 +283,55 @@ public sealed class AdminTvAllowancesTests
         Assert.False(card.Dirty);
     }
 
-    [Fact]
-    public async Task ForbiddenRefreshBlocksWritesUntilAnAuthorizedStrongRead()
+    [Theory]
+    [InlineData(401, false)]
+    [InlineData(403, false)]
+    [InlineData(422, false)]
+    [InlineData(422, true)]
+    public async Task DelayedForbiddenRefreshInvalidatesOnlyTheRetainedBaseline(int putStatus, bool rereadBeforeDenial)
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Kit.Http.Respond = (_, ct) =>
+        {
+            started.SetResult();
+            return response.Task.WaitAsync(ct);
+        };
+        var refresh = card.LoadAsync(force: true);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        h.Kit.Http.Respond = h.Server.RespondAsync;
+
+        h.Server.PutProblem = (putStatus, "{}");
+        await card.AddAsync(All);
+        Assert.Single(h.Server.Puts);
+        Assert.True(card.Dirty);
+        Assert.Equal(putStatus == 422, card.CanWrite);
+        Assert.Equal(putStatus == 422, card.CanSave);
+        if (rereadBeforeDenial) await card.RetryReloadAsync(); // Same ETag, newly authorized baseline.
+
+        response.SetResult(AdminMonitorKit.Json("{}", HttpStatusCode.Forbidden));
+        await refresh;
+        Assert.Equal(rereadBeforeDenial, card.CanWrite);
+        Assert.Equal(rereadBeforeDenial, card.CanSave);
+        if (!rereadBeforeDenial)
+        {
+            await card.AddAsync(Source("11"));
+            Assert.False(await card.SaveAsync());
+            Assert.Single(h.Server.Puts);
+            await card.RetryReloadAsync();
+        }
+        Assert.True(await card.SaveAsync());
+        Assert.Equal(2, h.Server.Puts.Count);
+        Assert.Equal(h.Server.Puts[0], h.Server.Puts[1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForbiddenRefreshBlocksWritesUntilAnAuthorizedStrongRead(bool oversized)
     {
         using var h = new Harness();
         using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
@@ -292,6 +339,7 @@ public sealed class AdminTvAllowancesTests
         h.Server.PutProblem = (422, "{}");
         await card.AddAsync(All);
         h.Server.ReadFailureStatus = HttpStatusCode.Forbidden;
+        if (oversized) h.Server.ReadFailureBody = new string('x', 2 * 1024 * 1024 + 1);
         h.Server.ReadFailures = 1;
         await card.LoadAsync(force: true);
 
@@ -721,6 +769,7 @@ public sealed class AdminTvAllowancesTests
         public bool Child { get; set; }
         public int ReadFailures { get; set; }
         public HttpStatusCode ReadFailureStatus { get; set; } = HttpStatusCode.Forbidden;
+        public string ReadFailureBody { get; set; } = "{}";
         public bool LoseResponse, MalformedResponse, WeakVersion, MissingVersion;
         public (int Status, string Body)? PutProblem { get; set; }
         public int SettingsStatus { get; set; } = 200;
@@ -744,7 +793,7 @@ public sealed class AdminTvAllowancesTests
                 if (ReadFailures > 0)
                 {
                     ReadFailures--;
-                    return AdminMonitorKit.Json("{}", ReadFailureStatus);
+                    return AdminMonitorKit.Json(ReadFailureBody, ReadFailureStatus);
                 }
                 return Answer(path);
             }
