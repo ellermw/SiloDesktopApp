@@ -28,6 +28,8 @@ public interface ILiveDock : IDisposable
     object View { get; }
     string Browse { get; }
     void SetChannel(string channelId);
+    /// <summary>Reopen the playing channel's list when a switch was refused.</summary>
+    void RestoreChannel(string channelId, LiveBrowse address) => SetChannel(channelId);
     /// <summary>Page Up, Page Down and digits pressed outside the guide. True when it took the key.</summary>
     bool TryHandleKey(int virtualKey);
 }

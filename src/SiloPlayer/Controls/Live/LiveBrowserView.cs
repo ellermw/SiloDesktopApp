@@ -150,10 +150,12 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>The picture the page is docked beside is another channel's now.</summary>
-    internal void SetDockedChannel(string channelId)
+    internal void SetDockedChannel(string channelId, LiveBrowse? restore = null)
     {
         _dockedChannelId = channelId;
-        _model.Dock(channelId);
+        // A guide opened mid-switch was positioned for the refused channel, possibly in a different list.
+        if (restore != null) Remake(restore);
+        else _model.Dock(channelId);
     }
 
     /// <summary>Goes to an address on this page.</summary>

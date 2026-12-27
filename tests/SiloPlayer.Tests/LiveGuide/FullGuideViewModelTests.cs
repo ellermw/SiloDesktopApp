@@ -494,6 +494,66 @@ public sealed class FullGuideViewModelTests
     }
 
     [Fact]
+    public async Task ATargetLookupAndItsRetryHideThePreviousSearch()
+    {
+        using var g = new Guide { Finds = row => row == 4, Matched = $$""","matched":{"by":"upcoming","program_title":"Old","program_id":"p","program_start_at":"{{TvJson.At(TvTestClock.Start.AddHours(3))}}","program_end_at":"{{TvJson.At(TvTestClock.Start.AddHours(4))}}"}""" };
+        g.Open(new() { Ready = true, Search = "old" });
+        Assert.Single(g.View.Matches);
+        Assert.NotNull(g.View.Selected);
+        var respond = g.H.Respond;
+        var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        g.H.Respond = request => request.Query.GetValueOrDefault("around") == "ch-7" ? held.Task : respond(request);
+        g.Finds = row => row == 7;
+        g.Matched = null;
+        g.Show(g.Request with { Search = "news", TargetChannelId = "ch-7", TargetAt = TvTestClock.Start.AddHours(1) });
+        Pending();
+        held.SetResult(TvHarness.Problem(503, "unavailable"));
+        await g.H.Until(() => g.View.State.Error != null);
+        Assert.Null(g.View.State.Sheet);
+
+        held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        g.View.Retry();
+        g.H.Pump();
+        Pending();
+        var lookup = g.H.Requests.Last(request => request.Query.GetValueOrDefault("around") == "ch-7");
+        held.SetResult(await respond(lookup));
+        await g.H.Until(() => g.View.State.Sheet != null);
+        Assert.Equal("Title ch-7@1", g.Title);
+
+        void Pending()
+        {
+            Assert.True(g.View.State is { IsPending: true, Sheet: null, Error: null });
+            Assert.Empty(g.View.Matches);
+            Assert.Null(g.View.Selected);
+            Assert.Null(g.View.Details.Panel);
+        }
+    }
+
+    [Fact]
+    public async Task APositionThatExpiresInTheDispatcherQueueIsReadAgainBeforeTheJump()
+    {
+        using var g = new Guide { Total = 2000, Finds = row => row % 2 == 0 };
+        var respond = g.H.Respond;
+        var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        g.H.Respond = request => request.Query.GetValueOrDefault("around") == "ch-1600" ? held.Task : respond(request);
+        g.Open(new() { Ready = true, Kind = "news", TargetChannelId = "ch-1600", TargetAt = TvTestClock.Start.AddHours(12) });
+        var lookup = Assert.Single(g.H.Requests, request => request.Query.GetValueOrDefault("around") == "ch-1600");
+        var place = g.H.Reads.PlaceOf(new() { Kind = "news" }, "ch-1600");
+        var answer = place.GetAsync();
+        held.SetResult(await respond(lookup));
+        Assert.Equal(800, (await answer).Row);
+        g.H.Time.Advance(TimeSpan.FromSeconds(61), () => { });
+        Assert.Null(g.View.Reveal);
+        g.Finds = row => row % 8 == 0;
+        g.H.Respond = respond;
+        await g.H.Until(() => g.View.Reveal != null);
+        g.Rest();
+        Assert.Equal(2, g.Asked.Count(asked => asked == "place ch-1600"));
+        Assert.Equal(200, g.View.Reveal?.Row);
+        Assert.Equal("Title ch-1600@12", g.Title);
+    }
+
+    [Fact]
     public void ANewProgramAddressUsesItsSearchBeforeLookingUpTheRow()
     {
         using var g = new Guide { Total = 2000, Finds = row => row % 2 == 0 };

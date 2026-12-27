@@ -72,6 +72,12 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
             _view.SetDockedChannel(channelId);
         }
 
+        public void RestoreChannel(string channelId, LiveBrowse address)
+        {
+            _channelId = channelId;
+            _view.SetDockedChannel(channelId, address);
+        }
+
         public bool TryHandleKey(int virtualKey) => _view.TryHandleKey(virtualKey);
 
         public void Dispose()

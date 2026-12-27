@@ -106,7 +106,7 @@ internal sealed partial class GuideGridView
         if (at.Y < GuideLayout.RulerHeight) return new(Part.Ruler);
         var y = at.Y - GuideLayout.RulerHeight + Top;
         var index = (int)Math.Floor(y / _layout.RowHeight);
-        if (!_byRow.TryGetValue(index, out var row) || row.Row == null) return default;
+        if (!_byRow.TryGetValue(index, out var row) || row.Row == null || !ReferenceEquals(row.Row, _sheet?.RowAt(index))) return default;
         var inRow = y - index * _layout.RowHeight;
         if (at.X < _drawing.ColumnWidth)
         {

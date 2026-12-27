@@ -1,6 +1,9 @@
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.Services.LiveTv;
+using SiloPlayer.Tests.LiveTv;
 using SiloPlayer.ViewModels;
 
 namespace SiloPlayer.Tests.LiveGuide;
@@ -132,6 +135,71 @@ public sealed class LiveViewModelTests
         p.H.Pump();
         Assert.Equal("News", page.ActiveCollection?.Name);
         Assert.Equal("c2", p.Kept.CollectionId);
+    }
+
+    [Fact]
+    public void ARefusedSwitchFromHomeDoesNotReopenTheFailedCollection()
+    {
+        using var p = new Page();
+        var kit = new ChannelKit().On("a");
+        using var dock = p.Open(kit.Player.GuideAddress.ToString(), docked: "a");
+        dock.PickCollection("c2");
+        Assert.Equal("c2", p.Kept.CollectionId);
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? Task.FromException<TvPlaySession>(Problems.Limit("server")) : start(id, body);
+        kit.Player.Pick("b", dock.Browse);
+        dock.Deactivate();
+        kit.Show();
+        Assert.Equal(["a", "b"], kit.Started);
+        using var reopened = p.Open(kit.Player.GuideAddress.ToString(), docked: kit.Player.ChannelId);
+        Assert.Equal("a", reopened.FollowedChannelId);
+        Assert.True(reopened.Browse.ShowsAll);
+        Assert.Equal("c2", p.Kept.CollectionId);
+    }
+
+    private sealed class DockTray : ITvChannelTray
+    {
+        public LiveViewModel? Open;
+        public void Toggle(LiveChannelPlayback channel) => throw new NotSupportedException();
+        public void Type(LiveChannelPlayback channel, string digit) => throw new NotSupportedException();
+        public void Close() => Open = null;
+        public void ChannelChanged(string channelId, LiveBrowse? restore = null)
+        {
+            Open?.Dock(channelId);
+            if (restore != null) Open?.Open(restore);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGuideReopenedWhileTuningFollowsTheOutcome(bool refused)
+    {
+        using var p = new Page();
+        var tray = new DockTray();
+        var kit = new ChannelKit { Tray = tray };
+        kit.Player.Start("a", browse: LiveBrowse.Parse("collection=c1"));
+        kit.Show();
+        using var dock = p.Open(kit.Player.GuideAddress.ToString(), docked: "a");
+        tray.Open = dock;
+        dock.PickCollection("c2");
+        var held = new TaskCompletionSource<TvPlaySession>();
+        var start = kit.OnStart;
+        kit.OnStart = (id, body) => id == "b" ? held.Task : start(id, body);
+        kit.Player.Pick("b", dock.Browse);
+        kit.Clock.Flush();
+        Assert.Equal(["a", "b"], kit.Started);
+        Assert.Equal("c1", kit.Player.Browse.CollectionId);
+        tray.Close();
+        dock.Deactivate();
+        using var reopened = p.Open(kit.Player.GuideAddress.ToString(), docked: kit.Player.ChannelId);
+        tray.Open = reopened;
+        Assert.Equal(("b", "c2"), (reopened.FollowedChannelId, reopened.Browse.CollectionId));
+        if (refused) held.SetException(Problems.Limit("server"));
+        else held.SetResult(kit.Session("s2", "b"));
+        kit.Show();
+        Assert.Equal(refused ? ("a", "c1") : ("b", "c2"), (reopened.FollowedChannelId, reopened.Browse.CollectionId));
+        Assert.Equal(kit.Player.Browse.CollectionId, reopened.Browse.CollectionId);
     }
 
     [Fact]

@@ -126,8 +126,10 @@ public sealed class FullGuideViewModel : IDisposable
     public bool IsNarrowed => _search.Length > 0 || Request.Kind != null;
     public bool IsSearching => _search.Length > 0;
     private GuideSheetEngine Engine => IsNarrowed ? _found : _listed;
-    public GuideSheetState State => _targetPending && _opening?.Read.State is { IsFetching: false, Error: { } error }
-        ? new() { Error = error } : Engine.Current;
+    // Until the destination is placed the engine may still hold a different list, including during retry.
+    public GuideSheetState State => !_targetPending ? Engine.Current
+        : _opening?.Read.State is { IsFetching: false, Error: { } error } ? new() { Error = error }
+        : new() { IsPending = true, IsFetching = true };
     /// <summary>The row the list shown is at: where the viewer was in it.</summary>
     public int FirstRow => Engine.FirstRow;
     /// <summary>The row of the channel the guide opens at; null when it has none, or that is not known yet.</summary>
@@ -337,14 +339,17 @@ public sealed class FullGuideViewModel : IDisposable
             using var _ = Quietly();
             Read();
         }));
-        if (_opening.Read.State is not { } state || state.Data == null && state.Error == null) return;
-        // Only a current success (including a missing channel) consumes a target. A failed refresh keeps stale Data.
-        if (_targetPending && (state.IsFetching || state.IsInvalidated || state.Error != null || state.Data == null))
+        var state = place.State;
+        var answer = _targetPending ? place.FreshData : state.Data;
+        if (_targetPending && answer == null)
         {
+            // A successful answer can expire while its dispatcher callback waits. Failures wait for Retry.
+            if (state is { IsFetching: false, IsInvalidated: false, Error: null, Data: not null }) _ = place.RefreshIfNeededAsync();
             _dirty = true;
             return;
         }
-        (_openingKnown, OpeningRow) = (true, state.Data?.Row);
+        if (answer == null && state.Error == null) return;
+        (_openingKnown, OpeningRow) = (true, answer?.Row);
         _opening.Leave();
         _opening = null;
     }

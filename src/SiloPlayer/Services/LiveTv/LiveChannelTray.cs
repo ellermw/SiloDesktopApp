@@ -31,10 +31,11 @@ public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator read
 
     public void Close() => _open?.Close();
 
-    public void ChannelChanged(string channelId)
+    public void ChannelChanged(string channelId, LiveBrowse? restore = null)
     {
-        if (_open?.Dock is { } dock) dock.SetChannel(channelId);
-        else Close();
+        if (_open?.Dock is not { } dock) Close();
+        else if (restore != null) dock.RestoreChannel(channelId, restore);
+        else dock.SetChannel(channelId);
     }
 
     internal bool TryOpenGuide(LiveChannelPlayback channel, ILivePage page, string browse)
@@ -87,8 +88,9 @@ public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator read
                 // The list goes first: what comes next is drawn in the whole window.
                 Pick = id =>
                 {
+                    var browse = window?.Panel?.Model.PickBrowse ?? LiveBrowse.Everything;
                     Close();
-                    channel.Pick(id);
+                    channel.Pick(id, browse);
                 },
                 ShowInGuide = (id, at) =>
                 {

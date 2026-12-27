@@ -329,6 +329,7 @@ internal sealed class GuideView : Grid, ILiveView
         var shown = state.Sheet is { Total: > 0 };
         // Turned off under an open guide: the page says so as soon as the server has been asked.
         var waiting = !shown && state.Error == null && (state.Sheet == null || state.SearchPartial || state.Disabled);
+        if (!shown) _grid.CloseCard();
         _grid.Show(shown || waiting);
         _message.Show(!shown && !waiting);
         if (!shown && !waiting) DrawMessage(state.Error);
@@ -470,6 +471,7 @@ internal sealed class GuideView : Grid, ILiveView
         _aside.Show(beside && (panel != null || waiting));
         _bar.Show(!_roomy && (panel != null || waiting));
         details.IsShown = panel != null && (beside || _sheet != null);
+        if (panel == null) _panelShown = null;
         _panel.Show(panel != null);
         // Taken out rather than hidden: a pulse that nobody sees stops.
         if (_panelWaits != (panel == null))

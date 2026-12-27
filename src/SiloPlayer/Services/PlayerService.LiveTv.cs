@@ -186,7 +186,7 @@ public partial class PlayerService
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
             // Reopen in the list of the latest tune, not at a one-shot program destination.
-            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, _live?.Browse?.ReopenGuide() ?? new LiveBrowse { View = LiveView.Guide }, owner.ProfileId),
+            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, null, owner.ProfileId),
             // A search in the player is always of the whole lineup, not the list playback started in.
             ShowInGuide = page?.CanShowInGuide != true ? null
                 : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Everything.ShowInGuide(id, at), owner.ProfileId),
@@ -203,10 +203,10 @@ public partial class PlayerService
         LogToFile("state_trace.txt", "Live channel opened");
     }
 
-    private async Task OpenGuideAsync(ILivePage page, LiveBrowse address, string? profileId)
+    private async Task OpenGuideAsync(ILivePage page, LiveBrowse? address, string? profileId)
     {
         if (_live is not { IsStopped: false } live || _closing) return;
-        var browse = address.ToString();
+        var browse = (address ?? live.GuideAddress).ToString();
         if (App.Services.GetService<ITvChannelTray>() is LiveChannelTray tray && (LiveStage == null || tray.TryOpenGuide(live, page, browse))) return;
         // A host without a dock can only show the full page after the player leaves.
         await CloseAsync();

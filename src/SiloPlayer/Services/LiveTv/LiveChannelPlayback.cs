@@ -58,7 +58,7 @@ public interface ITvChannelTray
     void Toggle(LiveChannelPlayback channel);
     /// <summary>A digit typed while watching: the list opens on that number, or goes on with the one being typed in it.</summary>
     void Type(LiveChannelPlayback channel, string digit);
-    void ChannelChanged(string channelId) => Close();
+    void ChannelChanged(string channelId, LiveBrowse? restore = null) => Close();
     void Close();
 }
 
@@ -192,7 +192,9 @@ public sealed class LiveChannelPlayback : ILiveTransport
 
     private string? _channelId;
     private LiveBrowse? _pendingBrowse;
-    internal LiveBrowse? Browse { get; private set; }
+    internal LiveBrowse Browse { get; private set; } = LiveBrowse.Everything;
+    // The dock follows ChannelId immediately, but a refused switch still has its old list to return to.
+    internal LiveBrowse GuideAddress => (_pendingBrowse ?? Browse).ReopenGuide();
     // Counts every change of channel: what was begun for the one before is dropped.
     private long _goes;
     private int _moving;
@@ -272,7 +274,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         var mode = deps.Scheduled == null ? "live" : null;
         _lineup = new(clock, deps.Channels, _revision, mode);
         _beside = new(clock, deps.Channels, _revision, mode);
-        _switching = new(clock, _lineup, _beside, (channel, move) => Go(channel.Id, move, channel));
+        _switching = new(clock, _lineup, _beside, (channel, move) => Go(channel.Id, move, channel, LiveBrowse.Everything));
         _tuner = new(clock, deps.Tune, OnReadFailed);
         _nowPlaying = new(clock, _serverClock, deps.OnNow, OnReadFailed);
         _controller = new(deps.Session(new(() => !_online, () => !_shown, OnUnsupported, () => _switching.Reload(), Track, TimeshiftSeconds)), clock);
@@ -314,22 +316,24 @@ public sealed class LiveChannelPlayback : ILiveTransport
     /// <param name="restored">It is the channel last watched, not one the viewer picked.</param>
     public void Start(string channelId, bool restored = false, LiveBrowse? browse = null)
     {
-        Browse = browse;
+        // Home and the last-channel shortcut have no filter. Do not restore a later dock choice over them.
+        Browse = browse ?? LiveBrowse.Everything;
         Go(channelId, ChannelMove.Pick);
         _restored = restored;
         Publish();
     }
 
     /// <summary>The viewer picked a channel, in a list or the guide.</summary>
-    public void Pick(string channelId) => Pick(channelId, null);
+    public void Pick(string channelId) => Pick(channelId, LiveBrowse.Everything);
 
     internal void Pick(string channelId, LiveBrowse? browse)
     {
         if (_stopped) return;
+        browse ??= LiveBrowse.Everything;
         if (channelId == _channelId && !_returning)
         {
             // Already there. One that did not start is tried again.
-            if (browse != null) _pendingBrowse = browse;
+            _pendingBrowse = browse;
             CommitBrowse();
             if (Mine is LiveRefused or LiveEnded) _controller.Retry();
             return;
@@ -366,8 +370,10 @@ public sealed class LiveChannelPlayback : ILiveTransport
     {
         var go = ++_goes;
         // The list is of the channel it was opened from.
-        if (_channelId != null && _channelId != channelId) _deps.Tray?.ChannelChanged(channelId);
+        var previous = _channelId;
         _channelId = channelId;
+        if (previous != null && previous != channelId)
+            _deps.Tray?.ChannelChanged(channelId, by == ChannelMove.Return ? GuideAddress : null);
         _picked = channel;
         _restored = _returning = _rejoining = _disabled = false;
         _rememberTimer?.Dispose();
@@ -411,7 +417,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private bool FallBack()
     {
         if (!_restored || _tuner.State is not TunerNotFound || _lineup.View.First is not { } first || first.Id == _channelId) return false;
-        Go(first.Id, ChannelMove.Pick, first);
+        Go(first.Id, ChannelMove.Pick, first, LiveBrowse.Everything);
         return true;
     }
 
