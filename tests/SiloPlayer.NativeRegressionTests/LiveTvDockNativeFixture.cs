@@ -45,7 +45,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         internal Task RunDockAsync() => StepsAsync(TheNKeyDocksThePlayingChannel, TheBarPausesAndTheAppIsBrowsed, TheBarFollowsTheWindow,
             EscapeAndAPressGoBackToThePlayer, TheBarSaysWhyThereIsNoPicture, OnNowStandsBesideThePicture, GoingElsewhereLeavesTheBar,
             ShellDestinationsRevealTheCurrentRoute, StopLeavesForWhereTheGuideWas, ReconnectAndStopOverRetainedLive, StopVisitsKeepTheirFilters,
-            StopRespectsNewerNavigation, LeavingBeforeCapabilitiesRetiresDockChoices, RevokingLiveAccessClosesTheGuide, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+            StopRespectsNewerNavigation, DockChoicesBeforeCapabilities, RevokingLiveAccessClosesTheGuide, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         // ---- the bar ---------------------------------------------------------------------------------------------------
 
@@ -557,18 +557,23 @@ internal static partial class LiveTvPlaybackNativeFixture
             finally { service.StateChanged -= DuringClose; }
         }
 
-        private async Task LeavingBeforeCapabilitiesRetiresDockChoices()
+        private async Task DockChoicesBeforeCapabilities()
         {
             var navigation = provider.GetRequiredService<NavigationService>();
-            navigation.InvalidateLocalizedPageCaches(); // A fresh Live page has no browser until access is known.
             var capability = provider.GetRequiredService<LiveTvCapabilityStore>();
             var address = new LiveBrowse { Search = "Garden", View = LiveView.OnNow };
-            using (Hold("/api/v2/tv/capabilities"))
+            async Task OpenPendingStopAsync()
             {
+                navigation.InvalidateLocalizedPageCaches(); // A fresh Live page has no browser until access is known.
                 provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
                 provider.GetRequiredService<ILivePage>().OpenFromDock(new(address.ToString(), new() { Layout = OnNowLayout.Cards }), auth.SelectedProfileId);
                 await Until(() => Pages.Content is LivePage, "The Stop visit did not open.");
                 Require(capability.Current == null && Get(Pages.Content, "_browser") == null, "The Stop visit already mounted a browser.");
+            }
+
+            using (Hold("/api/v2/tv/capabilities"))
+            {
+                await OpenPendingStopAsync();
                 await OpenAnotherPageAsync("before capabilities");
             }
             await capability.GetAsync();
@@ -579,6 +584,18 @@ internal static partial class LiveTvPlaybackNativeFixture
             navigation.GoBackImmediately();
             Require(LivePageModel.Browse == address && LivePageModel.Layout == OnNowLayout.List && LivePageModel.Choices.Favorites,
                 "Back replayed an unmounted Stop visit's preferences or lost its exact address.");
+            navigation.GoBackImmediately();
+
+            using (Hold("/api/v2/tv/capabilities"))
+            {
+                await OpenPendingStopAsync();
+                var previous = Pages.Content;
+                Require(navigation.RefreshCurrentEntry() && !ReferenceEquals(previous, Pages.Content), "The pending Stop visit did not remount.");
+                Require(Get(Pages.Content, "_browser") == null, "The refreshed visit already mounted a browser.");
+            }
+            await Until(() => Get(Pages.Content, "_browser") != null, "The refreshed Stop visit did not mount a browser.");
+            Require(LivePageModel.Browse == address && LivePageModel.Layout == OnNowLayout.Cards,
+                "Refreshing before capabilities lost the dock's address or first-opening layout.");
             navigation.GoBackImmediately();
         }
 

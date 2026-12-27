@@ -82,9 +82,9 @@ public sealed partial class LivePage : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
-        // The first visit may end before capabilities allow a browser to take the dock's choices.
-        _entry?.Dock?.DiscardChoices();
-        // The Frame also reuses this entry when an automatic refresh replaces the page.
+        // A refresh continues the same visit, even if capabilities haven't allowed its first browser to open yet.
+        if (_entry?.Dock is { } dock && !App.Services.GetRequiredService<NavigationService>().IsRefreshingCurrentEntry)
+            dock.DiscardChoices();
         if (_openingDock != null && _browser != null && _browser.ProfileId == _entry?.ProfileId)
             _openingDock.CurrentBrowse = _browser.CurrentBrowse;
         _navigated = false;
