@@ -206,13 +206,17 @@ public sealed partial class AdminAppearanceSettingsPage
         position.Width = double.NaN;
         position.MinWidth = 144;
         position.HorizontalAlignment = HorizontalAlignment.Left;
-        var show = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
+        // The switch template keeps 12 after its track for the empty state text; the delete button sits the official 8 away.
+        var show = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, Margin = new(0, 0, -12, 0), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetAutomationId(show, "AppearanceCustomOverlayShow-" + slug);
         var delete = new Button
         {
             Content = A.Icon("trash-2", 16, U.Brush("PrimaryTextBrush")), Width = 36, Height = 36, MinWidth = 0, Padding = new(0),
             CornerRadius = new(10), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0),
         };
+        // A ghost button: disabled it fades, and draws no fill.
+        foreach (var key in new[] { "ButtonBackgroundDisabled", "ButtonBorderBrushDisabled" })
+            delete.Resources[key] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         AutomationProperties.SetAutomationId(delete, "AppearanceCustomOverlayDelete-" + slug);
         // A control disabled while a change is sent keeps the keyboard focus, so nothing scrolls to another one.
         position.AllowFocusWhenDisabled = show.AllowFocusWhenDisabled = delete.AllowFocusWhenDisabled = true;

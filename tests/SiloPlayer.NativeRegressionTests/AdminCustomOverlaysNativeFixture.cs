@@ -131,6 +131,8 @@ internal static class AdminCustomOverlaysNativeFixture
         await F.Until(() => server.CustomOverlayWrites.Count == writes + 1, "delete sent");
         await F.Until(() => !confirm.IsEnabled && ReferenceEquals(F.Field(page, "_dialog"), dialog), "the dialog waits with its button busy");
         F.Check(server.CustomOverlayWrites[^1] == "DELETE staff-picks \"staff-picks-3\" ", "delete is guarded by the row's tag");
+        await Task.Delay(250);
+        await MediaParityNativeFixture.CaptureAsync(dialog, "custom-overlays-deleting-1440.png");
         Release(server);
         await F.Until(() => F.Field(page, "_dialog") == null && !F.Has(page, Delete + "staff-picks"), "deleted row gone and dialog closed");
         F.Check(F.Has(page, Delete + "family-night") && ReferenceEquals(F.Find<Border>(page, Row + "imdb-top-250").Parent, F.Find<Border>(page, Row + "long-name").Parent), "the other rows stay");
