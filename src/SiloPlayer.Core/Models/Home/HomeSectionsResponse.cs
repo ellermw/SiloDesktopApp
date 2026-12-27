@@ -98,6 +98,8 @@ public class MediaItem : IJsonOnDeserialized
     public string? ReleaseDate { get; set; }
     public string? LastAirDate { get; set; }
     public OverlaySummary? OverlaySummary { get; set; }
+    /// <summary>Server-defined badges this title carries; their look is in the overlay config. Null from an older server.</summary>
+    public List<SiloPlayer.Core.Models.Settings.CustomOverlayCardEntry>? CustomOverlays { get; set; }
     public BrowseItemSortMetrics? SortMetrics { get; set; }
     public UserState? UserState { get; set; }
     public MediaItemWatchCounts? UserData { get; set; }

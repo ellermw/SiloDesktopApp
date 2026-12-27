@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
+using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Services;
@@ -68,6 +69,8 @@ public sealed class OverlayData
     public int? AvailabilityHave { get; set; }
     /// <summary>Released seasons on a series, or known episodes on a season. Null without the server field.</summary>
     public int? AvailabilityTotal { get; set; }
+    /// <summary>The server-defined badges the title carries. Null without the server field.</summary>
+    public IReadOnlyList<CustomOverlayCardEntry>? CustomOverlays { get; set; }
 
     public static OverlayData FromMediaItem(MediaItem item) => new()
     {
@@ -96,6 +99,7 @@ public sealed class OverlayData
         ShowStatus = item.ShowStatus,
         AvailabilityHave = item.Availability?.Have,
         AvailabilityTotal = item.Availability?.Total,
+        CustomOverlays = item.CustomOverlays,
     };
 
     /// <summary>The badge data of a season card (the same availability field as a series card).</summary>
@@ -522,12 +526,17 @@ public partial class CardOverlayService
             var manifestUnavailable = false;
             var supportsImages = false;
             var supportsCounts = false;
+            var supportsCustom = false;
+            CustomOverlayDefinition[] customOverlays = [];
+            ContractEffectiveSettingEntry? customEntry = null;
+            var customRead = false;
             IReadOnlyList<OverlayLibraryImage> images = [];
             try
             {
                 var capabilities = await _settingsApi.GetContractCapabilitiesAsync(context, ct);
                 manifestRevision = capabilities.Revision;
                 supportsCounts = capabilities.SupportsUnstartedEpisodeCounts;
+                supportsCustom = capabilities.SupportsCustomCardOverlays;
                 supportsImages = manifestRevision >= 25 && capabilities.SupportsOverlayImages;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -545,6 +554,7 @@ public partial class CardOverlayService
                 if (supportsImages) images = (config.Images ?? []).Where(image => SiloApiClient.IsOverlayImageRef(image.Ref)
                     && image.Width is > 0 and <= 600 && image.Height is > 0 and <= 300).Take(256).ToArray();
                 serverDefaults = string.IsNullOrWhiteSpace(config.Defaults) ? null : ParsePrefs(config.Defaults!) ?? serverDefaults;
+                if (supportsCustom) customOverlays = CustomCardOverlays.Usable(config.CustomOverlays);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
@@ -581,8 +591,12 @@ public partial class CardOverlayService
                 var keys = manifestRevision >= 8 ? new[] { "ui.card_quick_actions_enabled", "ui.card_quick_actions", "ui.card_overlays_enabled", "ui.card_overlays" } : new[] { "ui.card_overlays" };
                 // Reuse the profile read. A row of unstarted posters never needs a read per card.
                 if (supportsCounts) keys = [.. keys, UnstartedCountsKey];
+                // The profile's changes to server-defined badges come with it, so a card draws all its badges at once.
+                if (supportsCustom) keys = [.. keys, CustomCardOverlays.SettingKey];
                 var effective = await _settingsApi.GetContractEffectiveSettingsAsync(context, keys, ct: ct);
                 if (supportsCounts) counts = ReadCounts(effective);
+                customEntry = effective.Settings.FirstOrDefault(entry => entry.Key == CustomCardOverlays.SettingKey);
+                customRead = supportsCustom;
                 profileEnabled = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays_enabled")?.Value.ValueKind != JsonValueKind.False;
                 quickEnabled = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_quick_actions_enabled")?.Value.ValueKind != JsonValueKind.False;
                 quickMode = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_quick_actions")?.Value.GetString() ?? "both";
@@ -619,6 +633,7 @@ public partial class CardOverlayService
             HasProfileOverride = hasOverride;
             GeneralPreferencesAvailable = generalAvailable;
             ApplyCounts(owner, supportsCounts, counts);
+            ApplyCustom(supportsCustom, customOverlays, customEntry, customRead);
             _initialized = true;
             return true;
         }
@@ -652,6 +667,7 @@ public partial class CardOverlayService
         HasProfileOverride = false;
         GeneralPreferencesAvailable = false;
         SupportsUnstartedCounts = CountsReadFailed = false;
+        ApplyCustom(supported: false, [], stored: null, read: false);
     }
 
     private static bool? ReadCounts(ContractEffectiveSettingsResponse response) =>
@@ -735,6 +751,7 @@ public partial class CardOverlayService
         // general preferences and manifest are not left at invalidation defaults.
         await EnsureLoadedAsync(ct);
         var notify = false;
+        var reload = false;
         await _initLock.WaitAsync(ct);
         try
         {
@@ -761,6 +778,8 @@ public partial class CardOverlayService
                 _imageIdentity = owner;
                 SupportsImages = manifestRevision >= 25 && capabilities.SupportsOverlayImages;
                 ApplyCounts(owner, capabilities.SupportsUnstartedEpisodeCounts, counts);
+                // The load that found no manifest read neither the server's own badges nor this profile's changes to them.
+                reload = capabilities.SupportsCustomCardOverlays && !SupportsCustomOverlays;
                 notify = true; // Discovery succeeded independently of the badge write.
             }
             var normalized = NormalizeDocument(prefs);
@@ -803,6 +822,7 @@ public partial class CardOverlayService
             _initLock.Release();
             if (notify) Changed?.Invoke();
         }
+        if (reload) await RefreshPreferencesAsync(ct);
     }
 
     public async Task RefreshPreferencesAsync(CancellationToken ct = default)
@@ -814,8 +834,18 @@ public partial class CardOverlayService
 
     public async Task RestoreServerDefaultsAsync(CancellationToken ct = default)
     {
-        await _settingsApi.DeleteSettingAsync("card_overlays", ct);
-        await RefreshPreferencesAsync(ct);
+        var custom = SupportsCustomOverlays;
+        await ClearAsync("card_overlays");
+        try { if (custom) await ClearAsync(CustomCardOverlays.SettingKey); }
+        // The first setting is already cleared, whatever became of the second.
+        finally { await RefreshPreferencesAsync(ct); }
+
+        // A setting the profile never stored already follows the server.
+        async Task ClearAsync(string key)
+        {
+            try { await _settingsApi.DeleteSettingAsync(key, ct); }
+            catch (ApiException ex) when (ex.StatusCode == 404) { }
+        }
     }
 
     private static CardOverlayPrefs? ParsePrefs(string json)

@@ -84,7 +84,7 @@ public sealed partial class SettingsPage
         AdvancedOverlayLookHost.Children.Add(reset);
     }
 
-    private StackPanel BuildBadgeImageControls(string id, OverlayItemConfig config, ApiIdentityContext owner)
+    private StackPanel BuildBadgeImageControls(BadgeEdit edit, OverlayItemConfig config, ApiIdentityContext owner)
     {
         var contents = new StackPanel { Spacing = 8 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(contents, "BadgeAdjustImages");
@@ -107,10 +107,9 @@ public sealed partial class SettingsPage
         }
         contents.Children.Add(Picker(L("web.settings.overlays.images.iconImage", "Icon image"), L("web.settings.overlays.images.builtInIcon", "Built-in icon"), config.Image, reference =>
         {
-            if (_cardOverlayDraft is not null && _cardOverlayService.IsCurrentImageOwner(owner)) UpdateCardOverlayItem(id, _cardOverlayDraft.Items[id] with { Image = reference });
+            if (_cardOverlayService.IsCurrentImageOwner(owner) && edit.Read() is { } current) edit.Write(current with { Image = reference });
         }));
-        var supportsValueImages = id is "resolution" or "hdr" or "resolution_hdr" or "resolution_hdr_audio" or "audio" or "audio_channels" or "video_codec"
-            or "container" or "aspect_ratio" or "release_type" or "edition" or "content_rating" or "original_language" or "studio" or "network" or "show_status";
+        var supportsValueImages = edit.HasValueImages;
         var values = config.ValueImages ?? new Dictionary<string, string>();
         if (supportsValueImages || values.Count > 0)
         {
@@ -136,8 +135,8 @@ public sealed partial class SettingsPage
             string? selectedImage = null;
             var add = new Button { Content = L("web.settings.overlays.images.addValueImage", "Add the value image"), IsEnabled = false };
             void UpdateAdd() => add.IsEnabled = selectedImage is not null && !string.IsNullOrWhiteSpace(keyBox.Text)
-                && _cardOverlayDraft is not null && (_cardOverlayDraft.Items[id].ValueImages?.Count ?? 0) < 32
-                && _cardOverlayDraft.Items[id].ValueImages?.ContainsKey(keyBox.Text.Trim()) != true;
+                && edit.Read() is { } current && (current.ValueImages?.Count ?? 0) < 32
+                && current.ValueImages?.ContainsKey(keyBox.Text.Trim()) != true;
             var picker = Picker(L("web.settings.overlays.images.newValueImage", "Image for the new value"), L("web.settings.overlays.images.pickImage", "Pick an image"), null, reference => { selectedImage = reference; UpdateAdd(); });
             keyBox.TextChanged += (_, _) => UpdateAdd();
             add.Click += (_, _) =>
@@ -152,11 +151,10 @@ public sealed partial class SettingsPage
         }
         void Assign(string key, string? reference)
         {
-            if (_cardOverlayDraft is null || !_cardOverlayService.IsCurrentImageOwner(owner)) return;
-            var current = _cardOverlayDraft.Items[id];
+            if (!_cardOverlayService.IsCurrentImageOwner(owner) || edit.Read() is not { } current) return;
             var map = current.ValueImages?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
             if (reference is null) map.Remove(key); else if (map.Count < 32 || map.ContainsKey(key)) map[key] = reference;
-            UpdateCardOverlayItem(id, current with { ValueImages = map });
+            edit.Write(current with { ValueImages = map });
         }
         return contents;
     }

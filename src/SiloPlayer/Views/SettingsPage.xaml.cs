@@ -2152,6 +2152,7 @@ _webhookPlexAuthCts?.Cancel();
             if (generation != _overlayLoadGeneration || !client.IsCurrentContext(context)) return;
             _overlayShownRatings = shown;
             _cardOverlayDraft = _cardOverlayService.GetDocument();
+            _customOverlayDraft = _cardOverlayService.CustomPreferences;
             _cardOverlayDraftOwner = draftOwner;
             CardOverlaysDisabledBanner.Visibility = _cardOverlayService.Enabled
                 ? Visibility.Collapsed
@@ -2165,6 +2166,8 @@ _webhookPlexAuthCts?.Cancel();
             BuildCardOverlayPresetCards();
             UpdateCardOverlayPreview();
             SetSettingsEnabled(CardOverlaysContentHost, editable);
+            // Choices that could not be read are not offered for editing: a save would replace them unseen.
+            if (_customOverlayGroup is not null && !_cardOverlayService.CustomPreferencesAvailable) SetSettingsEnabled(_customOverlayGroup, false);
         }
         catch (Exception ex)
         {
@@ -2198,7 +2201,7 @@ _webhookPlexAuthCts?.Cancel();
         var badgeRow = SettingsRow("Card overlay badges", "Show overlay badges on media cards for this profile.", out var badgeControl);
         badgeControl.Children.Add(badges); body.Children.Add(badgeRow);
         var afterBadges = body.Children.Count;
-        if (_cardOverlayService.HasProfileOverride)
+        if (_cardOverlayService.HasProfileOverride || _cardOverlayService.HasCustomOverride)
         {
             var restore = new Button { Content = "Restore default server settings", HorizontalAlignment = HorizontalAlignment.Left };
             restore.Click += async (_, _) =>
@@ -2345,6 +2348,7 @@ _webhookPlexAuthCts?.Cancel();
             card.Child = stack;
             CardOverlayControlsContainer.Children.Add(card);
         }
+        if (BuildCustomOverlayGroup() is { } custom) CardOverlayControlsContainer.Children.Add(custom);
     }
 
     private void CardOverlaySectionTab_Click(object sender, RoutedEventArgs e)
@@ -2368,26 +2372,36 @@ _webhookPlexAuthCts?.Cancel();
 
     private FrameworkElement BuildCardOverlayRow(OverlayDef definition, OverlayItemConfig initial)
     {
-        var grid = new Grid { ColumnSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var label = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         var badgeKey = Regex.Replace(definition.Id, "_([a-z])", match => match.Groups[1].Value.ToUpperInvariant());
         var badgeLabel = definition.Id == "availability" ? L("web.settings.overlays.badge.availability.label", definition.Label)
             : L($"web.settings.overlays.badge.{badgeKey}.label", definition.Label);
-        label.Children.Add(new TextBlock { Text = badgeLabel, FontSize = 14, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap });
-        label.Children.Add(new TextBlock
-        {
-            Text = OverlayDescription(definition.Id),
-            FontSize = 11,
-            Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
-            TextWrapping = TextWrapping.Wrap,
-        });
         var suppressed = initial.Enabled && _cardOverlayDraft is not null &&
             _cardOverlayService.SuppressesStandalone(definition.Id, _cardOverlayDraft.Items);
         var hint = suppressed
             ? "Hidden while a combined badge is enabled."
             : OverlayAvailabilityNote(definition.Id);
+        return BuildBadgeRow(new(definition.Id, badgeLabel, OverlaySupportsIcon(definition.Id), OverlaySupportsValueImages(definition.Id),
+            () => _cardOverlayDraft?.Items.GetValueOrDefault(definition.Id), config => UpdateCardOverlayItem(definition.Id, config)),
+            OverlayDescription(definition.Id), hint, initial);
+    }
+
+    private FrameworkElement BuildBadgeRow(BadgeEdit edit, string? description, string? hint, OverlayItemConfig initial)
+    {
+        var grid = new Grid { ColumnSpacing = 16 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var label = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        label.Children.Add(new TextBlock { Text = edit.Label, FontSize = 14, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            label.Children.Add(new TextBlock
+            {
+                Text = description,
+                FontSize = 11,
+                Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
         if (!string.IsNullOrWhiteSpace(hint))
         {
             label.Children.Add(new TextBlock
@@ -2402,15 +2416,15 @@ _webhookPlexAuthCts?.Cancel();
         grid.Children.Add(label);
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var adjust = BuildBadgeAdjust(definition, badgeLabel);
+        var adjust = BuildBadgeAdjust(edit);
         adjust.Visibility = initial.Enabled ? Visibility.Visible : Visibility.Collapsed;
         var enabled = new ToggleSwitch { IsOn = initial.Enabled, OnContent = "", OffContent = "", MinWidth = 0 };
-        AutomationProperties.SetName(enabled, badgeLabel);
+        AutomationProperties.SetName(enabled, edit.Label);
         enabled.Toggled += (_, _) =>
         {
-            if (_cardOverlayDraft?.Items.GetValueOrDefault(definition.Id) is not { } current || current.Enabled == enabled.IsOn) return;
+            if (edit.Read() is not { } current || current.Enabled == enabled.IsOn) return;
             adjust.Visibility = enabled.IsOn ? Visibility.Visible : Visibility.Collapsed;
-            UpdateCardOverlayItem(definition.Id, current with { Enabled = enabled.IsOn });
+            edit.Write(current with { Enabled = enabled.IsOn });
         };
         controls.Children.Add(adjust);
         controls.Children.Add(enabled);
@@ -2433,6 +2447,9 @@ _webhookPlexAuthCts?.Cancel();
 
     private static bool OverlaySupportsIcon(string id) => id is not
         ("year" or "container" or "release_type" or "edition" or "rating_imdb" or "rating_tmdb" or "rating_rt" or "rating_rt_audience");
+
+    private static bool OverlaySupportsValueImages(string id) => id is "resolution" or "hdr" or "resolution_hdr" or "resolution_hdr_audio" or "audio" or "audio_channels" or "video_codec"
+        or "container" or "aspect_ratio" or "release_type" or "edition" or "content_rating" or "original_language" or "studio" or "network" or "show_status";
 
     private static readonly (string Id, string Label, string Description)[] CardOverlayPresets =
     [

@@ -151,6 +151,7 @@ public static class MediaItemCollectionReconciler
             && left.ReleaseDate == right.ReleaseDate
             && left.LastAirDate == right.LastAirDate
             && SameOverlay(left.OverlaySummary, right.OverlaySummary)
+            && Models.Settings.CustomCardOverlays.SameEntries(left.CustomOverlays, right.CustomOverlays)
             && SameSortMetrics(left.SortMetrics, right.SortMetrics)
             && SameUserState(left.UserState, right.UserState)
             && SameBoxSet(left.BoxSet, right.BoxSet)

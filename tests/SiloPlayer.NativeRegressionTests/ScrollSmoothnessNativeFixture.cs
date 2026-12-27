@@ -78,7 +78,7 @@ internal static class ScrollSmoothnessNativeFixture
             if (scenario is "plain" or "all") await PlainAsync(window);
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_WALKPROOF") == "1") { if (window.Content is not Panel { } plainRoot) { await PlainAsync(window); plainRoot = (Panel)window.Content; } await ScrollRenderWalkProof.RunAsync(plainRoot); }
             if (Environment.GetEnvironmentVariable("SILO_SCROLL_OFFSCREEN") == "1") await ScrollOffscreenImages.RunAsync(window, ClientHeight);
-            if (scenario is "home" or "all") await HomeAsync(window);
+            if (scenario is "home" or "home-custom-badges" or "all") await HomeAsync(window, customBadges: scenario == "home-custom-badges");
             if (scenario is "dashboard" or "all") await AdminDashboardNativeFixture.ScrollSmoothnessAsync(window);
         }
         finally { window.Content = previousContent; }
@@ -118,9 +118,10 @@ internal static class ScrollSmoothnessNativeFixture
 
     // ---------------------------------------------------------------- Home
 
-    private static async Task HomeAsync(Window window)
+    /// <param name="customBadges">Every card also carries four badges the server defines, three of them with pictures.</param>
+    private static async Task HomeAsync(Window window, bool customBadges = false)
     {
-        var wire = new HomeWire();
+        var wire = new HomeWire { CustomBadges = customBadges };
         Program.Log("INFO: scroll home artwork " + await wire.PrepareArtworkAsync());
         LogMemory("before Home opens");
         await HandlesAfterFullGcAsync("before Home opens");
@@ -134,14 +135,21 @@ internal static class ScrollSmoothnessNativeFixture
         using var events = new EventChannelClient(client, auth);
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var previous = (IServiceProvider)field.GetValue(null)!;
-        field.SetValue(null, new Services(previous, new Dictionary<Type, object>
+        var overrides = new Dictionary<Type, object>
         {
             [typeof(SiloApiClient)] = client, [typeof(HomeApi)] = homeApi, [typeof(HomeViewModel)] = vm, [typeof(AuthService)] = auth,
             [typeof(CatalogApi)] = new CatalogApi(client), [typeof(LibraryViewModel)] = new LibraryViewModel(new CatalogApi(client)),
             [typeof(SettingsApi)] = new SettingsApi(client), [typeof(EventChannelClient)] = events, [typeof(HttpClient)] = http,
             [typeof(ImageService)] = new ImageService(Path.Combine(Program.ResultDirectory, "scroll-home-images")),
             [typeof(NavigationService)] = new NavigationService { Frame = new Frame(), NavigationRequestHandler = (_, _) => true },
-        }));
+        };
+        if (customBadges)
+        {
+            var badgeSettings = new CardOverlayService(new SettingsApi(client));
+            await badgeSettings.EnsureLoadedAsync();
+            overrides[typeof(CardOverlayService)] = badgeSettings;
+        }
+        field.SetValue(null, new Services(previous, overrides));
         if (Environment.GetEnvironmentVariable("SILO_SCROLL_NOBADGES") == "1")
         {
             // Measurement only: Home without card badges, to see what badges cost a full collection.
@@ -197,6 +205,12 @@ internal static class ScrollSmoothnessNativeFixture
             Program.Log($"INFO: scroll home time to first content: first row cards {firstCards} ms, all in-window artwork shown {inViewArtwork} ms");
             LogMemory("at first Home content");
             Check(InViewShown(), "Home shows the artwork of every card inside the window");
+            if (customBadges)
+            {
+                bool Shown() => ScrollArtworkCensus.Descendants(root).OfType<Border>().Count(border => border.Tag is "custom:award" && border.Child is Image { Source: not null }) > 10;
+                await Until(Shown, 5000, 50);
+                Check(Shown(), "the server's badges and their pictures are on Home's cards");
+            }
             // After first content: how long until every row has the cards it shows built, and what the frames cost meanwhile.
             var gcBefore = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), GC.GetTotalPauseDuration());
             long allRows;
@@ -472,6 +486,7 @@ internal static class ScrollSmoothnessNativeFixture
         private int _artworkReads, _sectionReads, _featuredReads;
         private long _artworkBytes;
         public int Generation;
+        internal bool CustomBadges;
         public int ArtworkReads => Volatile.Read(ref _artworkReads);
         public int SectionReads => Volatile.Read(ref _sectionReads);
         public int FeaturedReads => Volatile.Read(ref _featuredReads);
@@ -509,6 +524,7 @@ internal static class ScrollSmoothnessNativeFixture
                 return art;
             }
             if (request.Method != HttpMethod.Get) return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (CustomBadges && CustomCardOverlaysNativeFixture.Answer(path) is { } badges) return badges;
             if (path == "/api/v2/home/capabilities") return Json("{\"row_item_limit_max\":100,\"section_item_limit_max\":100}");
             if (path == "/api/v2/home/layout")
                 return Json(JsonSerializer.Serialize(new
@@ -545,6 +561,7 @@ internal static class ScrollSmoothnessNativeFixture
                         progress_updated_at = type == "continue_watching" ? "2026-11-01T00:00:00Z" : null,
                         // Real library items carry these, so the default card badges (resolution, HDR, audio) show.
                         overlay_summary = new { resolution = i % 3 == 0 ? "2160p" : "1080p", hdr = i % 4 == 0 ? "DV HDR10" : "", audio = i % 2 == 0 ? "TrueHD Atmos" : "EAC3" },
+                        custom_overlays = !CustomBadges ? null : new object[] { new { id = "custom:award" }, new { id = "custom:festival", value = "Palme d'Or" }, new { id = "custom:chart", rank = 1 + i % 2 }, new { id = "custom:staff-pick" } },
                     }),
                 }));
             }
