@@ -96,7 +96,8 @@ public sealed class AdminTvSourceCollect
     private IReadOnlyList<AdminTvListCollection>? _listed;
     // Made here, but the channels could not be added: it is chosen for another try, so that a second press does not make a second collection.
     private AdminTvListCollection? _made;
-    private bool _wantsNew;
+    private bool _wantsNew, _closed;
+    private CancellationTokenSource? _reading;
 
     /// <param name="listed">The collections as they were last read, or null.</param>
     /// <param name="learned">Hears the collections once they are read.</param>
@@ -107,7 +108,7 @@ public sealed class AdminTvSourceCollect
         _owner = owner;
         _listed = listed;
         _learned = learned;
-        ChannelIds = channelIds;
+        ChannelIds = [.. channelIds.Distinct(StringComparer.Ordinal)];
     }
 
     public event Action? Changed;
@@ -133,26 +134,44 @@ public sealed class AdminTvSourceCollect
     public string? NameError { get; private set; }
     public string? Error { get; private set; }
     public bool IsSaving { get; private set; }
-    public bool CanSubmit => !IsSaving && (IsCreating || CollectionId != null);
+    public bool CanSubmit => !_closed && !IsSaving && (IsCreating || CollectionId != null);
 
     /// <summary>Reads the collections, at first and for another try.</summary>
     public async Task ReadAsync()
     {
-        if (!_owner.IsCurrent) return;
+        if (_closed || !_owner.IsCurrent || IsSaving) return;
+        CancelRead();
+        using var reading = _reading = new CancellationTokenSource();
         ReadFailed = false;
         Changed?.Invoke();
         try
         {
-            _listed = await _api.CollectionsAsync(_owner);
+            var listed = await _api.CollectionsAsync(_owner, reading.Token);
+            if (!ReferenceEquals(_reading, reading) || !_owner.IsCurrent) return;
+            _listed = listed;
             _learned(_listed);
         }
         catch (Exception)
         {
-            if (!_owner.IsCurrent) return;
+            if (!ReferenceEquals(_reading, reading) || !_owner.IsCurrent) return;
             // The list from before can still be chosen from.
             ReadFailed = _listed == null;
         }
+        finally { if (ReferenceEquals(_reading, reading)) _reading = null; }
         Changed?.Invoke();
+    }
+
+    internal void Close()
+    {
+        _closed = true;
+        CancelRead();
+    }
+
+    private void CancelRead()
+    {
+        var reading = _reading;
+        _reading = null;
+        reading?.Cancel();
     }
 
     public void Pick(string id) => Edit(() => { CollectionId = id; Error = null; });
@@ -171,6 +190,13 @@ public sealed class AdminTvSourceCollect
     public async Task SubmitAsync()
     {
         if (!CanSubmit || !_owner.IsCurrent) return;
+        if (ChannelIds.Count > AdminTvChannelsApi.IdsLimit)
+        {
+            Error = Text.T("collections.channelLimit", ("limit", Text.Number(AdminTvChannelsApi.IdsLimit)));
+            Changed?.Invoke();
+            return;
+        }
+        CancelRead();
         IsSaving = true;
         Error = NameError = null;
         Changed?.Invoke();
@@ -228,7 +254,7 @@ public sealed class AdminTvSourceCollect
         for (var attempt = 0; ; attempt++)
         {
             var now = await _api.CollectionAsync(_owner, id);
-            var held = now.ChannelIds ?? [];
+            if (now.Id != id || now.ChannelIds is not { } held) throw new InvalidDataException("Incomplete collection membership.");
             var next = held.Union(ChannelIds, StringComparer.Ordinal).ToArray();
             if (next.Length > AdminTvChannelsApi.IdsLimit) return null;
             var added = next.Length - held.Count;

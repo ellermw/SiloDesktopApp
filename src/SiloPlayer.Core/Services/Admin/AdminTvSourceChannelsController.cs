@@ -43,9 +43,8 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
     private readonly Dictionary<Query, Held> _pages = [];
     private readonly Dictionary<Query, CancellationTokenSource> _reading = [];
     private readonly HashSet<Query> _failed = [];
-    private readonly List<string> _cursors = [];
-    private JsonObject? _sourceRecord;
-    private IReadOnlyList<JsonObject> _guideRecords = [];
+    private readonly List<(string Cursor, long Offset)> _cursors = [];
+    private bool _hasSource;
     private AdminTvSourceChannelFilter _filter = AdminTvSourceChannelFilter.Everything;
     private Query _asked = new(AdminTvSourceChannelFilter.Everything, null);
     private AdminTvSourceChannelPage? _shown;
@@ -90,12 +89,16 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
     /// <summary>The source and the guide sources as they are now. The same records again change nothing.</summary>
     public void Show(JsonObject source, IReadOnlyList<JsonObject> guides)
     {
-        if (_disposed || (ReferenceEquals(source, _sourceRecord) && guides.SequenceEqual(_guideRecords))) return;
-        var refreshed = Source.LastRefreshAt;
-        _sourceRecord = source;
-        _guideRecords = [.. guides];
-        Source = AdminTvSourceChannelsSource.From(source);
-        Guides = [.. guides.Select(AdminTvSourceChannelsGuide.From)];
+        if (_disposed) return;
+        var next = AdminTvSourceChannelsSource.From(source);
+        var inputs = guides.Select(AdminTvSourceChannelsGuide.From).ToArray();
+        if (_hasSource && Source == next && Guides.SequenceEqual(inputs)) return;
+        if (_started && (next.ChannelCount > Source.ChannelCount || next.EnabledCount > Source.EnabledCount)) GuideDue();
+        _hasSource = true;
+        Source = next;
+        Guides = inputs;
+        _offers.MarkStale();
+        if (!CanMatch) ClosePicker();
         Picker?.Follow(Picker.Target, Guides);
         Editing?.Follow(Guides);
         if (!_started)
@@ -103,10 +106,20 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
             // A source without channels has nothing to list, to search or to group.
             if (Source.ChannelCount > 0) Start();
         }
-        // The source was refreshed since the list was read, whoever or whatever started that.
-        else if (Source.LastRefreshAt != refreshed) ReadListAgain();
+        else ReadListAgain();
         MatchOnce();
         Raise();
+    }
+
+    /// <summary>Lineup and guide events can replace rows or validators without changing any counts.</summary>
+    public void LineupChanged()
+    {
+        if (_disposed || !_owner.IsCurrent) return;
+        _offers.MarkStale();
+        _collectionsReadAt = null;
+        _settings = null;
+        Editing?.RefreshOffers();
+        ReadListAgain();
     }
 
     private void Start()
@@ -237,34 +250,38 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
     public IReadOnlyList<AdminTvSourceChannel> Rows => Page?.Items ?? [];
     /// <summary>The page asked for could not be read. The filters stay, to be changed.</summary>
     public bool Failed => _failed.Contains(_asked);
+    public bool CountFailed => _asked.Cursor != null && _failed.Contains(_asked with { Cursor = null });
     /// <summary>
     /// What decides how the section is laid out was not answered yet: the list and the groups. The section shows its placeholders until then, so
     /// that nothing is put in between once it is drawn.
     /// </summary>
-    public bool IsOpening => _sourceRecord == null || (_started && !(_groupsAnswered && (_shown != null || Failed)));
+    public bool IsOpening => !_hasSource || (_started && !(_groupsAnswered && (_shown != null || Failed)));
     /// <summary>The source lists nothing: neither filters nor a table are shown.</summary>
     public bool IsEmpty => Source.ChannelCount == 0;
     /// <summary>The rows shown are not the ones asked for: nothing is done to them, and they are dimmed.</summary>
     public bool IsPlaceholder => !Failed && !_pages.ContainsKey(_asked);
     private bool IsPending => !SearchSent || IsPlaceholder;
     /// <summary>How many channels the filter keeps, as the first page last said; null while that is not known.</summary>
-    public long? Total => SearchSent && _pages.TryGetValue(_asked with { Cursor = null }, out var first) ? first.Page.Matching : null;
-    /// <summary>The list on screen is the one asked for, and its count is known: only then can the whole of it be chosen or acted on.</summary>
-    public bool Settled => !IsPending && (Total != null || Failed);
+    public long? Total => SearchSent && !CountFailed && _pages.TryGetValue(_asked with { Cursor = null }, out var first) ? first.Page.Matching : null;
+    /// <summary>The page and count have answered, including failures. A whole choice requires a positive count.</summary>
+    public bool Settled => !IsPending && (Total != null || Failed || CountFailed);
 
     public bool HasPager => _cursors.Count > 0 || Page?.NextCursor != null;
     public int PageNumber => _cursors.Count + 1;
-    /// <summary>How many pages there are; null while the count is not known.</summary>
-    public long? PageCount => Total is { } total ? Math.Max(PageNumber, (total + PageSize - 1) / PageSize) : null;
+    /// <summary>A short non-final page means the limit cannot predict how many pages remain.</summary>
+    public long? PageCount => Total is not { } total || Page == null || IsPlaceholder ? null
+        : Page.NextCursor == null ? PageNumber
+        : Rows.Count == PageSize && RowsBefore == (long)_cursors.Count * PageSize && total > RowsBefore + Rows.Count
+            ? (total + PageSize - 1) / PageSize : null;
     /// <summary>Rows on the pages before the one shown.</summary>
-    public long RowsBefore => (long)_cursors.Count * PageSize;
+    public long RowsBefore => _cursors.Count == 0 ? 0 : _cursors[^1].Offset;
     public bool CanGoBack => _cursors.Count > 0;
     public bool CanGoNext => Page?.NextCursor != null && !IsPending;
 
     public void NextPage()
     {
         if (!CanGoNext) return;
-        _cursors.Add(Page!.NextCursor!);
+        _cursors.Add((Page!.NextCursor!, RowsBefore + Rows.Count));
         _failed.Clear();
         Sync();
     }
@@ -280,8 +297,9 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
     /// <summary>Reads the page that failed again.</summary>
     public void Retry()
     {
-        if (!_started) return;
-        _ = FetchAsync(_asked);
+        if (!_started || _disposed) return;
+        if (Failed || !CountFailed) _ = FetchAsync(_asked);
+        if (CountFailed) _ = FetchAsync(_asked with { Cursor = null });
         Raise();
     }
 
@@ -291,7 +309,7 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
         if (_disposed || !_started || !_owner.IsCurrent) return;
         while (true)
         {
-            _asked = new(_filter, _cursors.Count > 0 ? _cursors[^1] : null);
+            _asked = new(_filter, _cursors.Count > 0 ? _cursors[^1].Cursor : null);
             // The first page carries how many the filter keeps; it is the same read while that page is shown.
             var first = _asked with { Cursor = null };
             foreach (var other in _reading.Keys.Where(query => query != _asked && query != first).ToArray()) StopReading(other);
@@ -304,8 +322,9 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
             _cursors.Clear();
         }
         // A whole choice goes with the filter it was made under, and with a list that failed or holds nothing.
-        if (Choice.IsWhole && (Choice.Whole != _filter || Failed || Total == 0)) Choice.LetGoOfWhole();
+        if (Choice.IsWhole && (Choice.Whole != _filter || Failed || CountFailed || Total == 0)) Choice.LetGoOfWhole();
         if (AskingOff is { Ids: null } && !Choice.IsWhole) CloseOff();
+        FollowPicker();
         Raise();
     }
 
@@ -339,17 +358,18 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
         {
             page = await _api.PageAsync(_owner, SourceId, query.Filter, PageSize, query.Cursor, ct: reading.Token);
             if (!_reading.TryGetValue(query, out var now) || !ReferenceEquals(now, reading)) return null;
+            if (query.Cursor == null && page.Matching == null) throw new InvalidDataException("Missing source channel count.");
             Keep(query, page);
         }
         catch (Exception)
         {
             if (!_reading.TryGetValue(query, out var now) || !ReferenceEquals(now, reading) || !_owner.IsCurrent) return null;
             _failed.Add(query);
+            page = null;
         }
         finally { reading.Dispose(); }
         _reading.Remove(query);
         Sync();
-        FollowPicker();
         return page;
     }
 
@@ -373,6 +393,7 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
         foreach (var query in _reading.Keys.ToArray()) StopReading(query);
         _groupKnown = null;
         Cancel(ref _checkingGroup);
+        if (AskingOff is { Ids: null } question && !Working && WatchingState != AdminTvWatchingState.Checking) Ask(question);
         _ = _groups.RetryAsync();
         Sync();
     }
@@ -383,8 +404,10 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
         if (_disposed || !_owner.IsCurrent) return;
         _offers.MarkStale();
         _collectionsReadAt = null;
+        var before = Source;
         _sourceChanged();
-        ReadListAgain();
+        // A host may have supplied changed records synchronously and already restarted the reads.
+        if (ReferenceEquals(before, Source)) ReadListAgain();
     }
 
     /// <summary>
@@ -448,6 +471,7 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
         Cancel(ref _watching);
         foreach (var query in _reading.Keys.ToArray()) StopReading(query);
         _groups.Dispose();
+        Collecting?.Close();
         Picker?.Dispose();
         Picker = null;
         Editing?.Dispose();

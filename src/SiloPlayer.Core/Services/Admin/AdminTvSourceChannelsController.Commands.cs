@@ -34,6 +34,7 @@ public sealed partial class AdminTvSourceChannelsController
     private CancellationTokenSource? _watching;
     private CancellationTokenSource? _following;
     private bool? _guideDue;
+    private long _guideGeneration;
     private bool _matchWanted;
     private IReadOnlyList<AdminTvListCollection>? _collections;
     private DateTimeOffset? _collectionsReadAt;
@@ -56,7 +57,7 @@ public sealed partial class AdminTvSourceChannelsController
     /// <summary>More channels match than the page shows, so all of them can be chosen as one.</summary>
     public bool OffersWhole => !Choice.IsWhole && Settled && Rows.Count > 0 && Total > Rows.Count;
     /// <summary>Something is chosen, and the list on screen is the one that was asked for.</summary>
-    public bool OffersActions => ChosenCount > 0 && Settled;
+    public bool OffersActions => ChosenCount > 0 && (Choice.IsWhole ? Settled && !CountFailed : !IsPending);
     /// <summary>A whole choice is not a list of ids, so it cannot be added to a collection.</summary>
     public bool OffersCollect => OffersActions && !Choice.IsWhole;
     /// <summary>What a whole choice covers, by what narrows the list: the group, the state and the search. Empty for any other choice.</summary>
@@ -74,7 +75,7 @@ public sealed partial class AdminTvSourceChannelsController
 
     /// <summary>What the bar says of the choice, or of what the page shows; null while the list is on its way.</summary>
     public string? CountText => ChosenCount > 0 ? Text.Counted("channels.bulk.selected", ChosenCount)
-        : Settled ? AdminTvChannelsPresentation.ShownText(RowsBefore, Rows.Count, Total ?? 0) : null;
+        : CountFailed ? "" : Settled ? AdminTvChannelsPresentation.ShownText(RowsBefore, Rows.Count, Total ?? 0) : null;
 
     /// <summary>One row, or with <paramref name="extend"/> every row from the last one ticked.</summary>
     public void ChooseRow(AdminTvSourceChannel channel, bool on, bool extend)
@@ -134,16 +135,11 @@ public sealed partial class AdminTvSourceChannelsController
     public Task DisableAsync()
     {
         if (Working || !OffersActions) return Task.CompletedTask;
-        if (Choice.IsWhole && Total != 1)
+        // The count belongs to the filter, not to the displayed cursor. Even one remaining match needs the server's count guard.
+        if (Choice.IsWhole)
         {
             Ask(new(null, Clears: true));
             return Task.CompletedTask;
-        }
-        if (Choice.IsWhole)
-        {
-            // One channel, whatever listed it: it is turned off as that channel.
-            Choice.ChooseOnly(Rows.Select(row => row.ChannelId));
-            return TurnOffAsync(Choice.Ids, everything: false, clears: true);
         }
         // Every row there is, picked by hand, is the whole list all the same.
         var everything = ChosenOnPage == Rows.Count && _cursors.Count == 0 && Page?.NextCursor == null;
@@ -201,7 +197,7 @@ public sealed partial class AdminTvSourceChannelsController
     private async Task<AdminTvListStreams> ReadStreamsAsync(CancellationToken ct)
     {
         if (_settings is not { Enabled: true, LiveEnabled: true } && _time.GetUtcNow() - _settingsReadAt >= SettingsAgain) await ReadSettingsAsync(ct);
-        if (_settings is { } settings && !(settings.Enabled && settings.LiveEnabled)) return new();
+        if (_settings is { } settings && !(settings.Enabled && settings.LiveEnabled) && _time.GetUtcNow() - _settingsReadAt < SettingsAgain) return new();
         try { return await _api.Lineup.StreamsAsync(_owner, ct); }
         catch (Exception error) when (AdminTvChannelsPresentation.IsNotInBuild(error)) { return new(); }
     }
@@ -232,7 +228,7 @@ public sealed partial class AdminTvSourceChannelsController
     /// <summary>The write the question is about runs: it stays until that is answered.</summary>
     public bool IsSwitching => _acting;
     /// <summary>The count of a whole list is the promise: none is made while it is read again.</summary>
-    public bool CanConfirmOff => AskingOff != null && !Working && (AskingOff.Ids != null || (Total != null && !_reading.ContainsKey(_asked with { Cursor = null })));
+    public bool CanConfirmOff => AskingOff != null && !Working && (AskingOff.Ids != null || (Choice.Whole == _filter && Total > 0 && !_reading.ContainsKey(_asked with { Cursor = null })));
 
     public Task ConfirmOffAsync() => CanConfirmOff ? SwitchAsync(AskingOff!.Ids, false, AskingOff.Clears) : Task.CompletedTask;
 
@@ -322,26 +318,31 @@ public sealed partial class AdminTvSourceChannelsController
         _acting = true;
         Raise();
         var asking = false;
+        var changed = 0L;
+        var confirmed = 0;
+        string Result() => Text.Counted(enabled ? "live.channels.turnedOn" : "live.channels.turnedOff", changed);
         try
         {
-            var changed = 0L;
-            if (ids == null) changed = (await _api.SwitchWholeAsync(_owner, SourceId, enabled, filter, total!.Value)).Changed;
-            else foreach (var part in ids.Chunk(AdminTvSourceChannelsApi.SwitchLimit)) changed += (await _api.SwitchAsync(_owner, SourceId, enabled, part)).Changed;
-            var sent = ids?.ToHashSet(StringComparer.Ordinal);
-            WriteEnabled((query, row) => sent?.Contains(row.ChannelId) ?? query.Filter == filter, enabled);
-            if (clears)
+            if (ids == null)
             {
-                // Only what was sent: what was chosen while it ran stays.
-                if (ids == null) Choice.LetGoOfWhole(filter);
-                else Choice.LetGo(ids);
+                changed = (await _api.SwitchWholeAsync(_owner, SourceId, enabled, filter, total!.Value)).Changed;
+                WriteEnabled((query, _) => query.Filter == filter && !_pages[query].Stale && !_reading.ContainsKey(query), enabled);
+                if (clears) Choice.LetGoOfWhole(filter);
+                if (enabled && changed > 0) GuideDue();
             }
-            if (enabled && changed > 0)
+            else foreach (var part in ids.Chunk(AdminTvSourceChannelsApi.SwitchLimit))
             {
-                _guideDue = true;
-                // So many by id are asked about as their source.
-                _ = WarnSharedAsync(ids is { Count: <= AdminTvChannelSelection.Limit } ? ids : null);
+                // A successful request is committed even if the next one never answers.
+                var reply = await _api.SwitchAsync(_owner, SourceId, enabled, part);
+                confirmed += part.Length;
+                changed += reply.Changed;
+                var sent = part.ToHashSet(StringComparer.Ordinal);
+                WriteEnabled((_, row) => sent.Contains(row.ChannelId), enabled);
+                if (clears) Choice.LetGo(part);
+                if (enabled && reply.Changed > 0) GuideDue();
+                if (confirmed < ids.Count) Raise();
             }
-            if (clears || changed == 0) Say(AdminTvToastKind.Success, Text.Counted(enabled ? "live.channels.turnedOn" : "live.channels.turnedOff", changed));
+            if (clears || changed == 0) Say(AdminTvToastKind.Success, Result());
         }
         catch (Exception error)
         {
@@ -351,7 +352,14 @@ public sealed partial class AdminTvSourceChannelsController
             if (ids != null || WholeRefusal(error) is not { } refusal)
             {
                 if (ids == null) Choice.LetGoOfWhole(filter);
-                Say(AdminTvToastKind.Error, error is OperationCanceledException or TimeoutException ? Text.T("channels.writeTimeout") : AdminTvChannelsPresentation.ErrorText(error));
+                var reason = error is OperationCanceledException or TimeoutException ? Text.T("channels.writeTimeout") : AdminTvChannelsPresentation.ErrorText(error);
+                if (ids != null && confirmed > 0)
+                {
+                    var refused = error is ApiException { StatusCode: >= 400 and < 500 and not 408 };
+                    reason = Text.T(refused ? "live.channels.partialRefusal" : "live.channels.partialUnknown",
+                        ("result", Result()), ("confirmed", Text.Number(confirmed)), ("total", Text.Number(ids.Count)), ("reason", reason));
+                }
+                Say(AdminTvToastKind.Error, reason);
             }
             else
             {
@@ -365,7 +373,7 @@ public sealed partial class AdminTvSourceChannelsController
                 else if (!enabled && Choice.Whole == filter)
                 {
                     asking = true;
-                    AskingOff = new(null, Clears: true, refusal);
+                    Ask(new(null, Clears: true, refusal));
                 }
                 // Nothing is asked about a choice that could not be counted again, or is no longer made.
                 else Say(AdminTvToastKind.Error, refusal);
@@ -377,6 +385,7 @@ public sealed partial class AdminTvSourceChannelsController
             _turning = null;
             if (!asking) EndOff();
         }
+        if (enabled && changed > 0) _ = WarnSharedAsync(ids is { Count: <= AdminTvChannelSelection.Limit } ? ids : null);
         ReadAgain();
         Raise();
     }
@@ -441,8 +450,14 @@ public sealed partial class AdminTvSourceChannelsController
     /// <summary>A refresh started on the page ended and added channels: they wait for a guide read.</summary>
     public void ChannelsAdded()
     {
-        _guideDue = true;
+        GuideDue();
         Raise();
+    }
+
+    private void GuideDue()
+    {
+        ++_guideGeneration;
+        _guideDue = true;
     }
 
     /// <summary>The source was just added: its guides are read once, without being asked, as soon as there is something to match.</summary>
@@ -464,6 +479,7 @@ public sealed partial class AdminTvSourceChannelsController
     {
         if (_disposed || _following != null || !_owner.IsCurrent || Refreshable is not { Count: > 0 } guides) return;
         using var following = new CancellationTokenSource();
+        var generation = _guideGeneration;
         _following = following;
         Raise();
         try
@@ -475,7 +491,7 @@ public sealed partial class AdminTvSourceChannelsController
             if (jobs.Any(job => job is not { Succeeded: true })) Say(AdminTvToastKind.Error, Text.T("live.channels.guideRefreshFailed"));
             else if (held.Length == 0)
             {
-                _guideDue = false;
+                _guideDue = generation != _guideGeneration || !guides.Select(g => g.Id).ToHashSet().SetEquals(Refreshable.Select(g => g.Id));
                 Say(AdminTvToastKind.Success, Text.T("live.channels.guideRefreshed"));
             }
             foreach (var read in held) Say(AdminTvToastKind.Warning, Presentation.HeldText(read));
@@ -490,12 +506,14 @@ public sealed partial class AdminTvSourceChannelsController
 
     /// <summary>The open guide picker, or null.</summary>
     public AdminTvGuidePickerModel? Picker { get; private set; }
+    private int _pickerRow;
 
     /// <summary>Opens the guide picker of a channel. The one open before is closed.</summary>
     public AdminTvGuidePickerModel? OpenPicker(AdminTvSourceChannel channel)
     {
         if (_disposed || !CanMatch || IsPending) return null;
         Picker?.Dispose();
+        _pickerRow = Rows.TakeWhile(row => row.ChannelId != channel.ChannelId).Count();
         var picker = Picker = new(_offers, AdminTvGuideTarget.Of(channel), Guides);
         picker.Toast += toast => Toast?.Invoke(toast);
         picker.Written += written =>
@@ -520,7 +538,17 @@ public sealed partial class AdminTvSourceChannelsController
     /// <summary>An open picker goes on with the channel as it was read now, so that the next pick carries its new validator.</summary>
     private void FollowPicker()
     {
-        if (Picker is { } picker && Rows.FirstOrDefault(row => row.ChannelId == picker.Target.ChannelId) is { } row) picker.Follow(AdminTvGuideTarget.Of(row), Guides);
+        if (Picker is not { } picker) return;
+        // The flyout belongs to this row view. Never leave it on a recycled anchor.
+        if (Rows.ElementAtOrDefault(_pickerRow) is { } row && row.ChannelId == picker.Target.ChannelId)
+        {
+            if (!IsPending && !_reading.ContainsKey(_asked)) picker.Follow(AdminTvGuideTarget.Of(row), Guides);
+        }
+        else
+        {
+            ClosePicker();
+            Say(AdminTvToastKind.Warning, picker.Error ?? Text.T("live.suggest.changed"));
+        }
     }
 
     /// <summary>After a match was chosen by hand: its programs come with the next guide read.</summary>
@@ -528,7 +556,7 @@ public sealed partial class AdminTvSourceChannelsController
     {
         if (_disposed) return;
         if (written != null) Write(written);
-        _guideDue = true;
+        GuideDue();
         ReadAgain();
         Raise();
     }
@@ -554,9 +582,13 @@ public sealed partial class AdminTvSourceChannelsController
     {
         if (Editing is not { IsSaving: false } editor) return;
         EndEdit(editor);
-        // A name that was written before the rest was refused shows in the list too.
         if (editor.HasWritten) Mapped(null);
-        else Raise();
+        else
+        {
+            // A conflict can change filtered membership even when none of our edits landed.
+            if (editor.IsGone || editor.ChangedElsewhere != null) ReadAgain();
+            Raise();
+        }
     }
 
     private void EndEdit(AdminTvSourceChannelEditor editor)
@@ -596,6 +628,11 @@ public sealed partial class AdminTvSourceChannelsController
     public void AskCollect()
     {
         if (_disposed || Working || Collecting != null || !OffersCollect) return;
+        if (Choice.Count > AdminTvChannelsApi.IdsLimit)
+        {
+            Say(AdminTvToastKind.Error, Text.T("collections.channelLimit", ("limit", Text.Number(AdminTvChannelsApi.IdsLimit))));
+            return;
+        }
         var fresh = _collectionsReadAt is { } at && _time.GetUtcNow() - at < CollectionsFresh;
         var collecting = Collecting = new(_api.Lineup, _owner, Choice.Ids, _collections, read =>
         {
@@ -617,6 +654,7 @@ public sealed partial class AdminTvSourceChannelsController
     public void CloseCollect()
     {
         if (Collecting is not { IsSaving: false }) return;
+        Collecting.Close();
         Collecting = null;
         Raise();
     }

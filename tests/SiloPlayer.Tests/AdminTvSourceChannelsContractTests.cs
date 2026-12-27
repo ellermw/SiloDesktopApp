@@ -47,6 +47,15 @@ public sealed class AdminTvSourceChannelsContractTests : IDisposable
     }
 
     [Fact]
+    public async Task AnOmittedOrNullGuideIsUnmapped()
+    {
+        _answer = """{"items":[{"channel_id":"a"},{"channel_id":"b","guide":null}],"matching":2}""";
+        var page = await _api.PageAsync(_lease, "s", new(), 50);
+        Assert.Equal(2, page.Items.Count);
+        Assert.All(page.Items, row => Assert.True(row is { HasGuide: false, Guide.Match: "none" }));
+    }
+
+    [Fact]
     public async Task APageCarriesItsFilterAndOnlyTheFirstItsCount()
     {
         _answer = """

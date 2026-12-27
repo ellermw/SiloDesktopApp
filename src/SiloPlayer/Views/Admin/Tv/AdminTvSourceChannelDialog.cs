@@ -29,7 +29,9 @@ internal sealed class AdminTvSourceChannelDialog
     private readonly AdminTvSourceChannelInput _name, _number, _search;
     private readonly TextBlock _nameProblem = Parts.Problem("TvSourceChannelNameError"), _numberProblem = Parts.Problem("TvSourceChannelNumberError"),
         _kindProblem = Parts.Problem("TvSourceChannelKindError"), _error = Parts.Problem("TvSourceChannelError"), _searchProblem = Parts.Problem("TvSourceChannelSearchError");
-    private readonly Button? _useSource;
+    private readonly Button _useSource;
+    private readonly TextBlock _description = Kit.Text("", muted: true), _sourceNumber = Kit.Text("", 12, muted: true, wrap: false);
+    private readonly StackPanel _sourceLine = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
     private readonly TextBlock _now = Kit.Text("", 12, muted: true, wrap: false), _nowKey = Parts.Key(), _nowReason = Kit.Text("", 12, muted: true);
     private readonly StackPanel _suggested = new() { Spacing = 8 };
     private readonly Border _suggestedBox;
@@ -86,18 +88,13 @@ internal sealed class AdminTvSourceChannelDialog
             Parts.Field(Text.T("live.field.name"), _name.Box, _nameProblem), Parts.Field(Text.T("live.channel.number"), _number.Box, _numberProblem));
         var first = new StackPanel { Spacing = 8, Children = { identity } };
         if (editor.ListOrderHint is { } hint) first.Children.Add(Kit.Text(hint, 12, muted: true));
-        if (editor.SourceNumber is { } own)
-        {
-            // The source's number is said also while it is the one typed: the line does not come and go under the hands of who types.
-            _useSource = Kit.Action(Text.T("live.channel.useSourceNumber"), "TvSourceChannelUseSourceNumber", style: "GhostButtonStyle", height: 24);
-            _useSource.FontSize = 12;
-            _useSource.Padding = new(8, 0, 8, 0);
-            _useSource.Click += (_, _) => editor.UseSourceNumber();
-            first.Children.Add(new StackPanel
-            {
-                Orientation = Orientation.Horizontal, Spacing = 4, Children = { Kit.Text(Text.T("live.channel.sourceNumber", ("number", own)), 12, muted: true, wrap: false), _useSource },
-            });
-        }
+        _useSource = Kit.Action(Text.T("live.channel.useSourceNumber"), "TvSourceChannelUseSourceNumber", style: "GhostButtonStyle", height: 24);
+        _useSource.FontSize = 12;
+        _useSource.Padding = new(8, 0, 8, 0);
+        _useSource.Click += (_, _) => editor.UseSourceNumber();
+        _sourceLine.Children.Add(_sourceNumber);
+        _sourceLine.Children.Add(_useSource);
+        first.Children.Add(_sourceLine);
 
         // --- The guide: as it is, what is suggested, and the ways to find one
         _suggestedList = new(0, () => new AdminTvGuideChoiceView("TvSourceChannelSuggested", Pick), (view, offer, at) => ((AdminTvGuideChoiceView)view).Show(offer, editor.IsPicked(offer), at > 0));
@@ -206,7 +203,7 @@ internal sealed class AdminTvSourceChannelDialog
         _cancel = Sheet.Cancel("TvSourceChannelCancel", close);
         _save = Sheet.Submit(Text.T("common.save"), "TvSourceChannelSave", editor.SaveAsync);
         _save.MinWidth = 88;
-        var content = new StackPanel { Spacing = 16, Children = { Kit.Text(editor.Description, muted: true), _frame, Sheet.Footer(null, _cancel, _save) } };
+        var content = new StackPanel { Spacing = 16, Children = { _description, _frame, Sheet.Footer(null, _cancel, _save) } };
         _dialog = Sheet.New(page, editor.Title, content, 576, "TvSourceChannelDialog");
         _dialog.Opened += (_, _) => _name.Box.Focus(FocusState.Programmatic);
         editor.Changed += QueueFollow;
@@ -255,13 +252,13 @@ internal sealed class AdminTvSourceChannelDialog
         _number.Show(_editor.Number);
         Parts.Say(_nameProblem, _editor.NameError);
         Parts.Say(_numberProblem, _editor.NumberError);
-        if (_useSource != null)
-        {
-            var offers = _editor.OfferedNumber != null;
-            _useSource.Opacity = offers ? 1 : 0;
-            _useSource.IsHitTestVisible = _useSource.IsTabStop = offers;
-            AutomationProperties.SetAccessibilityView(_useSource, offers ? AccessibilityView.Content : AccessibilityView.Raw);
-        }
+        Kit.SetText(_description, _editor.Description);
+        Parts.Show(_sourceLine, _editor.SourceNumber != null);
+        Kit.SetText(_sourceNumber, _editor.SourceNumber is { } own ? Text.T("live.channel.sourceNumber", ("number", own)) : "");
+        var offers = _editor.OfferedNumber != null;
+        _useSource.Opacity = offers ? 1 : 0;
+        _useSource.IsEnabled = _useSource.IsHitTestVisible = _useSource.IsTabStop = offers;
+        AutomationProperties.SetAccessibilityView(_useSource, offers ? AccessibilityView.Content : AccessibilityView.Raw);
 
         Kit.SetText(_now, Text.T("live.mapping.now", ("how", Presentation.MatchText(channel.Guide.Match))));
         Kit.SetText(_nowKey, channel.Guide.ChannelKey ?? "");
@@ -311,6 +308,7 @@ internal sealed class AdminTvSourceChannelDialog
     {
         Parts.Show(_noneSuggested, !waits && !_editor.Suggested.Failed && _editor.Suggested.Offers.Count == 0);
         _source.Set([.. _editor.ListedGuides.Select(guide => (guide.Id, guide.Name))], _editor.Guide.GuideSourceId);
+        _search.Box.IsEnabled = _editor.CanSearch;
         _search.Show(_editor.Typed);
         Parts.Show(_picked, _editor.Guide.Key.Length > 0);
         Kit.SetText(_pickedKey, _editor.Guide.Key);
@@ -318,6 +316,7 @@ internal sealed class AdminTvSourceChannelDialog
         Parts.Show(_results, _editor.HasSearch);
         _foundList.Set(search.Failed ? [] : search.Offers);
         // What was found before stays until the next answer is in, and cannot be mistaken for it.
+        _foundScroll.IsEnabled = !search.IsPending;
         _foundScroll.Opacity = search.IsPending ? .6 : 1;
         Parts.Show(_foundState, !search.Failed && search.Offers.Count == 0);
         Kit.SetText(_foundState, Text.T(search.IsPending ? "common.loading" : "live.mapping.noneFound"));

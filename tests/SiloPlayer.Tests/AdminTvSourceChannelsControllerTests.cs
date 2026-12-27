@@ -48,13 +48,60 @@ public sealed class AdminTvSourceChannelsControllerTests
     {
         bench.Server.PageRows = 2;
         await bench.OpenAsync();
+        Assert.Null(bench.Controller.PageCount);
+        Assert.Equal("Showing 1-2 of 3", bench.Controller.CountText);
         await bench.ReadAsync(bench.Controller.NextPage);
         Assert.Equal("ch-3", bench.Controller.Rows.Single().ChannelId);
+        Assert.Equal("Showing 3-3 of 3", bench.Controller.CountText);
+        Assert.Equal(2L, bench.Controller.PageCount);
         bench.Server.List.RemoveAll(row => row.Id == "ch-3");
         bench.Server.LastRefresh = "2026-12-20T11:00:00.000Z";
         bench.Show();
         await UntilAsync(() => bench.Controller is { PageNumber: 1, Settled: true, Rows.Count: 2 }, "the first page");
         Assert.False(bench.Controller.HasPager);
+    });
+
+    [Fact]
+    public void AFailedCountCanBeRetriedWithoutLosingTheDisplayedPage() => Run(async bench =>
+    {
+        bench.Server.PageRows = 2;
+        await bench.OpenAsync();
+        bench.Time.Advance(TimeSpan.FromMinutes(6));
+        bench.Kit.Http.Respond = (request, ct) => request.RequestUri!.Query == "?limit=50"
+            ? Task.FromResult(AdminTvServer.Problem(503, "unavailable", "")) : bench.Server.RespondAsync(request, ct);
+        bench.Controller.NextPage();
+        await UntilAsync(() => bench.Controller is { CountFailed: true, IsPlaceholder: false, Rows.Count: 1 }, "the cursor page without its count");
+        Assert.Null(bench.Controller.Total);
+        bench.Controller.ChoosePage(true);
+        Assert.True(bench.Controller.OffersActions);
+        Assert.False(bench.Controller.OffersWhole);
+        bench.Kit.Http.Respond = bench.Server.RespondAsync;
+        bench.Controller.Retry();
+        await UntilAsync(() => bench.Controller.Total == 3, "the count");
+        Assert.False(bench.Controller.CountFailed);
+        Assert.Equal(["ch-3"], bench.Controller.Choice.Ids);
+        Assert.Equal("limit=50", bench.LastRead);
+    });
+
+    [Fact]
+    public void CountsAndGuidePublicationInvalidateRowsWithoutASourceRefresh() => Run(async bench =>
+    {
+        bench.Server.Guides.Add(AdminTvSourceChannelsServer.Guide());
+        await bench.OpenAsync();
+        var row = bench.Server.Row("ch-1");
+        row.Enabled = true;
+        bench.Show();
+        await UntilAsync(() => bench.Shown("ch-1").Enabled, "an external enable");
+        row.Match = "override";
+        bench.Show();
+        await UntilAsync(() => bench.Shown("ch-1").HasGuide, "an external mapping");
+        row.Key = "changed";
+        bench.Server.Guides[0]["last_success_at"] = "2026-12-20T12:00:00Z";
+        bench.Show();
+        await UntilAsync(() => bench.Shown("ch-1").Guide.ChannelKey == "changed", "a guide publication");
+        row.Version++;
+        bench.Controller.LineupChanged();
+        await UntilAsync(() => bench.Shown("ch-1").Etag == row.Etag, "a change without a count change");
     });
 
     [Fact]
@@ -234,6 +281,27 @@ public sealed class AdminTvSourceChannelsControllerTests
         await UntilAsync(() => bench.Kit.Http.Requests.Any(request => request.EndsWith("limit=1&source_id=s1&shares_number=true")), "the shared numbers");
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyUnconfirmedBatchesRemainSelectedAfterAnInterruption(bool timeout) => Run(async bench =>
+    {
+        bench.Server.Guides.Add(AdminTvSourceChannelsServer.Guide());
+        await bench.OpenAsync();
+        bench.Controller.Choice.ChooseOnly(Enumerable.Range(1, 10_001).Select(index => "ch-" + index));
+        bench.Server.Intercept = (op, body) => op.EndsWith("/switch") && body!["channel_ids"]!.AsArray().Count == 1
+            ? timeout ? Task.FromException<HttpResponseMessage?>(new TimeoutException()) : Answer(AdminTvServer.Problem(422, "validation_failed", "Refused."))
+            : ServerAnswers;
+        await bench.Controller.EnableAsync();
+        Assert.Equal(["ch-10001"], bench.Controller.Choice.Ids);
+        Assert.All(bench.Controller.Rows, row => Assert.True(row.Enabled));
+        Assert.Contains("Enabled 3 channels", bench.Said.Single());
+        Assert.Contains("10,000 of 10,001", bench.Said.Single());
+        Assert.Contains(timeout ? "may have been applied" : "refused", bench.Said.Single());
+        Assert.Equal(AdminTvGuideAdviceKind.Behind, bench.Controller.Advice!.Kind);
+        await UntilAsync(() => bench.Kit.Http.Requests.Any(request => request.Contains("shares_number=true")), "the shared numbers check");
+    });
+
     [Fact]
     public void AsksBeforeAWholeGroupIsTurnedOffWithWhoIsWatchingAChannelOfIt() => Run(async bench =>
     {
@@ -267,8 +335,12 @@ public sealed class AdminTvSourceChannelsControllerTests
         for (var index = 700; index < 780; index++) bench.Server.Add(index, (row, _) => row.Enabled = true);
         await bench.Controller.DisableAsync();
         Assert.Equal(631, bench.Controller.AskingOffCount);
+        await UntilAsync(() => !bench.Controller.IsOffDestructive, "no viewers before the recount");
+        bench.Server.Watched.Add("ch-700");
         await bench.Controller.ConfirmOffAsync();
         Assert.Equal(711, bench.Controller.AskingOffCount);
+        Assert.True(bench.Controller.IsOffDestructive);
+        await UntilAsync(() => bench.Controller.Watching == 1, "the viewer of a newly included channel");
         Assert.Equal("The channel list changed, so nothing was updated. Review the new count and try again.", bench.Controller.AskingOff!.Error);
         Assert.All(bench.Server.List, row => Assert.True(row.Enabled));
         Assert.True(bench.Controller.Choice.IsWhole);
@@ -384,6 +456,22 @@ public sealed class AdminTvSourceChannelsControllerTests
     }, AdminTvSourceChannelsServer.With(3, (row, _) => row.Enabled = true));
 
     [Fact]
+    public void AFailedRefreshOfDisabledSettingsStillChecksViewers() => Run(async bench =>
+    {
+        bench.Server.LiveEnabled = false;
+        await bench.OpenAsync();
+        await AdminTvPage.RestAsync();
+        bench.Time.Advance(TimeSpan.FromSeconds(61));
+        bench.Server.LiveEnabled = true;
+        bench.Server.Watched.Add("ch-1");
+        bench.Server.Intercept = (op, _) => op.EndsWith("/settings") ? Answer(AdminTvServer.Problem(503, "unavailable", "")) : ServerAnswers;
+        await bench.Controller.SetOnAsync(bench.Shown("ch-1"), false);
+        Assert.Equal(1, bench.Controller.Watching);
+        Assert.NotNull(bench.Controller.AskingOff);
+        Assert.Empty(bench.Server.Writes);
+    }, AdminTvSourceChannelsServer.With(3, (row, _) => row.Enabled = true));
+
+    [Fact]
     public void WhatIsChosenWhileASwitchRunsStaysChosen() => Run(async bench =>
     {
         await bench.OpenAsync();
@@ -428,7 +516,7 @@ public sealed class AdminTvSourceChannelsControllerTests
     });
 
     [Fact]
-    public void OneChannelLeftOfAWholeChoiceIsTurnedOffAsThatChannel() => Run(async bench =>
+    public void OneChannelLeftOfAWholeChoiceIsTurnedOffUnderTheCountGuard() => Run(async bench =>
     {
         bench.Server.PageRows = 1;
         await bench.OpenAsync();
@@ -438,9 +526,60 @@ public sealed class AdminTvSourceChannelsControllerTests
         await bench.ReadAsync(bench.Show);
         await UntilAsync(() => bench.Controller.ChosenCount == 1, "one channel");
         await bench.Controller.DisableAsync();
-        AdminTvSourceChannelsBench.Same("""{"enabled":false,"channel_ids":["ch-1"]}""", bench.Server.Writes.Single().Body);
+        Assert.Empty(bench.Server.Writes);
+        await bench.Controller.ConfirmOffAsync();
+        AdminTvSourceChannelsBench.Same("""{"enabled":false,"all":true,"expected_matched":1}""", bench.Server.Writes.Single().Body);
+        Assert.False(bench.Server.Row("ch-1").Enabled);
         Assert.Equal(["Success: Disabled 1 channel"], bench.Said);
     }, AdminTvSourceChannelsServer.With(3, (row, _) => row.Enabled = true));
+
+    [Fact]
+    public void AWholeChoiceShrinkingToOneNeverDisablesTheCachedLaterPage() => Run(async bench =>
+    {
+        bench.Server.PageRows = 2;
+        await bench.OpenAsync();
+        await bench.ReadAsync(() => bench.Controller.SetGroup("News"));
+        await bench.ReadAsync(bench.Controller.NextPage);
+        bench.Controller.ChooseWhole();
+        foreach (var row in bench.Server.List.Skip(1)) row.Group = "Sports";
+        var later = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Kit.Http.Respond = async (request, ct) =>
+        {
+            if (request.RequestUri!.Query.Contains("cursor=")) await later.Task.WaitAsync(ct);
+            return await bench.Server.RespondAsync(request, ct);
+        };
+        try
+        {
+            bench.Server.LastRefresh = "2026-12-20T11:00:00Z";
+            bench.Show();
+            await UntilAsync(() => bench.Controller.ChosenCount == 1, "one match with page two pending");
+            Assert.Equal("ch-3", bench.Controller.Rows[0].ChannelId);
+            await bench.Controller.DisableAsync();
+            Assert.Empty(bench.Server.Writes);
+            bench.Server.Row("ch-2").Group = "News";
+            await bench.Controller.ConfirmOffAsync();
+            AdminTvSourceChannelsBench.Same("""{"enabled":false,"filter":{"group":"News"},"expected_matched":1}""", bench.Server.Writes.Single().Body);
+            Assert.All(bench.Server.List, row => Assert.True(row.Enabled));
+            Assert.Equal(2, bench.Controller.AskingOffCount);
+        }
+        finally { later.TrySetResult(); }
+    }, AdminTvSourceChannelsServer.With(4, (row, _) => { row.Group = "News"; row.Enabled = true; }));
+
+    [Fact]
+    public void AnOlderGuideRefreshCannotClearANewerChange() => Run(async bench =>
+    {
+        bench.Server.Guides.Add(AdminTvSourceChannelsServer.Guide());
+        bench.Server.Guides.Add(AdminTvSourceChannelsServer.Guide("g2"));
+        await bench.OpenAsync();
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Intercept = async (op, _) => { if (op.EndsWith("/g2/refresh")) await finish.Task; return null; };
+        var refreshing = bench.Controller.RefreshGuidesAsync();
+        await UntilAsync(() => bench.Server.WritesOf("/refresh").Count() == 2, "both refreshes");
+        await bench.Controller.SetOnAsync(bench.Shown("ch-1"), true);
+        finish.SetResult();
+        await refreshing;
+        Assert.Equal(AdminTvGuideAdviceKind.Behind, bench.Controller.Advice!.Kind);
+    });
 
     // --- The line about guides ------------------------------------------------------------------
 
@@ -531,6 +670,64 @@ public sealed class AdminTvSourceChannelsControllerTests
     });
 
     // --- Collections ------------------------------------------------------------------------------
+
+    [Fact]
+    public void AnOversizedSelectionCannotCreateAnEmptyCollection() => Run(async bench =>
+    {
+        await bench.OpenAsync();
+        bench.Controller.Choice.ChooseOnly(Enumerable.Range(1, 10_001).Select(index => "ch-" + index));
+        bench.Controller.AskCollect();
+        Assert.Null(bench.Controller.Collecting);
+        Assert.Contains("10,000", bench.Said.Single());
+        Assert.Equal(10_001, bench.Controller.ChosenCount);
+        Assert.Empty(bench.Server.Writes);
+    });
+
+    [Theory]
+    [InlineData("{\"id\":\"3\",\"etag\":\"valid\"}")]
+    [InlineData("{\"id\":\"3\",\"etag\":\"valid\",\"channel_ids\":null}")]
+    [InlineData("{\"id\":\"4\",\"etag\":\"valid\",\"channel_ids\":[]}")]
+    public void UnknownCollectionMembershipCannotBeReplaced(string detail) => Run(async bench =>
+    {
+        bench.Server.Collections.Add(("3", "Kids"));
+        await bench.OpenAsync();
+        bench.Controller.ChoosePage(true);
+        bench.Controller.AskCollect();
+        var dialog = bench.Controller.Collecting!;
+        await UntilAsync(() => dialog.Offered != null, "the list");
+        dialog.Pick("3");
+        bench.Server.Intercept = (op, _) => op.EndsWith("/collections/3") ? Answer(AdminMonitorKit.Json(detail)) : ServerAnswers;
+        await dialog.SubmitAsync();
+        Assert.NotNull(dialog.Error);
+        Assert.True(dialog.CanSubmit);
+        Assert.Empty(bench.Server.Writes);
+    });
+
+    [Fact]
+    public void ClosingACollectionDialogCancelsItsListRead() => Run(async bench =>
+    {
+        await bench.OpenAsync();
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Kit.Http.Respond = async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/collections"))
+            {
+                started.TrySetResult(ct);
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            return await bench.Server.RespondAsync(request, ct);
+        };
+        bench.Controller.ChoosePage(true);
+        bench.Controller.AskCollect();
+        await UntilAsync(() => started.Task.IsCompleted, "the first collection read");
+        var token = await started.Task;
+        bench.Controller.CloseCollect();
+        Assert.True(token.IsCancellationRequested);
+        bench.Kit.Http.Respond = bench.Server.RespondAsync;
+        bench.Server.Collections.Add(("3", "Kids"));
+        bench.Controller.AskCollect();
+        await UntilAsync(() => bench.Controller.Collecting?.Offered?.Single().Name == "Kids", "the new list");
+    });
 
     [Fact]
     public void AddsWhatIsPickedToACollectionAsItStandsNow() => Run(async bench =>

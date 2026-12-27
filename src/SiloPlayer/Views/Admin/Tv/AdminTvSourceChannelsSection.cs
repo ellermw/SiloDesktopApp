@@ -106,6 +106,7 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
 
     public void Show(JsonObject source, IReadOnlyList<JsonObject> guideSources) => _controller.Show(source, guideSources);
     public void ChannelsAdded() => _controller.ChannelsAdded();
+    public void LineupChanged() => _controller.LineupChanged();
     public void MatchNow() => _controller.MatchNow();
 
     /// <summary>The page is left. A write on its way still lands, and is still said.</summary>

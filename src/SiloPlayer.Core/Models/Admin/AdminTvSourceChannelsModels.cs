@@ -30,7 +30,8 @@ public sealed record AdminTvSourceChannel
     public DateTimeOffset? UnsupportedSince { get; init; }
     public string? VideoCodec { get; init; }
     public string? AudioCodec { get; init; }
-    public AdminTvGuideMapping Guide { get; init; } = new();
+    private readonly AdminTvGuideMapping _guide = new();
+    public AdminTvGuideMapping Guide { get => _guide; init => _guide = value ?? new(); }
 
     /// <summary>Whether the channel shows programs from a guide source, not only placeholders.</summary>
     [JsonIgnore] public bool HasGuide => Guide.IsMapped;

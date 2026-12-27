@@ -75,7 +75,7 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
         var rows = _controller.Rows;
         var failed = _controller.Failed;
         var first = _controller.Page == null && !failed;
-        Parts.Show(_failed, failed);
+        Parts.Show(_failed, failed || _controller.CountFailed);
         Parts.Show(_noMatch, !first && !failed && rows.Count == 0);
         Parts.Show(_tablePanel, first || rows.Count > 0);
         foreach (var row in _placeholders) Parts.Show(row, first);

@@ -202,7 +202,7 @@ internal sealed class AdminTvGuidePicker
         Parts.Say(_problem, failed ? Text.T(searching ? "live.mapping.searchFailed" : "live.suggest.loadFailed")
             : searching && model.Search.Partial && !model.IsWaiting ? Text.T("live.mapping.searchFailed") : null);
         Parts.Show(_more, searching && model.Search.HasMore);
-        _more.IsEnabled = !model.Search.IsReadingMore;
+        _more.IsEnabled = !model.IsWaiting && !model.Search.IsReadingMore;
         var shared = searching || failed ? [] : model.Suggested.Shared;
         if (!ReferenceEquals(_sharedShown, shared))
         {
@@ -216,7 +216,7 @@ internal sealed class AdminTvGuidePicker
 
         Parts.Show(_off, model.OffersOff);
         Parts.Show(_auto, model.OffersAuto);
-        _off.IsEnabled = _auto.IsEnabled = !model.IsPicking;
+        _off.IsEnabled = _auto.IsEnabled = model.CanWrite;
     }
 
     /// <summary>A guide channel whose id unrelated channels use too: shown, and not to be picked.</summary>
@@ -290,7 +290,7 @@ internal sealed class AdminTvGuideOfferView : ContentControl
             _why.Foreground = Ui.Brush(current ? "AccentForegroundBrush" : mark.Good ? "SuccessLabelBrush" : "SecondaryForegroundBrush");
             _badge.Background = current ? Ui.Brush("AccentBrush") : mark.Good ? Ui.Tint("SuccessBrush", .15, Ui.Surface) : Ui.Solid(Ui.Foreground, .08);
         }
-        _button.IsEnabled = !model.IsPicking;
+        _button.IsEnabled = model.CanWrite && !model.IsWaiting;
         AutomationProperties.SetAutomationId(_button, "TvGuideOffer_" + offer.GuideSourceId + "_" + offer.Key);
         AutomationProperties.SetName(_button, string.Join(", ", new[] { offer.Label, offer.Key, guide, badge?.Text }.Where(part => !string.IsNullOrEmpty(part))));
     }

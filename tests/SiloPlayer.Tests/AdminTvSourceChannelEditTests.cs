@@ -119,7 +119,26 @@ public sealed class AdminTvSourceChannelEditTests
         Assert.True(editor is { IsGone: true, CanSave: false, ChangedElsewhere: null, Name: "Mine" });
         bench.Controller.CloseEdit();
         Assert.Null(bench.Controller.Editing);
+        await AdminTvPage.UntilAsync(() => bench.Controller.Rows.Count == 1, "the deleted row to disappear");
+        Assert.Equal("ch-2", bench.Controller.Rows.Single().ChannelId);
+        Assert.Equal(1, bench.Controller.Source.ChannelCount);
     });
+
+    [Fact]
+    public void CancellingAConflictRefreshesTheRowAndItsSourceNumber() => Run(async (bench, editor) =>
+    {
+        var row = bench.Server.Row("ch-1");
+        (row.Name, row.SourceNumber, row.Version) = ("Changed", "202", 2);
+        editor.SetName("Mine");
+        await editor.SaveAsync();
+        Assert.Equal("202", editor.OfferedNumber);
+        Assert.Contains("Source Changed", editor.Description);
+        editor.UseSourceNumber();
+        Assert.Equal("202", editor.Number);
+        bench.Controller.CloseEdit();
+        await AdminTvPage.UntilAsync(() => bench.Shown("ch-1").Etag == row.Etag, "the new validator");
+        Assert.Equal("Changed", bench.Shown("ch-1").Name);
+    }, row => row.SourceNumber = "101");
 
     [Fact]
     public void ANameAndANumberAreLookedAtBeforeAnythingIsSent() => Run(async (bench, editor) =>
@@ -221,19 +240,42 @@ public sealed class AdminTvSourceChannelEditTests
     }
 
     [Fact]
-    public void AStoredPickOfAGuideThatIsOffStaysListedAndCannotBeChosenAgain() => Run((_, editor) =>
+    public void AStoredPickOfAGuideThatIsOffStaysListedAndCannotBeChosenAgain() => Run(async (bench, editor) =>
     {
         Assert.Equal(["g1", "g2"], editor.ListedGuides.Select(guide => guide.Id));
         Assert.Equal(["g1"], editor.UsableGuides.Select(guide => guide.Id));
         Assert.Equal(new(AdminTvGuideWay.Pick, "g2", "two", 3600), editor.Guide);
         Assert.False(editor.IsDirty);
-        return Task.CompletedTask;
+        editor.SetTyped("two");
+        bench.Time.Advance(TimeSpan.FromMilliseconds(250));
+        await AdminTvPage.RestAsync();
+        Assert.False(editor.CanSearch);
+        Assert.DoesNotContain(bench.Server.Asked, op => op.Contains("/guide-sources/g2/"));
+        editor.Pick(new("g2", "other", "Other", "similar"));
+        Assert.False(editor.IsDirty);
+        editor.SetName("Mine");
+        await editor.SaveAsync();
+        Assert.Single(bench.Server.Writes);
+        Assert.Empty(bench.Server.WritesOf(Guide));
     }, extra: server =>
     {
         server.Guides.Add(AdminTvSourceChannelsServer.Guide("g2", "Off", enabled: false));
         server.Guides.Add(AdminTvSourceChannelsServer.Guide("g3", "Off too", enabled: false));
         var row = server.Row("ch-1");
         (row.Match, row.GuideSource, row.Key) = ("override", "g2", "two");
+    });
+
+    [Fact]
+    public void DisablingAGuideInvalidatesAnUnsavedPick() => Run(async (bench, editor) =>
+    {
+        editor.Pick(new("g1", "one", "One", "similar"));
+        Assert.True(editor.IsDirty);
+        bench.Server.Guides[0]["enabled"] = false;
+        bench.Show();
+        await editor.SaveAsync();
+        Assert.Empty(bench.Server.Writes);
+        Assert.Empty(editor.Search.Offers);
+        Assert.False(editor.CanSearch);
     });
 
     [Fact]

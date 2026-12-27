@@ -25,6 +25,13 @@ public sealed class AdminTvSourceChannelsApi(SiloApiClient client)
     /// <summary>Settings, streams, source groups, collections and shared numbers: the same requests as on the Channels page.</summary>
     public AdminTvChannelsApi Lineup { get; } = new(client);
 
+    /// <summary>Keep the source counts, refresh times and guide status needed by the channel section.</summary>
+    public async Task<IReadOnlyList<JsonObject>> SourcesAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
+        (await client.AdminTvChannelsSendAsync<ApiCollectionPage<JsonObject>>(lease, HttpMethod.Get, Root + "/sources", ct: ct).ConfigureAwait(false)).Items;
+
+    public async Task<IReadOnlyList<JsonObject>> GuideSourcesAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
+        (await client.AdminTvChannelsSendAsync<ApiCollectionPage<JsonObject>>(lease, HttpMethod.Get, Root + "/guide-sources", ct: ct).ConfigureAwait(false)).Items;
+
     /// <summary>One page of the source's channels, the ones it no longer lists included. A cursor belongs to the filter that made it.</summary>
     /// <param name="channelId">Only this channel, if the filter keeps it.</param>
     public async Task<AdminTvSourceChannelPage> PageAsync(MonitorAuthorityLease lease, string sourceId, AdminTvSourceChannelFilter filter, int limit,

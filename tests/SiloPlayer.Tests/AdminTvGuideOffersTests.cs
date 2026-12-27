@@ -89,6 +89,28 @@ public sealed class AdminTvGuideOffersTests
     });
 
     [Fact]
+    public void PartialGuideReadsKeepFailedFirstAndLaterPositions() => Run(async (bench, offers) =>
+    {
+        bench.Server.GuideRows = 1;
+        bench.Server.GuideChannels["g1"] = [("a", "Uno A"), ("b", "Uno B")];
+        bench.Server.GuideChannels["g2"] = [("c", "Uno C")];
+        using var search = new AdminTvGuideSearch(offers, () => { });
+        var failing = "g2";
+        bench.Server.Intercept = (op, _) => op.Contains("/guide-sources/" + failing + "/")
+            ? Task.FromResult<HttpResponseMessage?>(AdminTvServer.Problem(503, "unavailable", "")) : ServerAnswers;
+        await search.AskAsync(["g1", "g2"], "uno");
+        Assert.True(search is { Partial: true, HasMore: true });
+        failing = "g1";
+        await search.MoreAsync();
+        Assert.Equal(["a", "c"], search.Offers.Select(offer => offer.Key));
+        Assert.True(search is { Partial: true, HasMore: true });
+        failing = "";
+        await search.MoreAsync();
+        Assert.Equal(["a", "c", "b"], search.Offers.Select(offer => offer.Key));
+        Assert.False(search.Partial || search.HasMore);
+    });
+
+    [Fact]
     public void AGuideThatCannotBeSearchedDoesNotHideWhatTheOthersFound() => Run(async (bench, offers) =>
     {
         bench.Server.GuideChannels["g1"] = [("1", "Uno")];
@@ -185,6 +207,84 @@ public sealed class AdminTvGuidePickerTests
         Assert.Null(picker.BadgeOf(picker.Offers.Single()));
         await picker.PickAsync(picker.Offers.Single());
         AdminTvSourceChannelsBench.Same("""{"match":"override","guide_source_id":"g1","channel_key":"uno.tv"}""", bench.Server.Writes.Single().Body);
+    });
+
+    [Fact]
+    public void AnOldSearchCannotBePickedWhileTypingOrReadingItsReplacement() => Run(async bench =>
+    {
+        bench.Server.GuideChannels["g1"] = [("one", "Uno"), ("two", "Dos")];
+        var picker = await OpenAsync(bench);
+        await SearchAsync(bench, picker, "uno");
+        var old = picker.Offers.Single();
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Intercept = async (op, _) => { if (op.Contains("guide-sources")) await finish.Task; return null; };
+        picker.SetTyped("dos");
+        await picker.PickAsync(old);
+        Assert.Empty(bench.Server.Writes);
+        bench.Time.Advance(TimeSpan.FromMilliseconds(250));
+        await AdminTvPage.UntilAsync(() => picker.Search.IsPending, "the replacement search");
+        await picker.PickAsync(old);
+        finish.SetResult();
+        await AdminTvPage.UntilAsync(() => !picker.IsWaiting, "the replacement results");
+        await picker.PickAsync(old);
+        Assert.Empty(bench.Server.Writes);
+        Assert.Equal("two", picker.Offers.Single().Key);
+    });
+
+    [Fact]
+    public void DisabledGuidesDisappearFromSuggestionsAndCannotBeSubmitted() => Run(async bench =>
+    {
+        bench.Server.Guides.Add(AdminTvSourceChannelsServer.Guide("g2"));
+        var picker = await OpenAsync(bench);
+        var old = picker.Offers[0];
+        bench.Server.Guides[0]["enabled"] = false;
+        bench.Show();
+        Assert.Empty(picker.Offers);
+        await picker.PickAsync(old);
+        Assert.Empty(bench.Server.Writes);
+        bench.Server.Guides[1]["enabled"] = false;
+        bench.Show();
+        Assert.Null(bench.Controller.Picker);
+    });
+
+    [Fact]
+    public void AConflictThatRemovesTheRowClosesItsPickerAndExplainsWhy() => Run(async bench =>
+    {
+        await bench.OpenAsync();
+        await bench.ReadAsync(bench.Controller.ShowUnmatched);
+        var picker = await OpenAsync(bench);
+        var row = bench.Server.Row("ch-1");
+        row.Match = "override";
+        row.Version++;
+        await picker.PickAsync(picker.Offers[0]);
+        await AdminTvPage.UntilAsync(() => bench.Controller.Picker == null, "the obsolete anchor to close");
+        Assert.Equal("ch-2", bench.Controller.Rows.Single().ChannelId);
+        Assert.Contains("modified elsewhere", bench.Said.Single());
+        await picker.PickNoneAsync();
+        Assert.Single(bench.Server.Writes);
+    });
+
+    [Theory]
+    [InlineData(false, 422)]
+    [InlineData(true, 412)]
+    public void AFailedWriteAfterDismissalIsReported(bool replace, int status) => Run(async bench =>
+    {
+        var picker = await OpenAsync(bench);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Intercept = async (op, _) =>
+        {
+            if (!op.EndsWith("/guide")) return null;
+            await answer.Task;
+            return AdminTvServer.Problem(status, status == 412 ? "precondition_failed" : "validation_failed", "Guide unavailable.");
+        };
+        var writing = picker.PickAsync(picker.Offers[0]);
+        bench.Controller.ClosePicker();
+        var newer = replace ? await OpenAsync(bench, "ch-2") : null;
+        answer.SetResult();
+        await writing;
+        Assert.Same(newer, bench.Controller.Picker);
+        Assert.Equal(AdminTvToastKind.Error, bench.Toasts.Single().Kind);
+        Assert.Equal(picker.Error, bench.Toasts.Single().Message);
     });
 
     [Fact]

@@ -28,6 +28,15 @@ public sealed class AdminTvSourceChannelsRegistrationTests
         Assert.DoesNotContain("AdminPageRegistration", registration);
     }
 
+    [Fact]
+    public void TheProductionAppRegistersAndPackagesTheSourcesHost()
+    {
+        Assert.Contains("services.AddAdminTvSources();", Read("src/SiloPlayer/App.xaml.cs"));
+        Assert.Contains("new AdminPageRegistration(AdminRoute.TvSources, typeof(AdminTvSourcesPage), () => availability.Current)", Read(Folder + "AdminTvSourcesRegistration.cs"));
+        Assert.Contains("CanOpen(ImportSource)", Read(Folder + "AdminTvChannelsPage.Setup.cs"));
+        Assert.Contains("'Views/Admin/Tv/AdminTvSourcesPage.xbf',", Read("installer/build.ps1"));
+    }
+
     /// <summary>The source's page is written apart from this section, against the same file: neither may change it alone.</summary>
     [Fact]
     public void TheSeamIsTheOneTheSourcePageIsWrittenAgainst()

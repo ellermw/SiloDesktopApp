@@ -114,7 +114,7 @@ internal static partial class AdminTvSourceChannelsNativeFixture
             .AddSingleton(navigation).AddSingleton(toasts).AddSingleton(images).AddSingleton(new SettingsService(Program.ResultDirectory))
             // The page of a guide source belongs to another part of the app: here it is blank.
             .AddSingleton(new AdminPageRegistration(AdminRoute.TvGuideSource, typeof(Page)))
-            .AddAdminTvSourceChannels().BuildServiceProvider();
+            .AddAdminTvSourceChannels().AddAdminTvSources().BuildServiceProvider();
 
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var previousServices = field.GetValue(null);
@@ -768,6 +768,32 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 // The page is left while a dialog is open.
                 Leave();
                 await PopupsGoneAsync("the dialog went with the section");
+            });
+
+            await Step("manage a source through the production Admin shell", async () =>
+            {
+                Leave();
+                Reset();
+                await SizeAsync(1440);
+                Check(!AdminShellPage.CanOpenHref("/admin/tv/sources?add=tuner"), "the list is not a tuner import dialog");
+                Check(AdminShellPage.TryOpenHref("/admin/tv/sources") is { OpensRoute: true }, "Sources opens in Admin");
+                await Until(() => outer.Content is AdminShellPage && IsShown(Find<Button>(outer, "TvSource_s1")), "the source list");
+                var shell = (AdminShellPage)outer.Content;
+                await Click(Find<Button>(shell, "TvSource_s1"));
+                await Until(() => IsShown(Find<Button>(shell, "TvSourceChannelsSelectWhole")), "the source's channels");
+                Check(shell.CurrentRequest is { Route: AdminRoute.TvSources, Segments: ["s1"] }, "the route names the selected source");
+                await Click(Find<Button>(shell, "TvSourceChannelsSelectWhole"));
+                await Click(Find<Button>(shell, "TvSourceChannelsEnable"));
+                await Until(() => server.List.All(row => row.Enabled) && Texts(shell).Contains("130 channels · 130 enabled · 101 with guide"), "the enabled count");
+                await Click(Find<Button>(shell, "TvSourceChannelGuide_ch-4"));
+                await Until(() => IsShown(PopupFind<Button>(root, "TvGuideOffer_g1_lakeside.weather")), "a guide offer");
+                await Click(PopupFind<Button>(root, "TvGuideOffer_g1_lakeside.weather"), reveal: false);
+                await PopupsGoneAsync("the guide match was saved");
+                await Until(() => server.Row(4) is { Match: "override", Key: "lakeside.weather" } && Texts(shell).Contains("130 channels · 130 enabled · 102 with guide"), "the guide count");
+                await Click(Find<Button>(shell, "TvSourceChannelGuide_ch-3"));
+                await Until(() => IsShown(PopupFind<TextBlock>(root, "TvGuidePickerTitle")), "another guide picker");
+                outer.Navigate(typeof(Page));
+                await PopupsGoneAsync("leaving Admin closes the source's guide picker");
             });
 
             var log = Path.Combine(Program.ResultDirectory, "admin_monitor.txt");

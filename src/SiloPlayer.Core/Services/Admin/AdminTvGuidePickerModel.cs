@@ -36,7 +36,7 @@ public sealed class AdminTvGuidePickerModel : IDisposable
         _offers = offers;
         Target = target;
         Guides = Usable(guides);
-        Suggested = new(offers, Raise);
+        Suggested = new(offers, Raise, id => Guides.Any(guide => guide.Id == id));
         Search = new(offers, Raise);
     }
 
@@ -62,11 +62,13 @@ public sealed class AdminTvGuidePickerModel : IDisposable
     /// <summary>One list at a time: what a search finds takes the place of what is suggested.</summary>
     public bool IsSearching => Typed.Trim().Length > 0;
     /// <summary>The list on screen is not answered yet.</summary>
-    public bool IsWaiting => IsSearching ? _query.Length == 0 || Search.IsPending : Suggested.IsPending;
+    public bool IsWaiting => IsSearching ? _query != Typed.Trim() || Search.IsPending : Suggested.IsPending;
     public IReadOnlyList<AdminTvGuideOffer> Offers => IsSearching ? Search.Offers : Suggested.Offers;
 
     /// <summary>A write is on its way: nothing else can be picked.</summary>
     public bool IsPicking { get; private set; }
+    private bool _conflicted;
+    public bool CanWrite => !_disposed && !IsPicking && !_conflicted && Guides.Count > 0;
     public string? Error { get; private set; }
     public bool OffersOff => !Target.Guide.IsOff;
     /// <summary>What was set by hand can be handed back.</summary>
@@ -87,13 +89,13 @@ public sealed class AdminTvGuidePickerModel : IDisposable
     {
         if (_disposed || target.ChannelId != Target.ChannelId) return;
         var usable = Usable(guides);
-        if (target == Target && usable.SequenceEqual(Guides)) return;
-        var changed = target.Etag != Target.Etag;
+        if (target.Etag != Target.Etag) _conflicted = false;
+        if (!usable.SequenceEqual(Guides)) _offers.MarkStale();
         Target = target;
         Guides = usable;
-        Raise();
-        if (changed) _ = Suggested.FollowAsync(target.ChannelId);
         Ask();
+        _ = Suggested.FollowAsync(target.ChannelId);
+        Raise();
     }
 
     public void SetTyped(string text)
@@ -120,15 +122,20 @@ public sealed class AdminTvGuidePickerModel : IDisposable
     public void SearchIn(string? guideId)
     {
         s_searchedGuide = _chosenGuide = guideId;
-        Raise();
         Ask();
+        Raise();
     }
 
     private void Ask() => _ = Search.AskAsync(SearchedGuide is { } one ? [one] : [.. Guides.Select(guide => guide.Id)], _query);
 
     /// <summary>Maps the channel to a guide channel.</summary>
-    public Task PickAsync(AdminTvGuideOffer offer) => WriteAsync(AdminTvGuideChoice.Pick(offer.GuideSourceId, offer.Key),
-        Text.T("live.suggest.picked", ("name", Target.Name), ("guide", offer.Label)));
+    public Task PickAsync(AdminTvGuideOffer offer)
+    {
+        if (IsWaiting || !Guides.Any(guide => guide.Id == offer.GuideSourceId) || !Offers.Contains(offer)
+            || (IsSearching && SearchedGuide is { } id && id != offer.GuideSourceId)) return Task.CompletedTask;
+        return WriteAsync(AdminTvGuideChoice.Pick(offer.GuideSourceId, offer.Key),
+            Text.T("live.suggest.picked", ("name", Target.Name), ("guide", offer.Label)));
+    }
 
     /// <summary>Leaves the channel without a guide, through every refresh.</summary>
     public Task PickNoneAsync() => WriteAsync(AdminTvGuideChoice.Off, Text.T("live.channel.saved"));
@@ -139,7 +146,8 @@ public sealed class AdminTvGuidePickerModel : IDisposable
     private async Task WriteAsync(AdminTvGuideChoice choice, string said)
     {
         // Also a second press in the same moment.
-        if (IsPicking || !_offers.Owner.IsCurrent) return;
+        if (!CanWrite || !_offers.Owner.IsCurrent) return;
+        var target = Target;
         IsPicking = true;
         Error = null;
         Raise();
@@ -148,14 +156,17 @@ public sealed class AdminTvGuidePickerModel : IDisposable
         try
         {
             // The length of the empty slots stays as it is set.
-            written = await _offers.Api.SetGuideAsync(_offers.Owner, Target.ChannelId, Target.Etag, choice);
+            written = await _offers.Api.SetGuideAsync(_offers.Owner, target.ChannelId, target.Etag, choice);
+            if (!_offers.Owner.IsCurrent) return;
             Toast?.Invoke(new(AdminTvToastKind.Success, said));
         }
         catch (Exception error)
         {
             if (!_offers.Owner.IsCurrent) return;
             heard = Presentation.IsConflict(error);
+            _conflicted = heard && target.Etag == Target.Etag;
             Error = heard ? Text.T("live.suggest.changed") : AdminTvChannelsPresentation.ErrorText(error);
+            if (_disposed) Toast?.Invoke(new(AdminTvToastKind.Error, Error));
         }
         finally { IsPicking = false; }
         if (heard) Written?.Invoke(written);

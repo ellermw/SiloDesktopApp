@@ -32,7 +32,7 @@ public sealed partial class AdminTvChannelsPage
     private bool _emptyWide = true;
 
     private bool CanBuild => CanOpen(NewChannel);
-    private bool CanImport => _controller?.HasLivePart == true && CanOpen("/admin/tv/sources");
+    private bool CanImport => _controller?.HasLivePart == true && CanOpen("/admin/tv/sources") && CanOpen(ImportSource);
     private static IAdminTvGenreChannels? Genres => App.Services.GetService<IAdminTvGenreChannels>();
 
     private void BuildEmpty()

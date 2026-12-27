@@ -66,7 +66,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
         Number = channel.Number ?? "";
         Kind = Presentation.KnownKind(channel.ProgramKind);
         Guide = AdminTvGuideInputs.Of(channel, UsableGuides);
-        Suggested = new(offers, Raise);
+        Suggested = new(offers, Raise, IsUsable);
         Search = new(offers, Raise);
     }
 
@@ -137,8 +137,11 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
     /// <summary>Suggestions are offered at once for a channel with no guide, and before a search when one is picked by hand.</summary>
     public bool OffersSuggestions => CanPick && (!Channel.HasGuide || Guide.Way == AdminTvGuideWay.Pick);
     public bool IsPicked(AdminTvGuideOffer offer) => Guide.Way == AdminTvGuideWay.Pick && Guide.Key == offer.Key && Guide.GuideSourceId == offer.GuideSourceId;
+    private bool IsUsable(string id) => _guides.Any(guide => guide.Enabled && guide.Id == id);
+    public bool CanSearch => Guide.Way == AdminTvGuideWay.Pick && IsUsable(Guide.GuideSourceId);
     /// <summary>A search was sent: its result is shown under the box.</summary>
-    public bool HasSearch => Guide.Way == AdminTvGuideWay.Pick && _query.Length > 0;
+    public bool HasSearch => CanSearch && _query.Length > 0 && _query == Typed.Trim();
+    private bool InvalidPick => Guide.Way == AdminTvGuideWay.Pick && HasNewGuide && (!CanSearch || Guide.Key.Length == 0);
     public string SearchPlaceholder => Channel.GuideId ?? Channel.Name;
 
     /// <summary>Starts to read what the dialog offers.</summary>
@@ -149,7 +152,16 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
     {
         if (_disposed || guides.SequenceEqual(_guides)) return;
         _guides = guides;
+        if (!IsUsable(Guide.GuideSourceId) && !(Guide.Way == AdminTvGuideWay.Pick && Guide.SameMapping(StoredGuide)))
+            Guide = Guide with { GuideSourceId = UsableGuides.FirstOrDefault()?.Id ?? "", Key = "" };
+        _offers.MarkStale();
+        RefreshOffers();
         Raise();
+    }
+
+    internal void RefreshOffers()
+    {
+        _suggesting = false;
         Look();
     }
 
@@ -192,11 +204,13 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
     /// <summary>Another guide source: a key belongs to its guide.</summary>
     public void SetGuideSource(string id)
     {
-        if (id != Guide.GuideSourceId) SetGuide(Guide with { GuideSourceId = id, Key = "" });
+        if (IsUsable(id) && id != Guide.GuideSourceId) SetGuide(Guide with { GuideSourceId = id, Key = "" });
     }
 
     public void Pick(AdminTvGuideOffer offer)
     {
+        if (!IsUsable(offer.GuideSourceId) || IsSaving || _disposed) return;
+        if (offer.Reason == null && (!HasSearch || Search.IsPending || !Search.Offers.Contains(offer))) return;
         _error = null;
         SetGuide(Guide with { Way = AdminTvGuideWay.Pick, GuideSourceId = offer.GuideSourceId, Key = offer.Key });
     }
@@ -245,7 +259,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
             _suggesting = true;
             _ = Suggested.FollowAsync(Channel.ChannelId);
         }
-        _ = Search.AskAsync(Guide.Way == AdminTvGuideWay.Pick && Guide.GuideSourceId.Length > 0 ? [Guide.GuideSourceId] : [], _query);
+        _ = Search.AskAsync(CanSearch ? [Guide.GuideSourceId] : [], _query);
     }
 
     // --- Saving ---------------------------------------------------------------------
@@ -269,7 +283,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
             FocusAsked?.Invoke(AdminTvSourceChannelField.Number);
             return;
         }
-        if (Guide is { Way: AdminTvGuideWay.Pick, Key: "" })
+        if (InvalidPick)
         {
             _error = Text.T("live.mapping.pickOne");
             Raise();
@@ -283,7 +297,9 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
         try
         {
             if (HasNewIdentity) await WriteIdentityAsync();
-            if (HasNewGuide)
+            // A guide can have been turned off while the identity write was in flight.
+            if (InvalidPick) _error = Text.T("live.mapping.pickOne");
+            else if (HasNewGuide)
             {
                 var choice = Guide.Way switch
                 {
@@ -293,7 +309,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
                 };
                 await _offers.Api.SetGuideAsync(_offers.Owner, Channel.ChannelId, Channel.Etag, choice, Guide.PlaceholderSeconds);
             }
-            saved = true;
+            saved = _error == null;
         }
         catch (Exception error)
         {

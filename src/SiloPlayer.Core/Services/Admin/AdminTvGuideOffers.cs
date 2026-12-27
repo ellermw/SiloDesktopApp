@@ -38,6 +38,7 @@ public sealed class AdminTvGuideOffers(AdminTvSourceChannelsApi api, MonitorAuth
     /// <summary>A write may have changed what the server would suggest or find.</summary>
     public void MarkStale()
     {
+        ++Revision;
         foreach (var held in _held.Values) held.Stale = true;
     }
 
@@ -49,8 +50,11 @@ public sealed class AdminTvGuideOffers(AdminTvSourceChannelsApi api, MonitorAuth
         return age >= KeepFor ? (null, false) : (held.Value as T, !held.Stale && age < fresh);
     }
 
-    internal void Keep(string key, object value)
+    internal long Revision { get; private set; }
+
+    internal void Keep(string key, object value, long revision)
     {
+        if (revision != Revision) return;
         var now = Time.GetUtcNow();
         if (_held.Count >= KeepAtMost)
         {
@@ -65,11 +69,12 @@ public sealed class AdminTvGuideOffers(AdminTvSourceChannelsApi api, MonitorAuth
 /// The guide channels the server suggests for one channel, best first (WebUI <c>useGuideSuggestions</c>). One whose guide id unrelated channels
 /// use too is in <see cref="Shared"/>: shown, and not offered.
 /// </summary>
-public sealed class AdminTvGuideSuggested(AdminTvGuideOffers offers, Action changed) : IDisposable
+public sealed class AdminTvGuideSuggested(AdminTvGuideOffers offers, Action changed, Func<string, bool>? usable = null) : IDisposable
 {
     private static readonly TimeSpan Fresh = TimeSpan.FromSeconds(30);
 
     private CancellationTokenSource? _reading;
+    private long _revision;
     private string? _channelId;
     private bool _disposed;
 
@@ -83,8 +88,9 @@ public sealed class AdminTvGuideSuggested(AdminTvGuideOffers offers, Action chan
     /// <summary>Reads the suggestions of a channel, unless what is held is still good.</summary>
     public async Task FollowAsync(string channelId)
     {
-        if (_disposed || (channelId == _channelId && _reading != null)) return;
+        if (_disposed || (channelId == _channelId && _reading != null && _revision == offers.Revision)) return;
         Stop();
+        _revision = offers.Revision;
         _channelId = channelId;
         var key = "suggestions\0" + channelId;
         var (held, fresh) = offers.Get<AdminTvGuideSuggestions>(key, Fresh);
@@ -98,7 +104,7 @@ public sealed class AdminTvGuideSuggested(AdminTvGuideOffers offers, Action chan
         {
             var read = await offers.Api.SuggestionsAsync(offers.Owner, channelId, reading.Token);
             if (!ReferenceEquals(_reading, reading)) return;
-            offers.Keep(key, read);
+            offers.Keep(key, read, _revision);
             Take(read);
         }
         catch (Exception)
@@ -117,8 +123,9 @@ public sealed class AdminTvGuideSuggested(AdminTvGuideOffers offers, Action chan
 
     private void Take(AdminTvGuideSuggestions read)
     {
-        Offers = [.. read.Items.Where(item => item.Reason != "shared_guide_id").Select(item => new AdminTvGuideOffer(item.GuideSourceId, item.ChannelKey, item.Label, item.Reason))];
-        Shared = [.. read.Items.Where(item => item.Reason == "shared_guide_id")];
+        var available = read.Items.Where(item => usable?.Invoke(item.GuideSourceId) != false);
+        Offers = [.. available.Where(item => item.Reason != "shared_guide_id").Select(item => new AdminTvGuideOffer(item.GuideSourceId, item.ChannelKey, item.Label, item.Reason))];
+        Shared = [.. available.Where(item => item.Reason == "shared_guide_id")];
         Partial = read.Partial;
     }
 
@@ -148,6 +155,7 @@ public sealed class AdminTvGuideSearch(AdminTvGuideOffers offers, Action changed
     private sealed record Found(IReadOnlyList<AdminTvGuideOffer> Offers, IReadOnlyList<(string GuideId, string? Cursor)> Next, bool Partial);
 
     private CancellationTokenSource? _reading;
+    private long _revision;
     private string? _key;
     private string _query = "";
     private string _place = "";
@@ -170,8 +178,9 @@ public sealed class AdminTvGuideSearch(AdminTvGuideOffers offers, Action changed
         if (_disposed) return;
         var place = string.Join('\0', guideIds);
         var key = guideIds.Count == 0 || query.Length == 0 ? null : "search\0" + place + "\0\0" + query;
-        if (key == _key && !Failed) return;
+        if (key == _key && !Failed && _revision == offers.Revision) return;
         Stop();
+        _revision = offers.Revision;
         // What was found in other guides is not an answer about these, not even until it is in.
         if (place != _place) _found = null;
         _place = place;
@@ -222,11 +231,13 @@ public sealed class AdminTvGuideSearch(AdminTvGuideOffers offers, Action changed
             var names = StringComparer.Create(AppStrings.FormatCulture, CompareOptions.NumericOrdering);
             var found = read.SelectMany(page => page.Items.Select(item => new AdminTvGuideOffer(page.GuideId, item.Key, item.Label)))
                 .OrderBy(offer => offer.Label, names);
-            Partial = read.Length < pages.Length || (more && _found!.Partial);
+            Partial = read.Length < pages.Length;
+            // A failed guide has not advanced, even if another guide exhausted its pages.
+            var retry = from.Where((_, index) => pages[index] == null);
             // A list that grows appends: the page is by name, and what is shown already stays where it is.
             _found = new(more ? [.. _found!.Offers.Concat(found).DistinctBy(offer => (offer.GuideSourceId, offer.Key))] : [.. found],
-                [.. read.Where(page => page.Next != null).Select(page => (page.GuideId, page.Next))], Partial);
-            offers.Keep(key, _found);
+                [.. retry, .. read.Where(page => page.Next != null).Select(page => (page.GuideId, page.Next))], Partial);
+            offers.Keep(key, _found, _revision);
         }
         finally
         {

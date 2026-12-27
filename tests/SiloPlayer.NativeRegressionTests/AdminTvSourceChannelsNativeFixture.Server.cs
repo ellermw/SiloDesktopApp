@@ -125,6 +125,8 @@ internal static partial class AdminTvSourceChannelsNativeFixture
             if (hold != null) await hold.Task.WaitAsync(ct);
             return op switch
             {
+                $"GET {Tv}/sources" => Items([Source()]),
+                $"GET {Tv}/guide-sources" => Items(Guides.Select(guide => guide.DeepClone().AsObject())),
                 $"GET {Src}/channels" => FailChannels ? Problem(503, "unavailable", "The source is being read.")
                     : Paged([.. Keeps(query.GetValueOrDefault).Select(row => Json(row))], query, counts: true),
                 $"POST {Src}/channels/switch" => Switch(body!),
