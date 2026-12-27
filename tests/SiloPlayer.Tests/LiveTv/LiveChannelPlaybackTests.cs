@@ -70,6 +70,11 @@ internal sealed class ChannelKit
         public void Toast(string message, bool isError, int milliseconds) => Toasts.Add((message, isError, milliseconds));
         public void SetTitle(string title) => Title = title;
         public void SetRunning(bool running) => Running = running;
+        /// <summary>What the player measures of itself, and how often it was asked.</summary>
+        public LivePlayerReading Reading { get; set; } = new();
+        public int Measured { get; private set; }
+        public Task<LivePlayerReading>? PendingReading { get; set; }
+        public Task<LivePlayerReading> ReadPlayerAsync() { Measured++; return PendingReading ?? Task.FromResult(Reading); }
         public void Close() => Closed = true;
         /// <summary>The on-screen logos asked for, and whether each could be had.</summary>
         public List<ScreenLogoImage> Logos { get; } = [];
@@ -648,17 +653,44 @@ public sealed class LiveChannelPlaybackTests
     {
         var kit = new ChannelKit().On("a");
         kit.Player.TogglePause();
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal(1, kit.Screen.Measured);
         kit.OnRead = _ => Task.FromResult(kit.Session("s1", "a", "ended", "expired"));
         kit.Player.SessionEnded("s1", "expired");
         kit.Last.Say(LiveRelayEvent.SessionGone);
+        kit.Clock.Flush();
+        Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+        kit.Player.SetInfoShown(true);
         kit.Clock.Advance(120_000);
+        Assert.Equal(1, kit.Screen.Measured);
         Assert.False(kit.Covered);
         Assert.Single(kit.Starts);
         Assert.False(kit.Relays[0].Stopped);
         kit.Player.TogglePause();
         kit.Show();
         Assert.Equal(2, kit.Starts.Count);
+        Assert.StartsWith("s2", kit.Hud.GetProperty("info").GetString());
         Assert.Equal("The channel's stream restarted, so it picks up at live.", Assert.Single(kit.Screen.Toasts).Text);
+        Assert.False(kit.Covered);
+    }
+
+    [Fact]
+    public void APausedInputFailureRetiresEvenAnOutstandingReading()
+    {
+        var kit = new ChannelKit().On("a");
+        kit.Player.TogglePause();
+        var pending = new TaskCompletionSource<LivePlayerReading>();
+        kit.Screen.PendingReading = pending.Task;
+        kit.Player.SetInfoShown(true);
+        kit.Player.OnInputFailed(kit.Last.Number);
+        kit.Clock.Flush();
+        Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+        pending.SetResult(new());
+        kit.Clock.Advance(3000);
+        Assert.Equal(1, kit.Screen.Measured);
+        Assert.DoesNotContain("osc-live-info", kit.Screen.Messages);
+        Assert.True(kit.Screen.Paused);
         Assert.False(kit.Covered);
     }
 

@@ -50,6 +50,8 @@ public interface ILivePlayerSurface
     void ShowCaptions(bool shown) => Send("osc-live-captions", shown ? "true" : "false");
     /// <summary>A picture is running: the display stays awake.</summary>
     void SetRunning(bool running);
+    /// <summary>What the player measures of itself, for the playback information. Read in turn, off the clock's thread.</summary>
+    Task<LivePlayerReading> ReadPlayerAsync() => Task.FromResult(new LivePlayerReading());
     /// <summary>Leaves the player, as the viewer's Exit does.</summary>
     void Close();
 }
@@ -1338,12 +1340,17 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     /// <summary>The group of the channel on, as its source names it: empty for none, null while the channel is not known.</summary>
     public string? ChannelGroup => (Known ?? _picked) is { } channel ? channel.Group ?? "" : null;
 
+    internal bool IsBrowsing => _browsing;
+    internal event Action? BrowsingStarted;
+
     /// <summary>The channel list is open: the controls go, and the cover keeps to the part of the window the picture has.</summary>
     /// <param name="right">The share of the window's width the list takes at its right.</param>
     /// <param name="bottom">The share of its height a list under the picture takes.</param>
     public void SetBrowsing(bool browsing, double right = 0, double bottom = 0)
     {
+        var entering = browsing && !_browsing;
         _browsing = browsing;
+        if (entering) BrowsingStarted?.Invoke();
         _besideList = browsing ? (right, bottom) : default;
         Publish();
     }
@@ -1438,7 +1445,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         if (_stopped) return _stopping;
         _stopped = true;
-        foreach (var timer in new[] { _sampler, _refillTimer, _stallTimer, _coverTimer, _headTimer, _barTimer, _rememberTimer }) timer?.Dispose();
+        foreach (var timer in new[] { _sampler, _refillTimer, _stallTimer, _coverTimer, _headTimer, _barTimer, _rememberTimer, _infoTimer }) timer?.Dispose();
         if (_load is { } load)
         {
             _load = null;
@@ -1510,8 +1517,14 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         _headTimer?.Dispose();
         _headTimer = null;
-        // Nobody sees them: they are right again as they come up.
-        if (!_controlsShown && HasPicture) return;
+        // Retire the subscription even when the controls are hidden (the I key still works).
+        var infoKey = Mine is LivePlaying { Resting: false } playing ? playing.LoadKey : "";
+        if (infoKey != _infoKey)
+        {
+            SetInfoShown(false);
+            _infoKey = infoKey;
+        }
+        else if (!_controlsShown && HasPicture) return;
         var now = _serverClock.NowMs;
         var times = _deps.Times();
         var color = ChannelTile.ColorOf(channel?.Color);
@@ -1551,6 +1564,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["favorite"] = Known is { } known ? _favoriting.GetValueOrDefault(known.Id, known.Favorite) ? "on" : "off" : "",
             ["guide"] = _deps.OpenGuide != null,
             ["channels"] = _deps.Tray != null,
+            // Playback information is of a session that plays; it closes when this changes.
+            ["info"] = _infoKey,
             ["live"] = AppStrings.Get("web.tv.player.live", null, "Live"),
             ["live_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.live", null, "Live")),
             ["golive_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.goLive", null, "Go to live")),

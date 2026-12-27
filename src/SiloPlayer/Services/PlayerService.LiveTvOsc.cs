@@ -107,6 +107,20 @@ public partial class PlayerService
             ? mpv.GetPropertyDouble("time-pos") : null;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
         public bool HasVideo => player._mpv?.GetPropertyText("vid") != "no";
+
+        public Task<LivePlayerReading> ReadPlayerAsync()
+        {
+            var read = new TaskCompletionSource<LivePlayerReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+            InLine(mpv =>
+            {
+                int? Size(string name) => mpv.GetPropertyDouble(name) is var value and > 0 ? (int)value : null;
+                read.TrySetResult(new(Size("osd-width"), Size("osd-height"), Size("video-params/w"), Size("video-params/h"),
+                    (long)(mpv.GetPropertyDouble("frame-drop-count") + mpv.GetPropertyDouble("decoder-frame-drop-count")),
+                    mpv.GetPropertyDouble("demuxer-cache-duration")));
+            }).ContinueWith(_ => read.TrySetResult(new()), TaskScheduler.Default);
+            return read.Task;
+        }
+
         public bool IsCurrentInput(string url) => player._mpv?.IsCurrentInput(url) == true;
 
         public Task HoldPictureAsync()

@@ -89,6 +89,8 @@ internal sealed class ChannelTrayWindow
         _shown = true;
         // Not from under another app that the viewer has gone to.
         var activate = foreground == _stage.Hwnd || PlaybackDialogHost.IsForegroundOwnedBy(_stage.Hwnd) || foreground == GetWindow(_stage.Hwnd, 4);
+        // The cloaked window can take focus immediately. Only the inset waits for Reveal.
+        _live.SetBrowsing(true);
         _window.AppWindow.Show(activate);
         if (activate) SetForegroundWindow(_hwnd);
         _late.Start();

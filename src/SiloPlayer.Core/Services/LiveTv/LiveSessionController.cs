@@ -790,6 +790,8 @@ public sealed class LiveSessionController
         if ((Restarts(reason) || Overtaken(reason)) && _restarts < MaxRestarts)
         {
             _restarts++;
+            // Retire the old load now: the restart may wait indefinitely for the network.
+            Set(new LiveRecovering(held.ChannelId));
             BeginAfter(0, held.ChannelId);
             return;
         }

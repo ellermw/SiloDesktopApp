@@ -7,6 +7,11 @@ public sealed partial class MpvOscRuntimeTests
         handlers, keys, sent, now = {}, {}, {}, 100
         local register = mp.register_script_message
         mp.register_script_message = function(name, fn) handlers[name] = fn; return register(name, fn) end
+        local bind = mp.add_key_binding
+        mp.add_key_binding = function(key, name, fn, flags)
+            if key == 'I' then keys[key] = fn end
+            return bind(key, name, fn, flags)
+        end
         local add = mp.add_forced_key_binding
         mp.add_forced_key_binding = function(key, name, fn, flags) keys[name] = fn; return add(key, name, fn, flags) end
         local native = mp.get_property_native

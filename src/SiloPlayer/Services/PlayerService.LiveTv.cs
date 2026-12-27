@@ -214,6 +214,10 @@ public partial class PlayerService
             Online = IsLiveOnline(owner.BaseUrl),
         });
         surface.Channel = live;
+        live.BrowsingStarted += () =>
+        {
+            if (_channel == live) _playbackInfoAnnouncements?.Suspend();
+        };
         _channel = _live = live;
         _liveEvents = SubscribeLiveEvents(live, dispatcher);
         SetState(PlayerState.Expanded);
@@ -459,6 +463,7 @@ public partial class PlayerService
             case "silo-live-button" when args.Length > 1: live.PressExtra(args[1]); break;
             case "silo-live-controls" when args.Length > 1: live.SetControlsShown(args[1] == "true"); break;
             case "silo-live-layout": _liveSurface?.SetLayout(args); break;
+            case "silo-live-info" when args.Length > 1: live.SetInfoShown(args[1] == "true"); break;
             case "silo-live-logo-box" when args.Length > 2: _liveSurface?.SetScreenLogoBox(args[1], args[2]); break;
             case "silo-live-logo-received" when args.Length > 3: _liveSurface?.ScreenLogoReceived(args[1], args[2], args[3]); break;
             case "silo-live-logo-shown" when args.Length > 1 && int.TryParse(args[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var serial):

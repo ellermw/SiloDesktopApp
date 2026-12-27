@@ -55,6 +55,9 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         internal double? Held { get; init; }
         /// <summary>How long its source takes to open.</summary>
         internal double OpensIn { get; set; }
+        internal bool Hangs { get; init; }
+        /// <summary>The session's playback member: what the server says it does with the stream. Absent until set.</summary>
+        internal object? Playback { get; set; }
         /// <summary>The problem every start is answered with: its status, type and code.</summary>
         internal (int Status, string Type, string? Code)? Refusal { get; set; }
         /// <summary>What its source sends, when that is HEVC: a player that takes it is given it, and any other the H.264.</summary>
@@ -87,6 +90,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         {
             (_channel, Replaces, _now) = (channel, replaces, now);
             _encoder = new(channel.Size.Width, channel.Size.Height, channel.Hue) { Captions = channel.Captions?.Invoke() };
+            Hangs = channel.Hangs;
             _readyAt = now() + channel.OpensIn;
             _listed = Math.Max(Listed, (int)Math.Ceiling(channel.Rewind / SegmentSeconds));
             // It has been running for as long as it keeps.
@@ -401,7 +405,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         timeshift_window_seconds = this[session.ChannelId].Rewind,
         inventory = new { captions = this[session.ChannelId].CaptionServices },
         end_reason = session.EndReason,
-        playback = new { video = new { codec = session.IsOwn ? "hevc" : "h264" } },
+        playback = this[session.ChannelId].Playback ?? (this[session.ChannelId].Own != null ? new { video = new { codec = session.IsOwn ? "hevc" : "h264" } } : null),
     };
 
     private object Of(Channel channel) => new

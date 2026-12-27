@@ -1,22 +1,26 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.PlaybackMenus;
 
 namespace SiloPlayer.Services;
 
 public partial class PlayerService
 {
-    // Last value spoken for each Playback Info row, keyed by its stable OSC id.
-    private Dictionary<string, string>? _playbackInfoSpoken;
-    // When a live counter row was last spoken (Environment.TickCount64).
-    private long _playbackInfoLiveSpokenAt;
-    private const long PlaybackInfoLiveIntervalMs = 15_000;
+    private PlaybackStatsAnnouncements? _playbackInfoAnnouncements;
     // The mpv instance whose OSC last reported an open Playback Info panel, so
     // a panel from a previous player is never reported as shown.
     private object? _playbackInfoShownOn;
 
     private bool IsPlaybackInfoShown => _mpv != null && ReferenceEquals(_playbackInfoShownOn, _mpv);
+
+    private void ResetPlaybackInfoAnnouncements()
+    {
+        _playbackInfoAnnouncements?.Dispose();
+        _playbackInfoAnnouncements = null;
+    }
 
     /// <summary>
     /// Playback Info is drawn by the OSC as an ASS overlay, which has no UI
@@ -29,33 +33,42 @@ public partial class PlayerService
     /// </summary>
     private void AnnouncePlaybackInfoRows(string reason, string json)
     {
-        if (reason == "close") { _playbackInfoShownOn = null; _playbackInfoSpoken = null; return; }
+        if (reason is "close" or "open" || !IsPlaybackInfoShown)
+        {
+            ResetPlaybackInfoAnnouncements();
+            _playbackInfoShownOn = null;
+        }
         if (reason is "open" or "update") _playbackInfoShownOn = _mpv;
-        if (_closing || _mpv == null || reason is not ("open" or "update") ||
+        // Rows already in transit when the list took focus are no longer displayed.
+        var channel = _channel; // Still owns the tray while a scheduled program owns mpv.
+        if (_closing || _mpv == null || channel?.IsBrowsing == true || reason is not ("open" or "update") ||
             App.MainWindowInstance?.Content is not UIElement root) return;
         var rows = PlaybackStatsSnapshot.Parse(json);
         if (rows == null || rows.Count == 0) return;
-        string text;
-        var processing = AutomationNotificationProcessing.ImportantMostRecent;
-        if (reason == "open" || _playbackInfoSpoken == null)
+        if (_playbackInfoAnnouncements != null)
         {
-            _playbackInfoSpoken = rows.ToDictionary(row => row.Id, row => row.Value, StringComparer.Ordinal);
-            _playbackInfoLiveSpokenAt = Environment.TickCount64;
-            text = HudText("web.player.info.heading", "Playback info") + ". " + string.Join(" ", rows.GroupBy(row => row.Section).Select(section =>
-                section.Key + ": " + string.Join("; ", section.Select(row => row.Label + ", " + row.Value)) + "."));
+            _playbackInfoAnnouncements.Update(rows);
+            return;
         }
-        else
+        var clock = new SynchronizationContextLiveClock(new DispatcherQueueSynchronizationContext(root.DispatcherQueue));
+        var generation = Volatile.Read(ref _closeGeneration);
+        var live = _live;
+        var key = channel?.InfoKey;
+        _playbackInfoAnnouncements = new(clock, rows, changed =>
         {
-            var spoken = _playbackInfoSpoken;
-            var now = Environment.TickCount64;
-            var liveDue = now - _playbackInfoLiveSpokenAt >= PlaybackInfoLiveIntervalMs;
-            var changed = PlaybackStatsSnapshot.ChangedRows(rows, spoken, liveDue);
-            if (changed.Count == 0) return;
-            if (changed.Any(row => PlaybackStatsSnapshot.IsLiveCounter(row.Id))) _playbackInfoLiveSpokenAt = now;
-            text = "Playback info updated. " + string.Join("; ", changed.Select(row => row.Label + ", " + row.Value)) + ".";
-            // Queue behind the opening read instead of cutting it off.
-            processing = AutomationNotificationProcessing.ImportantAll;
-        }
+            if (_closing || !IsPlaybackInfoShown || generation != Volatile.Read(ref _closeGeneration) ||
+                channel != _channel || channel?.IsBrowsing == true || live != _live || key != channel?.InfoKey ||
+                App.MainWindowInstance?.Content is not UIElement current) return;
+            SpeakPlaybackInfo(current, "update", "Playback info updated. " + string.Join("; ", changed.Select(Spoken)) + ".");
+        });
+        SpeakPlaybackInfo(root, "open", HudText("web.player.info.heading", "Playback info") + ". " + string.Join(" ", rows.GroupBy(row => row.Section).Select(section =>
+            section.Key + ": " + string.Join("; ", section.Select(Spoken)) + ".")));
+    }
+
+    private void SpeakPlaybackInfo(UIElement root, string reason, string text)
+    {
+        // Queue updates behind the opening read instead of cutting it off.
+        var processing = reason == "open" ? AutomationNotificationProcessing.ImportantMostRecent : AutomationNotificationProcessing.ImportantAll;
         try
         {
             var peer = PlaybackInfoAnnouncer(root);
@@ -65,6 +78,9 @@ public partial class PlayerService
         }
         catch (Exception ex) { LogToFile("state_trace.txt", $"Playback info announcement: {ex.GetType().Name}"); }
     }
+
+    // A row without a label goes on from the one above, as the reasons of a live channel do.
+    private static string Spoken(PlaybackMenus.PlaybackStatsRow row) => row.Label.Length == 0 ? row.Value : row.Label + ", " + row.Value;
 
     /// <summary>
     /// The main window's root is a Grid, and panels have no automation peer,
