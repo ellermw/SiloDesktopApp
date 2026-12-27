@@ -7548,6 +7548,7 @@ public partial class PlayerService : IDisposable
             _prefetchedSubtitleSids.Clear();
             _staleExternalSubtitleIndices.Clear();
             // The session's attached fonts stay for its reloads; another session's folder is gone.
+            if (_attachedSubtitleFonts != null) _attachedSubtitleFonts.Load++;
             _mpv.SetSubtitleFontsDirectory(_attachedSubtitleFonts is { Applied: true } fonts ? fonts.Folder.FolderPath : null);
             var preparedSubtitle = TakePreparedSubtitleReload();
             if (Volatile.Read(ref _loadedMediaInitCts) != null && _playbackManager?.CurrentSession is { } loadedSession)
@@ -8353,7 +8354,44 @@ public partial class PlayerService : IDisposable
             }
             if (track != null)
             {
+                var nativeFile = Volatile.Read(ref _fileLoadGeneration);
+                var viewerChoice = Volatile.Read(ref _manualSubtitleChoiceVersion);
                 var readOutcome = await PrefetchSubtitleSidecarForSelectionAsync(track, CurrentSelection);
+                // A subtitle_ready replan can publish a new response while the initial selector
+                // waits for fonts. Only an applied in-place remap can carry its ready sidecar.
+                if (readCurrent == null && manager != null && session != null && SubtitleFontBundle.IsOffered(track) &&
+                    readOutcome is SubtitlePrefetchOutcome.Ready or SubtitlePrefetchOutcome.Retired &&
+                    !ReferenceEquals(session, manager.CurrentSession))
+                {
+                    if (!ReferenceEquals(manager.CurrentSession, _appliedSubtitleInventory) &&
+                        AwaitsSubtitleInventoryApplication(manager, session))
+                    {
+                        // Publication precedes cache remapping. Never wait under the player or inventory locks.
+                        try { await _subtitleReadyGuard.WaitAsync(ownerToken); }
+                        catch (OperationCanceledException) when (ownerToken.IsCancellationRequested) { return false; }
+                        _subtitleReadyGuard.Release();
+                    }
+                    lock (_subtitleTrackStateLock)
+                    lock (manager.SubtitleInventorySyncRoot)
+                    {
+                        if (ReferenceEquals(manager, _playbackManager) && manager.CurrentSession is { } applied &&
+                            ReferenceEquals(applied, _appliedSubtitleInventory) && !manager.CurrentSessionEnded &&
+                            applied.SessionId == session.SessionId && applied.MediaFileId == session.MediaFileId &&
+                            nativeFile == Volatile.Read(ref _fileLoadGeneration) && !applied.IsSubtitleBurnedIn &&
+                            viewerChoice == Volatile.Read(ref _manualSubtitleChoiceVersion) &&
+                            ResolveCurrentSubtitleChoice(track, session.MediaFileId) is { } rebound &&
+                            HasSameSubtitleReloadIdentity(track.TrackId, track.SyncKey, track.Id, rebound) &&
+                            rebound.Source == track.Source && rebound.Codec == track.Codec &&
+                            rebound.Url == track.Url && rebound.Delivery == track.Delivery &&
+                            _prefetchedSubtitleFiles.ContainsKey(rebound.Index))
+                        {
+                            session = applied;
+                            track = rebound;
+                            if (!CurrentSelection()) return false;
+                            readOutcome = SubtitlePrefetchOutcome.Ready;
+                        }
+                    }
+                }
                 if (!CurrentSelection())
                 {
                     // Timing invalidation retires the bytes, not this choice's

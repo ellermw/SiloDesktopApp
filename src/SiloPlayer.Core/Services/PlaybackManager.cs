@@ -1893,9 +1893,16 @@ public partial class PlaybackManager : IDisposable
     public string? GetSubtitleFontBundleUrl(SubtitleTrackInfo track)
     {
         lock (_trackIntentGate)
-            return SubtitleFontBundle.IsOffered(track) && IsServerSubtitleResource(track.FontBundleUrl!) &&
-                CurrentSession?.SubtitleUrls.Contains(track) == true
-                ? ResolveSubtitleResource(_apiClient.BaseUrl, _apiClient.AccessToken, track.FontBundleUrl!) : null;
+        {
+            if (!SubtitleFontBundle.IsOffered(track) || !IsServerSubtitleResource(track.FontBundleUrl!) ||
+                CurrentSession?.SubtitleUrls.Contains(track) != true) return null;
+            try { return ResolveSubtitleResource(_apiClient.BaseUrl, _apiClient.AccessToken, track.FontBundleUrl!); }
+            catch (Exception ex) when (ex is InvalidDataException or UriFormatException or ArgumentException)
+            {
+                // Reject an invalid optional resource without retiring the sidecar itself.
+                return null;
+            }
+        }
     }
 
     private static string ResolveSubtitleResource(string baseUrl, string? token, string resource)

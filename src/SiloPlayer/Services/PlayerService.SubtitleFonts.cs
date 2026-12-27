@@ -30,6 +30,10 @@ public partial class PlayerService
         public readonly CancellationTokenSource Lifetime = new();
         public readonly SubtitleFontFolder Folder = new();
         public readonly Dictionary<string, AttachedFontRead> Reads = new(StringComparer.Ordinal);
+        public int Load;
+        // A slot covers the response, decoded bundle and folder write, not just the HTTP request.
+        public int Available = 2;
+        public readonly List<AttachedFontRead> Waiting = [];
         /// <summary>libmpv has the folder: a subtitle shown from now on is drawn with these fonts.</summary>
         public volatile bool Applied;
 
@@ -43,8 +47,13 @@ public partial class PlayerService
         }
     }
 
-    private sealed class AttachedFontRead
+    private sealed class AttachedFontRead(string identity, int index, int load, DirectMediaSessionTransport? transport)
     {
+        public readonly string Identity = identity;
+        public readonly int Index = index;
+        public readonly int Load = load;
+        public readonly DirectMediaSessionTransport? Transport = transport;
+        public readonly TaskCompletionSource<bool> Turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Completion = Task.CompletedTask;
         public long? WaitUntil;
         public long? FailedAt;
@@ -91,28 +100,53 @@ public partial class PlayerService
                 fonts?.Retire();
                 fonts = _attachedSubtitleFonts = new(session.SessionId, session.MediaFileId);
             }
-            var retry = fonts.Reads.TryGetValue(identity, out var known);
-            if (known != null && (known.FailedAt is not long failed ||
-                Environment.TickCount64 - failed < (long)AttachedFontRetryDelay.TotalMilliseconds)) return (fonts, known);
-            // A read that failed before is not waited for again.
-            var read = new AttachedFontRead { WaitUntil = retry ? 0 : null };
+            var transport = session.DirectTransport;
+            // Keep late reads for displayed tracks, but don't download every abandoned preflight.
+            foreach (var queued in fonts.Waiting.ToArray())
+            {
+                if (queued.Load == fonts.Load && ReferenceEquals(queued.Transport, transport) &&
+                    (queued.Identity == identity || _loadedExternalSubtitleSids.ContainsKey(queued.Index))) continue;
+                fonts.Waiting.Remove(queued);
+                fonts.Reads.Remove(queued.Identity);
+                queued.Turn.SetResult(false);
+            }
+            if (fonts.Reads.TryGetValue(identity, out var known))
+            {
+                var sameRoute = known.Load == fonts.Load && ReferenceEquals(known.Transport, transport);
+                if (known.FailedAt is long failed
+                    ? sameRoute && Environment.TickCount64 - failed < (long)AttachedFontRetryDelay.TotalMilliseconds
+                    : sameRoute || known.Completion.IsCompletedSuccessfully)
+                {
+                    if (fonts.Waiting.Remove(known)) fonts.Waiting.Add(known);
+                    return (fonts, known);
+                }
+            }
+            var read = new AttachedFontRead(identity, track.Index, fonts.Load, transport) { WaitUntil = known != null ? 0 : null };
             fonts.Reads[identity] = read;
-            var owner = fonts;
-            read.Completion = Task.Run(() => ReadAttachedSubtitleFontsAsync(owner, read, url, session.DirectTransport, ownerToken));
+            read.Completion = ReadAttachedSubtitleFontsAsync(fonts, read, url, ownerToken);
+            if (fonts.Available == 0) fonts.Waiting.Add(read);
+            else
+            {
+                fonts.Available--;
+                read.Turn.SetResult(true);
+            }
             return (fonts, read);
         }
     }
 
     private async Task ReadAttachedSubtitleFontsAsync(AttachedSubtitleFonts fonts, AttachedFontRead read, Uri url,
-        DirectMediaSessionTransport? directTransport, CancellationToken ownerToken)
+        CancellationToken ownerToken)
     {
+        // Turn always resumes off the caller's subtitle lock, including for an immediately available slot.
+        if (!await read.Turn.Task.ConfigureAwait(false)) return;
         try
         {
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(fonts.Lifetime.Token, ownerToken);
+            bounded.Token.ThrowIfCancellationRequested();
             bounded.CancelAfter(AttachedFontReadTimeout);
             // The sidecar's own route and authority: a direct session's gateway handler, no account header on any address.
-            using var directClient = directTransport == null ? null
-                : new HttpClient(directTransport.CreateHandler(new HttpClientHandler()), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+            using var directClient = read.Transport == null ? null
+                : new HttpClient(read.Transport.CreateHandler(new HttpClientHandler()), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
             var bundle = await SubtitleFontBundle.ReadAsync(directClient ?? SubtitleSidecarDownloadClient, url, bounded.Token).ConfigureAwait(false);
             if (bundle.Count > 0) ApplyAttachedSubtitleFonts(fonts, fonts.Folder.Add(bundle, bounded.Token));
         }
@@ -122,6 +156,19 @@ public partial class PlayerService
             lock (_subtitleTrackStateLock) read.FailedAt = Environment.TickCount64;
             if (!fonts.Lifetime.IsCancellationRequested)
                 LogToFile("state_trace.txt", $"Attached subtitle fonts skipped: {ex.GetType().Name} {(ex as HttpRequestException)?.StatusCode}");
+        }
+        finally
+        {
+            lock (_subtitleTrackStateLock)
+            {
+                if (fonts.Waiting.Count == 0) fonts.Available++;
+                else
+                {
+                    var next = fonts.Waiting[^1];
+                    fonts.Waiting.RemoveAt(fonts.Waiting.Count - 1);
+                    next.Turn.SetResult(true);
+                }
+            }
         }
     }
 
@@ -138,36 +185,36 @@ public partial class PlayerService
             SubtitleTrackInfo[] tracks;
             lock (manager.SubtitleInventorySyncRoot)
                 tracks = manager.CurrentSession?.SubtitleUrls.Where(SubtitleFontBundle.IsOffered).ToArray() ?? [];
-            // A subtitle shown before these fonts came keeps the ones it was given. Replace the one on screen now; any
-            // other is loaded again from its local file when it is chosen next.
+            // Refresh inactive tracks without selecting them: the keyboard cycle uses only loaded SIDs.
+            // Even if a font refresh fails, the original cues are still valid.
             foreach (var track in tracks)
-                if (_loadedExternalSubtitleSids.TryGetValue(track.Index, out var sid) &&
-                    _prefetchedSubtitleFiles.TryGetValue(track.Index, out var path) && File.Exists(path) &&
-                    !ReloadShownSubtitle(mpv, track, sid, path))
-                    _staleExternalSubtitleIndices.Add(track.Index);
+                if (!_staleExternalSubtitleIndices.Contains(track.Index) &&
+                    _loadedExternalSubtitleSids.TryGetValue(track.Index, out var sid) &&
+                    _prefetchedSubtitleFiles.TryGetValue(track.Index, out var path) && File.Exists(path))
+                    ReloadSubtitleWithFonts(mpv, track, sid, path);
         }
     }
 
-    // Called under the add gate and the state lock. The old track stays until the new one is selected.
-    private bool ReloadShownSubtitle(MpvPlayer mpv, SubtitleTrackInfo track, int sid, string path)
+    // Called under the add gate and the state lock. Keep the old SID until its replacement is proven.
+    private void ReloadSubtitleWithFonts(MpvPlayer mpv, SubtitleTrackInfo track, int sid, string path)
     {
         int Selected() => (int)Math.Round(mpv.GetPropertyDouble("sid"));
-        if (_staleExternalSubtitleIndices.Contains(track.Index) || Selected() != sid) return false;
+        var selected = Selected();
         var previousIds = mpv.GetSubtitleTrackIds().ToHashSet();
+        if (!previousIds.Contains(sid)) return;
         var label = !string.IsNullOrEmpty(track.Label) ? track.Label : track.Language ?? "Unknown";
         var added = mpv.AddSubtitle(path, label, track.Language, select: false);
         var newIds = mpv.GetSubtitleTrackIds(externalOnly: true, externalFilename: path).Where(id => !previousIds.Contains(id)).ToArray();
-        if (added && newIds.Length == 1 && Selected() == sid)
+        if (added && newIds.Length == 1 && Selected() == selected)
         {
-            mpv.SetSubtitleTrack(newIds[0]);
-            if (Selected() == newIds[0])
+            if (selected == sid) mpv.SetSubtitleTrack(newIds[0]);
+            if (Selected() == (selected == sid ? newIds[0] : selected))
             {
                 _loadedExternalSubtitleSids[track.Index] = newIds[0];
                 mpv.RemoveSubtitle(sid);
-                return true;
+                return;
             }
         }
         foreach (var id in newIds) mpv.RemoveSubtitle(id);
-        return false;
     }
 }
