@@ -421,6 +421,7 @@ public static class AdminInsightsText
         ["web.admin.insights.tabs.devices"] = "Devices & Quality",
         ["web.admin.insights.tabs.downloads"] = "Downloads",
         ["web.admin.insights.tabs.library"] = "Library",
+        ["web.admin.insights.tabs.liveTv"] = "Live",
         ["web.admin.insights.tabs.people"] = "People",
         ["web.admin.insights.tabs.problems"] = "Problems",
         ["web.admin.insights.tabs.titles"] = "Titles",

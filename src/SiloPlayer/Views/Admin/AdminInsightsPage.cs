@@ -108,13 +108,13 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
 
     FrameworkElement IAdminGutterScrollPage.ScrollContent => _body;
     public AdminRouteRequest Location { get; private set; } = new(AdminRoute.Insights);
-    /// <summary>The location's filters, on the tab actually shown: Problems and Downloads read as the live tab until the server reports them.</summary>
+    /// <summary>The location's filters, on the tab actually shown: Problems, Downloads and Live read as the live tab until the server reports them.</summary>
     public AdminInsightsFilterState Filters
     {
         get
         {
             var filters = AdminInsightsFilterState.Parse(Location, LocalTimezone, Today);
-            var shown = AdminInsightsTabs.Effective(filters.Tab, HasProblems, HasDownloads);
+            var shown = AdminInsightsTabs.Effective(filters.Tab, HasProblems, HasDownloads, HasLiveTv);
             return shown == filters.Tab ? filters : filters with { Tab = shown };
         }
     }
@@ -126,6 +126,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         Location = e.Parameter as AdminRouteRequest ?? new(AdminRoute.Insights);
         _active = true;
         if (_authority != null) _authority.AvailabilityChanged += OnAuthorityChanged;
+        if (_tvAvailability != null) _tvAvailability.Changed += OnLiveTvAnswered;
         TakeProblemsEntry(e);
         RenderLocation();
         StartPins();
@@ -142,6 +143,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         if (!_active) return;
         _active = false;
         if (_authority != null) _authority.AvailabilityChanged -= OnAuthorityChanged;
+        if (_tvAvailability != null) _tvAvailability.Changed -= OnLiveTvAnswered;
         ClearOptions();
         ClearCapabilities();
         // WinUI owns visual teardown when the window drops the XAML root.
@@ -179,14 +181,15 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     private void RenderLocation()
     {
         _ = ReadCapabilitiesAsync();
+        _ = ProbeLiveTvAsync();
         RestoreProblems();
         var filters = Filters;
         _reset.Visibility = filters.HasNonDefaultFilters(LocalTimezone) || HasProblemsView ? Visibility.Visible : Visibility.Collapsed;
         RenderTabStrip(filters.Tab);
         RenderToolbar(filters);
         _ = ReadOptionsAsync();
-        // A location that names Problems or Downloads waits for the server's answer before anything is mounted or read for another tab.
-        if (ChecksProblems || ChecksDownloads)
+        // A location that names Problems, Downloads or Live waits for the server's answer before anything is mounted or read for another tab.
+        if (ChecksProblems || ChecksDownloads || ChecksLiveTv)
         {
             LeaveTab();
             if (_capabilitiesError is { } error)
@@ -194,7 +197,8 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
             else
             {
                 var skeleton = AdminInsightsLayout.CardSkeleton(256);
-                AutomationProperties.SetAutomationId(skeleton, ChecksProblems ? "AdminInsightsCheckingProblems" : "AdminInsightsCheckingDownloads");
+                AutomationProperties.SetAutomationId(skeleton, ChecksProblems ? "AdminInsightsCheckingProblems" :
+                    ChecksDownloads ? "AdminInsightsCheckingDownloads" : "AdminInsightsCheckingLiveTv");
                 _content.Content = skeleton;
             }
             RenderDetail();
@@ -231,7 +235,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     /// <summary>Underlines the selected tab and shows the tabs this server offers.</summary>
     private void RenderTabStrip(AdminInsightsTab current)
     {
-        var shown = AdminInsightsTabs.Shown(HasProblems, HasDownloads);
+        var shown = AdminInsightsTabs.Shown(HasProblems, HasDownloads, HasLiveTv);
         foreach (var (tab, button) in _tabs)
         {
             var selected = tab == current;
@@ -335,7 +339,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
             button.KeyDown += (_, args) =>
             {
                 // Arrows walk the tabs on screen: a tab the server does not offer has no place among them.
-                var shown = AdminInsightsTabs.Shown(HasProblems, HasDownloads).ToList();
+                var shown = AdminInsightsTabs.Shown(HasProblems, HasDownloads, HasLiveTv).ToList();
                 var index = shown.IndexOf(tab);
                 var last = shown.Count - 1;
                 var next = args.Key switch
@@ -378,7 +382,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     {
         if (!IsLoaded || !_active) return;
         var detail = AdminInsightsFilters.ParseDetail(Location);
-        if (!detail.IsOpen || ChecksProblems || ChecksDownloads) { CloseDetailSheet(); return; }
+        if (!detail.IsOpen || ChecksProblems || ChecksDownloads || ChecksLiveTv) { CloseDetailSheet(); return; }
         var kind = detail.TitleId != null ? AdminInsightsPanelKind.Title : AdminInsightsPanelKind.Person;
         if (kind != _mountedPanel)
         {
