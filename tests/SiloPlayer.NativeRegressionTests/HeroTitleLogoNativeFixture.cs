@@ -11,7 +11,6 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -53,8 +52,7 @@ internal static class HeroTitleLogoNativeFixture
         var settings = new SettingsApi(api);
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var original = (IServiceProvider)field.GetValue(null)!;
-        var services = new Services(original, images, http, api, settings);
-        field.SetValue(null, services);
+        field.SetValue(null, new Services(original, images, http, api, settings));
         var hero = new HeroCarousel();
         var stack = new StackPanel();
         stack.Children.Add(hero);
@@ -73,9 +71,7 @@ internal static class HeroTitleLogoNativeFixture
             catch (Exception ex) { failures.Add("ownership: " + ex.Message); Program.Log("FAIL: ownership: " + ex); }
             try { await CancelledReadsAsync(root, stack, wire, api); Program.Log("PASS: hero reads settle across cancellation, profile changes and reconnect catch-up."); }
             catch (Exception ex) { failures.Add("cancelled reads: " + ex.Message); Program.Log("FAIL: cancelled reads: " + ex); }
-            using var spoilers = new EpisodeSpoilerPreferences(settings);
-            services.Spoilers = spoilers;
-            try { await BackdropDecodeAsync(window, root, stack, wire, services); Program.Log("PASS: HERO_BACKDROP_DECODE decoded at the drawn size, again only on growth, and never blank between."); }
+            try { await BackdropDecodeAsync(window, root, stack, wire); Program.Log("PASS: HERO_BACKDROP_DECODE decoded at the drawn size, again only on growth, and never blank between."); }
             catch (Exception ex) { failures.Add("backdrop decode: " + ex.Message); Program.Log("FAIL: backdrop decode: " + ex); }
             Require(!wire.Requests.Any(path => path.Contains("episode-series", StringComparison.Ordinal)), "An episode slide fetched its series' logo.");
             if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
@@ -358,25 +354,19 @@ internal static class HeroTitleLogoNativeFixture
         await CheckCatchUpAsync(() => image.Visibility == Visibility.Visible && ReferenceEquals(image.Source, shownLogo), "decoded logo");
     }
 
-    // A wide backdrop is decoded for the hero that draws it; a larger window decodes it again over the shown picture,
+    // A 3840-wide backdrop is decoded for the hero that draws it; a larger window decodes it again over the shown picture,
     // and a smaller one keeps what it has.
-    private static async Task BackdropDecodeAsync(Window window, Grid root, StackPanel stack, Wire wire, Services services)
+    private static async Task BackdropDecodeAsync(Window window, Grid root, StackPanel stack, Wire wire)
     {
         const string path = "/backdrop/decode.png";
-        var scale = root.XamlRoot.RasterizationScale;
-        var sourceWidth = scale > 3.5 ? 5120 : 3840;
-        var initialWidth = Math.Max(700, (int)Math.Ceiling(400 * scale));
-        wire["decode.png"] = await BackdropPngAsync(sourceWidth, sourceWidth * 9 / 16);
-        var run = Guid.NewGuid().ToString("N");
-        List<MediaItem> Slide(string name) => [new() { ContentId = $"hero-backdrop-{run}-{name}", Type = "movie", Title = "Wide Country",
-            BackdropUrl = name == "empty" ? null : $"{Host}/backdrop/{name}.png", Year = 2026 }];
+        wire["decode.png"] = await BackdropPngAsync(3840, 2160);
         var hero = new HeroCarousel();
         stack.Children.Clear();
         stack.Children.Add(hero);
-        window.AppWindow.ResizeClient(new(initialWidth, 900));
+        window.AppWindow.ResizeClient(new(700, 900));
         await Settle(root);
         var layers = new[] { (BackdropImage)hero.FindName("BackdropImageA"), (BackdropImage)hero.FindName("BackdropImageB") };
-        hero.ItemsSource = Slide("decode");
+        hero.ItemsSource = new List<MediaItem> { new() { ContentId = "hero-backdrop-decode", Type = "movie", Title = "Wide Country", BackdropUrl = Host + path, Year = 2026 } };
         BackdropImage? shown = null;
         await Until(() => (shown = layers.FirstOrDefault(layer => layer.Source is BitmapImage { PixelWidth: > 0 } && layer.Opacity > .99)) is not null, "the backdrop shown");
         // The width the decode was asked for, in physical pixels; PixelWidth reports the source's own size.
@@ -384,246 +374,29 @@ internal static class HeroTitleLogoNativeFixture
         double Drawn() => Math.Max(hero.ActualWidth, hero.ActualHeight * 16 / 9) * hero.XamlRoot.RasterizationScale;
         var small = Decoded();
         Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0} at {hero.XamlRoot.RasterizationScale}, decode asked {small} wide, bitmap reports {((BitmapImage)shown!.Source).PixelWidth}.");
-        Require(small >= Drawn() - 1 && small < sourceWidth, $"A {Drawn():F0} pixel hero decoded its backdrop {small} wide.");
+        Require(small >= Drawn() - 1 && small < 3840, $"A {Drawn():F0} pixel hero decoded its backdrop {small} wide.");
 
         var assigned = new List<int>();
-        int large;
         var watching = shown!.RegisterPropertyChangedCallback(BackdropImage.SourceProperty, (_, _) => assigned.Add((shown.Source as BitmapImage)?.PixelWidth ?? 0));
         try
         {
-            Require(services.Spoilers?.HideImages == true, "The hero did not load the fixture's spoiler policy.");
-            var retained = shown.Source;
-            stack.Children.Remove(hero);
-            await Until(() => !hero.IsLoaded, "the cached hero to unload");
-            stack.Children.Add(hero);
-            await Until(() => hero.IsLoaded, "the cached hero to reload");
+            window.AppWindow.ResizeClient(new(1600, 900));
             await Settle(root);
-            Require(ReferenceEquals(retained, shown.Source) && shown.Opacity > .99 && assigned.Count == 0, "Preference synchronization replaced or cleared a cached movie.");
-
-            // At high DPI the minimum height alone can cover both 700 and 1600 physical pixels.
-            window.AppWindow.ResizeClient(new(small - 32, 900));
-            await Settle(root);
-            Require(Drawn() <= small + .5 && Decoded() == small && assigned.Count == 0, "A resize within the same step replaced the backdrop.");
-            window.AppWindow.ResizeClient(new(small + 128, 900));
-            await Settle(root);
-            Require(Drawn() > small + .5, "The larger client did not cross the measured decode step.");
             await Until(() => Decoded() > small && Decoded() >= Drawn() - 1, "a larger decode for the larger window");
-            large = Decoded();
+            var large = Decoded();
             Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0}, decoded again {large} wide.");
-            Require(large < sourceWidth, $"The larger hero decoded the whole {large} wide source.");
+            Require(large < 3840, $"The larger hero decoded the whole {large} wide source.");
             Require(assigned.Count > 0 && assigned.All(width => width > 0), "The hero blanked while it decoded again: " + string.Join(",", assigned));
             await MediaParityNativeFixture.CaptureAsync(hero, "hero-backdrop-grown.png");
 
             var changes = assigned.Count;
-            window.AppWindow.ResizeClient(new(initialWidth, 900));
+            window.AppWindow.ResizeClient(new(700, 900));
             await Settle(root);
             await Task.Delay(400);
             Require(Decoded() == large && assigned.Count == changes, "A smaller window decoded the backdrop again.");
         }
         finally { shown.UnregisterPropertyChangedCallback(BackdropImage.SourceProperty, watching); }
         Require(wire.Requests.Count(entry => entry == path) == 1, "Decoding again read the backdrop from the server again.");
-
-        // Give growth a cold cache so its reads can be held independently of the initial pictures.
-        var original = services.Images;
-        using var cold = new ImageService(Path.Combine(Program.ResultDirectory, "hero-growth-" + run));
-        using var retry = new ImageService(Path.Combine(Program.ResultDirectory, "hero-refresh-" + run));
-        const string nextPath = "/backdrop/next.png";
-        wire["next.png"] = wire.Logo("decode.png");
-        var next = layers.Single(layer => layer != shown);
-        var outgoing = shown.Source;
-        var growth = typeof(HeroCarousel).GetField("_backdropGrowth", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        void Resize(int pixels) { hero.Width = pixels / scale; root.UpdateLayout(); }
-        var incomingRead = wire.BackdropGates[nextPath] = new TaskCompletionSource();
-        var lateRead = wire.BackdropGates[path] = new TaskCompletionSource();
-        try
-        {
-            hero.ItemsSource = Slide("next");
-            await Until(() => wire.Requests.Contains(nextPath), "the incoming slide's read");
-            services.Images = cold;
-            Resize(large + 128);
-            await Until(() => wire.Requests.Count(p => p == path) == 2, "outgoing growth during the incoming read");
-            Resize(initialWidth);
-            incomingRead.SetResult();
-            await Until(() => next.Source is BitmapImage && next.Opacity > .99, "the incoming slide before late growth");
-            var first = next.Source;
-            var reversed = wire.BackdropGates[nextPath] = new TaskCompletionSource();
-            Resize(small + 128);
-            await Until(() => wire.Requests.Count(p => p == nextPath) == 2, "new slide growth independent of outgoing growth");
-            lateRead.SetResult();
-            Resize(initialWidth);
-            reversed.SetResult();
-            await Until(() => growth.GetValue(hero) == null, "the reversed growth to settle");
-            Require(ReferenceEquals(first, next.Source) && ReferenceEquals(outgoing, shown.Source), "A shrink or late growth replaced a retained picture.");
-
-            services.Images = retry;
-            var refresh = wire.BackdropGates[nextPath] = new TaskCompletionSource();
-            Resize(small + 128);
-            await Until(() => wire.Requests.Count(p => p == nextPath) == 3, "growth before same-slide refresh");
-            await Settle(root);
-            hero.ItemsSource = Slide("next");
-            refresh.SetResult();
-            await Until(() => next.Source is BitmapImage image && image.DecodePixelWidth == large, "growth after same-slide replacement");
-            Require(ReferenceEquals(outgoing, shown.Source), "Late growth reclaimed the outgoing layer.");
-
-            // The read is now a synchronous cache hit. Reverse twice before the asynchronous decode resumes.
-            Resize(large + 128);
-            Resize(initialWidth);
-            Resize(large + 128);
-            var finalWidth = HeroBackdropDecode.Width(hero.ActualWidth, hero.ActualHeight, scale, sourceWidth, sourceWidth * 9 / 16);
-            Require(HeroBackdropDecode.Outgrown(large, finalWidth), "The reversal did not cross another step.");
-            await Until(() => next.Source is BitmapImage image && image.DecodePixelWidth == finalWidth, "the final grow-shrink-grow step");
-
-            hero.ItemsSource = Slide("empty");
-            await Until(() => shown.Opacity > .99 && shown.Source == null, "empty slide clears the reused layer");
-            Resize(small + 128);
-            hero.ItemsSource = Slide("next");
-            await Until(() => next.Opacity > .99 && next.Source is BitmapImage, "picture before missing artwork");
-            var beforeMissing = next.Source;
-            hero.ItemsSource = Slide("missing");
-            await Until(() => wire.Requests.Contains("/backdrop/missing.png") && shown.Opacity > .99 && shown.Source == null, "404 shows the empty placeholder");
-            Resize(large + 128);
-            await Settle(root);
-            Require(growth.GetValue(hero) == null && ReferenceEquals(next.Source, beforeMissing), "A missing slide grew its predecessor.");
-
-            // Advance again at the start of the fade, while the first image is still visible.
-            const string rapidPath = "/backdrop/rapid.png";
-            wire["rapid.png"] = wire.Logo("decode.png");
-            var thirdRead = wire.BackdropGates[rapidPath] = new TaskCompletionSource();
-            services.Images = original;
-            Resize(initialWidth);
-            typeof(HeroCarousel).GetField("_animationsEnabled", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(hero, true);
-            hero.ItemsSource = new List<MediaItem> { Slide("next")[0], Slide("decode")[0], Slide("rapid")[0] };
-            PauseSlideshow(hero);
-            await Until(() => next.Opacity > .99 && next.Source is BitmapImage, "first rapid slide");
-            var firstSlide = next.Source;
-            Next(hero);
-            await Until(() => shown.Source is BitmapImage, "second rapid slide starting its fade");
-            var fade = typeof(HeroCarousel).GetField("_backdropFade", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            var pending = typeof(HeroCarousel).GetField("_pendingBackdrop", BindingFlags.NonPublic | BindingFlags.Instance)!;
-            var firstFade = (Storyboard)fade.GetValue(hero)!;
-            firstFade.Pause();
-            Next(hero);
-            await Until(() => wire.Requests.Contains(rapidPath), "third rapid slide's pending read");
-            Require(ReferenceEquals(next.Source, firstSlide), "The third slide cleared the still-fading first image before handoff.");
-            int TargetWidth() => HeroBackdropDecode.Width(hero.ActualWidth, hero.ActualHeight, scale, sourceWidth, sourceWidth * 9 / 16);
-            Resize(sourceWidth);
-            Require(TargetWidth() == 0, "The queued slide did not request the whole source.");
-            thirdRead.SetResult();
-            await Until(() => pending.GetValue(hero) != null, "third slide ready during the first fade");
-            Require(ReferenceEquals(fade.GetValue(hero), firstFade) && ReferenceEquals(next.Source, firstSlide) && next.Opacity > .5,
-                "The ready third slide cut the first fade short or took its still-visible layer.");
-            Resize(initialWidth);
-            var handoffWidth = TargetWidth();
-            Require(handoffWidth > 0, "The queued slide did not shrink to a smaller decode bucket.");
-            firstFade.Resume();
-            await Until(() => !ReferenceEquals(next.Source, firstSlide), "the third slide's first assignment");
-            Require(next.Source is BitmapImage handoff && handoff.DecodePixelWidth == handoffWidth,
-                "The third slide published the obsolete full-size decode after shrinking during the fade.");
-            await Until(() => next.Opacity > .99 && next.Source is BitmapImage && !ReferenceEquals(next.Source, firstSlide), "third rapid slide");
-
-            // Keep growth necessary, but reverse to a smaller bucket before the new bytes are available.
-            services.Images = cold;
-            var partial = wire.BackdropGates[rapidPath] = new TaskCompletionSource();
-            Resize(large + 128);
-            await Until(() => wire.Requests.Count(p => p == rapidPath) == 2, "growth before a partial reversal");
-            Resize(small + 128);
-            partial.SetResult();
-            await Until(() => growth.GetValue(hero) == null, "partial reversal to settle");
-            Require(next.Source is BitmapImage settled && settled.DecodePixelWidth == large, "Growth kept the obsolete larger target after a partial reversal.");
-
-            var hash = new byte[32];
-            hash[3] = 4;
-            hero.ItemsSource = new List<MediaItem> { new() { ContentId = "hidden-" + run, Type = "episode", Title = "Hidden",
-                BackdropIsEpisodeStill = true, BackdropThumbhash = Convert.ToBase64String(hash), BackdropUrl = Host + "/backdrop/hidden.png" } };
-            await Until(() => wire.Requests.Contains("/backdrop/hidden.png") && shown.Opacity > .99, "missing protected episode still");
-            Require(shown.Source == null, "A missing protected still exposed its untreated thumbhash.");
-            hero.ItemsSource = null;
-            Require(layers.All(layer => layer.Source == null), "Reset left a backdrop source on a layer.");
-
-            // A replacement DTO can change both watch state and artwork. Protect the still already on screen,
-            // even though the refreshed episode now advertises a non-still and the selected movie hasn't changed.
-            wire["watched.png"] = wire.Logo("decode.png");
-            var waiting = wire.BackdropGates["/backdrop/waiting.png"] = new TaskCompletionSource();
-            foreach (var duringFade in new[] { false, true })
-            {
-                List<MediaItem> Episodes(bool watched) => [new() { ContentId = "watched-" + run, Type = "episode", Title = "Episode",
-                    UserState = new() { Played = watched }, BackdropIsEpisodeStill = watched,
-                    BackdropUrl = Host + (watched ? "/backdrop/watched.png" : "/backdrop/revised.png") },
-                    Slide(duringFade ? "empty" : "waiting")[0]];
-                hero.ItemsSource = Episodes(true);
-                await Until(() => fade.GetValue(hero) == null && layers.Any(layer => layer.Source is BitmapImage), "watched episode still");
-                var episodeLayer = layers.Single(layer => layer.Source is BitmapImage);
-                Next(hero);
-                if (duringFade)
-                {
-                    await Until(() => fade.GetValue(hero) != null, "episode fading out");
-                    ((Storyboard)fade.GetValue(hero)!).Pause();
-                }
-                else await Until(() => wire.Requests.Contains("/backdrop/waiting.png"), "next movie awaiting artwork");
-                Require(episodeLayer.Source != null && episodeLayer.Opacity > 0, "The episode was not visible before refresh.");
-                hero.ItemsSource = Episodes(false);
-                Require(episodeLayer.Source == null, $"A refreshed unwatched episode remained exposed (during fade: {duringFade}).");
-                hero.ItemsSource = null;
-            }
-            waiting.TrySetResult();
-
-            // The same pixels must be cleared if either classification protects them. Hold the
-            // replacement in a cold cache so a fast crossfade cannot mask an exposed layer.
-            foreach (var (scenario, wasStill, corrected) in new (string, bool, bool?)[]
-            {
-                ("still", false, true), ("unknown", false, null), ("unwatched", true, false),
-                ("renewed", false, true), ("added-hash", false, true), ("placeholder", false, true)
-            })
-            {
-                var name = $"reclassified-{scenario}.png";
-                var artwork = "/backdrop/" + name;
-                wire[name] = wire.Logo("decode.png");
-                List<MediaItem> Episode(bool? still, bool watched) => [new() { ContentId = run + name, Type = "episode", Title = "Episode",
-                    UserState = new() { Played = watched }, BackdropIsEpisodeStill = still,
-                    BackdropUrl = Host + artwork, BackdropThumbhash = Convert.ToBase64String(hash) }];
-                var initial = Episode(wasStill, watched: wasStill);
-                var refreshed = Episode(corrected, watched: false);
-                if (scenario == "renewed")
-                {
-                    initial[0].BackdropUrl += "?v=1&Signature=old";
-                    refreshed[0].BackdropUrl += "?v=1&Signature=new";
-                    initial.Add(Slide("empty")[0]);
-                }
-                if (scenario == "added-hash") initial[0].BackdropThumbhash = null;
-                if (scenario == "placeholder") initial[0].BackdropUrl = null;
-                services.Images = original;
-                hero.ItemsSource = initial;
-                await Until(() => fade.GetValue(hero) == null && layers.Any(layer => layer.Opacity > .99 &&
-                    (scenario == "placeholder" ? layer.Source is WriteableBitmap : layer.Source is BitmapImage)),
-                    $"untreated episode before reclassification ({scenario})");
-                if (scenario == "renewed")
-                {
-                    Next(hero);
-                    await Until(() => fade.GetValue(hero) != null, "signed episode fading out");
-                    ((Storyboard)fade.GetValue(hero)!).Pause();
-                    var different = Episode(true, watched: false);
-                    different[0].BackdropUrl += "?v=2&Signature=new";
-                    different.Add(Slide("empty")[0]);
-                    hero.ItemsSource = different;
-                    Require(layers.Any(layer => layer.Source is BitmapImage && layer.Opacity > 0),
-                        "A different artwork version cleared the outgoing non-still.");
-                }
-                services.Images = retry;
-                var replacement = wire.BackdropGates[artwork] = new TaskCompletionSource();
-                hero.ItemsSource = refreshed;
-                Require(layers.All(layer => layer.Source == null), $"Reclassification ({scenario}) left untreated artwork visible.");
-                await Until(() => wire.Requests.Count(p => p == artwork) == (scenario == "placeholder" ? 1 : 2), "held replacement after reclassification");
-                Require(layers.All(layer => layer.Source == null), "Untreated artwork returned while the replacement was loading.");
-                hero.ItemsSource = null;
-                replacement.TrySetResult();
-            }
-        }
-        finally
-        {
-            foreach (var gate in wire.BackdropGates.Values) gate.TrySetResult();
-            wire.BackdropGates.Clear();
-            services.Images = original;
-        }
     }
 
     private static async Task<byte[]> BackdropPngAsync(int width, int height)
@@ -712,17 +485,12 @@ internal static class HeroTitleLogoNativeFixture
         internal bool SettingsUnavailable { get; set; }
         internal TaskCompletionSource? SettingsGate { get; set; }
         internal TaskCompletionSource? SlowGate { get; set; }
-        internal ConcurrentDictionary<string, TaskCompletionSource> BackdropGates { get; } = new();
         internal byte[] this[string name] { set => _logos[name] = value; }
         internal byte[] Logo(string name) => _logos[name];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path == "/api/v2/settings/contract/capabilities")
-                return Json(new { api_version = 1, manifest_revision = 17, supports_batched_effective = true });
-            if (path == EffectiveSettingsPath && request.RequestUri.Query.Contains("catalog.hide_unwatched_episode_images", StringComparison.Ordinal))
-                return Json(new { items = new[] { new { key = "catalog.hide_unwatched_episode_images", value = true } }, revision = 17 });
             if (path == EffectiveSettingsPath)
             {
                 var titleArt = TitleArt;
@@ -735,12 +503,8 @@ internal static class HeroTitleLogoNativeFixture
             }
             if (path.StartsWith("/backdrop/", StringComparison.Ordinal))
             {
-                BackdropGates.TryGetValue(path, out var gate);
                 Requests.Enqueue(path);
-                if (gate != null) await gate.Task.WaitAsync(ct);
-                return _logos.TryGetValue(path["/backdrop/".Length..], out var backdrop)
-                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(backdrop) }
-                    : new HttpResponseMessage(HttpStatusCode.NotFound);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_logos[path["/backdrop/".Length..]]) };
             }
             if (path.StartsWith("/logo/", StringComparison.Ordinal))
             {
@@ -761,13 +525,9 @@ internal static class HeroTitleLogoNativeFixture
 
     private sealed class Services(IServiceProvider original, ImageService images, HttpClient http, SiloApiClient api, SettingsApi settings) : IServiceProvider
     {
-        internal ImageService Images { get; set; } = images;
-        internal EpisodeSpoilerPreferences? Spoilers { get; set; }
-
         public object? GetService(Type type)
         {
-            if (type == typeof(ImageService)) return Images;
-            if (type == typeof(EpisodeSpoilerPreferences) && Spoilers != null) return Spoilers;
+            if (type == typeof(ImageService)) return images;
             if (type == typeof(HttpClient)) return http;
             if (type == typeof(SiloApiClient)) return api;
             if (type == typeof(SettingsApi)) return settings;
