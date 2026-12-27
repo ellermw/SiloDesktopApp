@@ -386,9 +386,10 @@ public sealed partial class AdminUsersPage
         }
         if (!liveKnown) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.streamsNow"), "—"));
         else Against(T("web.admin.users.detail.overview.stats.streamsNow"), watching.Count.ToString(CultureInfo.CurrentCulture), effective.Count("max_streams"), watching.Count);
-        if (!effective.Flag("transcode_allowed")) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.transcodesNow"), T("web.admin.users.detail.overview.stats.off")));
+        var video = VideoWithinTotal(effective);
+        if (video.Mode == AdminUserVideoTranscoding.Off) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.transcodesNow"), T("web.admin.users.detail.overview.stats.off")));
         else if (!liveKnown) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.transcodesNow"), "—"));
-        else { var count = watching.Count(row => AdminUsersPresentation.IsVideoTranscode(row)); Against(T("web.admin.users.detail.overview.stats.transcodesNow"), count.ToString(CultureInfo.CurrentCulture), effective.Count("max_transcodes"), count); }
+        else { var count = watching.Count(row => AdminUsersPresentation.IsVideoTranscode(row)); Against(T("web.admin.users.detail.overview.stats.transcodesNow"), count.ToString(CultureInfo.CurrentCulture), video.Max, count); }
         if (!_rows.ContainsKey("profiles")) tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.profiles"), "—"));
         else { var max = effective.Count("max_profiles"); tiles.Add(StatTile(T("web.admin.users.detail.overview.stats.profiles"), Rows("profiles").Count.ToString(CultureInfo.CurrentCulture), max.ToString(CultureInfo.CurrentCulture), max > 0 ? Rows("profiles").Count / (double)max : 0)); }
         if (Feature("request_usage"))

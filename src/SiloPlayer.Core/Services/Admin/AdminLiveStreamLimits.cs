@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Nodes;
 using SiloPlayer.Core.Services.Admin.Users;
 
 namespace SiloPlayer.Core.Services.Admin;
@@ -21,6 +22,21 @@ public static class AdminLiveStreamLimits
     /// <summary>The account's reserved live streams; no access group sets them.</summary>
     public const string Reserved = "reserved_live_streams";
     public const string Priority = "live_stream_priority";
+
+    /// <summary>Only a standard override can inherit. Never turn a malformed account member into a default edit.</summary>
+    public static bool ValidAccountField(JsonObject account, string key)
+    {
+        if (!account.TryGetPropertyValue(key, out var node)) return false;
+        if (node == null) return key == Standard;
+        if (!UserJson.TryInteger(node, out var value)) return false;
+        return key switch
+        {
+            Standard => value is >= Unlimited and <= MaxStreams,
+            Reserved => value is >= 0 and <= MaxStreams,
+            Priority => value is >= 0 and <= MaxPriority,
+            _ => false,
+        };
+    }
 
     /// <summary>
     /// A whole number box while it is typed in: false when the text is not digits (the box keeps what it had). An empty box is kept empty with no new value;

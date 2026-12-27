@@ -177,9 +177,21 @@ public sealed partial class AdminAccessGroupsPage
     {
         var owner = Session.Owner; if (users.Count == 0 || !_accountsReady) return;
         var editor = _editor; var accounts = _accounts; var groups = _groups;
-        var target = _groups.FirstOrDefault(x => x.Text("id") == targetId); if (target.ValueKind != JsonValueKind.Object) return;
+        bool Current() => Session.IsCurrent(owner) && !Session.Busy && !Session.NeedsReview && ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups);
+        void ReviewAgain()
+        {
+            _memberNotice = "A group changed. Review the move again before continuing.";
+            RenderMembers();
+        }
+        // The picker can predate a conflict reload or a group save whose request-limit follow-up failed.
+        Task<IReadOnlyList<JsonElement>?> PoliciesAsync() => Session.ReadAsync("move-groups", lease => _api.ConfigurationAsync(lease, cursor => _api.ListGroupsAsync(lease, cursor)));
+        var policies = await PoliciesAsync();
+        if (!Current() || policies == null) return;
+        var target = policies.FirstOrDefault(x => x.Text("id") == targetId);
+        if (target.ValueKind != JsonValueKind.Object) { ReviewAgain(); return; }
         var bySource = users.GroupBy(user => user.Text("access_group_id")).ToArray();
-        var unresolved = bySource.Any(group => group.Key.Length > 0 && _groups.All(x => x.Text("id") != group.Key));
+        var unresolved = bySource.Any(group => group.Key.Length > 0 && policies.All(x => x.Text("id") != group.Key));
+        var groupIds = bySource.Select(group => group.Key).Append(targetId).Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
         // Request limits and approval are stored per group apart from the group's policy. An account override can allow requests even when the target does not.
         var termsMatter = users.Any(user => user.Member("requests_allowed") is { ValueKind: JsonValueKind.True or JsonValueKind.False } value ? value.ValueKind == JsonValueKind.True : target.Flag("requests_allowed"));
         AdminRequestServerDefaults? server = null; var layers = new Dictionary<string, AdminRequestLayer>(StringComparer.Ordinal); var termsFailed = false;
@@ -188,7 +200,7 @@ public sealed partial class AdminAccessGroupsPage
             var defaults = await Session.ReadAsync("move-defaults", lease => _api.RequestDefaultsAsync(lease));
             if (!Session.IsCurrent(owner)) return;
             if (defaults.ValueKind == JsonValueKind.Object) server = AdminRequestServerDefaults.From(defaults); else termsFailed = true;
-            foreach (var id in bySource.Select(group => group.Key).Append(targetId).Where(id => id.Length > 0).Distinct(StringComparer.Ordinal))
+            foreach (var id in groupIds)
             {
                 var limit = await Session.ReadAsync("move-limit-" + id, lease => _api.GetGroupLimitAsync(lease, id));
                 if (!Session.IsCurrent(owner)) return;
@@ -199,7 +211,7 @@ public sealed partial class AdminAccessGroupsPage
         var panel = Stack(12); panel.Children.Add(Text(G("moveConfirm.description"), 12, true));
         foreach (var source in bySource)
         {
-            var count = source.Count().ToString(); var key = source.Key; var sourceGroup = _groups.FirstOrDefault(x => x.Text("id") == key);
+            var count = source.Count().ToString(); var key = source.Key; var sourceGroup = policies.FirstOrDefault(x => x.Text("id") == key);
             var who = key.Length == 0 ? G("moveConfirm.fromNoGroup", ("count", count)) : sourceGroup.ValueKind == JsonValueKind.Object ? G("moveConfirm.fromGroup", ("count", count), ("group", Safe(sourceGroup.Text("name")))) : G("moveConfirm.fromUnknownGroup", ("count", count), ("id", key));
             var block = Stack(2); block.Children.Add(Text(who, 14));
             if (key.Length > 0 && sourceGroup.ValueKind != JsonValueKind.Object) block.Children.Add(Text(G("moveConfirm.sourceUnknown"), 12, true));
@@ -213,8 +225,17 @@ public sealed partial class AdminAccessGroupsPage
             }
             panel.Children.Add(block);
         }
-        var accepted = await _host.DialogAsync(G("moveConfirm.title", ("count", users.Count), ("group", Safe(target.Text("name")))), SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = panel, MaxHeight = 520 }), G("moveConfirm.move"), () => !unresolved && !termsFailed, stillCurrent: () => ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups));
-        if (!accepted || !Session.IsCurrent(owner)) return;
+        var accepted = await _host.DialogAsync(G("moveConfirm.title", ("count", users.Count), ("group", Safe(target.Text("name")))), SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = panel, MaxHeight = 520 }), G("moveConfirm.move"), () => !unresolved && !termsFailed, stillCurrent: Current);
+        if (!accepted || !Current()) return;
+        var latest = await PoliciesAsync();
+        if (!Current() || latest == null) return;
+        foreach (var id in groupIds)
+        {
+            var reviewed = policies.First(x => x.Text("id") == id);
+            var now = latest.FirstOrDefault(x => x.Text("id") == id);
+            if (now.ValueKind == JsonValueKind.Object && AdminAccessGroupBody.Same(AdminAccessGroupBody.Stored(reviewed), AdminAccessGroupBody.Stored(now))) continue;
+            ReviewAgain(); return;
+        }
         await ApplyMoveAsync(users, targetId, target.Text("name"), isAdd);
     }
 

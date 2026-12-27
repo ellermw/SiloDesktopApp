@@ -12,12 +12,14 @@ internal static partial class AdminUsersNativeFixture
     {
         /// <summary>A server with live stream limits: its accounts and groups carry the three members. Off is an older server.</summary>
         internal bool LiveLimits;
+        internal int LiveVideoLimit = 5;
+        internal bool TimeoutLiveProbe;
 
-        private static void AddLiveLimits(JsonObject target)
+        private void AddLiveLimits(JsonObject target)
         {
             target["conditional_live_streams"] = 3; target["reserved_live_streams"] = 2; target["live_stream_priority"] = 80;
             var effective = target["effective_policy"]!.AsObject();
-            effective["conditional_live_streams"] = 3; effective["max_transcodes"] = 5;
+            effective["conditional_live_streams"] = 3; effective["max_transcodes"] = LiveVideoLimit;
         }
 
         private string RichGroups() => LiveLimits
@@ -57,6 +59,7 @@ internal static partial class AdminUsersNativeFixture
         T? Maybe<T>(ContentDialog dialog, string id) where T : FrameworkElement => Descendants((DependencyObject)dialog.Content).OfType<T>().FirstOrDefault(element => AutomationProperties.GetAutomationId(element) == id);
         T Control<T>(ContentDialog dialog, string id) where T : FrameworkElement => Maybe<T>(dialog, id) ?? throw new InvalidOperationException("Missing control " + id);
 
+        var writesBeforeLive = server.Writes;
         await Width(1440);
         await Reopen("2", "access");
         var older = CardTexts();
@@ -69,7 +72,17 @@ internal static partial class AdminUsersNativeFixture
         olderDialog.Hide();
         await SettledAsync(() => Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
 
-        server.LiveLimits = true; server.Version++;
+        server.LiveLimits = true;
+        foreach (var limit in new[] { 0, 5 })
+        {
+            server.LiveVideoLimit = limit; server.Version++;
+            await Reopen("2", "overview");
+            var label = AdminUsersText.T("web.admin.users.detail.overview.stats.transcodesNow") + ": ";
+            var total = AdminUsersText.T("web.admin.users.detail.common.statTotal", ("total", "3"));
+            Check(Descendants(body).OfType<Border>().Select(tile => AutomationProperties.GetName(tile))
+                .Any(name => name.StartsWith(label, StringComparison.Ordinal) && name.EndsWith(" " + total, StringComparison.Ordinal)),
+                "Overview caps a video limit of " + limit + " at the total of 3");
+        }
         await Reopen("2", "access");
         var texts = CardTexts();
         string[] order = ["Streams", "Total streams", "Live stream sources", "Standard live streams", "Reserved live streams", "Live stream priority", "Video transcoding",
@@ -130,6 +143,22 @@ internal static partial class AdminUsersNativeFixture
             && saved["reserved_live_streams"]!.GetValue<long>() == 4 && saved["live_stream_priority"]!.GetValue<long>() == 90,
             "Playback sends only the three live limits that changed (sent " + saved?.ToJsonString() + ")");
 
+        server.LiveLimits = false; server.Version++;
+        server.Target["conditional_live_streams"] = "invalid";
+        server.Target["reserved_live_streams"] = null;
+        server.Target["live_stream_priority"] = 101;
+        await Reopen("2", "access");
+        var malformed = await OpenAsync("Edit Playback & streaming");
+        Check(Maybe<Border>(malformed, "AccessLiveStreams") == null, "malformed limits do not seed editable defaults");
+        Control<TextBox>(malformed, "AccessStreamsValue").Text = "2";
+        await SettledAsync(() => malformed.IsPrimaryButtonEnabled);
+        await InvokeAsync(DialogButton(window, "PrimaryButton"));
+        await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
+        Check(server.AccountBodies.TryDequeue(out var unrelated) && unrelated.Count == 1 && unrelated.Count("max_streams") == 2,
+            "an unrelated Playback edit cannot replace malformed live limits");
+        server.Target.Remove("max_streams");
+        server.LiveLimits = true; server.Version++;
+
         await Reopen(null, "users");
         var create = await OpenAsync("Add User");
         await SettledAsync(() => Texts(create).Any(text => text.StartsWith("At least 12 characters.", StringComparison.Ordinal)));
@@ -165,6 +194,16 @@ internal static partial class AdminUsersNativeFixture
         // The rest of the fixture runs against the older server again.
         server.LiveLimits = false; server.Version++;
         foreach (var key in new[] { "conditional_live_streams", "reserved_live_streams", "live_stream_priority" }) server.Target.Remove(key);
+        Check(server.Writes == writesBeforeLive + 2, "each Playback save writes exactly once");
+        server.Writes = writesBeforeLive;
+        server.TimeoutLiveProbe = true;
+        await Reopen(null, "users");
+        var fallback = await OpenAsync("Add User");
+        await InvokeAsync(FindDialogButton(fallback, "CreateUserTab_limits"));
+        Check(Maybe<Border>(fallback, "CreateUserLiveStreams") == null && !server.TimeoutLiveProbe,
+            "a request-local policy defaults timeout opens Create user without live controls");
+        fallback.Hide();
+        await SettledAsync(() => Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
         await Reopen(null, "users");
     }
 }

@@ -71,5 +71,44 @@ internal static partial class AdminUserResourcesNativeFixture
             Check(body.Count == AdminAccessGroupBody.Keys.Count + 1 && body["conditional_live_streams"]!.GetValue<long>() == 0 && body["max_transcodes"]!.GetValue<int>() == 5,
                 "the save carries the standard live streams beside the official fields");
         });
+
+        foreach (var partialSave in new[] { false, true })
+        {
+            await ScenarioAsync(c, "groups: member move after " + (partialSave ? "partial save" : "conflict reload"), async () =>
+            {
+                s.Reset();
+                const string key = AdminAccessGroupBody.LiveStreams;
+                s.Group("2")[key] = -1; s.Group("3")[key] = -1;
+                await c.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor with unlimited live streams");
+                await Until(() => Has(c.Groups, "GroupMember_9") && Has(c.Groups, "GroupLiveStreams"), "members and live policy ready");
+                if (partialSave)
+                {
+                    Find<ComboBox>(c.Groups, "GroupLiveStreams").SelectedIndex = 0;
+                    SelectTag(Find<ComboBox>(c.Groups, "GroupApproval"), "auto");
+                    s.Fail("PUT", "/api/v2/admin/request-groups/3/limit", 422, ProblemBody("Limit rejected."));
+                    Click(Find<Button>(c.Groups, "GroupSave"));
+                    await Until(() => HasText(c.Groups, "Limit rejected."), "group saved but request limit failed");
+                }
+                else
+                {
+                    await SetTextAsync(Find<TextBox>(c.Groups, "GroupName"), "Renamed");
+                    s.Group("3")[key] = 0; s.TouchGroup("3");
+                    Click(Find<Button>(c.Groups, "GroupSave"));
+                    await Until(() => c.Groups.Session.NeedsReview, "rename conflicted");
+                    Click(Find<Button>(c.Groups, "GroupReloadKeepDraft"));
+                    await Until(() => Find<ComboBox>(c.Groups, "GroupLiveStreams").SelectedIndex == 0 && Find<Button>(c.Groups, "GroupAddMembers").IsEnabled, "reload adopts the restriction");
+                    Check(Find<TextBox>(c.Groups, "GroupName").Text == "Renamed", "reload preserves the pending rename");
+                }
+                await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupAddMembers"), "pick a member from Family");
+                Find<CheckBox>(Dialog(c.Frame)!, "GroupAddUser_7").IsChecked = true; Click(Primary(Dialog(c.Frame)!));
+                await Until(() => NativeDialogs.IsRealized(Dialog(c.Frame)) && HasText(Dialog(c.Frame)!, "Standard live streams"), "confirmation uses the persisted group policy");
+                Check(HasText(Dialog(c.Frame)!, "Not allowed"), "the move names the new restriction");
+                s.Group("2")[key] = 1; s.TouchGroup("2");
+                Click(Primary(Dialog(c.Frame)!));
+                await Until(() => HasText(c.Groups, "Review the move again"), "a change during confirmation requires another review");
+                Check(s.Count("PUT", "/api/v2/admin/users/7") == 0, "no move under a stale confirmation");
+                Click(Find<Button>(c.Groups, "GroupDiscard"));
+            });
+        }
     }
 }

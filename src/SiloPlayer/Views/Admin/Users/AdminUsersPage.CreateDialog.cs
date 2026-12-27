@@ -62,7 +62,8 @@ public sealed partial class AdminUsersPage
             var defaults = (await _workspace.ReadAsync(generation, (lease, token) => _api.ReadAsync(lease, "/api/v2/admin/users/policy-defaults", token))).Body;
             return (defaults?["ungrouped"] as JsonObject)?.ContainsKey(AdminLiveStreamLimits.Standard) == true;
         }
-        catch (Exception error) when (error is not (OperationCanceledException or ApiException { StatusCode: 401 or 403 }) && _workspace.IsCurrent(generation)) { return false; }
+        // IsCurrent also checks the workspace token: only a request-local timeout is optional.
+        catch (Exception error) when (error is not (MonitorAuthorityRetiredException or ApiException { StatusCode: 401 or 403 }) && _workspace.IsCurrent(generation)) { return false; }
     }
 
     /// <summary>

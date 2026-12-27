@@ -135,6 +135,48 @@ public sealed class AdminLiveStreamLimitsTests
         """;
 
     [Fact]
+    public void ReloadKeepsOnlyLocalEditsSupportedByTheFreshGroup()
+    {
+        const string key = AdminAccessGroupBody.LiveStreams;
+        JsonObject Stored(string suffix) => AdminAccessGroupBody.Stored(Element(Group + suffix + "}"));
+        var original = Stored(",\"conditional_live_streams\":-1");
+        var restricted = Stored(",\"conditional_live_streams\":0");
+        var older = Stored("");
+        var draft = (JsonObject)original.DeepClone();
+        draft["name"] = "Renamed";
+        var merged = AdminAccessGroupBody.Rebase(original, draft, restricted, out var conflicts);
+        Assert.Empty(conflicts);
+        Assert.Equal("Renamed", merged["name"]!.GetValue<string>());
+        Assert.Equal(0, AdminAccessGroupBody.ForSave(merged)[key]!.GetValue<int>());
+
+        draft[key] = 2;
+        merged = AdminAccessGroupBody.Rebase(original, draft, restricted, out conflicts);
+        Assert.Equal(key, Assert.Single(conflicts));
+        Assert.Equal(2, merged[key]!.GetValue<int>());
+        merged = AdminAccessGroupBody.Rebase(original, draft, older, out _);
+        Assert.False(AdminAccessGroupBody.ForSave(merged).ContainsKey(key));
+        merged = AdminAccessGroupBody.Rebase(older, merged, restricted, out conflicts);
+        Assert.Empty(conflicts);
+        Assert.Equal(0, merged[key]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData("conditional_live_streams", "null", true)]
+    [InlineData("conditional_live_streams", "-1", true)]
+    [InlineData("conditional_live_streams", "-2", false)]
+    [InlineData("conditional_live_streams", "\"2\"", false)]
+    [InlineData("reserved_live_streams", "null", false)]
+    [InlineData("reserved_live_streams", "1.5", false)]
+    [InlineData("reserved_live_streams", "2147483648", false)]
+    [InlineData("live_stream_priority", "100", true)]
+    [InlineData("live_stream_priority", "101", false)]
+    public void AccountRowsRequireSupportedValues(string key, string json, bool valid)
+    {
+        Assert.False(AdminLiveStreamLimits.ValidAccountField(new JsonObject(), key));
+        Assert.Equal(valid, AdminLiveStreamLimits.ValidAccountField(new JsonObject { [key] = JsonNode.Parse(json) }, key));
+    }
+
+    [Fact]
     public async Task AGroupSaveCarriesTheStandardCountOnlyForAServerThatReturnedIt()
     {
         using var kit = AdminMonitorKit.Create();

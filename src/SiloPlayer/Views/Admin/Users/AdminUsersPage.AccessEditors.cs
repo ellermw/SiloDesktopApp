@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
@@ -184,15 +185,16 @@ internal static class AccessCards
             var streams = new NumberAccessRow(labels["max_streams"], AdminLiveStreamLimitsText.T("totalHelp"), "AccessStreams", "max_streams", 0, start["max_streams"], hints.MaxStreams,
                 value => value == 0 ? T("web.admin.users.detail.access.value.unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 T("web.admin.users.detail.access.playback.streamsHint"), T("web.admin.users.detail.access.playback.streamsInvalid"), Touch, enabled);
-            // A row the account does not report belongs to a server without live stream limits: it is left out and nothing is sent for it.
-            var standard = editor.Current.ContainsKey(AdminLiveStreamLimits.Standard)
+            // Pending edits can overlay a refreshed account, but cannot add support for a missing field.
+            bool HasLiveField(string key) => editor.Current.ContainsKey(key) && AdminLiveStreamLimits.ValidAccountField(start, key);
+            var standard = HasLiveField(AdminLiveStreamLimits.Standard)
                 ? new LiveCountAccessRow(labels[AdminLiveStreamLimits.Standard], AdminLiveStreamLimitsText.T("conditionalHelp"), "AccessStandardLive", start[AdminLiveStreamLimits.Standard], hints.ConditionalLiveStreams, Touch, enabled)
                 : null;
-            var reserved = editor.Current.ContainsKey(AdminLiveStreamLimits.Reserved)
+            var reserved = HasLiveField(AdminLiveStreamLimits.Reserved)
                 ? new WholeNumberAccessRow(labels[AdminLiveStreamLimits.Reserved], AdminLiveStreamLimitsText.T("reservedHelp"), "AccessReservedLive", AdminLiveStreamLimits.Reserved,
                     start.Count(AdminLiveStreamLimits.Reserved), AdminLiveStreamLimits.MaxStreams, Touch, enabled)
                 : null;
-            var priority = editor.Current.ContainsKey(AdminLiveStreamLimits.Priority)
+            var priority = HasLiveField(AdminLiveStreamLimits.Priority)
                 ? new WholeNumberAccessRow(labels[AdminLiveStreamLimits.Priority], AdminLiveStreamLimitsText.T("priorityHelp"), "AccessLivePriority", AdminLiveStreamLimits.Priority,
                     start.Count(AdminLiveStreamLimits.Priority), AdminLiveStreamLimits.MaxPriority, Touch, enabled)
                 : null;

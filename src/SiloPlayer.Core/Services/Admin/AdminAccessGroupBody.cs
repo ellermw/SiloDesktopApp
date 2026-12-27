@@ -65,6 +65,25 @@ public static class AdminAccessGroupBody
     /// <summary>Sets, not sequences: reordering libraries or permissions alone is not an edit worth a group write.</summary>
     public static bool Same(JsonObject a, JsonObject b) => Keys.Append(LiveStreams).All(key => Comparable(key, a[key]) == Comparable(key, b[key]));
 
+    /// <summary>Keep only local edits to fields still supported by the refreshed group.</summary>
+    public static JsonObject Rebase(JsonObject baseline, JsonObject draft, JsonObject fresh, out List<string> conflicts)
+    {
+        var result = (JsonObject)fresh.DeepClone();
+        var pending = ForSave(draft);
+        conflicts = [];
+        foreach (var (key, current) in fresh)
+        {
+            if (!baseline.ContainsKey(key) || !pending.ContainsKey(key)) continue;
+            var original = Comparable(key, baseline[key]);
+            var local = Comparable(key, pending[key]);
+            if (local == original) continue;
+            var server = Comparable(key, current);
+            if (server != original && server != local) conflicts.Add(key);
+            result[key] = draft[key]?.DeepClone();
+        }
+        return result;
+    }
+
     // Mirrors access.NoGroupPolicy(): what an account in no group inherits, so a move out of no group lists what it loses.
     public static readonly JsonElement NoGroupPolicy = JsonDocument.Parse("""
         {"library_ids":null,"max_playback_quality":"","download_allowed":true,"download_transcode_allowed":false,"transcode_allowed":true,

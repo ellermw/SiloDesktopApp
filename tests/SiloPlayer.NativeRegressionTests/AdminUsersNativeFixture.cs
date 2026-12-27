@@ -139,7 +139,12 @@ internal static partial class AdminUsersNativeFixture
             if (path == "/api/v2/admin/request-users/5/limit") return Json("""{"user_id":"5","limit_mode":"custom","max_requests":2,"window_days":7,"approval_mode":"inherit"}""", "\"quota-5\"");
             if (path == "/api/v2/admin/request-users/5/usage") return Json("""{"requests_enabled":true,"allowed":true,"unlimited":true,"used":0,"max_requests":0,"window_days":7}""");
             if (path == "/api/v2/libraries") return Items("{\"id\":\"l1\",\"name\":\"Movies\",\"type\":\"movie\",\"enabled\":true},{\"id\":\"l2\",\"name\":\"TV Shows\",\"type\":\"series\",\"enabled\":true},{\"id\":\"l3\",\"name\":\"Music\",\"type\":\"music\",\"enabled\":false}");
-            if (path == "/api/v2/admin/access-groups") return Items(RichGroups());
+            if (path == "/api/v2/admin/access-groups") return Items(TimeoutLiveProbe ? "" : RichGroups());
+            if (TimeoutLiveProbe && path == "/api/v2/admin/users/policy-defaults")
+            {
+                TimeoutLiveProbe = false;
+                throw new OperationCanceledException("Synthetic policy defaults timeout.");
+            }
             if (path == "/api/v2/admin/invitations") return Items(InvitationText());
             if (path.StartsWith("/api/v2/admin/invitations/", StringComparison.Ordinal) && ((JsonArray)JsonNode.Parse("[" + InvitationText() + "]")!).OfType<JsonObject>().FirstOrDefault(item => path.EndsWith("/" + item.Text("id"), StringComparison.Ordinal)) is { } oneInvitation) return Json(oneInvitation.ToJsonString());
             if (path == "/api/v2/admin/invite-codes")
@@ -880,7 +885,7 @@ internal static partial class AdminUsersNativeFixture
             await InvokeAsync(FindButton(users, "Hide"));
             await SettledAsync(() => Ready(users) && !server.SectionBodies.IsEmpty);
             Check(server.SectionBodies.TryDequeue(out var sectionBody) && sectionBody["overrides"] is JsonArray, "Hide saves the Home layout at once with the overrides the row changed");
-            server.Writes--;   // the Home save is its own write; the counts below are about the account
+            var writesBeforeRename = server.Writes;
             await InvokeAsync(FindButton(users, "Access & limits")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "access");
             await InvokeAsync(FindButton(users, "Edit Sign-in & role"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
@@ -889,7 +894,7 @@ internal static partial class AdminUsersNativeFixture
             var name = Descendants((DependencyObject)editor.Content).OfType<TextBox>().Single(box => box.Text == "Target"); name.Text = "Target Renamed";
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null && server.Target.Text("username") == "Target Renamed");
-            Check(server.Writes == 1, "one Save produces exactly one synthetic mutation");
+            Check(server.Writes == writesBeforeRename + 1, "one Save produces exactly one synthetic mutation");
             Check(server.AccountBodies.TryDequeue(out var renameBody) && renameBody.Count == 1 && renameBody.Text("username") == "Target Renamed", "Sign-in & role sends only the row that changed");
             server.LoseNextWriteResponse = true;
             await InvokeAsync(FindButton(users, "Edit Sign-in & role"));
@@ -900,12 +905,12 @@ internal static partial class AdminUsersNativeFixture
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             var workspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
             await SettledAsync(() => workspace.OutcomeUnknown && !editor.IsPrimaryButtonEnabled);
-            Check(server.Writes == 2, "an unknown account outcome is not sent a second time from the same window");
+            Check(server.Writes == writesBeforeRename + 2, "an unknown account outcome is not sent a second time from the same window");
             Check(Texts(editor).Any(text => text.Contains("couldn't confirm that this change was saved", StringComparison.Ordinal)) && !Texts(editor).Any(text => text.Contains("Read back", StringComparison.Ordinal) || text.Contains("Apply", StringComparison.Ordinal)),
                 "the window says it could not confirm the change in plain words");
             await CloseDialogAsync(users, "Unknown outcome reconciliation");
             await SettledAsync(() => Ready(users));
-            Check(server.Target.Text("username") == "Applied Without Response" && server.Writes == 2, "closing the window reads the account again and reconciles the applied state without another write");
+            Check(server.Target.Text("username") == "Applied Without Response" && server.Writes == writesBeforeRename + 2, "closing the window reads the account again and reconciles the applied state without another write");
             while (server.AccountBodies.TryDequeue(out _)) { }
             foreach (var requirePasswordChange in new[] { true, false })
             {

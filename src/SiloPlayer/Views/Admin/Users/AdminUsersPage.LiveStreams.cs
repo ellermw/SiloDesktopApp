@@ -26,13 +26,14 @@ public sealed partial class AdminUsersPage
         panel.Children.Add(PolicyRow(AdminLiveStreamLimitsText.T("total"), AdminLiveStreamLimitsText.T("totalHelp"),
             total == 0 ? T("web.admin.users.detail.access.value.unlimited") : total.ToString(CultureInfo.CurrentCulture), "max_streams"));
 
-        var standard = effective?[AdminLiveStreamLimits.Standard] is JsonValue value && UserJson.TryInteger(value, out var count) ? count : AdminLiveStreamLimits.Unlimited;
+        var standard = effective != null && AdminLiveStreamLimits.ValidAccountField(effective, AdminLiveStreamLimits.Standard)
+            && effective[AdminLiveStreamLimits.Standard] != null ? effective.Count(AdminLiveStreamLimits.Standard) : (long?)null;
         var live = new List<FrameworkElement>();
-        if (user.ContainsKey(AdminLiveStreamLimits.Standard))
-            live.Add(PolicyRow(AdminLiveStreamLimitsText.T("conditional"), AdminLiveStreamLimitsText.T("conditionalHelp"), AdminLiveStreamCountBox.Format(standard), AdminLiveStreamLimits.Standard));
-        if (user.ContainsKey(AdminLiveStreamLimits.Reserved))
+        if (standard is { } count && AdminLiveStreamLimits.ValidAccountField(user, AdminLiveStreamLimits.Standard))
+            live.Add(PolicyRow(AdminLiveStreamLimitsText.T("conditional"), AdminLiveStreamLimitsText.T("conditionalHelp"), AdminLiveStreamCountBox.Format(count), AdminLiveStreamLimits.Standard));
+        if (AdminLiveStreamLimits.ValidAccountField(user, AdminLiveStreamLimits.Reserved))
             live.Add(KeyValueRow(AdminLiveStreamLimitsText.T("reserved"), AdminLiveStreamLimitsText.T("reservedHelp"), user.Count(AdminLiveStreamLimits.Reserved).ToString(CultureInfo.CurrentCulture)));
-        if (user.ContainsKey(AdminLiveStreamLimits.Priority) && AdminLiveStreamLimits.AnyLive(user.Count(AdminLiveStreamLimits.Reserved), standard))
+        if (AdminLiveStreamLimits.ValidAccountField(user, AdminLiveStreamLimits.Priority) && AdminLiveStreamLimits.AnyLive(user.Count(AdminLiveStreamLimits.Reserved), standard))
             live.Add(KeyValueRow(AdminLiveStreamLimitsText.T("priority"), AdminLiveStreamLimitsText.T("priorityHelp"), user.Count(AdminLiveStreamLimits.Priority).ToString(CultureInfo.CurrentCulture)));
         if (live.Count > 0) panel.Children.Add(PlaybackRowGroups.WithinTotal(live, Gutter));
 
