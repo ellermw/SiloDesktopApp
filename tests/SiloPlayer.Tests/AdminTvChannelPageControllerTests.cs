@@ -309,6 +309,59 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Fact]
+    public void AHandlerConnectTimeoutKeepsTheDraftForAnExplicitRetry()
+    {
+        var server = new Server();
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetName("New station");
+            var sockets = SiloHttpClientFactory.CreateHandler();
+            sockets.UseProxy = false;
+            sockets.ConnectTimeout = TimeSpan.FromMilliseconds(100);
+            sockets.ConnectCallback = async (_, token) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                throw new InvalidOperationException();
+            };
+            using var transport = new HttpMessageInvoker(new SiloHttpClientFactory.ConnectTimeoutHandler(sockets));
+            var attempts = 0;
+            bench.Kit.Http.Respond = (request, ct) => request.Method == HttpMethod.Post && ++attempts == 1
+                ? transport.SendAsync(request, ct) : server.RespondAsync(request, ct);
+            await page.SaveAsync();
+            Assert.Empty(server.Writes);
+            Assert.Equal((true, false, "New station"), (page.CanSave, page.CreationUncertain, page.Details.Name));
+            await page.SaveAsync();
+            Assert.Equal([Server.Create], server.Writes);
+            Assert.Equal("New station", page.Channel!.Name);
+        });
+    }
+
+    [Fact]
+    public void ACreationDeadlineAfterSendingStillBlocksAnotherPost()
+    {
+        var server = new Server();
+        server.Answers[Server.Create] = () =>
+        {
+            // The 60-second AdminLibraryWithinDeadlineAsync result, without waiting out the deadline.
+            var token = new CancellationToken(canceled: true);
+            throw new TaskCanceledException("Deadline exceeded.", new TimeoutException("Timed out.", new OperationCanceledException(token)), token);
+        };
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            page.SetName("New station");
+            await page.SaveAsync();
+            Assert.True(page.CreationUncertain);
+            Assert.False(page.CanSave);
+            await page.SaveAsync();
+            Assert.Equal([Server.Create], server.Writes);
+        });
+    }
+
+    [Fact]
     public void ADefinitiveCreationRefusalCanStillBeCorrectedAndRetried()
     {
         var server = new Server();

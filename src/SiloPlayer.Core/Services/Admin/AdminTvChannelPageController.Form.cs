@@ -502,6 +502,7 @@ public sealed partial class AdminTvChannelPageController
     // connect errors: a socket error wrapped in an IOException could mean the acknowledgement was lost.
     private static bool CreationDefinitelyFailed(Exception? error) => error is
         ApiException { StatusCode: >= 400 and < 500 and not 408 }
+        or SiloHttpClientFactory.ConnectTimeoutException
         or HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError }
         or HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.ConnectionError,
             InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.NetworkUnreachable
