@@ -119,6 +119,8 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             Press(KeyC);
             await screen.Until(state => state.Captions == "", "C did not turn the captions off.");
+            for (var repeat = 0; repeat < 3; repeat++)
+                SendMessageW(screen.Video.Hwnd, 0x0100, new(KeyC), new(1 << 30));
             await Task.Delay(2500);
             Require((await screen.QueryAsync()).Captions == "", "The captions came back by themselves.");
             Press(KeyC);

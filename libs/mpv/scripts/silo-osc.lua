@@ -8968,31 +8968,32 @@ function state.define_live_tv()
     -- the look the host has given mpv for subtitles. They come on a screen of 15 rows by 32 columns, and keep their
     -- order and where each row starts: one block, centered. mpv has a row as it is typed, not once it is whole, and a
     -- block that is centered anew with every word would slide about: one that goes on keeps its place.
-    local captions = { on = false, rows = {}, shown = {}, lines = {}, below = 0, since = -math.huge }
+    local captions = { on = false, rows = {}, shown = {}, lines = {} }
     live.captions = captions
     local caption_fonts = { Sans = "sans-serif", Serif = "serif", Monospace = "monospace" }
     -- What the decoder writes a row's place in: of a frame of 384 by 288, a tenth is left at each side.
     local caption_left, caption_column, caption_top, caption_row = 38.4, 9.6, 28.8, 15.36
 
-    -- Each event is the whole screen, from when it was sent until the next. mpv keeps them over a seek, where the one
-    -- that was shown last has no end yet and stands for good: it is the newest that counts, and after a seek only one
-    -- sent since, or one that had its end. No screen stands for longer than sixteen seconds.
-    local function caption_screen(text)
-        local screen, newest = "", -math.huge
+    -- Each event is a whole screen. mpv can keep several open over a seek. Use the newest,
+    -- but never leave a screen up for more than sixteen seconds of playback without an update.
+    local function caption_screen(text, landing)
+        local screen, newest, expires = "", -math.huge, nil
         for event in tostring(text or ""):gmatch("[^\r\n]+") do
             local times, body = event:match("^Dialogue: [^,]*,([^,]*,[^,]*)," .. ("[^,]*,"):rep(6) .. "(.*)$")
             local h, m, s, to_h, to_m, to_s = (times or ""):match("^(%d+):(%d+):([%d%.]+),(%d+):(%d+):([%d%.]+)$")
             if h then
                 local from, to = h * 3600 + m * 60 + s, to_h * 3600 + to_m * 60 + to_s
-                if from >= newest and (from >= captions.since or to - from <= 16) then screen, newest = body, from end
+                if from >= newest and (not landing or from <= landing + 0.5) then
+                    screen, newest, expires = body, from, math.min(to, from + 16)
+                end
             end
         end
-        return screen
+        return screen, expires
     end
 
     local function caption_rows(text)
         local rows = {}
-        for line in (caption_screen(text):gsub("\\N", "\n") .. "\n"):gmatch("(.-)\n") do
+        for line in (text:gsub("\\N", "\n") .. "\n"):gmatch("(.-)\n") do
             local x, y = line:match("\\pos%(([%-%d%.]+),([%-%d%.]+)%)")
             line = line:gsub("\\{", "\1"):gsub("\\}", "\2"):gsub("{[^}]*}", ""):gsub("\1", "{"):gsub("\2", "}")
                 :gsub("\\h", " "):gsub("\194\160", " "):gsub("%s+$", "")
@@ -9022,7 +9023,7 @@ function state.define_live_tv()
         return right
     end
 
-    local function caption_look(W, H)
+    local function caption_look(W, H, size)
         local function number(name, default) return tonumber(mp.get_property_number(name, default)) or default end
         local function color(name)
             local alpha, rgb = tostring(mp.get_property(name) or ""):match("^#(%x%x)(%x%x%x%x%x%x)$")
@@ -9039,15 +9040,22 @@ function state.define_live_tv()
         look.edge, look.edge_alpha = color("sub-border-color")
         look.back, look.back_alpha = color("sub-back-color")
         look.box = look.shadow <= 0 and look.back_alpha ~= "FF"
-        look.key = table.concat({ W, H, look.size, look.font, look.border, look.shadow, tostring(look.top), look.margin,
+        look.step = look.box and look.size * 1.2 + 5 * scale or look.size
+        if size then
+            local ratio = size / look.size
+            look.size, look.step, look.scale = size, look.step * ratio, scale * ratio
+            look.border, look.shadow = look.border * ratio, look.shadow * ratio
+        end
+        look.pad = math.max(look.box and 12 * look.scale or 0, look.border + look.shadow)
+        look.room = math.max(1, W * 0.9 - 2 * look.pad)
+        look.key = table.concat({ W, H, look.size, look.scale, look.font, look.border, look.shadow, tostring(look.top), look.margin,
             look.color, look.alpha, look.edge, look.edge_alpha, look.back, look.back_alpha }, "|")
         local before = captions.look
         if before and before.key == look.key then return before end
-        look.step = look.box and look.size * 1.2 + 5 * scale or look.size
         -- As wide as a column is with capitals of this font, as far as 32 of them fit.
         local sample = "THE FERRY IS LATE AGAIN. HOW LATE IS IT?"
         local width = drawn_caption(sample, look)
-        look.column = math.min(width and width / #sample or look.size * 0.5, W * 0.9 / 32)
+        look.column = math.min(width and width / #sample or look.size * 0.5, look.room / 32)
         return look
     end
 
@@ -9064,8 +9072,20 @@ function state.define_live_tv()
         local parts, line = {}, ""
         for word in text:gmatch("%S+") do
             local longer = line == "" and word or line .. " " .. word
-            if line == "" or caption_width(longer, look) <= room then line = longer
-            else parts[#parts + 1], line = line, word end
+            if caption_width(longer, look) <= room then line = longer
+            else
+                if line ~= "" then parts[#parts + 1] = line end
+                line = word
+                if caption_width(word, look) > room then
+                    line = ""
+                    for char in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+                        if line ~= "" and caption_width(line .. char, look) > room then
+                            parts[#parts + 1], line = line, ""
+                        end
+                        line = line .. char
+                    end
+                end
+            end
         end
         parts[#parts + 1] = line
         return parts
@@ -9073,23 +9093,30 @@ function state.define_live_tv()
 
     local function begins(text, with) return text:sub(1, #with) == with end
 
-    local function arrange_captions(W, H)
-        local look, rows = caption_look(W, H), captions.rows
+    local function arrange_captions(W, H, controls, size)
+        local look, rows = caption_look(W, H, size), captions.rows
         local before = captions.look == look and captions.shown or {}
-        local goes_on, letters, left, foot, at_top = false, 0, math.huge, 0, true
+        local goes_on, letters, left, foot = false, 0, math.huge, 0
         for _, row in ipairs(rows) do
             letters, left, foot = letters + #row.text, math.min(left, row.column * look.column), math.max(foot, row.row)
-            at_top = at_top and row.row <= 5
             for _, old in ipairs(before) do
                 -- Typed on, corrected, or moved up as a new row came in under it.
                 goes_on = goes_on or (old.row >= row.row and old.row - row.row <= 2 and (begins(row.text, old.text) or begins(old.text, row.text)))
             end
         end
-        local lines, right = {}, 0
+        local lines, right, slots, split, previous = {}, 0, 0, 0, nil
         for _, row in ipairs(rows) do
-            local x = row.column * look.column
-            for _, text in ipairs(caption_parts(row.text, look, math.max(W * 0.4, W * 0.9 - (x - left)))) do
-                lines[#lines + 1] = { x = x, text = text, width = caption_width(text, look) }
+            -- A gap between the upper and lower parts of the picture separates two independently
+            -- anchored groups. Within either group keep blank rows, including after a wrapped row.
+            if previous and row.row > previous + 1 then
+                if not look.top and previous <= 5 and row.row > 5 then split = slots
+                else slots = slots + row.row - previous - 1 end
+            end
+            previous = row.row
+            local x = math.min(row.column * look.column, left + math.max(0, look.room - look.size * 1.2))
+            for _, text in ipairs(caption_parts(row.text, look, look.room - (x - left))) do
+                lines[#lines + 1] = { x = x, text = text, width = caption_width(text, look), slot = slots }
+                slots = slots + 1
                 right = math.max(right, x + lines[#lines].width)
             end
         end
@@ -9099,20 +9126,49 @@ function state.define_live_tv()
         -- The first letters of a row still being typed, or a screen come upon halfway, which may be: where the whole
         -- screen of 32 columns is in the middle.
         else origin = W / 2 - 16 * look.column end
-        captions.fresh = #rows == 0 and captions.fresh
-        captions.origin = math.max(W * 0.05 - left, math.min(origin, W * 0.95 - right))
+        origin = clamp(origin, W * 0.05 + look.pad - left, W * 0.95 - look.pad - right)
+        if foot <= 5 or look.top then split = slots end
         -- Rows moved up for one that has no letters yet: its room is kept.
-        captions.below = goes_on and captions.foot - foot == 1 and 1 or 0
-        captions.foot = foot + captions.below
+        local below = goes_on and captions.foot - foot == 1 and 1 or 0
+        slots = slots + below
+        local top, bottom = look.margin, H - look.margin
+        if split > 0 then
+            local bar = tonumber((mp.get_property_native("osd-dimensions") or {}).mt) or 0
+            top = top + clamp(bar, 0, H / 3)
+        end
+        if controls then
+            if live.head_top then bottom = math.min(bottom, live.head_top - 16 * ui_scale()) end
+            -- Leave short centered rows alone. Only the ends of the top strip carry controls.
+            for _, button in ipairs({ state.layout.btn_exit, state.layout.live_card }) do
+                for _, line in ipairs(lines) do
+                    local x = origin + line.x
+                    local y = (line.slot < split and top or bottom - slots * look.step) + line.slot * look.step
+                    if y < button.y + button.h and x - look.pad < button.x + button.w and x + line.width + look.pad > button.x then
+                        top = math.max(top, button.y + button.h + 4 * ui_scale())
+                        break
+                    end
+                end
+            end
+        end
+        -- Fit at the requested size when possible. Rewrap at the smaller size so continuations
+        -- can share a row again rather than shrinking a screen full of unnecessary line breaks.
+        local available, needed = bottom - top, slots * look.step
+        if needed > available and look.size > 1 then
+            local smaller = math.floor(look.size * math.max(available / needed, 0.75))
+            return arrange_captions(W, H, controls, math.min(smaller, look.size - 1))
+        end
+        captions.fresh, captions.origin, captions.foot = false, origin, foot + below
+        captions.slots, captions.split, captions.top = slots, split, top
         captions.look, captions.shown, captions.lines = look, rows, lines
-        -- What the broadcaster put at the top of the picture stays there, on the picture and not in a bar above it.
-        captions.top = (at_top or look.top) and look.margin + (tonumber((mp.get_property_native("osd-dimensions") or {}).mt) or 0) or nil
+        captions.controls, captions.layout, captions.head_top = controls, state.layout, live.head_top
         captions.w, captions.h, captions.stale = W, H, false
     end
 
-    local function hear_captions(_, text)
-        captions.heard = text
-        local rows = caption_rows(text)
+    local function hear_captions(_, text, landing)
+        if not captions.on then return end
+        local screen, expires = caption_screen(text, landing)
+        captions.expires = expires
+        local rows = caption_rows(screen)
         local said = {}
         for _, row in ipairs(rows) do said[#said + 1] = row.row .. "," .. row.column .. "," .. row.text end
         said = table.concat(said, "\n")
@@ -9129,15 +9185,23 @@ function state.define_live_tv()
         if on then mp.observe_property("sub-text/ass-full", "string", hear_captions)
         else
             mp.unobserve_property(hear_captions)
-            captions.rows, captions.shown, captions.said, captions.heard = {}, {}, nil, nil
+            captions.rows, captions.shown, captions.said, captions.expires, captions.pending = {}, {}, nil, nil, nil
         end
         request_tick()
     end
 
-    -- The picture is where a load or a seek has taken it.
+    function captions.discontinuity()
+        if not captions.on then return end
+        captions.pending, captions.fresh, captions.shown = true, true, {}
+        hear_captions(nil, "")
+    end
+
+    -- A cache refill also restarts playback. Only a seek or a new file needs a fresh decoder
+    -- snapshot: the landing point can be in the middle of a still-open screen.
     function captions.restarted()
-        captions.since, captions.fresh = (mp.get_property_number("time-pos") or 0) - 0.5, true
-        if captions.on then hear_captions(nil, captions.heard) end
+        if not captions.pending then return end
+        captions.pending = nil
+        hear_captions(nil, mp.get_property("sub-text/ass-full"), mp.get_property_number("time-pos"))
     end
 
     -- The host knows whether this channel has any.
@@ -9166,27 +9230,26 @@ function state.define_live_tv()
     end
 
     local function draw_captions(dt)
-        if #captions.rows == 0 or live.cover_alpha >= 1 then
+        if captions.expires and (mp.get_property_number("time-pos") or 0) >= captions.expires then hear_captions(nil, "") end
+        if #captions.rows == 0 or captions.pending or live.cover_alpha >= 1 then
             captions.lift = nil
             show_overlay("captions_overlay", 30, "")
             return
         end
         local W, H = room_of(state.osd_width, state.osd_height)
-        if captions.stale or captions.w ~= W or captions.h ~= H then arrange_captions(W, H) end
         -- While the controls are up, captions at the foot stand clear of them, and come down once they have gone.
         local toward, lift = (state.target_alpha > 0 or state.current_alpha > 0) and not live.browsing and 1 or 0, captions.lift
         captions.lift = not lift and toward or lift < toward and math.min(toward, lift + dt / 0.2) or math.max(toward, lift - dt / 0.2)
+        local controls = not live.browsing and (toward > 0 or captions.lift > 0)
+        if captions.stale or captions.w ~= W or captions.h ~= H or captions.controls ~= controls
+            or captions.layout ~= state.layout or captions.head_top ~= live.head_top then arrange_captions(W, H, controls) end
         local look, eased = captions.look, captions.lift * captions.lift * (3 - 2 * captions.lift)
-        local y = captions.top
-        if not y then
-            local foot = H - look.margin
-            foot = foot - math.max(0, foot - (live.head_top or foot) + 16 * ui_scale()) * (live.head_top and eased or 0)
-            y = foot - (#captions.lines + captions.below) * look.step
-        end
-        y = math.max(look.margin, y)
-        local ass, beside = assdraw.ass_new(), 12 * look.scale
-        for index, line in ipairs(captions.lines) do
-            local x, top = captions.origin + line.x, y + (index - 1) * look.step
+        local foot = H - look.margin
+        if controls and live.head_top then foot = foot - math.max(0, foot - live.head_top + 16 * ui_scale()) * eased end
+        local ass, beside = assdraw.ass_new(), look.pad
+        for _, line in ipairs(captions.lines) do
+            local y = line.slot < captions.split and captions.top or foot - captions.slots * look.step
+            local x, top = captions.origin + line.x, y + line.slot * look.step
             if look.box then draw_rounded_rect(ass, x - beside, top, x + line.width + beside, top + look.step - look.scale, 4 * look.scale, look.back, look.back_alpha, 1) end
             ass:new_event()
             ass:append(string.format("{\\an4\\q2\\pos(%.1f,%.1f)\\fs%d\\fn%s\\bord%.2f\\shad%.2f\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&\\4c&H%s&\\4a&H%s&}%s",
@@ -9744,6 +9807,8 @@ function state.define_live_tv()
 
     function live.begin()
         if live.on or live.program then return end
+        captions.set(false)
+        captions.owner = nil
         live.on = true
         bind_digits(true)
         live.cover_alpha, live.stall_alpha, live.busy_since = 0, 0, nil
@@ -9763,6 +9828,7 @@ function state.define_live_tv()
         live.program = program
         if not entering then return end
         live.on = false
+        captions.set(false)
         state.layout, live.rects, live.stall, live.stall_alpha = {}, nil, {}, 0
         state.pressed_control, state.dragging_volume, state.dragging_seek = nil, false, false
         show_overlay("stall_overlay", 46, "")
@@ -9835,15 +9901,17 @@ function state.define_live_tv()
 
     function live.setup()
         local function parsed(run)
-            return function(json)
+            return function(json, owner)
                 local ok, data = pcall(utils.parse_json, json)
                 if not ok or type(data) ~= "table" then return end
                 live.begin()
-                run(data)
+                run(data, owner)
                 request_tick()
             end
         end
-        mp.register_script_message("osc-live-set", parsed(function(data)
+        mp.register_script_message("osc-live-set", parsed(function(data, owner)
+            if captions.owner ~= owner then captions.set(false) end
+            captions.owner = owner
             if data.channel_sequence ~= live.hud.channel_sequence then live.list_focus = nil end
             live.hud = data
         end))
@@ -9856,8 +9924,12 @@ function state.define_live_tv()
         mp.register_script_message("osc-live-cover", parsed(live.set_cover))
         mp.register_script_message("osc-live-program", parsed(live.set_program))
         mp.register_script_message("osc-live-stall", parsed(function(data) live.stall = data end))
+        mp.register_event("start-file", captions.discontinuity)
+        mp.register_event("seek", captions.discontinuity)
         mp.register_event("playback-restart", captions.restarted)
-        mp.register_script_message("osc-live-captions", function(value) captions.set(value == "true") end)
+        mp.register_script_message("osc-live-captions", function(value, owner)
+            if live.on and owner == captions.owner then captions.set(value == "true") end
+        end)
         mp.register_script_message("osc-live-clear", live.finish)
         -- With what the list takes of the window: a share of its right, or of its bottom.
         mp.register_script_message("osc-live-browsing", function(value, right, bottom)

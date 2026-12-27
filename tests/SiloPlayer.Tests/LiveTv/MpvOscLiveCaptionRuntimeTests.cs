@@ -56,6 +56,20 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void ADelayedCaptionEnableCannotFollowTheViewerIntoAnotherSession() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-set']('{}', 'first')
+        handlers['osc-live-clear']()
+        -- The appearance push finished after the surface was cleared.
+        handlers['osc-live-captions']('true', 'first')
+        assert(not hear, 'captions came on outside live playback')
+        handlers['osc-live-set']('{}', 'second')
+        handlers['osc-live-captions']('true', 'first')
+        assert(not hear and not live.captions.on, 'the old surface enabled captions on the new one')
+        handlers['osc-live-captions']('true', 'second')
+        assert(hear, 'the new surface could not turn captions on')
+        """));
+
+    [Fact]
     public void LiveCaptionsKeepTheirOrderAndWhereEachRowStarts() => Assert.Equal("passed", LiveCaptions("""
         handlers['osc-live-captions']('true')
         -- What is come upon may still be being typed: it stands where the whole screen of 32 columns is in the middle.
@@ -96,6 +110,37 @@ public sealed partial class MpvOscRuntimeTests
         at = 45
         live.captions.restarted()
         assert(hears(event('0:00:44.00', '0:00:46.00', {15, 0, 'KNOWN.'}), event('0:00:04.24', '0:01:00.00', {15, 0, 'SECOND.'})) == 'KNOWN.', 'a screen that is known')
+        """));
+
+    [Fact]
+    public void BufferRecoveryKeepsAnOpenScreenUntilItsMediaTimeLimit() => Assert.Equal("passed", LiveCaptions("""
+        local number, at = mp.get_property_number, 10
+        mp.get_property_number = function(name, default) if name == 'time-pos' then return at end return number(name, default) end
+        handlers['osc-live-captions']('true')
+        hear('sub-text/ass-full', event('0:00:10.00', open, {15, 0, 'STILL HERE'})) hidden(1)
+        at = 12
+        live.captions.restarted() hidden(30)
+        assert(#drawn() == 1, 'buffering or time spent paused cleared the screen')
+        at = 25.9 hidden(1)
+        assert(#drawn() == 1, 'screen expired early')
+        at = 26 hidden(1)
+        assert(#drawn() == 0, 'open screen outlived its limit')
+        """));
+
+    [Fact]
+    public void ASeekReadsTheCurrentOpenScreenInsteadOfReplayingTheCache() => Assert.Equal("passed", LiveCaptions("""
+        local number, property, at = mp.get_property_number, mp.get_property, 9
+        local snapshot = event('0:00:10.00', open, {15, 0, 'CURRENT'})
+        mp.get_property_number = function(name, default) if name == 'time-pos' then return at end return number(name, default) end
+        mp.get_property = function(name, default) if name == 'sub-text/ass-full' then return snapshot end return property(name, default) end
+        handlers['osc-live-captions']('true')
+        hear('sub-text/ass-full', event('0:00:08.00', open, {15, 0, 'BEFORE'})) hidden(1)
+        live.captions.discontinuity() hidden()
+        assert(#drawn() == 0, 'kept pre-seek text')
+        at = 12 live.captions.restarted() hidden()
+        assert(#drawn() == 1 and drawn()[1].text == 'CURRENT', 'lost the open screen at the landing point')
+        live.captions.discontinuity() at = 60 live.captions.restarted() hidden()
+        assert(#drawn() == 0, 'an old open screen survived a long jump')
         """));
 
     [Fact]
@@ -147,6 +192,79 @@ public sealed partial class MpvOscRuntimeTests
         shown(1)
         assert(drawn()[1].y == top, 'they went away from the top')
         """, width, height));
+
+    [Fact]
+    public void SeparateCaptionGroupsAndBlankRowsKeepTheirPlaces() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        says({2, 12, 'TOP'}, {13, 12, 'LOW'}, {15, 12, 'FOOT'}) hidden(1)
+        local rows, step = drawn(), live.captions.look.step
+        assert(#rows == 3 and rows[1].y < 150 and rows[3].y > 600, 'mixed positions collapsed')
+        assert(near(rows[3].y - rows[2].y, 2 * step), 'lost the empty row')
+        shown(1)
+        assert(drawn()[1].y == rows[1].y and drawn()[3].y < live.head_top, 'the wrong group moved')
+        """, 1280, 720));
+
+    [Fact]
+    public void TopCaptionBoxesClearTheExitAndChannelCard() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        local function check()
+            shown(1)
+            local c, rows = live.captions, drawn()
+            assert(#rows > 0, 'top caption disappeared')
+            for i, row in ipairs(rows) do
+                for _, button in ipairs({s.layout.btn_exit, s.layout.live_card}) do
+                    assert(row.x - c.look.pad >= button.x + button.w or row.x + c.lines[i].width + c.look.pad <= button.x
+                        or row.y - c.look.step / 2 >= button.y + button.h, 'caption overlaps a top button')
+                end
+            end
+        end
+        says({1, 0, ('W'):rep(32)}) check()
+        says({1, 24, 'RIGHT'}, {2, 0, 'LEFT'}) check()
+        """, 1280, 720));
+
+    [Fact]
+    public void UnbrokenCaptionTokensFitBesideTheTray() => Assert.Equal("passed", LiveCaptions("""
+        mp.set_property('sub-font-size', '96')
+        handlers['osc-live-captions']('true')
+        local word = ('W'):rep(32)
+        local function check(width)
+            hidden(1)
+            local c, parts = live.captions, {}
+            for i, row in ipairs(drawn()) do
+                if row.text ~= 'LEFT' then
+                    if word:sub(1, 1) ~= 'W' then assert(row.text:gsub('É', '') == '', 'split a UTF-8 character') end
+                    parts[#parts + 1] = row.text
+                end
+                assert(row.x >= c.look.pad and row.x + c.lines[i].width + c.look.pad <= width, 'clipped caption box')
+                assert(row.y - c.look.step / 2 >= 0 and row.y + c.look.step / 2 <= 720, 'clipped continuation')
+            end
+            assert(#parts > 1 and table.concat(parts) == word, 'lost or failed to wrap a wide token')
+        end
+        says({15, 0, word}) check(1280)
+        handlers['osc-live-browsing']('true', '0.35', '0')
+        word = ('É'):rep(24)
+        says({14, 0, 'LEFT'}, {15, 8, word}) check(832)
+        """, 1280, 720));
+
+    [Fact]
+    public void TallCaptionScreensFitAboveTheHudAndInsideThePicture() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        local screen, unpack = {}, table.unpack or unpack
+        for i = 1, 15 do screen[i] = {i, 0, 'ROW ' .. i} end
+        says(unpack(screen)) hidden(1)
+        local function check(bottom)
+            local rows, step = drawn(), live.captions.look.step
+            assert(#rows >= 15 and rows[1].y >= step / 2 and rows[#rows].y + step / 2 <= bottom, 'tall screen clipped')
+            for i = 2, #rows do assert(rows[i].y - rows[i-1].y >= step - 0.2, 'rows overlap') end
+        end
+        check(720)
+        shown(1) check(live.head_top)
+        mp.set_property('sub-font-size', '96')
+        screen[15] = {15, 0, ('W'):rep(32)}
+        says(unpack(screen)) shown(1) check(live.head_top)
+        handlers['osc-live-browsing']('true', '0', '0.4')
+        hidden(1) check(432)
+        """, 1280, 720));
 
     [Fact]
     public void LiveCaptionsTakeTheProfilesLook() => Assert.Equal("passed", LiveCaptions("""

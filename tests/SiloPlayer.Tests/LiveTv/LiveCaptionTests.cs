@@ -109,6 +109,31 @@ public sealed class LiveCaptionTests
     }
 
     [Fact]
+    public void WithdrawalDisablesTheSlotUntilTheControlsCycleButKeepsTheChoice()
+    {
+        var services = new Dictionary<string, List<string>?> { ["a"] = ["CC1"] };
+        var kit = Kit(services).On("a");
+        kit.Player.SetControlsShown(true);
+        kit.Player.PressExtra("captions");
+        services["a"] = [];
+        kit.Clock.Advance(15_000);
+        kit.Clock.Flush();
+        var button = Assert.Single(Buttons(kit));
+        Assert.False(button.GetProperty("enabled").GetBoolean());
+        Assert.False(button.GetProperty("on").GetBoolean());
+        Assert.Equal("captions-off", Icon(kit));
+        Assert.Equal("false", Drawn(kit));
+        kit.Player.PressExtra("captions");
+        kit.Player.SetControlsShown(false);
+        kit.Player.SetControlsShown(true);
+        Assert.Empty(Buttons(kit));
+        services["a"] = ["CC1"];
+        kit.Clock.Advance(15_000);
+        kit.Clock.Flush();
+        Assert.Equal("true", Drawn(kit));
+    }
+
+    [Fact]
     public void TheKeyWorksBeforeTheButtonIsThereAndBringsIt()
     {
         var services = new Dictionary<string, List<string>?> { ["a"] = [] };

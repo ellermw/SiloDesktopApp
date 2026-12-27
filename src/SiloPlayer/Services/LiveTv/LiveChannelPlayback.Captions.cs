@@ -30,7 +30,13 @@ public sealed partial class LiveChannelPlayback
     private void SettleCaptionsButton() => _captionsButtonShown = HasCaptions;
 
     private IEnumerable<LiveExtraButton> Buttons()
-        => _captionsButtonShown ? [new(CaptionsButton, _captionsWanted ? "captions" : "captions-off", _captionsWanted), .. ExtraButtons] : ExtraButtons;
+    {
+        if (!_captionsButtonShown) return ExtraButtons;
+        // Keep the slot until the controls cycle, even if a heartbeat withdrew the service.
+        var enabled = HasCaptions;
+        var on = enabled && _captionsWanted;
+        return [new(CaptionsButton, on ? "captions" : "captions-off", On: on, Enabled: enabled), .. ExtraButtons];
+    }
 
     private void PublishCaptions()
     {
