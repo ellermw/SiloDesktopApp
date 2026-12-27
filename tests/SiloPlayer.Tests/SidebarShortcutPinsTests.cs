@@ -262,6 +262,34 @@ public sealed class SidebarShortcutPinsTests
     private const string OnePin = """{"1":[{"type":"section","id":"old","label":"Old"}]}""";
 
     [Fact]
+    public async Task FailedInitialValuesReadRemainsEligibleAfterAddingANewPin()
+    {
+        using var server = new Server { Legacy = OnePin, FailValues = true };
+        var service = server.Service(out _);
+        var settings = new AppSettings();
+        await service.EnsureLoadedAsync();
+        Assert.True(service.IsUnavailable);
+
+        server.FailValues = false;
+        string? saved = null;
+        await service.EnsureLoadedForPinToggleAsync(settings, () =>
+        {
+            saved = JsonSerializer.Serialize(settings);
+            return Task.CompletedTask;
+        });
+        Assert.NotNull(saved);
+        await service.SetShortcutPresenceAsync(Section(1, "new"), true);
+        Assert.Equal(0, server.LegacyReads);
+
+        var resumed = new Desktop { Settings = JsonSerializer.Deserialize<AppSettings>(saved!)! };
+        service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        await resumed.Import(service);
+        Assert.Equal([false, true], resumed.States);
+        Assert.Equal(["new", "old"], server.Items.Select(item => item.SectionId));
+    }
+
+    [Fact]
     public async Task FailedLegacyReadRemainsEligibleAfterAddingANewPin()
     {
         using var server = new Server { Legacy = OnePin, FailLegacyRead = true };
@@ -337,6 +365,30 @@ public sealed class SidebarShortcutPinsTests
         Assert.Equal([false, true], local.States);
         Assert.Equal(3, server.Writes.Count);
         Assert.Empty(server.Items);
+    }
+
+    [Fact]
+    public async Task TemporaryWriteFailuresLeaveTheImportPendingUntilRecovery()
+    {
+        using var server = new Server
+        {
+            Legacy = """{"1":[{"type":"section","id":"a","label":"A"},{"type":"section","id":"b","label":"B"}]}""",
+        };
+        server.Refuse["a"] = HttpStatusCode.ServiceUnavailable;
+        var service = server.Service(out _);
+        await service.EnsureLoadedAsync();
+        var local = new Desktop();
+        for (var attempt = 0; attempt < 4; attempt++) await local.Import(service);
+        Assert.Equal([false], local.States);
+        Assert.Empty(server.Items);
+        var pending = Assert.Single(local.Settings.SidebarPinImportProgress.Values).Pending!;
+        Assert.Equal(2, pending.Count);
+        Assert.All(pending.Values, failures => Assert.Equal(0, failures));
+
+        server.Refuse.Clear();
+        await local.Import(service);
+        Assert.Equal([false, true], local.States);
+        Assert.Equal(["a", "b"], server.Items.Select(item => item.SectionId));
     }
 
     [Fact]
@@ -475,7 +527,7 @@ public sealed class SidebarShortcutPinsTests
 
     private sealed class Server : HttpMessageHandler
     {
-        public bool Atomic = true, HoldWrites, FailLegacyRead, FailMarker;
+        public bool Atomic = true, HoldWrites, FailValues, FailLegacyRead, FailMarker;
         public Pause? NextRead, NextReceipt, NextLegacyRead;
         public int Revision = 22, CapabilityStatus = 200, CapabilityReads, LegacyReads, LegacyWrites;
         /// <summary>The stored ui.sidebar_pins map; null answers 404, as a profile that never saved one.</summary>
@@ -525,6 +577,7 @@ public sealed class SidebarShortcutPinsTests
             }
             if (path == "/api/v2/settings/values/effective")
             {
+                if (FailValues) return new(HttpStatusCode.ServiceUnavailable);
                 var snapshot = Json(new { items = new[] { new { key = "nav.shortcuts", value = Document(), source = "profile" } } });
                 if (Interlocked.Exchange(ref NextRead, null) is { } pause) await pause.WaitAsync();
                 return snapshot;

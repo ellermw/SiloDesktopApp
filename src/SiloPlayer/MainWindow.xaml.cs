@@ -4172,7 +4172,8 @@ public sealed partial class MainWindow : Window
         if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
         if (shortcuts)
         {
-            await _uiCustomizationService.EnsureLoadedAsync();
+            var settings = _settingsService.Load();
+            await _uiCustomizationService.EnsureLoadedForPinToggleAsync(settings, () => _settingsService.SaveInBackground(settings));
             if (!IsCurrentSidebarMutation(shellKey, context)) throw new OperationCanceledException("The sidebar pin action owner was retired.");
             if (!_uiCustomizationService.UsesShortcutPins || _uiCustomizationService.IsUnavailable)
                 throw new InvalidOperationException("Silo could not load the shared sidebar pins.");

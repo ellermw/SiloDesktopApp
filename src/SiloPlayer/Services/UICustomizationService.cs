@@ -522,27 +522,49 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
     // shared pin is removed. Only the claimant has the local journal needed to resume an interrupted move.
     private const string ImportBucket = "_desktop_imported_to_nav_shortcuts";
 
+    private static string ImportProfile(ApiIdentityContext owner) => owner.BaseUrl.TrimEnd('/') + "|" + owner.ProfileId;
+
+    private SidebarPinImport BeginPinImport(AppSettings local, Func<Task> save, ApiIdentityContext owner, string profile)
+    {
+        if (!local.SidebarPinImportProgress.TryGetValue(profile, out var progress) || progress == null)
+        {
+            progress = new SidebarPinImport();
+            // Snapshot eligibility before any I/O. Never use the optimistic overlay for a durable decision.
+            if (!local.SidebarPinImports.ContainsKey(profile) && SidebarShortcutPins.HasPinEntry(Shortcuts.Items))
+                progress.Pending = [];
+            local.SidebarPinImportProgress[profile] = progress;
+        }
+        _pinImport = (owner, progress, save);
+        local.SidebarPinImports[profile] = false;
+        return progress;
+    }
+
+    // A toggle can be the first successful load after startup failed. Record eligibility before
+    // the app's own write can look like a pre-existing shared pin at the next catch-up.
+    public async Task EnsureLoadedForPinToggleAsync(AppSettings local, Func<Task> save)
+    {
+        var context = settingsApi.CaptureContext();
+        await EnsureLoadedAsync();
+        if (!settingsApi.IsCurrentContext(context) || IsUnavailable || !UsesShortcutPins) return;
+        var owner = settingsApi.CaptureIdentityContext();
+        var profile = ImportProfile(owner);
+        if (local.SidebarPinImports.GetValueOrDefault(profile)) return;
+        BeginPinImport(local, save, owner, profile);
+        await save();
+    }
+
     public async Task ImportLegacySidebarPinsAsync(AppSettings local, Func<Task> save, CancellationToken cancellationToken = default)
     {
         var context = settingsApi.CaptureContext();
         var owner = settingsApi.CaptureIdentityContext();
-        var profile = owner.BaseUrl.TrimEnd('/') + "|" + owner.ProfileId;
+        var profile = ImportProfile(owner);
         bool Current() => !cancellationToken.IsCancellationRequested && settingsApi.IsCurrentContext(context) &&
             !IsUnavailable && UsesShortcutPins;
         if (!Current() || local.SidebarPinImports.GetValueOrDefault(profile)) return;
         if (Interlocked.Exchange(ref _importingPins, 1) != 0) return;
         try
         {
-            if (!local.SidebarPinImportProgress.TryGetValue(profile, out var progress) || progress == null)
-            {
-                progress = new SidebarPinImport();
-                // Snapshot eligibility before any I/O. Never use the optimistic overlay for a durable decision.
-                if (!local.SidebarPinImports.ContainsKey(profile) && SidebarShortcutPins.HasPinEntry(Shortcuts.Items))
-                    progress.Pending = [];
-                local.SidebarPinImportProgress[profile] = progress;
-            }
-            _pinImport = (owner, progress, save);
-            local.SidebarPinImports[profile] = false;
+            var progress = BeginPinImport(local, save, owner, profile);
             await save();
             if (!Current()) return;
 
@@ -609,11 +631,16 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
                         if (!pending.Remove(key)) continue;
                     }
                     catch (ApiException ex) when (ex.StatusCode is 400 or 422) { pending.Remove(key); }
-                    catch (Exception) when (Current())
+                    catch (ApiException ex) when (ex.StatusCode == 409 && Current())
                     {
                         // One attempt per catch-up; a repeated conflict must not keep the migration alive forever.
                         if (pending.ContainsKey(key) && ++failures < 3) pending[key] = failures;
                         else pending.Remove(key);
+                    }
+                    catch (Exception) when (Current())
+                    {
+                        // A temporary outage is not a refusal of this item. Resume the saved list next pass.
+                        return;
                     }
                 }
                 await save();
