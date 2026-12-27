@@ -126,6 +126,8 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             await screen.ShowControls();
             await screen.Until(state => state.ScreenLogo.Length == 0, "The logo stayed over the controls.", 2);
+            // Windows has the frame without it a moment after mpv was told.
+            await Task.Delay(400);
             await screen.CaptureAsync("screen-logo-controls.png");
             // The showing's own seconds are counted from when it was first seen, controls or not.
             await Task.Delay(TimeSpan.FromSeconds(LogoShowSeconds + 1));
