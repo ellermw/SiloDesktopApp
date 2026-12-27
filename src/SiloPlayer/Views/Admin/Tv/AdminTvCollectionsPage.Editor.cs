@@ -39,6 +39,7 @@ public sealed partial class AdminTvCollectionsPage
     private string? _title;
     private bool _writingName;
     private bool? _fieldsBeside;
+    private AdminTvCollectionFocus? _focusAfterDialog;
 
     private void BuildEditor()
     {
@@ -379,8 +380,9 @@ public sealed partial class AdminTvCollectionsPage
 
     private void OnFocusAsked(AdminTvCollectionFocus where) => AfterDraw(() =>
     {
-        // A question over the page has the keyboard.
-        if (_editor?.State != AdminTvCollectionState.Ready || _dialog != null) return;
+        if (_editor?.State != AdminTvCollectionState.Ready) return;
+        // A question over the page has the keyboard: it goes there once that is gone.
+        if (_dialog != null) { _focusAfterDialog = where; return; }
         switch (where)
         {
             case AdminTvCollectionFocus.Name: _name.Focus(FocusState.Keyboard); break;

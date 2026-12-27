@@ -156,9 +156,10 @@ public sealed partial class AdminTvCollectionsPage
         TvUi.Say(_overflow, editor.Overflow && editor.Add == null ? AdminTvCollectionEditorController.OverflowText : null);
         Kit.Show(_empty, contents.IsEmpty);
 
-        var groups = editor.Groups;
-        _syncedPart.Show(groups.Count > 0, editor.SyncedFacts);
-        _groups.Show(groups.Count, (view, at) => view.Show(groups[at], first: at == 0, _window));
+        // As they are now: rows that are made later must not find fewer.
+        var groups = editor.Groups.ToArray();
+        _syncedPart.Show(groups.Length > 0, editor.SyncedFacts);
+        _groups.Show(groups.Length, (view, at) => view.Show(groups[at], first: at == 0, _window));
 
         var own = editor.Own;
         _ownPart.Show(contents.ChannelIds.Count > 0, editor.OwnFacts);

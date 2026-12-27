@@ -76,7 +76,11 @@ public sealed partial class AdminTvCollectionsPage
             if (!open.Leaving) open.Refuse();
         }
         if (ReferenceEquals(_dialog, open)) _dialog = null;
-        if (_active) Queue();
+        var focus = _focusAfterDialog;
+        _focusAfterDialog = null;
+        if (!_active) return;
+        Queue();
+        if (focus != null) OnFocusAsked(focus.Value);
     }
 
     private void CloseDialog()
