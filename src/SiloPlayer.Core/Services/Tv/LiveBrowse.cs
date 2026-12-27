@@ -15,6 +15,8 @@ public sealed record LiveBrowse
     public string Search { get; init; } = "";
     public string? CollectionId { get; init; }
     public bool Favorites { get; init; }
+    // A playback address can explicitly name the whole lineup. A plain visit instead restores the saved list.
+    private bool WholeLineup { get; init; }
     public string? Group { get; init; }
     public string? Kind { get; init; }
     /// <summary>The view the address asks for; null leaves the one the profile showed last.</summary>
@@ -41,14 +43,14 @@ public sealed record LiveBrowse
     /// <summary>Every channel, whatever is on. The search stays.</summary>
     public LiveBrowse All() => Untargeted() with { CollectionId = null, Favorites = false, Group = null, Kind = null };
 
-    public LiveBrowse PickFavorites() => Untargeted() with { CollectionId = null, Favorites = true };
+    public LiveBrowse PickFavorites() => Untargeted() with { CollectionId = null, Favorites = true, WholeLineup = false };
 
-    public LiveBrowse PickCollection(string id) => Untargeted() with { CollectionId = id, Favorites = false, Group = null };
+    public LiveBrowse PickCollection(string id) => Untargeted() with { CollectionId = id, Favorites = false, Group = null, WholeLineup = false };
 
     /// <summary>Lets the collection or the favorites go and keeps the group.</summary>
     public LiveBrowse DropList() => Untargeted() with { CollectionId = null, Favorites = false };
 
-    public LiveBrowse PickGroup(string name) => Untargeted() with { Group = name, CollectionId = null };
+    public LiveBrowse PickGroup(string name) => Untargeted() with { Group = name, CollectionId = null, WholeLineup = false };
 
     /// <summary>"All channels" in the picker: whichever of a group and a collection was picked goes.</summary>
     public LiveBrowse DropPick() => CollectionId != null ? All() : Untargeted() with { Group = null };
@@ -61,9 +63,12 @@ public sealed record LiveBrowse
 
     private LiveBrowse Untargeted() => this with { TargetChannelId = null, TargetAt = null };
 
+    /// <summary>Return to the list the channel was picked from, without repeating a one-shot program jump.</summary>
+    public LiveBrowse ReopenGuide() => Untargeted() with { View = LiveView.Guide, WholeLineup = !NamesFilter };
+
     /// <summary>What the profile left the page on, on a plain visit; an address that names a filter stands as it is.</summary>
     public LiveBrowse Restore(LiveGuideChoices left)
-        => NamesFilter ? this : this with { CollectionId = left.CollectionId, Favorites = left.Favorites, Group = left.Group };
+        => NamesFilter || WholeLineup || TargetChannelId != null ? this : this with { CollectionId = left.CollectionId, Favorites = left.Favorites, Group = left.Group };
 
     /// <summary>What to keep of this place for the next visit.</summary>
     public LiveGuideChoices Keep(LiveGuideChoices choices) => choices with { CollectionId = CollectionId, Favorites = Favorites, Group = Group };
@@ -90,6 +95,7 @@ public sealed record LiveBrowse
             // An address that names a collection with a group or favorites is read as the narrower.
             CollectionId = favorites || group != null ? null : Value("collection"),
             Favorites = favorites,
+            WholeLineup = Value("show") == "all" && group == null && Value("collection") == null,
             Group = group,
             Kind = LiveProgramText.KnownKind(Value("type")),
             View = Value("view") switch { "grid" => LiveView.Guide, "on-now" => LiveView.OnNow, _ => null },
@@ -104,7 +110,7 @@ public sealed record LiveBrowse
         void Add(string name, string? value) { if (!string.IsNullOrEmpty(value)) parts.Add(name + "=" + Uri.EscapeDataString(value)); }
         Add("q", Search.Trim());
         Add("collection", CollectionId);
-        Add("show", Favorites ? "favorites" : null);
+        Add("show", Favorites ? "favorites" : WholeLineup && !NamesFilter ? "all" : null);
         Add("group", Group);
         Add("type", Kind);
         Add("view", View switch { LiveView.Guide => "grid", LiveView.OnNow => "on-now", _ => null });

@@ -21,6 +21,8 @@ public enum AdminInsightsTab
     Downloads,
     /// <summary>AI provider token and audio usage (<c>?tab=ai</c>, official cdf344f9).</summary>
     Ai,
+    /// <summary>Live TV sessions (<c>?tab=livetv</c>, official 8050e7785); shown only where the server has TV administration.</summary>
+    LiveTv,
 }
 
 /// <summary>Tab names, labels and which toolbar filters each tab shows (<c>AdminInsights.tsx</c>).</summary>
@@ -32,15 +34,19 @@ public static class AdminInsightsTabs
     public static IReadOnlyList<AdminInsightsTab> Ordered { get; } =
         [AdminInsightsTab.Activity, AdminInsightsTab.Playback, AdminInsightsTab.Problems, AdminInsightsTab.Titles,
          AdminInsightsTab.Library, AdminInsightsTab.People, AdminInsightsTab.Devices, AdminInsightsTab.Bandwidth, AdminInsightsTab.Downloads,
-         AdminInsightsTab.Ai];
+         AdminInsightsTab.Ai, AdminInsightsTab.LiveTv];
 
-    /// <summary>The tabs a server offers: Problems and Downloads only when its capabilities report them (official <c>hasProblems</c>, <c>hasDownloads</c>).</summary>
-    public static IReadOnlyList<AdminInsightsTab> Shown(bool problems, bool downloads = false) =>
-        [.. Ordered.Where(tab => Effective(tab, problems, downloads) == tab)];
+    /// <summary>
+    /// The tabs a server offers: Problems and Downloads only when its capabilities report them (official <c>hasProblems</c>, <c>hasDownloads</c>),
+    /// Live only when it has TV administration (the official page always shows it).
+    /// </summary>
+    public static IReadOnlyList<AdminInsightsTab> Shown(bool problems, bool downloads = false, bool liveTv = false) =>
+        [.. Ordered.Where(tab => Effective(tab, problems, downloads, liveTv) == tab)];
 
     /// <summary>The tab a location renders: the URL's own, except one the server does not offer, which falls back to the live tab.</summary>
-    public static AdminInsightsTab Effective(AdminInsightsTab tab, bool problems, bool downloads = false) =>
-        tab == AdminInsightsTab.Problems && !problems || tab == AdminInsightsTab.Downloads && !downloads ? Default : tab;
+    public static AdminInsightsTab Effective(AdminInsightsTab tab, bool problems, bool downloads = false, bool liveTv = false) =>
+        tab == AdminInsightsTab.Problems && !problems || tab == AdminInsightsTab.Downloads && !downloads ||
+        tab == AdminInsightsTab.LiveTv && !liveTv ? Default : tab;
 
     public static string Wire(this AdminInsightsTab tab) => tab switch
     {
@@ -54,6 +60,7 @@ public static class AdminInsightsTabs
         AdminInsightsTab.Bandwidth => "bandwidth",
         AdminInsightsTab.Downloads => "downloads",
         AdminInsightsTab.Ai => "ai",
+        AdminInsightsTab.LiveTv => "livetv",
         _ => throw new ArgumentOutOfRangeException(nameof(tab), tab, "Unknown Insights tab."),
     };
 
@@ -71,6 +78,7 @@ public static class AdminInsightsTabs
     {
         AdminInsightsTab.Activity => "web.admin.activity.page.title",
         AdminInsightsTab.Playback => "web.admin.insights.tabs.activity",
+        AdminInsightsTab.LiveTv => "web.admin.insights.tabs.liveTv",
         _ => "web.admin.insights.tabs." + tab.Wire(),
     };
 
@@ -78,11 +86,11 @@ public static class AdminInsightsTabs
     public static bool ShowsToolbar(this AdminInsightsTab tab) => tab != AdminInsightsTab.Activity;
 
     /// <summary>Everything but Bandwidth and AI usage, which are kept per UTC day for the whole server (official <c>utcServerTab</c>).</summary>
-    public static bool ShowsLibraryFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab() && tab != AdminInsightsTab.Downloads;
+    public static bool ShowsLibraryFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab() && tab is not (AdminInsightsTab.Downloads or AdminInsightsTab.LiveTv);
 
-    /// <summary>Playback, Problems, Titles, Library, Devices and Downloads; People lists the accounts, Bandwidth and AI usage are server-wide.</summary>
+    /// <summary>Playback, Problems, Titles, Library, Devices, Downloads and Live; People lists the accounts, Bandwidth and AI usage are server-wide.</summary>
     public static bool ShowsAccountFilter(this AdminInsightsTab tab) =>
-        tab is AdminInsightsTab.Playback or AdminInsightsTab.Problems or AdminInsightsTab.Titles or AdminInsightsTab.Library or AdminInsightsTab.Devices or AdminInsightsTab.Downloads;
+        tab is AdminInsightsTab.Playback or AdminInsightsTab.Problems or AdminInsightsTab.Titles or AdminInsightsTab.Library or AdminInsightsTab.Devices or AdminInsightsTab.Downloads or AdminInsightsTab.LiveTv;
 
     public static bool ShowsTimezoneFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab();
 

@@ -34,7 +34,8 @@ public sealed class AdminTvChannelsRegistrationTests
     public void WhatBelongsToAnotherPartOfTheAppIsAskedForAndNotAssumed()
     {
         var setup = Read("src/SiloPlayer/Views/Admin/Tv/AdminTvChannelsPage.Setup.cs");
-        Assert.Contains("CanBuild => CanOpen(NewChannel)", setup);
+        // A template is taken by the page of a new channel only with the section for what it plays.
+        Assert.Contains("CanBuild => CanOpen(NewChannel) && App.Services.GetService<IAdminTvScheduleSectionFactory>() != null", setup);
         Assert.Contains("CanOpen(\"/admin/tv/sources\")", setup);
         Assert.Contains("GetService<IAdminTvGenreChannels>()", setup);
         var page = Read("src/SiloPlayer/Views/Admin/Tv/AdminTvChannelsPage.cs");

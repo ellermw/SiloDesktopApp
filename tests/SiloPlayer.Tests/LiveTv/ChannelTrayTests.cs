@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Core.Services.Tv;
 using SiloPlayer.Services.LiveTv;
 
 namespace SiloPlayer.Tests.LiveTv;
@@ -117,6 +118,42 @@ public sealed class ChannelTrayTests
         kit.Clock.Flush();
         Assert.Equal("a", kit.Player.ChannelId);
         Assert.False(tray.IsOpen);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WholeLineupPicksReplaceThePlayingCollectionOnlyOnSuccess(bool search)
+    {
+        var server = new ChannelListServer { Channels = [new("a", "Movies", "1"), new("b", "Garden", "6")], HasProgram = _ => true };
+        server.Collections["movies"] = ("Movies", ["a"]);
+        using var list = new ChannelListKit(server, "a");
+        list.Model.ChooseGroup("collection:movies");
+        server.H.Pump();
+        var kit = new ChannelKit();
+        Assert.Equal("movies", list.Model.PickBrowse.CollectionId);
+        kit.Player.Start("a", browse: list.Model.PickBrowse);
+        kit.Show();
+        list.Model.Picked += id => kit.Player.Pick(id, list.Model.PickBrowse);
+        if (search)
+        {
+            list.Search("garden");
+            Assert.True(list.Model.EnterInSearch());
+        }
+        else
+        {
+            list.Type("6");
+            server.H.Advance(.3);
+            Assert.Contains("from_number=6", list.Asked);
+            list.Model.Pick(Assert.Single(list.View.Rows, row => row.Channel.Number == "6"));
+        }
+        Assert.Equal(["b"], list.Picked);
+        Assert.Equal("movies", kit.Player.Browse.CollectionId);
+        kit.Show();
+        Assert.Equal("b", kit.Player.ChannelId);
+        var reopened = LiveBrowse.Parse(kit.Player.GuideAddress.ToString()).Restore(new() { CollectionId = "movies" });
+        Assert.True(reopened.ShowsAll);
+        Assert.Empty(reopened.Search);
     }
 
     [Fact]

@@ -522,6 +522,7 @@ internal static class AdminInsightsTextKeys
         "web.admin.insights.tabs.devices",
         "web.admin.insights.tabs.downloads",
         "web.admin.insights.tabs.library",
+        "web.admin.insights.tabs.liveTv",
         "web.admin.insights.tabs.people",
         "web.admin.insights.tabs.problems",
         "web.admin.insights.tabs.titles",

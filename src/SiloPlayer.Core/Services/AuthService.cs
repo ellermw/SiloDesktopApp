@@ -197,7 +197,7 @@ public partial class AuthService : IDisposable
         if (refreshed) RaiseSafely(ProfileChanged);
     }
 
-    public void SelectProfile(string profileId, string? profileToken = null, Profile? profile = null)
+    public void SelectProfile(string profileId, string? profileToken = null, Profile? profile = null, bool keepIdentity = false)
     {
         string? serverUrl;
         long generation;
@@ -207,7 +207,7 @@ public partial class AuthService : IDisposable
             viewingAs = _viewAsAdmin != null;
             SelectedProfileId = profileId;
             SelectedProfile = profile?.Id == profileId ? profile : SelectedProfile?.Id == profileId ? SelectedProfile : null;
-            _apiClient.SetProfile(profileId, profileToken);
+            _apiClient.SetProfile(profileId, profileToken, keepIdentity);
             serverUrl = _sessionServerUrl;
             generation = _sessionGeneration;
         }

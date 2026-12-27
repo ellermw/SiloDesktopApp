@@ -37,7 +37,11 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private readonly AdminInsightsApi? _insights;
     private readonly AdminInsightsRefreshGate? _refreshGate;
     private readonly DashboardLayoutWrites? _writes = WritesFromServices();
+    private readonly AdminTvSourceAttention? _sourceAttention = SourceAttentionFromServices();
+    private bool _followsSources;
+    private string? _attentionKey;
     private readonly ToastService? _toast;
+    private readonly AdminLiveViewersStore? _liveViewers = LiveViewersFromServices();
     private readonly IDashboardLayoutCache _cache;
     private readonly TimeProvider _time;
     private readonly Grid _root = new();
@@ -95,6 +99,31 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         try { return App.Services.GetService<DashboardLayoutWrites>(); }
         catch (InvalidOperationException) { return null; }
     }
+
+    /// <summary>The people watching live channels. The shell asks for them while Admin is shown; without a shell nobody does.</summary>
+    private static AdminLiveViewersStore? LiveViewersFromServices()
+    {
+        try { return App.Services.GetService<AdminLiveViewersStore>(); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>The live channel sources that need the administrator (official useLiveTvAttention); absent in a host without app services.</summary>
+    private static AdminTvSourceAttention? SourceAttentionFromServices()
+    {
+        try { return App.Services.GetService<AdminTvSourceAttention>(); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>Reads the sources only while the Dashboard is on show for its administrator.</summary>
+    private void FollowSources(bool follow)
+    {
+        if (_sourceAttention == null || follow == _followsSources) return;
+        _followsSources = follow;
+        if (follow) _sourceAttention.Changed += OnSourceAttentionChanged;
+        else _sourceAttention.Changed -= OnSourceAttentionChanged;
+    }
+
+    private void OnSourceAttentionChanged() => DispatcherQueue.TryEnqueue(() => { if (_active && _followsSources) RenderAttention(); });
 
     /// <summary>The account-scoped arrangement cache beside the app settings; it never holds credentials.</summary>
     internal static IDashboardLayoutCache DefaultLayoutCache() => new DashboardFileLayoutCache(System.IO.Path.Combine(
@@ -290,7 +319,9 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         foreach (var key in new[] { DashboardDataStore.Stats, DashboardDataStore.Sessions, DashboardDataStore.Libraries, DashboardDataStore.Users })
             _pageMounts.Add(_store.Mount(key));
         _pageMounts.AddRange(_store.MountAttention());
+        FollowSources(true);
         _ = LoadLayoutAsync(_sync, _store);
+        _ = _liveViewers?.EnsureAsync();
         RenderAll();
     }
 
@@ -330,6 +361,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _feed = null;
         foreach (var mount in _pageMounts) mount.Dispose();
         _pageMounts.Clear();
+        FollowSources(false);
         foreach (var frame in _frames.Values) _grid.Children.Remove(frame);
         _frames.Clear();
         if (store != null)
@@ -499,7 +531,11 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _updatedLabel.VerticalAlignment = VerticalAlignment.Center;
         _headerGroup.Children.Add(_updatedLabel);
         var refresh = OutlineButton(DashboardText.T("web.admin.dashboard.page.refresh"),
-            "refresh-cw", async (_, _) => { if (_store is { } s) await s.RefreshDashboardAsync(manual: true, freshInsights: true); });
+            "refresh-cw", async (_, _) =>
+            {
+                if (_store is { IsCurrent: true } s)
+                    await s.RefreshDashboardAsync(manual: true, freshInsights: true, liveViewers: _liveViewers);
+            });
         refresh.MinWidth = 132;
         var customize = OutlineButton(DashboardText.T("web.admin.dashboard.page.customize"),
             "layout-dashboard", (_, _) => ToggleCustomizing());
@@ -549,10 +585,14 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
 
     private void RenderAttention()
     {
-        var attention = _store?.Attention();
-        _attention.Content = attention is { } a
-            ? DashboardAttentionNotice.Create(a.Visible, _store!.AttentionSaving, item => _store?.DismissAttention(item), _grid.Mode, _viewportWidth)
-            : null;
+        // Sources of live channels come before the settings, and cannot be hidden.
+        DashboardHealthItem[] items = _store is { } store ? [.. _sourceAttention?.Items ?? [], .. store.Attention().Visible] : [];
+        var saving = _store?.AttentionSaving == true;
+        // A read that says the same draws nothing anew: the keyboard stays on the entry it is on.
+        var key = items.Length == 0 ? "" : string.Join('\n', items.Append<object>(saving).Append(_grid.Mode).Append(_viewportWidth >= 1280));
+        if (key == _attentionKey) return;
+        _attentionKey = key;
+        _attention.Content = DashboardAttentionNotice.Create(items, saving, item => _store?.DismissAttention(item), _grid.Mode, _viewportWidth, OpenHrefFor);
         _attention.Visibility = _attention.Content == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -642,6 +682,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
                 var context = new DashboardWidgetContext
                 {
                     Store = store,
+                    Live = _liveViewers,
                     Id = entry.Id,
                     Range = DashboardLayoutDocument.EffectiveRange(entry),
                     SetRange = range => _sync?.SetWidgetRange(entry.Id, range),

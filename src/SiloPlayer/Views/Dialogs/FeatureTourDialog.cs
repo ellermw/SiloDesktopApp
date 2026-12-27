@@ -153,6 +153,10 @@ public sealed partial class FeatureTourDialog : ContentDialog
         PrimaryButtonText = step.Kind == "handoff"
             ? step.Title ?? AppStrings.Get("web.onboarding.tour.finish")
             : _index == _steps.Count - 1 ? AppStrings.Get("common.done") : _index == 0 ? AppStrings.Get("web.onboarding.tour.showMe") : AppStrings.Get("web.onboarding.tour.next");
+        // The WebUI reads the picker's first page on the step that offers it (official #6451).
+        if (step.Kind == "handoff" && string.Equals(step.Route?.TrimEnd('/'), "/taste-seed", StringComparison.OrdinalIgnoreCase)
+            && App.Services.GetService<RecommendationsApi>() is { } recommendations)
+            SiloPlayer.ViewModels.TasteSeedReads.Prefetch(recommendations);
         ReflowPresentation();
     }
 

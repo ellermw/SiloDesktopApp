@@ -12,9 +12,10 @@ public sealed class CurrentPeopleOnboardingParitySourceTests
         Assert.Contains("Interlocked.Exchange(ref _filmographyCts, cts)", person);
         Assert.Contains("ReferenceEquals(_filmographyCts, cts)", person);
         Assert.Contains("ViewModel.Cancel();", ReadRepoFile("src", "SiloPlayer", "Views", "PersonDetailPage.xaml.cs"));
-        Assert.Contains("Interlocked.Exchange(ref _loadMoreCts, ownerCts)", taste);
-        Assert.Contains("ReferenceEquals(_loadMoreCts, ownerCts)", taste);
-        Assert.Contains("HasReachedEnd", taste);
+        // A new load retires the old reads and draws only its own session.
+        Assert.Contains("Retire(Interlocked.Exchange(ref _loadCts, owner));", taste);
+        Assert.Contains("if (_session != null) _session.Changed -= Sync;", taste);
+        Assert.Contains("var session = _session = new TasteSeedSession(recommendationsApi);", taste);
     }
 
     [Fact]
@@ -98,13 +99,13 @@ public sealed class CurrentPeopleOnboardingParitySourceTests
         Assert.Contains("_returningFromSettings = e.Parameter is true;", picker);
         Assert.Contains("Cancel_Click(object sender, RoutedEventArgs e)\n        => ReturnFromPicker(completed: false);", picker);
         Assert.Contains("ReturnFromPicker(completed: true);", picker);
-        Assert.Contains("if (_returningFromSettings)\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(SettingsPage), \"Playback\");", picker);
+        Assert.Contains("if (_returningFromSettings)\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(SettingsPage), \"Personalize\");", picker);
         Assert.Contains("else if (completed)\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<RecommendationsPage>();", picker);
         Assert.Contains("else\n        {\n            App.Services.GetRequiredService<NavigationService>().NavigateReplacingCurrentEntry<HomePage>();", picker);
     }
 
     [Fact]
-    public void TasteSeedUsesCurrentWidthAndReturnsToPlaybackSettings()
+    public void TasteSeedUsesCurrentWidthAndReturnsToPersonalizeSettings()
     {
         var markup = ReadRepoFile("src", "SiloPlayer", "Views", "TasteSeedPage.xaml");
         var page = ReadRepoFile("src", "SiloPlayer", "Views", "TasteSeedPage.xaml.cs");
@@ -115,9 +116,10 @@ public sealed class CurrentPeopleOnboardingParitySourceTests
         Assert.Contains("That's everything popular on this server.", markup);
         Assert.Contains("ItemsSource=\"{x:Bind SkeletonItems}\"", markup);
         Assert.Contains("Enumerable.Range(0, 24)", page);
-        Assert.Contains("AutomationProperties.Name=\"{x:Bind AccessibleName, Mode=OneWay}\"", markup);
+        var card = ReadRepoFile("src", "SiloPlayer", "Controls", "TasteSeedCard.cs");
+        Assert.Contains("AutomationProperties.SetName(this, _card.AccessibleName);", card);
         Assert.Contains("web.home.tasteSeed.deselectTitle", viewModel);
-        Assert.Contains("typeof(SettingsPage), \"Playback\"", page);
+        Assert.Contains("typeof(SettingsPage), \"Personalize\"", page);
     }
 
     private static string ReadRepoFile(params string[] parts)

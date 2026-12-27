@@ -691,8 +691,16 @@
                     </Grid>
                 </Border>
 
-                <!-- Page content -->
-                <Frame x:Name="ContentFrame" Grid.Row="2" CacheSize="16" />
+                <!-- Page content. A docked Live channel has its bar above it, and may stand the Live page in its place. -->
+                <Grid Grid.Row="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border x:Name="LiveDockRow" Visibility="Collapsed" />
+                    <Frame x:Name="ContentFrame" Grid.Row="1" CacheSize="16" />
+                    <Border x:Name="LiveDockGuideHost" Grid.Row="1" Visibility="Collapsed" />
+                </Grid>
                 <Grid x:Name="AudiobookMiniPlayerDock" Grid.Row="3" />
 
             </Grid>

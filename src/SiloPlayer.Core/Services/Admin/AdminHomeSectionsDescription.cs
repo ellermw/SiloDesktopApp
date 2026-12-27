@@ -226,6 +226,9 @@ public static class AdminHomeSectionsDescription
     /// <summary>"12 titles".</summary>
     public static string TitleCount(long count) => T("web.home.rows.describe.titleCount", AdminHomeSectionsText.Count(count));
 
+    /// <summary>"12 channels", for an On Now row.</summary>
+    public static string ChannelCount(long count) => T("web.home.rows.describe.channelCount", AdminHomeSectionsText.Count(count));
+
     /// <summary>The switch's accessible name says what it does.</summary>
     public static string SwitchLabel(string title, bool shown) => T("web.home.rows.describe.switchAdmin", new { shown = shown ? "yes" : "no", row = title });
 

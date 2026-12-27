@@ -27,7 +27,13 @@ public partial class ProfileSelectViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanUseProfileCards))]
     private bool _isManagementBusy;
-    public bool CanUseProfileCards => !IsManagementBusy;
+    /// <summary>What the last profile was playing is ending before the chosen one is selected.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanUseProfileCards))]
+    private bool _isEndingPlayback;
+    public bool CanUseProfileCards => !IsManagementBusy && !IsEndingPlayback;
+    /// <summary>Ends playback when another profile than the active one is about to be selected.</summary>
+    public Func<string, Task<bool>>? BeforeProfileSwitch { get; set; }
     public event Action? ManageProfilesSelected;
 
     public async Task BeginManagementAsync(bool adding)
@@ -61,7 +67,10 @@ public partial class ProfileSelectViewModel : ObservableObject
                 // Management deliberately changes the browsing identity and uses a
                 // dedicated destination: no Home/favorites-onboarding transition.
                 IsPinRequired = false; Pin = "";
-                _authService.SelectProfile(primary.Id, proof, primary);
+                var ended = await EndPlaybackBeforeSwitchAsync(primary.Id);
+                if (!Current()) return;
+                if (!ended) { CancelManagement(); return; }
+                _authService.SelectProfile(primary.Id, proof, primary, keepIdentity: true);
                 _catalogApi.InvalidateLibraryCache();
                 PersistProfile(primary);
                 CancelManagement();
@@ -405,14 +414,26 @@ public partial class ProfileSelectViewModel : ObservableObject
 
     // A profile goes straight to Home. The favorites picker is offered only by the
     // feature tour and Settings (official #6219).
-    private Task ActivateProfileAsync(Profile profile, string? profileToken)
+    private async Task ActivateProfileAsync(Profile profile, string? profileToken)
     {
-        _authService.SelectProfile(profile.Id, profileToken, profile);
+        var revision = _pinRevision;
+        var session = _authService.SessionGeneration;
+        if (!await EndPlaybackBeforeSwitchAsync(profile.Id)) return;
+        // The viewer left, signed out or chose another profile meanwhile.
+        if (revision != _pinRevision || session != _authService.SessionGeneration) return;
+        _authService.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
         _catalogApi.InvalidateLibraryCache();
 
         PersistProfile(profile);
         ProfileSelected?.Invoke();
-        return Task.CompletedTask;
+    }
+
+    private async Task<bool> EndPlaybackBeforeSwitchAsync(string profileId)
+    {
+        if (BeforeProfileSwitch is not { } end) return true;
+        IsEndingPlayback = true;
+        try { return await end(profileId); }
+        finally { IsEndingPlayback = false; }
     }
 
     public void CancelProfileLoad()

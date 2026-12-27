@@ -33,6 +33,10 @@ internal static partial class AdminMonitorShellNativeFixture
         public bool HasDownloads, FailDownloads, FailDownloadsNext;
         public TaskCompletionSource? HoldDownloads, HoldDownloadsCancellation;
         public int DownloadsRevision;
+        /// <summary>Live (official #7062): whether the server has TV administration, failing and empty reads, held reads, and a changed row for a re-read.</summary>
+        public bool HasLiveTv, LiveEmpty, FailLive, FailLiveHistory, FailLiveHistoryNext;
+        public TaskCompletionSource? HoldTvSettings, HoldLive, HoldLiveHistory;
+        public int LiveRevision;
         public int AccountCount;
         public string? Layout;
         public string ETag = "\"L0\"";
@@ -123,6 +127,21 @@ internal static partial class AdminMonitorShellNativeFixture
             {
                 lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
                 return Json("{\"items\":[],\"page\":{\"has_more\":false}}");
+            }
+            if (path == "/api/v2/admin/tv/settings")
+            {
+                if (state.HoldTvSettings is { } heldSettings) await heldSettings.Task.WaitAsync(ct);
+                return state.HasLiveTv ? Json("{\"enabled\":true,\"live_enabled\":true}") : Problem(HttpStatusCode.NotFound, "not_found");
+            }
+            if (path is "/api/v2/admin/tv/live/insights" or "/api/v2/admin/tv/live/history")
+            {
+                lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
+                var list = path.EndsWith("/history", StringComparison.Ordinal);
+                if (!list && state.HoldLive is { } heldLive) await heldLive.Task.WaitAsync(ct);
+                if (list && state.HoldLiveHistory is { } heldHistory) await heldHistory.Task.WaitAsync(ct);
+                if (!list && state.FailLive || list && (state.FailLiveHistory || state.FailLiveHistoryNext && query.Contains("cursor=", StringComparison.Ordinal)))
+                    return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+                return Json(list ? InsightsLiveData.History(query, state) : InsightsLiveData.Summary(state));
             }
             if (path == "/api/v2/admin/media-transfers")
             {
