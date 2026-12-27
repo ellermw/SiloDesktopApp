@@ -285,7 +285,7 @@ internal static class DownloadsPageNativeFixture
                 Entry("d-hidden", "movie-5", null, "ready", "original", "remux", 1_200_000, 14),
             };
             if (removed) entries.RemoveAll(entry => entry.Contains("\"d-revoked\"", StringComparison.Ordinal));
-            return $$"""{"items":[{{string.Join(",", entries)}}],"page":{"has_more":false}}""";
+            return "{\"items\":[" + string.Join(",", entries) + "],\"page\":{\"has_more\":false}}";
         }
 
         private string Cards()

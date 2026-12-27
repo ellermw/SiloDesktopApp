@@ -15,7 +15,7 @@ public sealed class DownloadsPageTests
     private static string Entry(string id, string content, string? episode, string status, int revision = 1, string extra = "")
         => $$"""{"id":"{{id}}","content_id":"{{content}}",{{(episode == null ? "" : $"\"episode_id\":\"{episode}\",")}}"device_id":"device","media_file_id":"4","status":"{{status}}","revision":{{revision}}{{extra}}}""";
 
-    private static string Page(params string[] entries) => $$"""{"items":[{{string.Join(",", entries)}}],"page":{"has_more":false}}""";
+    private static string Page(params string[] entries) => "{\"items\":[" + string.Join(",", entries) + "],\"page\":{\"has_more\":false}}";
 
     [Fact]
     public async Task TitlesComeFromOneBatchReadAndALaterReadChangesTheSameRows()
