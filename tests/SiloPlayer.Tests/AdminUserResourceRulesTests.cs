@@ -160,6 +160,27 @@ public sealed class AdminUserResourceRulesTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ReloadKeepsCompatibleServerDownloadChanges(bool originallyEnabled, bool serverEnabled)
+    {
+        var baseline = AdminAccessGroupBody.Stored(J(Stored));
+        baseline["download_allowed"] = originallyEnabled;
+        baseline["download_transcode_allowed"] = originallyEnabled;
+        var local = (JsonObject)baseline.DeepClone();
+        local["download_allowed"] = true;
+        local["download_transcode_allowed"] = false;
+        var server = (JsonObject)baseline.DeepClone();
+        server["download_allowed"] = serverEnabled;
+        server["download_transcode_allowed"] = serverEnabled;
+
+        var merged = AdminAccessGroupBody.Rebase(baseline, local, server, out var conflicts);
+        Assert.Empty(conflicts);
+        Assert.True(AdminAccessGroupBody.Same(server, merged));
+        Assert.True(AdminAccessGroupBody.Same(server, AdminAccessGroupBody.ForSave(merged)));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void ReloadKeepsTheLocalDownloadPolicyWhenTheOtherSwitchChanged(bool enableConversion)
