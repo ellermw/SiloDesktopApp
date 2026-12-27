@@ -40,7 +40,7 @@
     <Color x:Key="AccentColor">#E8E8EC</Color>
     <!-- The accent as borders, rings and selected-state outlines draw it (official #5729): lightened to 3:1 on Cinema Dark when a server accent is set. -->
     <Color x:Key="AccentMarkColor">#E8E8EC</Color>
-    <!-- Text and icons in the accent (official #5729 --primary-text): lightened to 4.5:1 when a server accent is set. -->
+    <!-- Text and icons in the accent (official #5729, the primary-text variable): lightened to 4.5:1 when a server accent is set. -->
     <Color x:Key="AccentTextColor">#E8E8EC</Color>
     <Color x:Key="AmbientColor">#E8E8EC</Color>
     <Color x:Key="AccentHoverColor">#D3D3D7</Color>
