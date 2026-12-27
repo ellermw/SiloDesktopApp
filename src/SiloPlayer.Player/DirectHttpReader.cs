@@ -13,6 +13,7 @@ internal sealed class DirectHttpReader : IDisposable
     private HttpClient _client;
     private readonly Func<HttpMessageHandler> _handlerFactory;
     private readonly Uri _uri;
+    private readonly Uri? _serverOrigin;
     private readonly Func<double> _duration;
     private readonly CancellationTokenSource _stop = new();
     private HttpResponseMessage? _response;
@@ -51,9 +52,11 @@ internal sealed class DirectHttpReader : IDisposable
     public DirectHttpReader(string url, Func<double> duration, Func<HttpMessageHandler>? handlerFactory = null)
         : this(url, duration, handlerFactory, null) { }
 
-    public DirectHttpReader(string url, Func<double> duration, Func<HttpMessageHandler>? handlerFactory, PlaybackDiagnostics? diagnostics)
+    public DirectHttpReader(string url, Func<double> duration, Func<HttpMessageHandler>? handlerFactory, PlaybackDiagnostics? diagnostics,
+        Uri? serverOrigin = null)
     {
         _uri = new Uri(url);
+        _serverOrigin = serverOrigin;
         _streamExpires = ReadExpiry(_uri);
         _duration = duration;
         _diagnostics = diagnostics;
@@ -238,11 +241,9 @@ internal sealed class DirectHttpReader : IDisposable
                 {
                     response = await PlaybackDeliveryHttp.SendAsync(_client, _uri, destination =>
                     {
-                        var request = new HttpRequestMessage(HttpMethod.Get, destination)
-                        {
-                            Version = HttpVersion.Version20,
-                            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-                        };
+                        var request = PlaybackDeliveryHttp.CreateRequest(HttpMethod.Get, destination, _serverOrigin);
+                        request.Version = HttpVersion.Version20;
+                        request.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
                         request.Headers.Range = new RangeHeaderValue(Position, last);
                         if (_entityTag != null)
                             request.Headers.IfRange = new RangeConditionHeaderValue(new EntityTagHeaderValue(_entityTag));

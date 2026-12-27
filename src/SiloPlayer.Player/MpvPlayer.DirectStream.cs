@@ -21,6 +21,7 @@ public sealed partial class MpvPlayer
         /// <summary>This load's handler (a direct session's gateway handler); null uses <see cref="DirectHttpHandlerFactory"/>.</summary>
         // Not a constructor parameter: tests build this class by reflection with the URL alone.
         public Func<HttpMessageHandler>? HandlerFactory { get; init; }
+        public Uri? ServerOrigin { get; init; }
         public volatile bool Failed;
         public volatile bool Settled;
         public readonly DirectTrackRefresh Refresh = new();
@@ -112,7 +113,7 @@ public sealed partial class MpvPlayer
         return true;
     }
 
-    private string PrepareNativeDirectInput(string url, Func<HttpMessageHandler>? handlerFactory = null)
+    private string PrepareNativeDirectInput(string url, Func<HttpMessageHandler>? handlerFactory, Uri? serverOrigin)
     {
         if (_directOpen == null)
         {
@@ -122,7 +123,7 @@ public sealed partial class MpvPlayer
             if (mpv_stream_cb_add_ro(_mpvHandle, "silo-direct", IntPtr.Zero, _directOpen) < 0)
                 throw new InvalidOperationException("Cannot register direct file reader.");
         }
-        var request = new DirectRequest(url) { HandlerFactory = handlerFactory };
+        var request = new DirectRequest(url) { HandlerFactory = handlerFactory, ServerOrigin = serverOrigin };
         Volatile.Write(ref _directRequest, request);
         Volatile.Write(ref _directDuration, 0);
         return request.Key;
@@ -145,7 +146,8 @@ public sealed partial class MpvPlayer
         {
             var request = Volatile.Read(ref _directRequest);
             if (request == null || Marshal.PtrToStringUTF8(uri) != request.Key) return -13;
-            var reader = new DirectHttpReader(request.Url, () => Volatile.Read(ref _directDuration), request.HandlerFactory ?? DirectHttpHandlerFactory, _diagnostics);
+            var reader = new DirectHttpReader(request.Url, () => Volatile.Read(ref _directDuration),
+                request.HandlerFactory ?? DirectHttpHandlerFactory, _diagnostics, request.ServerOrigin);
             var context = new DirectContext(reader, request);
             reader.ViewerPaused = () => IsPaused && request.Settled && !request.Refresh.BlocksRead(context.ReadGeneration) &&
                 ReferenceEquals(Volatile.Read(ref _directRequest), request);

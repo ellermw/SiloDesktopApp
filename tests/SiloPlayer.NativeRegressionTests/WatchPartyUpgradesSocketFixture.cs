@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.ViewModels;
 
 internal static class WatchPartyUpgradesSocketFixture
@@ -29,6 +30,8 @@ internal static class WatchPartyUpgradesSocketFixture
         async Task<WebSocket> OpenAsync()
         {
             var connection = await listener.GetContextAsync().WaitAsync(deadline.Token);
+            Require(connection.Request.Headers["X-Silo-Client-Version"] == InstalledClientVersion.Current,
+                "The room upgrade did not send the installed client version.");
             return (await connection.AcceptWebSocketAsync("silo.room.v2")).WebSocket;
         }
 

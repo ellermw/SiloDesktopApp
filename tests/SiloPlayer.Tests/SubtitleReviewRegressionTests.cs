@@ -223,7 +223,10 @@ public sealed class SubtitleReviewRegressionTests
         var text = prefetch.IndexOf("var read = await SubtitleSidecarReader.ReadAsync(", StringComparison.Ordinal);
         Assert.True(bitmap >= 0 && download > bitmap && text > download);
         var fallback = Between(prefetch, "async Task<SubtitlePrefetchOutcome> ReadUrlFallbackAsync()", "        try\n        {");
-        Assert.Contains("await SubtitleSidecarDownloadClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, fallbackBudget.Token)", fallback);
+        Assert.Contains("await PlaybackDeliveryHttp.SendSidecarAsync(SubtitleSidecarDownloadClient, url, serverOrigin, fallbackBudget.Token)", fallback);
+        var delivery = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer.Core", "Services", "PlaybackDeliveryHttp.cs"));
+        Assert.Contains("CreateRequest(HttpMethod.Get, destination, serverOrigin)", delivery);
+        Assert.Contains("client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)", delivery);
         Assert.Contains("SubtitleSidecarFile.DownloadExtension(response.Content.Headers.ContentType?.MediaType, url, track.Codec)", fallback);
         Assert.Contains("SubtitleSidecarFile.DownloadMaxBytes(extension)", fallback);
         Assert.Contains("new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,", fallback);
@@ -288,7 +291,7 @@ public sealed class SubtitleReviewRegressionTests
         Assert.DoesNotContain("mpv.AddSubtitle(", prefetch);
         Assert.Contains("SubtitleSidecarFile.DownloadExtension(", prefetch);
         var fallback = Between(prefetch, "async Task<SubtitlePrefetchOutcome> ReadUrlFallbackAsync()", "        try\n        {");
-        var download = fallback.IndexOf("await SubtitleSidecarDownloadClient.GetAsync(", StringComparison.Ordinal);
+        var download = fallback.IndexOf("await PlaybackDeliveryHttp.SendSidecarAsync(SubtitleSidecarDownloadClient,", StringComparison.Ordinal);
         var headerLimit = fallback.IndexOf("response.Content.Headers.ContentLength > maxBytes", StringComparison.Ordinal);
         var streamLimit = fallback.IndexOf("total + read > maxBytes", StringComparison.Ordinal);
         var write = fallback.IndexOf("await file.WriteAsync(chunk.AsMemory(0, read), fallbackBudget.Token)", StringComparison.Ordinal);
@@ -318,13 +321,15 @@ public sealed class SubtitleReviewRegressionTests
         Assert.Contains("ReferenceEquals(selection, Volatile.Read(ref _subtitleReadOperation)) && !selection.Token.IsCancellationRequested", prefetch);
         Assert.Contains("await watch;", prefetch);
         Assert.Contains("bounded.CancelAfter(TimeSpan.FromMinutes(10))", prefetch);
-        Assert.Equal(1, prefetch.Split("SubtitleSidecarDownloadClient.GetAsync", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, prefetch.Split("PlaybackDeliveryHttp.SendSidecarAsync", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("SubtitleSidecarDownloadClient.GetAsync", prefetch);
         Assert.Contains("allowUrlFallback = !read.WasBusy;", prefetch);
         Assert.Equal(2, prefetch.Split("read.CanUseUrlFallback ? await ReadUrlFallbackAsync()", StringSplitOptions.None).Length - 1);
         Assert.Contains("SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient", prefetch);
         Assert.Contains("if (read.Outcome == SubtitleSidecarReadOutcome.Busy) return SubtitlePrefetchOutcome.Busy;", prefetch);
         Assert.DoesNotContain("SubtitleSyncDownloadClient", prefetch);
-        Assert.Contains("SubtitleSidecarDownloadClient = new() { Timeout = Timeout.InfiniteTimeSpan }", service);
+        Assert.Contains("SubtitleSidecarDownloadClient = new(PlaybackDeliveryHttp.CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan }", service);
+        Assert.Contains("SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient, url, track.Codec, bounded.Token, serverOrigin: serverOrigin)", prefetch);
         Assert.Contains("if (generation != _subtitleSidecarGeneration || !CurrentOwner()) return SubtitlePrefetchOutcome.Retired;", prefetch);
         Assert.Contains("currentOwner?.Invoke() != false", prefetch);
         var textReader = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer.Core", "Services", "SubtitleSidecarReader.cs"));

@@ -40,7 +40,8 @@ public class SubtitleSyncBehaviorTests
         var reload = source[start..end];
         Assert.Contains("PlaybackManager.RequiresSubtitleAccountAuthentication(authority.BaseUrl, pair.Value.FullUrl)", reload);
         Assert.Contains("? scope.ApiClient.CreateAuthenticatedRequest(authority, HttpMethod.Get, pair.Value.FullUrl)", reload);
-        Assert.Contains(": new HttpRequestMessage(HttpMethod.Get, pair.Value.FullUrl)", reload);
+        Assert.Contains("? await downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, bounded.Token)", reload);
+        Assert.Contains(": await PlaybackDeliveryHttp.SendSidecarAsync(downloadClient, new Uri(pair.Value.FullUrl), new Uri(authority.BaseUrl), bounded.Token, refresh: true)", reload);
         Assert.Contains("response.Content.Headers.ContentLength > SubtitleSidecarFile.MaxBytes", reload);
         Assert.Contains("buffer.Length + read > SubtitleSidecarFile.MaxBytes", reload);
         Assert.Contains("body.ReadAsync(chunk, bounded.Token)", reload);
