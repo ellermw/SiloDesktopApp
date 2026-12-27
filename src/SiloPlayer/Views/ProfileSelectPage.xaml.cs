@@ -18,7 +18,7 @@ public sealed partial class ProfileSelectPage : Page
     public ProfileSelectPage()
     {
         ViewModel = App.Services.GetRequiredService<ProfileSelectViewModel>();
-        ViewModel.BeforeProfileSwitch = id => App.Services.GetService<PlayerService>()?.CloseBeforeProfileSwitchAsync(id) ?? Task.CompletedTask;
+        ViewModel.BeforeProfileSwitch = id => App.Services.GetService<PlayerService>()?.CloseBeforeProfileSwitchAsync(id) ?? Task.FromResult(true);
         this.InitializeComponent();
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); ViewModel.RefreshLocalizedText(); });
         SizeChanged += (_, args) =>

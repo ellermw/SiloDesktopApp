@@ -33,7 +33,7 @@ public partial class ProfileSelectViewModel : ObservableObject
     private bool _isEndingPlayback;
     public bool CanUseProfileCards => !IsManagementBusy && !IsEndingPlayback;
     /// <summary>Ends playback when another profile than the active one is about to be selected.</summary>
-    public Func<string, Task>? BeforeProfileSwitch { get; set; }
+    public Func<string, Task<bool>>? BeforeProfileSwitch { get; set; }
     public event Action? ManageProfilesSelected;
 
     public async Task BeginManagementAsync(bool adding)
@@ -67,8 +67,9 @@ public partial class ProfileSelectViewModel : ObservableObject
                 // Management deliberately changes the browsing identity and uses a
                 // dedicated destination: no Home/favorites-onboarding transition.
                 IsPinRequired = false; Pin = "";
-                await EndPlaybackBeforeSwitchAsync(primary.Id);
+                var ended = await EndPlaybackBeforeSwitchAsync(primary.Id);
                 if (!Current()) return;
+                if (!ended) { CancelManagement(); return; }
                 _authService.SelectProfile(primary.Id, proof, primary, keepIdentity: true);
                 _catalogApi.InvalidateLibraryCache();
                 PersistProfile(primary);
@@ -416,7 +417,7 @@ public partial class ProfileSelectViewModel : ObservableObject
     {
         var revision = _pinRevision;
         var session = _authService.SessionGeneration;
-        await EndPlaybackBeforeSwitchAsync(profile.Id);
+        if (!await EndPlaybackBeforeSwitchAsync(profile.Id)) return;
         // The viewer left, signed out or chose another profile meanwhile.
         if (revision != _pinRevision || session != _authService.SessionGeneration) return;
         _authService.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
@@ -426,11 +427,11 @@ public partial class ProfileSelectViewModel : ObservableObject
         ProfileSelected?.Invoke();
     }
 
-    private async Task EndPlaybackBeforeSwitchAsync(string profileId)
+    private async Task<bool> EndPlaybackBeforeSwitchAsync(string profileId)
     {
-        if (BeforeProfileSwitch is not { } end) return;
+        if (BeforeProfileSwitch is not { } end) return true;
         IsEndingPlayback = true;
-        try { await end(profileId); }
+        try { return await end(profileId); }
         finally { IsEndingPlayback = false; }
     }
 

@@ -13,7 +13,7 @@ public sealed class ProfileSwitchPlaybackTests
     public async Task AnotherProfileIsSelectedOnlyAfterPlaybackEnded()
     {
         using var kit = new Kit();
-        var ended = new TaskCompletionSource();
+        var ended = new TaskCompletionSource<bool>();
         var asked = new List<string>();
         kit.Model.BeforeProfileSwitch = id => { asked.Add(id); return ended.Task; };
         var selected = 0;
@@ -28,7 +28,7 @@ public sealed class ProfileSwitchPlaybackTests
         Assert.False(kit.Model.CanUseProfileCards);
         Assert.False(kit.Model.IsLoading); // The cards stay where they are: no skeleton takes their place.
 
-        ended.SetResult();
+        ended.SetResult(true);
         await choosing;
         Assert.Equal("second", kit.Auth.SelectedProfileId);
         Assert.False(kit.Client.IsCurrentIdentityContext(before));
@@ -40,15 +40,38 @@ public sealed class ProfileSwitchPlaybackTests
     public async Task AChoiceTheViewerLeftWhilePlaybackEndedIsDropped(bool signedOut)
     {
         using var kit = new Kit();
-        var ended = new TaskCompletionSource();
+        var ended = new TaskCompletionSource<bool>();
         kit.Model.BeforeProfileSwitch = _ => ended.Task;
         kit.Model.ProfileSelected += () => Assert.Fail("A departed picker entered the app.");
         var choosing = kit.Model.SelectProfileCommand.ExecuteAsync(new Profile { Id = "second", Name = "Second" });
         if (signedOut) kit.Auth.SetTokens("another-access", "another-refresh", 86400);
         else kit.Model.CancelProfileLoad();
-        ended.SetResult();
+        ended.SetResult(true);
         await choosing;
         Assert.NotEqual("second", kit.Auth.SelectedProfileId);
+        Assert.True(kit.Model.CanUseProfileCards);
+    }
+
+    [Theory] [InlineData(false)] [InlineData(true)]
+    public async Task IncompletePlaybackCloseKeepsTheCurrentProfile(bool managing)
+    {
+        using var kit = new Kit();
+        var primary = new Profile { Id = "second", Name = "Second", IsPrimary = true };
+        kit.Model.Profiles.Add(primary);
+        var before = kit.Client.CaptureIdentityContext();
+        string? asked = null;
+        kit.Model.BeforeProfileSwitch = id => { asked = id; return Task.FromResult(false); };
+        var navigated = false;
+        kit.Model.ProfileSelected += () => navigated = true;
+        kit.Model.ManageProfilesSelected += () => navigated = true;
+
+        if (managing) await kit.Model.BeginManagementAsync(adding: false);
+        else await kit.Model.SelectProfileCommand.ExecuteAsync(primary);
+
+        Assert.Equal("second", asked);
+        Assert.Equal("first", kit.Auth.SelectedProfileId);
+        Assert.True(kit.Client.IsCurrentIdentityContext(before));
+        Assert.False(navigated);
         Assert.True(kit.Model.CanUseProfileCards);
     }
 

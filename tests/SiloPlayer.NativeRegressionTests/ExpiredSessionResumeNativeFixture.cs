@@ -1538,9 +1538,12 @@ internal static class ExpiredSessionResumeNativeFixture
                     5, "The book's last position and stop did not go out as the profile that was listening.");
                 Check(auth.SelectedProfileId == "fixture" && ReferenceEquals(navigation.Frame!.Content, picker) && !picker.ViewModel.CanUseProfileCards,
                     "The picker did not wait for the book's last position.");
+                Check(service.State == PlayerState.Idle && service.ContentId == null && service.Title == "" && !service.IsAudiobook,
+                    "The pending book save kept the old player visible.");
                 Check(bounds.SequenceEqual(Cards(picker).Select(card => card.TransformToVisual(picker).TransformBounds(new(0, 0, card.ActualWidth, card.ActualHeight)))),
                     "The cards moved while the book ended.");
                 await MediaParityNativeFixture.CaptureAsync(picker, "profile-switch-ending.png");
+                await Until(() => auth.SelectedProfileId == "second", 8, "The remote save held the picker after local playback ended.");
             }
             finally { wire.BeforeSync = null; release.TrySetResult(); }
             await HomeAsync("second");
@@ -1564,6 +1567,24 @@ internal static class ExpiredSessionResumeNativeFixture
                 wire.Writes.Skip(sent).Contains(("stop", "second")) && wire.Writes.Skip(sent).All(write => write.Profile == "second"),
                 "Switching in Settings did not end the minimized video as the profile that was watching.");
             Program.Log("PASS: switching in Settings ends a minimized video, stopped by the profile that was watching.");
+
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            navigation.Navigate<SettingsPage>("Profiles");
+            await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not reopen.");
+            var restart = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+            Check(await restart.WaitAsync(TimeSpan.FromSeconds(5)), "Could not hold the restart gate for the profile switch.");
+            try
+            {
+                var second = new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" };
+                var switching = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", second)!;
+                await switching.WaitAsync(TimeSpan.FromSeconds(10));
+                Check((bool)Field(service, "_closing")! && service.IsAudiobook && auth.SelectedProfileId == "fixture" &&
+                    navigation.Frame?.Content is SettingsPage, "Settings selected another profile while the restart gate held local teardown.");
+            }
+            finally { restart.Release(); }
+            await service.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Check(service.State == PlayerState.Idle && auth.SelectedProfileId == "fixture", "A late close committed the timed-out switch.");
         }
 
         private async Task EndAsync(Case run)

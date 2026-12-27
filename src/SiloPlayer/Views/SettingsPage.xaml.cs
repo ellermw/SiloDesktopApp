@@ -6722,7 +6722,7 @@ _webhookPlexAuthCts?.Cancel();
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var chosen = ++_profileUseRevision;
         var current = client.CaptureIdentityContext();
-        if (App.Services.GetService<PlayerService>() is { } player) await player.CloseBeforeProfileSwitchAsync(profile.Id);
+        if (App.Services.GetService<PlayerService>() is { } player && !await player.CloseBeforeProfileSwitchAsync(profile.Id)) return;
         // Signed out, or another profile was chosen, while playback ended.
         if (chosen != _profileUseRevision || !client.IsCurrentIdentityContext(current)) return;
         auth.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);

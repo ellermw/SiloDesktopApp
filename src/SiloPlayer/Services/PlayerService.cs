@@ -10597,8 +10597,7 @@ public partial class PlayerService : IDisposable
             if (ReferenceEquals(_playbackProgressOwner?.Manager, closingManager)) _playbackProgressOwner = null;
             _ = FinishClosingSessionAsync(closingManager, sessionStopTask);
         }
-        await audiobookProgressTask.ConfigureAwait(false);
-
+        // The book save is tracked with the session stop above. Neither should hold the local player open.
         ContentId = null;
         Title = "";
         Subtitle = null;
