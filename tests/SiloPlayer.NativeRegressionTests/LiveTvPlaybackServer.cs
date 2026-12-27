@@ -55,11 +55,17 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         internal object? Playback { get; set; }
         /// <summary>The problem every start is answered with: its status, type and code.</summary>
         internal (int Status, string Type, string? Code)? Refusal { get; set; }
+        /// <summary>What its source sends, when that is HEVC: a player that takes it is given it, and any other the H.264.</summary>
+        internal LiveTvOwnForm? Own { get; init; }
     }
 
-    private sealed record Piece(long Sequence, double Seconds, bool Restarted, byte[] Bytes);
+    private sealed record Piece(long Sequence, double Seconds, bool Restarted, byte[] Bytes)
+    {
+        internal byte[]? Sound { get; init; }
+        internal int Run { get; init; }
+    }
 
-    internal sealed class Session
+    internal sealed partial class Session
     {
         private readonly object _gate = new();
         private readonly Channel _channel;
@@ -75,7 +81,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         // The newest pieces its playlist names.
         private readonly int _listed;
 
-        internal Session(Channel channel, string? replaces, Func<double> now)
+        internal Session(Channel channel, string? replaces, Func<double> now, bool takesHevc = false)
         {
             (_channel, Replaces, _now) = (channel, replaces, now);
             _encoder = new(channel.Size.Width, channel.Size.Height, channel.Hue);
@@ -84,6 +90,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
             _listed = Math.Max(Listed, (int)Math.Ceiling(channel.Rewind / SegmentSeconds));
             // It has been running for as long as it keeps.
             _nextAt = _readyAt - (channel.Held ?? _listed * SegmentSeconds);
+            if (takesHevc && channel.Own != null) BeginOwn();
         }
 
         internal string Id { get; } = Guid.NewGuid().ToString();
@@ -129,6 +136,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
                 Advance();
                 Epoch++;
                 _pieces.Clear();
+                _own = false;
                 _encoder = new(width, height, _channel.Hue + 60);
                 _clock = ClockStart;
                 _next = 1;
@@ -141,10 +149,14 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         {
             while (_nextAt <= _now() && _nextAt < _emptyFrom)
             {
-                if (_restarted) _clock = ClockStart;
-                var bytes = _encoder.Segment(_clock, Pictures, _restarted);
-                _pieces.Add(new(_next++, SegmentSeconds, _restarted, bytes));
-                _clock += Pictures * LiveTvTransportStream.PictureTicks;
+                if (_own) _pieces.Add(OwnPiece());
+                else
+                {
+                    if (_restarted) _clock = ClockStart;
+                    var bytes = _encoder.Segment(_clock, Pictures, _restarted);
+                    _pieces.Add(new(_next++, SegmentSeconds, _restarted, bytes));
+                    _clock += Pictures * LiveTvTransportStream.PictureTicks;
+                }
                 _restarted = false;
                 _nextAt += SegmentSeconds;
             }
@@ -201,6 +213,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
     internal ConcurrentQueue<Call> Calls { get; } = new();
     internal volatile Func<Call, Task>? BeforeReply;
     internal volatile bool SingleStream;
+    internal volatile bool TvAllowed = true;
     internal volatile int SubtitleOffsetMs;
     internal volatile string? LastChannel;
     internal volatile string Revision = "lineup-1";
@@ -258,12 +271,13 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         if (parts[1] == "master.m3u8")
         {
             Interlocked.Increment(ref session.MasterReads);
-            await TextAsync(context, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS=\"avc1.42C033,mp4a.40.2\"\ne/" + session.Epoch + "/index.m3u8\n");
+            await TextAsync(context, session.IsOwn ? session.OwnMaster() : "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS=\"avc1.42C033,mp4a.40.2\"\ne/" + session.Epoch + "/index.m3u8\n");
             return;
         }
         if (parts[2] != session.Epoch.ToString(CultureInfo.InvariantCulture)) { await ProblemAsync(context, 410, "tv_epoch_retired"); return; }
-        if (parts[3] == "index.m3u8") { await TextAsync(context, session.Playlist()); return; }
-        var bytes = session.Segment(long.Parse(parts[3].AsSpan(4, 6), CultureInfo.InvariantCulture));
+        if (parts[3] == "index.m3u8") { await TextAsync(context, session.IsOwn ? session.OwnPlaylist("") : session.Playlist()); return; }
+        if (parts[3] == "sound.m3u8") { await TextAsync(context, session.OwnPlaylist("sound_")); return; }
+        var bytes = session.IsOwn ? session.OwnFile(parts[3]) : session.Segment(long.Parse(parts[3].AsSpan(4, 6), CultureInfo.InvariantCulture));
         if (bytes == null) await ProblemAsync(context, 404, "not_found");
         else await SendAsync(context, 200, "video/mp2t", bytes);
     }
@@ -289,7 +303,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         switch (call.Method, string.Join('/', parts.Skip(2)))
         {
             case ("GET", "tv/capabilities"):
-                await JsonAsync(context, 200, new { state = "available", allowed = true, supported_modes = Channels.Any(channel => channel.Schedule != null) ? new[] { "scheduled", "live" } : ["live"], timeshift_window_seconds = 1800, live_stall_reports = true, revision = "one" });
+                await JsonAsync(context, 200, new { state = "available", allowed = TvAllowed, supported_modes = Channels.Any(channel => channel.Schedule != null) ? new[] { "scheduled", "live" } : ["live"], timeshift_window_seconds = 1800, live_stall_reports = true, live_hevc = GivesHevc, revision = "one" });
                 return;
             case ("GET", "playback/capabilities"):
                 await JsonAsync(context, 200, new { allowed = true, state = "available", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1" }, installation_id = Installation });
@@ -311,7 +325,14 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
                 await JsonAsync(context, 200, new { items = (query.GetValues("keys") ?? []).Select(key => new
                 {
                     key,
-                    value = key == "player.subtitle_sync_ms" ? (object)SubtitleOffsetMs : key == "tv.last_channel" ? LastChannel ?? Channels[0].Id : key == "tv.timezone" ? "Etc/UTC" : null,
+                    value = key switch
+                    {
+                        "player.subtitle_sync_ms" => (object)SubtitleOffsetMs,
+                        "playback.max_bitrate_kbps" => MaxBitrateKbps,
+                        "tv.last_channel" => LastChannel ?? Channels[0].Id,
+                        "tv.timezone" => "Etc/UTC",
+                        _ => null,
+                    },
                     source = key == "tv.last_channel" ? "profile_device" : "profile",
                 }).ToArray() });
                 return;
@@ -330,7 +351,10 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
             if (SingleStream && (libraryOpen || Started.LastOrDefault() is { EndReason: null })) { await ProblemAsync(context, 409, "tv_stream_limit_reached", "account"); return; }
             if (channel.Refusal is { } refusal) { await ProblemAsync(context, refusal.Status, refusal.Type, refusal.Code); return; }
             using var asked = JsonDocument.Parse(call.Body);
-            var session = new Session(channel, asked.RootElement.TryGetProperty("replace_session_id", out var replaces) ? replaces.GetString() : null, () => _clock.Elapsed.TotalSeconds);
+            var says = asked.RootElement.GetProperty("client_capabilities").EnumerateObject().Any();
+            // As a server that does not know them does.
+            if (says && !GivesHevc) { await ProblemAsync(context, 422, "validation_failed"); return; }
+            var session = new Session(channel, asked.RootElement.TryGetProperty("replace_session_id", out var replaces) ? replaces.GetString() : null, () => _clock.Elapsed.TotalSeconds, says);
             _sessions[session.Id] = session;
             Started.Enqueue(session);
             await JsonAsync(context, 201, Of(session));
@@ -370,6 +394,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         inventory = new { captions = Array.Empty<string>() },
         playback = this[session.ChannelId].Playback,
         end_reason = session.EndReason,
+        playback = new { video = new { codec = session.IsOwn ? "hevc" : "h264" } },
     };
 
     private object Of(Channel channel) => new

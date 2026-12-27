@@ -106,6 +106,7 @@ public partial class PlayerService
         public double? RestartPosition => player._mpv is { } mpv && mpv.TryGetPropertyFlag("seeking", out var seeking) && !seeking
             ? mpv.GetPropertyDouble("time-pos") : null;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
+        public bool HasVideo => player._mpv?.GetPropertyText("vid") != "no";
 
         public Task<LivePlayerReading> ReadPlayerAsync()
         {
@@ -119,6 +120,7 @@ public partial class PlayerService
             }).ContinueWith(_ => read.TrySetResult(new()), TaskScheduler.Default);
             return read.Task;
         }
+
         public bool IsCurrentInput(string url) => player._mpv?.IsCurrentInput(url) == true;
 
         public Task HoldPictureAsync()

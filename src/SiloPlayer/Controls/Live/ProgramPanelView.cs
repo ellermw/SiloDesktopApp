@@ -10,7 +10,7 @@ namespace SiloPlayer.Controls.Live;
 /// <summary>
 /// More about one program (WebUI <c>ProgramPanel</c>): its picture, when and where it is on, what it is, and what follows it on the
 /// channel. It opens with what the page already holds; the guide's own description and credits are added under it when they come.
-/// The guide can stand it beside the grid; On Now shows it in a sheet.
+/// The guide stands it beside the grid; both views show it in a sheet; and in a card at the mouse the picture is beside the title.
 /// </summary>
 internal sealed class ProgramPanelView : UserControl
 {
@@ -53,17 +53,25 @@ internal sealed class ProgramPanelView : UserControl
     // Whether what depends on it was drawn as on now; null when it has to be drawn again.
     private bool? _onNow;
     private int _version = -1;
+    private readonly bool _card;
+    private readonly TextBlock? _hint;
 
     /// <param name="openTitle">Opens a title of the library.</param>
-    internal ProgramPanelView(LiveContext context, Action<string> openTitle)
+    internal ProgramPanelView(LiveContext context, Action<string> openTitle, ProgramPanelLayout layout = ProgramPanelLayout.Sheet)
     {
         _context = context;
+        _card = layout == ProgramPanelLayout.Card;
         _openTitle = openTitle;
         IsTabStop = false;
         _left = new(context.Clock, 12);
 
         _picture.Children.Add(_art);
-        _picture.SizeChanged += (_, args) => _picture.Height = Math.Round(args.NewSize.Width * 9 / 16);
+        if (_card) (_picture.Width, _picture.Height, _picture.VerticalAlignment) = (176, 99, VerticalAlignment.Top);
+        else
+        {
+            if (layout == ProgramPanelLayout.Beside) _picture.Height = 195;
+            _picture.SizeChanged += (_, args) => _picture.Height = Math.Round(args.NewSize.Width * 9 / 16);
+        }
 
         var dot = new Border { Width = 6, Height = 6, CornerRadius = new(3), Background = LiveUi.Resource("DestructiveForegroundBrush"), VerticalAlignment = VerticalAlignment.Center };
         _onAir = new Border
@@ -105,18 +113,37 @@ internal sealed class ProgramPanelView : UserControl
         {
             BorderBrush = LiveUi.Resource("BorderBrush"), BorderThickness = new(0, 1, 0, 0), Padding = new(0, 14, 0, 0), Child = new StackPanel { Spacing = 8, Children = { _followingTitle, _followingList } },
         };
+        var titles = new StackPanel { Spacing = 2, Children = { _title, _episode } };
+        FrameworkElement head = new StackPanel { Spacing = _card ? 8 : 14, Children = { line, titles } };
+        if (_card)
+        {
+            // Low enough to stand over a row of the guide.
+            _name.MaxWidth = 160;
+            var beside = LiveUi.Columns(16, LiveUi.Auto, LiveUi.Star);
+            beside.Children.Add(new Border { CornerRadius = new(8), Child = _picture, VerticalAlignment = VerticalAlignment.Top });
+            beside.Children.Add(head.At(column: 1));
+            head = beside;
+        }
         var words = new StackPanel
         {
-            Spacing = 14, Padding = new(20),
+            Spacing = _card ? 12 : 14, Padding = new(_card ? 16 : 20),
             Children =
             {
-                line, new StackPanel { Spacing = 2, Children = { _title, _episode } },
+                head,
                 new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8, Children = { _watch, _open } },
                 _facts, _block, _progress, new StackPanel { Spacing = 4, Children = { _about, _more } }, new StackPanel { Children = { _credits, _people } }, _following,
             },
         };
-        Content = new StackPanel { Children = { _picture, words } };
+        if (layout == ProgramPanelLayout.Beside)
+        {
+            _name.MaxWidth = 224;
+            _hint = LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 20, lines: 4);
+            words.Children.Add(new Border { BorderBrush = LiveUi.Resource("BorderBrush"), BorderThickness = new(0, 1, 0, 0), Padding = new(0, 12, 0, 0), Child = _hint });
+        }
+        Content = _card ? words : new StackPanel { Children = { _picture, words } };
         NamePanel();
+        // Inside buttons that are not shown yet, where no walk of the page finds them.
+        foreach (var text in new[] { _openText, _creditsText, _watchText }) LiveUi.Read(text);
     }
 
     /// <summary>The panel's first button: what the focus goes to as it opens.</summary>
@@ -164,7 +191,8 @@ internal sealed class ProgramPanelView : UserControl
         var channel = panel.Channel;
         var name = LiveProgramText.ChannelName(channel);
         NamePanel();
-        _art.Show(panel.Summary, panel.Program, channel, ActualWidth > 0 ? ActualWidth : 448);
+        _hint?.Set(LiveStrings.Get("web.tv.guide.keyboardHint", "Arrow keys move through the guide. Enter watches the channel. Space shows details."));
+        _art.Show(panel.Summary, panel.Program, channel, _card ? 176 : ActualWidth > 0 ? ActualWidth : 448);
         _onAirText.Set(AppStrings.Uppercase(LiveStrings.Get("web.tv.detail.onNow", "On now")));
         _tile.Show(channel);
         _name.Set(name);
@@ -192,6 +220,7 @@ internal sealed class ProgramPanelView : UserControl
             _followingList.Children.Add(title.At(at, 1));
         }
         _following.Show(panel.UpNext.Count > 0);
+        if (IsLoaded) LiveUi.Read(_followingList);
         _onNow = null;
     }
 
@@ -264,6 +293,7 @@ internal sealed class ProgramPanelView : UserControl
             _facts.Children.Add(chip);
         }
         _facts.Show(_facts.Children.Count > 0);
+        if (IsLoaded) LiveUi.Read(_facts);
     }
 
     private void DrawBlock(LiveProgramPanel panel, bool onNow)
@@ -332,6 +362,7 @@ internal sealed class ProgramPanelView : UserControl
             _people.Children.Add(said.At(_people.RowDefinitions.Count - 1));
             _people.Children.Add(names.At(_people.RowDefinitions.Count - 1, 1));
         }
+        if (IsLoaded) LiveUi.Read(_people);
     }
 
     private void DrawCreditsMark()
@@ -364,6 +395,9 @@ internal sealed class ProgramPanelView : UserControl
         Foreground = LiveUi.Resource("SecondaryTextBrush"),
     };
 }
+
+/// <summary>Where a program's details stand: over the page, beside the guide, or in the card at the mouse.</summary>
+internal enum ProgramPanelLayout { Sheet, Beside, Card }
 
 /// <summary>A program's details over the page (WebUI <c>ProgramSheet</c>), in place: the sheet does not slide.</summary>
 internal sealed class ProgramSheet

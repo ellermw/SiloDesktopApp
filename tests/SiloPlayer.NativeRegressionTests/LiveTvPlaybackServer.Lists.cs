@@ -17,7 +17,7 @@ internal sealed partial class LiveTvPlaybackServer
         internal IReadOnlyList<(string Id, string Name, string[] Channels)> Collections { get; init; } = [];
         /// <summary>A search that holds this word also finds this channel, by a program three hours from now.</summary>
         internal (string Word, string ChannelId, string Title) Later { get; init; } = ("", "", "");
-        internal volatile bool Fails, Partial;
+        internal volatile bool Fails, Partial, GroupsOffline;
         /// <summary>What each read of a page of rows named, without its size and its artwork.</summary>
         internal ConcurrentQueue<string> Asked { get; } = new();
         internal DateTimeOffset Opened { get; } = DateTimeOffset.UtcNow;
@@ -36,6 +36,7 @@ internal sealed partial class LiveTvPlaybackServer
             case "/api/v2/tv/collections":
                 return (200, new { items = lists.Collections.Select(one => new { id = one.Id, name = one.Name, channel_count = one.Channels.Length, hidden = false }).ToArray(), lineup_revision = Revision }, null);
             case "/api/v2/tv/groups":
+                if (lists.GroupsOffline) return (503, null, "dependency_unavailable");
                 lists.Groups ??= [.. Channels.Where(channel => channel.Group != null).GroupBy(channel => channel.Group!).OrderBy(group => group.Key, StringComparer.Ordinal).Select(group => (group.Key, group.Count()))];
                 return (200, new { items = lists.Groups.Select(one => new { name = one.Name, channel_count = one.Count }).ToArray(), page = new { has_more = false }, lineup_revision = Revision }, null);
             // How long a list is: asked for with its first channel.
@@ -43,12 +44,13 @@ internal sealed partial class LiveTvPlaybackServer
                 var counted = ListOf(lists, query);
                 return (200, new { items = counted.Take(1).Select(Of).ToArray(), position = new { offset = 0, total = counted.Count }, lineup_revision = Revision }, null);
             case "/api/v2/tv/on-now" when query["channel_id"] == null: break;
+            case "/api/v2/tv/guide": break;
             default: return null;
         }
         lists.Asked.Enqueue(string.Join('&', query.AllKeys.Where(key => key is not ("limit" or "logo_width")).OrderBy(key => key, StringComparer.Ordinal).Select(key => key + "=" + query[key])));
         if (lists.Fails) return (500, null, "internal");
         var list = ListOf(lists, query);
-        var limit = int.Parse(query["limit"]!, CultureInfo.InvariantCulture);
+        var limit = int.Parse(query["limit"] ?? "50", CultureInfo.InvariantCulture);
         var from = 0;
         if (query["cursor"] is { } cursor)
         {
@@ -72,6 +74,27 @@ internal sealed partial class LiveTvPlaybackServer
         else if (query["offset"] is { } offset) from = int.Parse(offset, CultureInfo.InvariantCulture);
         var page = list.Skip(from).Take(limit).ToArray();
         var to = from + page.Length;
+        if (call.Path == "/api/v2/tv/guide")
+        {
+            var start = DateTimeOffset.Parse(query["start"]!, CultureInfo.InvariantCulture);
+            var end = DateTimeOffset.Parse(query["end"]!, CultureInfo.InvariantCulture);
+            IEnumerable<object> Cells(Channel channel)
+            {
+                var at = start;
+                if (channel.Id == lists.Later.ChannelId && lists.LaterAt >= start && lists.LaterAt < end)
+                {
+                    if (at < lists.LaterAt) yield return new { start_at = at, end_at = lists.LaterAt, status = "unavailable" };
+                    var until = lists.LaterAt.AddHours(1);
+                    at = until < end ? until : end;
+                    yield return new { start_at = lists.LaterAt, end_at = at, status = "program", program = new
+                        { id = "later", channel_id = channel.Id, media_item_id = "later-item", title = lists.Later.Title, start_at = lists.LaterAt, end_at = until, categories = Array.Empty<string>(), is_live = false, is_new = false } };
+                }
+                if (at < end) yield return new { start_at = at, end_at = end, status = "unavailable" };
+            }
+            return (200, new { items = page.Select(channel => new { channel = Of(channel), cells = Cells(channel) }), start, end,
+                position = new { offset = from, total = list.Count }, page = new { has_more = to < list.Count }, lineup_revision = Revision,
+                server_time = DateTimeOffset.UtcNow, timezone = "UTC", utc_offsets = Array.Empty<object>() }, null);
+        }
         return (200, new
         {
             items = page.Select(channel => ItemOf(lists, channel, query["q"])).ToArray(),
