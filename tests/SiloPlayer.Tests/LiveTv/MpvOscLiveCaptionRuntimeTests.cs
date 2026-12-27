@@ -98,16 +98,19 @@ public sealed partial class MpvOscRuntimeTests
         mp.get_property_number = function(name, default) if name == 'time-pos' then return at end return number(name, default) end
         local function text() hidden() return drawn()[1] and drawn()[1].text end
         local function hears(...) hear('sub-text/ass-full', table.concat({...}, '\n')) return text() end
+        live.captions.discontinuity()
         live.captions.restarted()
         -- The newest screen counts, whatever is still said to be open.
         assert(hears(event('0:00:02.84', open, {15, 0, 'FIRST.'}), event('0:00:04.24', open, {15, 0, 'SECOND.'}), event('0:00:03.24', open, {15, 0, 'FIRST AGAIN.'})) == 'SECOND.', tostring(text()))
         -- Forward past what was never read: what stood before the seek is over.
         at = 60
+        live.captions.discontinuity()
         live.captions.restarted()
         assert(text() == nil, 'the last screen from before the seek stands')
         assert(hears(event('0:00:04.24', open, {15, 0, 'SECOND.'}), event('0:01:01.00', open, {15, 0, 'NEW.'})) == 'NEW.', 'the first screen after the seek')
         -- Back to where a screen had its end: it is known.
         at = 45
+        live.captions.discontinuity()
         live.captions.restarted()
         assert(hears(event('0:00:44.00', '0:00:46.00', {15, 0, 'KNOWN.'}), event('0:00:04.24', '0:01:00.00', {15, 0, 'SECOND.'})) == 'KNOWN.', 'a screen that is known')
         """));
@@ -141,6 +144,27 @@ public sealed partial class MpvOscRuntimeTests
         assert(#drawn() == 1 and drawn()[1].text == 'CURRENT', 'lost the open screen at the landing point')
         live.captions.discontinuity() at = 60 live.captions.restarted() hidden()
         assert(#drawn() == 0, 'an old open screen survived a long jump')
+        """));
+
+    [Fact]
+    public void AnOlderOpenScreenCannotReturnWhenItsReplacementEnds() => Assert.Equal("passed", LiveCaptions("""
+        local number, property, at = mp.get_property_number, mp.get_property, 15
+        local old = event('0:00:10.00', open, {15, 0, 'OLD'})
+        local snapshot = old .. '\n' .. event('0:00:14.00', '0:00:16.00', {15, 0, 'NEW'})
+        mp.get_property_number = function(name, default) if name == 'time-pos' then return at end return number(name, default) end
+        mp.get_property = function(name, default) if name == 'sub-text/ass-full' then return snapshot end return property(name, default) end
+        handlers['osc-live-captions']('true')
+        live.captions.discontinuity()
+        hear('sub-text/ass-full', event('0:00:30.00', open, {15, 0, 'BEFORE SEEK'}))
+        live.captions.restarted() hidden(1)
+        assert(#drawn() == 1 and drawn()[1].text == 'NEW', 'wrong screen at the landing point')
+        at, snapshot = 16, old
+        live.captions.restarted() -- buffering, not another seek
+        hear('sub-text/ass-full', snapshot) hidden(1)
+        assert(#drawn() == 0, 'a superseded open screen returned')
+        at = 11
+        live.captions.discontinuity() live.captions.restarted() hidden(1)
+        assert(#drawn() == 1 and drawn()[1].text == 'OLD', 'backward seek lost the earlier screen')
         """));
 
     [Fact]
@@ -192,6 +216,16 @@ public sealed partial class MpvOscRuntimeTests
         shown(1)
         assert(drawn()[1].y == top, 'they went away from the top')
         """, width, height));
+
+    [Fact]
+    public void IsolatedCaptionsKeepTheirAuthoredHeight() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        says({6, 12, 'SAME'}) hidden(1)
+        local middle = drawn()[1].y
+        says({15, 12, 'SAME'}) hidden(1)
+        local foot = drawn()[1].y
+        assert(middle > 200 and middle < 360 and foot > 600, 'isolated rows lost their vertical positions')
+        """, 1280, 720));
 
     [Fact]
     public void SeparateCaptionGroupsAndBlankRowsKeepTheirPlaces() => Assert.Equal("passed", LiveCaptions("""
