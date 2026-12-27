@@ -658,7 +658,7 @@ public partial class CardOverlayService
             GeneralPreferencesAvailable = generalAvailable;
             OverlayDocumentAvailable = configRead && documentRead;
             ApplyCounts(owner, supportsCounts, counts);
-            ApplyCustom(supportsCustom, customOverlays, customEntry);
+            ApplyCustom(supportsCustom, customOverlays, customEntry, reload, configRead);
             _initialized = true;
             return true;
         }

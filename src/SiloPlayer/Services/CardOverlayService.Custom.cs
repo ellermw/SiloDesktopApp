@@ -47,19 +47,26 @@ public partial class CardOverlayService
     /// <summary>The server-defined badges this profile shows, in drawing order.</summary>
     internal IReadOnlyList<CustomCardBadge> CustomBadges { get; private set; } = [];
 
-    private void ApplyCustom(bool supported, IReadOnlyList<CustomOverlayDefinition>? definitions, ContractEffectiveSettingEntry? stored)
+    private void ApplyCustom(bool supported, IReadOnlyList<CustomOverlayDefinition>? definitions, ContractEffectiveSettingEntry? stored,
+        bool reload = false, bool configRead = false)
     {
         SupportsCustomOverlays = supported;
-        CustomOverlays = CustomCardOverlays.Usable(definitions);
+        // On a same-owner reload each read can independently refresh what cards show.
+        var keepOnFailure = reload && supported;
+        if (!keepOnFailure || configRead) CustomOverlays = CustomCardOverlays.Usable(definitions);
         var value = stored?.Value ?? default;
-        CustomPreferencesAvailable = supported && (value.ValueKind == JsonValueKind.Null ||
+        var preferencesRead = supported && (value.ValueKind == JsonValueKind.Null ||
             value.ValueKind == JsonValueKind.Object && (!value.TryGetProperty("version", out var version) ||
                 version.ValueKind == JsonValueKind.Number && version.TryGetDecimal(out var number) && number == 1));
-        CustomPreferences = CustomPreferencesAvailable ? CustomOverlayPreferences.Parse(value) : CustomOverlayPreferences.Empty;
-        // Only a complete list (including an explicit empty list) can tell us which ids are stale.
-        CanEditCustomOverlays = CustomPreferencesAvailable && definitions?.Count == CustomOverlays.Count;
-        _customWriteUncertain = false;
-        HasCustomOverride = stored is not null && (stored.Source == "profile" || stored.Scope == "profile");
+        if (!keepOnFailure || preferencesRead)
+        {
+            CustomPreferencesAvailable = preferencesRead;
+            CustomPreferences = preferencesRead ? CustomOverlayPreferences.Parse(value) : CustomOverlayPreferences.Empty;
+            _customWriteUncertain = false;
+            HasCustomOverride = stored is not null && (stored.Source == "profile" || stored.Scope == "profile");
+        }
+        // Never prune or replace choices using a fallback or an incomplete definition list.
+        CanEditCustomOverlays = configRead && preferencesRead && definitions?.Count == CustomOverlays.Count;
         ResolveCustomBadges();
     }
 
