@@ -1,5 +1,6 @@
-using SiloPlayer.Controls;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml.Automation;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Downloads;
 using SiloPlayer.Core.Services;
@@ -10,241 +11,156 @@ namespace SiloPlayer.Views;
 
 public sealed partial class DownloadsPage : Page
 {
+    // The server refreshes preparation values at most this often (docs/downloads-api.md section 5).
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
     public DownloadsViewModel ViewModel { get; }
-    private bool _downloadBuildQueued;
+    private bool _viewUpdateQueued;
     private readonly Dictionary<string, CancellationTokenSource> _activeSaves = [];
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _poll;
+    private CancellationTokenSource? _shown;
+    private EventChannelClient? _events;
+    private IDisposable? _eventSubscription;
 
     public DownloadsPage()
     {
         ViewModel = App.Services.GetRequiredService<DownloadsViewModel>();
         this.InitializeComponent();
-        SiloPlayer.Services.AppLocalization.Register(this, ViewModel.RefreshLocalization);
+        SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); ShowRows(); });
         NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
 
-        ViewModel.Downloads.CollectionChanged += (_, _) => QueueDownloadBuild();
-        Unloaded += (_, _) =>
-        {
-            foreach (var cancellation in _activeSaves.Values) cancellation.Cancel();
-        };
+        DownloadsList.ItemsSource = ViewModel.Downloads;
+        ViewModel.Downloads.CollectionChanged += (_, _) => QueueViewUpdate();
+        ViewModel.PropertyChanged += (_, _) => QueueViewUpdate();
+        ViewModel.EntryChanged += entry => { ShowRow(entry); QueueViewUpdate(); };
+        _poll = DispatcherQueue.CreateTimer();
+        _poll.Interval = PollInterval;
+        _poll.IsRepeating = false;
+        _poll.Tick += async (_, _) => await RefreshAsync(page: false);
+        Unloaded += Page_Unloaded;
     }
 
-    private void QueueDownloadBuild()
+    private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
-        if (_downloadBuildQueued) return;
-        _downloadBuildQueued = true;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            _downloadBuildQueued = false;
-            BuildDownloadRows();
-            UpdateCounts();
-        });
+        // Content that is moved gets Unloaded after Loaded; it has not left.
+        if (IsLoaded) return;
+        foreach (var cancellation in _activeSaves.Values) cancellation.Cancel();
+        _poll.Stop();
+        _shown?.Cancel();
+        _shown = null;
+        if (_events != null) _events.EventReceived -= OnServerEvent;
+        _eventSubscription?.Dispose();
+        _events = null;
+        _eventSubscription = null;
     }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
-        await ViewModel.LoadDownloadsCommand.ExecuteAsync(null);
-        QueueDownloadBuild();
+        if (_shown != null) return;
+        _shown = new CancellationTokenSource();
+        _events = App.Services.GetService<EventChannelClient>();
+        if (_events != null)
+        {
+            _events.EventReceived += OnServerEvent;
+            _eventSubscription = _events.Subscribe("user_state");
+        }
+        QueueViewUpdate();
+        await RefreshAsync(page: true);
     }
 
-    private void UpdateCounts()
+    // The server says a prepared file became ready or failed; the registry holds the rest.
+    private void OnServerEvent(string channel, string eventName, System.Text.Json.JsonElement data)
     {
-        int count = ViewModel.Downloads.Count;
-        bool hasItems = count > 0 && !ViewModel.IsLoading;
+        if (channel != "user_state" || eventName != "download") return;
+        DispatcherQueue.TryEnqueue(async () => await RefreshAsync(page: false));
+    }
 
-        EmptyState.Visibility = count == 0 && !ViewModel.IsLoading
+    private async Task RefreshAsync(bool page)
+    {
+        if (_shown is not { } shown) return;
+        _poll.Stop();
+        await ViewModel.RefreshAsync(page, shown.Token);
+        if (!ReferenceEquals(_shown, shown)) return;
+        if (page && ViewModel.Downloads.Count > 0 && ViewModel.ErrorMessage is { } error)
+            App.Services.GetService<Services.ToastService>()?.Error(error);
+        UpdateView();
+    }
+
+    private void QueueViewUpdate()
+    {
+        if (_viewUpdateQueued) return;
+        _viewUpdateQueued = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _viewUpdateQueued = false;
+            UpdateView();
+        });
+    }
+
+    private void UpdateView()
+    {
+        var count = ViewModel.Downloads.Count;
+        var loading = ViewModel.IsLoading;
+        var error = count == 0 && !loading ? ViewModel.ErrorMessage : null;
+
+        Placeholders.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        ErrorText.Text = error ?? "";
+        ErrorText.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
+        EmptyState.Visibility = count == 0 && !loading && error == null && ViewModel.HasLoaded
             ? Visibility.Visible : Visibility.Collapsed;
 
-        CountPanel.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
-
-        if (hasItems)
+        CountPanel.Opacity = count > 0 ? 1 : 0;
+        if (count > 0)
         {
             MediaItemCardActions.BindText(ItemCountText, "Text", element => element.Text = count.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture));
             ItemCountLabel.Text = count == 1 ? "file" : "files";
         }
+
+        // Only a preparing entry changes on its own, and only a page on screen needs to know.
+        if (_shown != null && ViewModel.HasPreparing)
+        {
+            if (!_poll.IsRunning) _poll.Start();
+        }
+        else _poll.Stop();
     }
 
-    private void BuildDownloadRows()
+    private void DownloadsList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        DownloadsList.Children.Clear();
-
-        foreach (var dl in ViewModel.Downloads)
+        if (args.ItemContainer.ContentTemplateRoot is not DownloadRow row) return;
+        if (args.InRecycleQueue)
         {
-            var row = CreateDownloadRow(dl);
-            DownloadsList.Children.Add(row);
+            row.Clear();
+            return;
         }
+        if (args.Item is Download entry) Show(row, args.ItemContainer, entry);
+        args.Handled = true;
     }
 
-    private Border CreateDownloadRow(Download dl)
+    private void ShowRows()
     {
-        // Outer card
-        var card = new Border
-        {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundBrush"],
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(16, 12, 16, 12),
-        };
-
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Auto) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Auto) });
-
-        // File icon
-        var fileIcon = new FontIcon
-        {
-            Glyph = "\uE8A5", // Document
-            FontSize = 20,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 12, 0)
-        };
-        Grid.SetColumn(fileIcon, 0);
-        grid.Children.Add(fileIcon);
-
-        // Info column
-        var infoPanel = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-
-        // File name
-        infoPanel.Children.Add(new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(dl.EpisodeId) ? dl.ContentId : dl.EpisodeId,
-            FontSize = 14,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1
-        });
-
-        // Status + size + date row
-        var metaPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-
-        // Status badge
-        var failed = dl.Status == "failed";
-        var statusColor = dl.Status switch
-        {
-            "ready" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"],
-            "pending" or "processing" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"],
-            // Official: text-destructive-label on bg-destructive/10 (the plain red is under 4.5:1 on its own tint).
-            "failed" => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorLabelBrush"],
-            _ => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"]
-        };
-
-        var statusBadge = new Border
-        {
-            Background = failed
-                ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorTintBrush"]
-                : statusColor is Microsoft.UI.Xaml.Media.SolidColorBrush solidStatusColor
-                    ? new Microsoft.UI.Xaml.Media.SolidColorBrush(solidStatusColor.Color) { Opacity = 0.15 }
-                    : statusColor,
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            Child = new TextBlock
-            {
-                Text = dl.Status.ToUpperInvariant(),
-                FontSize = 11,
-                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-                Foreground = statusColor
-            }
-        };
-        metaPanel.Children.Add(statusBadge);
-
-        // File size
-        if (dl.FileSize > 0)
-        {
-            metaPanel.Children.Add(new TextBlock
-            {
-                Text = FormatFileSize(dl.FileSize),
-                FontSize = 12,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TertiaryTextBrush"],
-                VerticalAlignment = VerticalAlignment.Center
-            });
-        }
-
-        metaPanel.Children.Add(new TextBlock
-        {
-            Text = $"{FormatDownloadQuality(dl.EffectiveQuality)} · {FormatDeliveryFormat(dl.DeliveryFormat)}",
-            FontSize = 12,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TertiaryTextBrush"],
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-
-        // Date
-        if (!string.IsNullOrEmpty(dl.CreatedAt))
-        {
-            metaPanel.Children.Add(new TextBlock
-            {
-                Text = FormatDate(dl.CreatedAt),
-                FontSize = 12,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TertiaryTextBrush"],
-                VerticalAlignment = VerticalAlignment.Center
-            });
-        }
-
-        infoPanel.Children.Add(metaPanel);
-        if (dl.FileSize > 0 && dl.BytesSent > 0 && dl.BytesSent < dl.FileSize)
-            infoPanel.Children.Add(new ProgressBar { Minimum = 0, Maximum = dl.FileSize, Value = dl.BytesSent, Height = 3 });
-        Grid.SetColumn(infoPanel, 1);
-        grid.Children.Add(infoPanel);
-
-        // Actions
-        var actionsPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
-        // Save to Disk button (only for ready downloads)
-        if (dl.Status == "ready")
-        {
-            var saveButton = new Button
-            {
-                Style = (Style)Application.Current.Resources["SecondaryButtonStyle"],
-                Padding = new Thickness(12, 8, 12, 8),
-                CornerRadius = new CornerRadius(6),
-                Tag = dl.Id
-            };
-            var saveContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            saveContent.Children.Add(new FontIcon
-            {
-                Glyph = "\uE896", // Save
-                FontSize = 14,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"]
-            });
-            saveContent.Children.Add(new TextBlock { Text = "Save to Disk", VerticalAlignment = VerticalAlignment.Center });
-            saveButton.Content = _activeSaves.ContainsKey(dl.Id) ? "Cancel save" : saveContent;
-            saveButton.Click += SaveButton_Click;
-            actionsPanel.Children.Add(saveButton);
-        }
-
-        // Delete button
-        var deleteButton = new Button
-        {
-            Style = (Style)Application.Current.Resources["GhostButtonStyle"],
-            Padding = new Thickness(8, 8, 8, 8),
-            CornerRadius = new CornerRadius(6),
-            Tag = dl.Id,
-            IsEnabled = !_activeSaves.ContainsKey(dl.Id),
-            Content = new FontIcon
-            {
-                Glyph = "\uE74D", // Delete
-                FontSize = 14,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ErrorBrush"]
-            }
-        };
-        deleteButton.Click += DeleteButton_Click;
-        actionsPanel.Children.Add(deleteButton);
-
-        Grid.SetColumn(actionsPanel, 2);
-        grid.Children.Add(actionsPanel);
-
-        card.Child = grid;
-        return card;
+        foreach (var entry in ViewModel.Downloads) ShowRow(entry);
     }
 
-    private async void SaveButton_Click(object sender, RoutedEventArgs e)
+    private void ShowRow(Download entry)
     {
-        if (sender is not Button btn || btn.Tag is not string downloadId) return;
+        if (DownloadsList.ContainerFromItem(entry) is ListViewItem { ContentTemplateRoot: DownloadRow row } container)
+            Show(row, container, entry);
+    }
+
+    private void Show(DownloadRow row, DependencyObject container, Download entry)
+    {
+        var titles = ViewModel.TitlesFor(entry);
+        var saving = _activeSaves.ContainsKey(entry.Id);
+        var text = DownloadPresentation.Row(entry, titles.Card, titles.Series, titles.Read, saving, FormatDate);
+        row.SaveRequested -= SaveRequested;
+        row.SaveRequested += SaveRequested;
+        row.RemoveRequested -= RemoveRequested;
+        row.RemoveRequested += RemoveRequested;
+        row.Show(entry.Id, entry.Status, saving, text);
+        AutomationProperties.SetName(container, string.Join(", ", new[] { text.Title, text.Subtitle, text.Status, text.Detail }.Where(part => part.Length > 0)));
+    }
+
+    private async void SaveRequested(string downloadId)
+    {
         if (_activeSaves.TryGetValue(downloadId, out var activeSave))
         {
             activeSave.Cancel();
@@ -256,11 +172,13 @@ public sealed partial class DownloadsPage : Page
 
         using var cancellation = new CancellationTokenSource();
         _activeSaves.Add(downloadId, cancellation);
-        QueueDownloadBuild();
+        ShowRow(dl);
         ViewModel.ErrorMessage = null;
         var toast = App.Services.GetRequiredService<Services.ToastService>();
         var apiClient = App.Services.GetRequiredService<SiloApiClient>();
         var context = apiClient.CaptureContext();
+        var viewer = apiClient.CaptureIdentityContext();
+        var reporting = Task.CompletedTask;
         string? selectedPath = null;
         void EnsureCurrentContext()
         {
@@ -295,6 +213,10 @@ public sealed partial class DownloadsPage : Page
             selectedPath = file.Path;
             EnsureCurrentContext();
 
+            // The bytes about to be read are this revision's; a finished entry already has its file.
+            var revision = dl.Revision;
+            if (dl.Status != "completed") reporting = ViewModel.ReportStatusAsync(dl, "downloading", revision, viewer);
+
             // Download the file from the server
             using var request = apiClient.CreateAuthenticatedRequest(HttpMethod.Get, downloadPath);
             using var response = await httpClient.SendAsync(
@@ -303,6 +225,8 @@ public sealed partial class DownloadsPage : Page
             EnsureCurrentContext();
             await DownloadFileTransfer.SaveAsync(response, file.Path, cancellation.Token, EnsureCurrentContext, contentLength);
             toast.Success("Download saved to disk.");
+            await reporting;
+            await ViewModel.ReportStatusAsync(dl, "completed", revision, viewer);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -314,6 +238,10 @@ public sealed partial class DownloadsPage : Page
             toast.Warning($"Save canceled. Remove the incomplete file: {ex.PartialPath}"
                 + DownloadFileTransfer.GetEmptyDestinationNotice(selectedPath));
         }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            await ResolveConflictAsync(downloadId, DownloadFileTransfer.GetEmptyDestinationNotice(selectedPath), viewer, cancellation.Token);
+        }
         catch (Exception ex)
         {
             ViewModel.ErrorMessage = DownloadFileTransfer.GetSaveErrorMessage(ex)
@@ -323,8 +251,44 @@ public sealed partial class DownloadsPage : Page
         finally
         {
             _activeSaves.Remove(downloadId);
-            QueueDownloadBuild();
+            ShowRow(dl);
+            QueueViewUpdate();
         }
+    }
+
+    // The file route refuses with 409 when the server cleaned up its prepared copy, and when the entry
+    // can no longer be served. A HEAD answer has no body, so asking to prepare tells them apart.
+    private async Task ResolveConflictAsync(string downloadId, string notice, ApiIdentityContext viewer, CancellationToken ct)
+    {
+        var toast = App.Services.GetRequiredService<Services.ToastService>();
+        if (ViewModel.CanPrepareAgain)
+        {
+            try
+            {
+                var entry = await ViewModel.PrepareAgainAsync(downloadId, ct);
+                if (entry.Status == "preparing")
+                {
+                    toast.Info("The server removed its prepared copy and is preparing the file again. Save it when it is ready." + notice);
+                    await RefreshAsync(page: false);
+                    return;
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (ApiException ex) when (ex.StatusCode == 429)
+            {
+                toast.Error(DownloadFileTransfer.LimitMessage + notice);
+                return;
+            }
+            catch (ApiException ex) when (ex.StatusCode == 501)
+            {
+                toast.Error("The server can no longer prepare this quality. Remove the download and request it again." + notice);
+                return;
+            }
+            catch (Exception) { /* Refused like the file itself. */ }
+        }
+        if (!App.Services.GetRequiredService<SiloApiClient>().IsCurrentIdentityContext(viewer)) return;
+        toast.Error("This download can no longer be saved. It was revoked or is no longer available." + notice);
+        await RefreshAsync(page: false);
     }
 
     private static Windows.Storage.Pickers.FileSavePicker CreateDownloadPicker(string suggestedName)
@@ -335,40 +299,20 @@ public sealed partial class DownloadsPage : Page
         return picker;
     }
 
-    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
+    private async void RemoveRequested(string downloadId)
     {
-        if (sender is Button btn && btn.Tag is string downloadId)
-        {
-            await ViewModel.DeleteDownloadCommand.ExecuteAsync(downloadId);
-            if (ViewModel.ErrorMessage is { } error)
-                App.Services.GetRequiredService<Services.ToastService>().Error(error);
-        }
+        await ViewModel.DeleteDownloadCommand.ExecuteAsync(downloadId);
+        if (ViewModel.ErrorMessage is { } error)
+            App.Services.GetRequiredService<Services.ToastService>().Error(error);
     }
 
-    private static string FormatFileSize(long bytes)
+    private static string FormatDate(string value)
     {
-        if (bytes >= 1_073_741_824) return $"{bytes / 1_073_741_824.0:F1} GB";
-        if (bytes >= 1_048_576) return $"{bytes / 1_048_576.0:F1} MB";
-        if (bytes >= 1024) return $"{bytes / 1024.0:F1} KB";
-        return $"{bytes} B";
+        // A calendar date (an episode's air date) has no time zone to move it.
+        if (value.Length == 10 && DateOnly.TryParseExact(value, "yyyy-MM-dd", out var day))
+            return DateTimeDisplay.FormatDate(new DateTimeOffset(day.ToDateTime(new TimeOnly(12, 0))), medium: true);
+        return DateTimeOffset.TryParse(value, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var instant)
+            ? DateTimeDisplay.FormatDate(instant.ToLocalTime(), medium: true) : value;
     }
-
-    private static string FormatDate(string dateStr)
-    {
-        if (DateTime.TryParse(dateStr, out var dt))
-            return DateTimeDisplay.FormatDate(new DateTimeOffset(dt), medium: true);
-        return dateStr;
-    }
-
-    private static string FormatDownloadQuality(string value)
-        => string.IsNullOrWhiteSpace(value) || value == "original"
-            ? "Original"
-            : value.EndsWith("mbps", StringComparison.OrdinalIgnoreCase)
-                ? value[..^4] + " Mbps"
-                : value;
-
-    private static string FormatDeliveryFormat(string value)
-        => string.IsNullOrWhiteSpace(value)
-            ? "Original"
-            : char.ToUpperInvariant(value[0]) + value[1..];
 }

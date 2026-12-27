@@ -111,6 +111,42 @@ public class DownloadsApi(SiloApiClient client)
     public Task<DownloadCapability> GetCapabilityAsync(CancellationToken ct = default)
         => client.GetAsync<DownloadCapability>("/api/v2/capabilities/downloads", ct);
 
+    public ApiIdentityContext CaptureViewer() => client.CaptureIdentityContext();
+    public bool IsCurrentViewer(ApiIdentityContext viewer) => client.IsCurrentIdentityContext(viewer);
+
+    /// <summary>True when the server fetches up to 100 catalog cards in one request (catalog items_batch).</summary>
+    public async Task<bool> SupportsItemsBatchAsync(CancellationToken ct = default)
+        => (await client.GetAsync<SearchCapability>("/api/v2/catalog/search/capabilities", ct)).ItemsBatch;
+
+    /// <summary>At most 100 unique ids. Send it only when <see cref="SupportsItemsBatchAsync"/> says so.</summary>
+    public Task<DownloadCards> GetCardsAsync(IReadOnlyList<string> ids, CancellationToken ct = default)
+        => client.SendRequestAsync<DownloadCards>(client.CaptureContext(), HttpMethod.Post, "/api/v2/catalog/items/batch",
+            new Dictionary<string, object?> { ["ids"] = ids }, ct);
+
+    /// <summary>The title of one item on a server without the batch read.</summary>
+    public Task<DownloadCard> GetCardAsync(string id, CancellationToken ct = default)
+        => client.GetAsync<DownloadCard>($"/api/v2/catalog/items/{Uri.EscapeDataString(id)}", ct);
+
+    /// <summary>A revision-bound status event. Send it only when the capability reports ordered_status.</summary>
+    public Task<Download> ReportStatusAsync(string id, string status, DateTimeOffset at, int revision, CancellationToken ct = default)
+        => client.SendRequestAsync<Download>(client.CaptureContext(), HttpMethod.Patch, $"/api/v2/downloads/{Uri.EscapeDataString(id)}",
+            new Dictionary<string, object?>
+            {
+                ["status"] = status,
+                ["updated_at"] = at.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture),
+                ["revision"] = revision,
+            }, ct);
+
+    /// <summary>Prepares a cleaned-up file again. Call it only when the capability reports prepare_again.</summary>
+    public Task<Download> PrepareAgainAsync(string id, CancellationToken ct = default)
+        => client.SendRequestAsync<Download>(client.CaptureContext(), HttpMethod.Post,
+            $"/api/v2/downloads/{Uri.EscapeDataString(id)}/prepare", null, ct);
+
+    private sealed class SearchCapability
+    {
+        public bool ItemsBatch { get; set; }
+    }
+
     public Task DeleteDownloadAsync(string id, CancellationToken ct = default)
         => client.DeleteAsync($"/api/v2/downloads/{Uri.EscapeDataString(id)}", ct);
 
