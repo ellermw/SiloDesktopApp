@@ -1082,6 +1082,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ActivateDeviceNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "taste-picker")
+            {
+                await TastePickerNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "invite-link-entry")
             {
                 await InviteLinkEntryNativeFixture.RunAsync(parent);
@@ -1996,6 +2001,14 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             {
                 // The PIN key on Connect Apps and the audiobooks tour step, through the actual Settings page of the account-coverage host.
                 Environment.SetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE", "webui-icons");
+                await AccountCoverageNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "account-taste-picker")
+            {
+                // The picker opened from Settings, through the actual Settings page of the account-coverage host.
+                Environment.SetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE", "taste");
                 await AccountCoverageNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed.");
                 return;
