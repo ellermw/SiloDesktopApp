@@ -29,6 +29,8 @@ public class LiveGuideProfile
     public int? Channels { get; set; }
     public int? FavoriteChannels { get; set; }
     public int? Groups { get; set; }
+    /// <summary>The player's channel list was last browsed by group: it opens on the playing channel's.</summary>
+    public bool? ListByGroup { get; set; }
 }
 
 public class AppSettings

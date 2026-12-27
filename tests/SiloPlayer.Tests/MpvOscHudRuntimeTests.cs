@@ -162,7 +162,99 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Theory]
+    [InlineData("prompt")]
+    [InlineData("")]
+    public void DoublePressOnBufferingButtonAboveSeekBarOnlyActsOnce(string secondPill)
+    {
+        var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
+            hud_time, intents = 10, {}
+            local s = osc_test_state
+            s.osc_disabled, s.visible, s.current_alpha, s.target_alpha = false, true, 1, 1
+            s.duration = 120
+            osc_test_layout()
+            handlers['osc-buffering-quality']('prompt')
+            local keep, bar = s.buffering_quality_actions[2], s.layout.seek_bar
+            local x, y = keep.x + keep.w / 2, keep.y + keep.h / 2
+            assert(x >= bar.x1 and x <= bar.x2 and y >= bar.y and y <= bar.y + bar.h)
+            handlers['osc-mouse-down'](x, y, 'single')
+            handlers['osc-mouse-up'](x, y)
+            handlers['osc-buffering-quality']('{{secondPill}}')
+            handlers['osc-mouse-down'](x, y, 'double')
+            assert(not s.dragging_seek)
+            handlers['osc-mouse-up'](x, y)
+            mp.set_property('user-data/hud-result', table.concat(intents, ','))
+            """, rawAss: true, resultProperty: "user-data/hud-result", beforeScript: HudProbe,
+            windowWidth: 1920, windowHeight: 1080);
+        Assert.Equal("silo-buffering-keep", output);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DoublePressThatStartedOnHiddenControlsCannotGrabTheTimeline(bool live)
+    {
+        var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
+            hud_time = 10
+            local s = osc_test_state
+            s.osc_disabled, s.duration = false, 120
+            if {{live.ToString().ToLowerInvariant()}} then
+                handlers['osc-live-bar']('{"seekable":true,"span":120,"available":120}')
+            end
+            osc_test_layout()
+            local bar = s.layout.live_bar or s.layout.seek_bar
+            local x, y = (bar.x1 + bar.x2) / 2, bar.draw_y or bar.y
+            intents = {}
+            s.visible, s.current_alpha, s.target_alpha = false, 0, 0
+            handlers['osc-mouse-down'](x, y, 'single')
+            handlers['osc-mouse-up'](x, y)
+            s.visible, s.current_alpha, s.target_alpha = true, 1, 1
+            handlers['osc-mouse-down'](x, y, 'double')
+            assert(not s.dragging_seek)
+            handlers['osc-mouse-up'](x, y)
+            mp.set_property('user-data/hud-result', 'actions:' .. table.concat(intents, ','))
+            """, rawAss: true, resultProperty: "user-data/hud-result", beforeScript: HudProbe,
+            windowWidth: 1920, windowHeight: 1080);
+        Assert.Equal("actions:", output);
+    }
+
+    [Fact]
+    public void HudCaptureLossStopsVolumeAndDiscardsThePendingSeek()
+    {
+        var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: """
+            hud_time, intents = 10, {}
+            local s = osc_test_state
+            s.osc_disabled, s.visible, s.current_alpha, s.target_alpha = false, true, 1, 1
+            s.duration = 120
+            osc_test_layout()
+            local v = assert(s.layout.volume_inline)
+            handlers['osc-mouse-down'](v.x + v.w / 4, v.cy)
+            assert(s.dragging_volume)
+            local volume = mp.get_property_number('volume')
+            handlers['osc-mouse-cancel']()
+            handlers['osc-mouse-move'](v.x + v.w, v.cy)
+            assert(not s.dragging_volume and mp.get_property_number('volume') == volume)
+
+            local b = s.layout.seek_bar
+            handlers['osc-mouse-down']((b.x1 + b.x2) / 2, b.y + 1)
+            assert(s.dragging_seek)
+            handlers['osc-mouse-cancel']()
+            handlers['osc-mouse-move'](400, 200)
+            assert(not s.dragging_seek)
+            handlers['osc-mouse-down']((b.x1 + b.x2) / 2, b.y + 1, 'double')
+            assert(not s.dragging_seek)
+            handlers['osc-mouse-up'](400, 200)
+            handlers['osc-mouse-down'](400, 200)
+            handlers['osc-mouse-up'](400, 200)
+            handlers['osc-video-click'](400, 200)
+            mp.set_property('user-data/hud-result', table.concat(intents, ','))
+            """, rawAss: true, resultProperty: "user-data/hud-result", beforeScript: HudProbe,
+            windowWidth: 1920, windowHeight: 1080);
+        Assert.Equal("silo-pause-toggle", output);
+    }
+
+    [Theory]
     [InlineData("leave")]
+    [InlineData("cancel")]
     [InlineData("disable")]
     [InlineData("fade")]
     [InlineData("file")]
@@ -183,6 +275,7 @@ public sealed partial class MpvOscRuntimeTests
             local held_was_visible = s.osc_overlay.data ~= hover
             local action = '{{retirement}}'
             if action == 'leave' then handlers['osc-mouse-leave']()
+            elseif action == 'cancel' then handlers['osc-mouse-cancel']()
             elseif action == 'disable' then handlers['osc-set-visibility']('false'); handlers['osc-set-visibility']('true')
             elseif action == 'fade' then handlers['osc-hide']()
             elseif action == 'file' then events['file-loaded']()

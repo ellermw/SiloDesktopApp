@@ -47,6 +47,12 @@ public readonly record struct SectionRowShape(SectionRowCard Card, SectionRowArt
     public static string? ExpectedItemType(string? titleKey)
         => titleKey != null && ItemTypeByTitleKey.TryGetValue(titleKey, out var type) ? type : null;
 
+    /// <summary>
+    /// An audiobook's cover is square wherever its card is drawn, among posters too (official
+    /// <c>square={item.type === "audiobook"}</c> in <c>SectionItemCard</c> and <c>ItemCard</c>).
+    /// </summary>
+    public static bool HasSquareCover(string? itemType) => string.Equals(itemType, "audiobook", StringComparison.OrdinalIgnoreCase);
+
     public static SectionRowShape For(HomeSectionWithItems section)
     {
         ArgumentNullException.ThrowIfNull(section);

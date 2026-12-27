@@ -1011,7 +1011,7 @@ public sealed partial class SectionRow : UserControl
             if (CardsRepeater.TryGetElement(i) is PosterCard card)
                 card.SetCatalogGridLayout(CoverWidth);
             else if (CardsRepeater.TryGetElement(i) is SlicedContent slot)
-                SizePosterSlot(slot);
+                SizePosterSlot(slot, Section.Items[i]);
             else if (CardsRepeater.TryGetElement(i) is LandscapeCard landscape)
                 landscape.SetCardWidth(landscape.UsePosterAspect ? CoverWidth : _landscapeWidth);
         }
@@ -1024,12 +1024,14 @@ public sealed partial class SectionRow : UserControl
             _ => width < 640 ? 140d : width < 1024 ? 160d : 185d,
         };
 
-    private void SizePosterSlot(SlicedContent slot)
+    private void SizePosterSlot(SlicedContent slot, MediaItem item)
     {
         slot.Width = _posterWidth;
         slot.Height = _posterWidth * 1.5 + _uiCustomizationService.CardCaptionHeight;
         if (slot.BuiltContent is PosterCard card) card.SetCatalogGridLayout(_posterWidth);
-        else slot.SetPosterPlaceholder(_posterWidth * 1.5, (CornerRadius)Application.Current.Resources["PosterCornerRadius"]);
+        // The placeholder has the shape of the cover that replaces it.
+        else slot.SetPosterPlaceholder(SectionRowShape.HasSquareCover(item.Type) ? _posterWidth : _posterWidth * 1.5,
+            (CornerRadius)Application.Current.Resources["PosterCornerRadius"]);
     }
 
     private void CardsRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
@@ -1056,7 +1058,7 @@ public sealed partial class SectionRow : UserControl
                 slot.Prepare(CreatePoster, IsCurrent, element => BindPoster((PosterCard)element, item, IsCurrent));
             }
             else slot.Prepare(() => BindPoster(CreatePoster(), item, IsCurrent), IsCurrent);
-            SizePosterSlot(slot);
+            SizePosterSlot(slot, item);
         }
         else if (args.Element is LandscapeCard landscape)
             landscape.SetCardWidth(landscape.UsePosterAspect ? CoverWidth : _landscapeWidth);

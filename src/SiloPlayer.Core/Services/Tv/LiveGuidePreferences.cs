@@ -75,6 +75,8 @@ public static class LiveGuidePreferences
         ArgumentNullException.ThrowIfNull(settings);
         if (Key(serverUrl, profileId) is not { } key || Get(settings, serverUrl, profileId) == choices) return false;
         var list = settings.LiveGuideProfiles;
+        // The player's choice, not the page's: the page's writes leave it as it is.
+        var listByGroup = list.Find(profile => profile.Key == key)?.ListByGroup;
         list.RemoveAll(profile => profile.Key == key);
         // The profile that chose last is kept longest.
         list.Add(new()
@@ -92,7 +94,28 @@ public static class LiveGuidePreferences
             Channels = choices.ChannelCount,
             FavoriteChannels = choices.FavoriteCount,
             Groups = choices.GroupCount,
+            ListByGroup = listByGroup,
         });
+        if (list.Count > KeptProfiles) list.RemoveRange(0, list.Count - KeptProfiles);
+        return true;
+    }
+
+    /// <summary>Whether the profile last narrowed the player's channel list by a group.</summary>
+    public static bool ListByGroup(AppSettings settings, string? serverUrl, string? profileId)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return Key(serverUrl, profileId) is { } key && settings.LiveGuideProfiles.Find(profile => profile.Key == key)?.ListByGroup == true;
+    }
+
+    /// <summary>Records how the player's channel list was browsed. True when the settings changed and need saving.</summary>
+    public static bool SetListByGroup(AppSettings settings, string? serverUrl, string? profileId, bool byGroup)
+    {
+        if (Key(serverUrl, profileId) is not { } key || ListByGroup(settings, serverUrl, profileId) == byGroup) return false;
+        var list = settings.LiveGuideProfiles;
+        var kept = list.Find(profile => profile.Key == key) ?? new() { Key = key };
+        list.Remove(kept);
+        kept.ListByGroup = byGroup ? true : null;
+        list.Add(kept);
         if (list.Count > KeptProfiles) list.RemoveRange(0, list.Count - KeptProfiles);
         return true;
     }

@@ -94,6 +94,8 @@ public partial class PlayerService
             "audio" => compact && audioTrackCount > 0,
             "chapters" => compact && chaptersAvailable,
             "report" => IssueReportOffered,
+            // The WebUI offers a channel none.
+            "pip" => !IsLiveTv,
             _ => true,
         }).ToArray();
         var choices = Choices();

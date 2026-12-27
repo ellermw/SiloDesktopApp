@@ -124,6 +124,7 @@ public sealed class AccountLinkTokenTests
     [InlineData("https://silo.example.test/invite/tok-1_A", Server, "https://silo.example.test", "tok-1_A")]
     [InlineData("https://silo.example.test/base/invite#tok-1_A", "https://silo.example.test/base/", "https://silo.example.test/base", "tok-1_A")]
     [InlineData("\"https://silo.example.test/invite#tok-1_A\"", Server, "https://silo.example.test", "tok-1_A")]
+    [InlineData("  https://silo.example.test/invite#tok-1_A  ", Server, "https://silo.example.test", "tok-1_A")]
     public void SelectedServerWebInviteLinkOpensTheClaimFlow(string link, string selected, string serverUrl, string token)
     {
         Assert.True(InviteDeepLink.TryParse(link, selected, out var navigation));

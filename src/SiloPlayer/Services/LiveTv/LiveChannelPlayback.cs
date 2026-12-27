@@ -55,13 +55,28 @@ public interface ILiveTransport
 public interface ITvChannelTray
 {
     void Toggle(LiveChannelPlayback channel);
+    /// <summary>A digit typed while watching: the list opens on that number, or goes on with the one being typed in it.</summary>
+    void Type(LiveChannelPlayback channel, string digit);
+    void Close();
 }
 
-/// <summary>Plays a scheduled channel's program. Without one, such a channel says that it cannot be played.</summary>
+/// <summary>
+/// Plays the programs of scheduled channels, each a file of the library. Without one, such a channel says
+/// that it cannot be played. Called on the clock's thread; what becomes of a start is told to the channel.
+/// </summary>
 public interface IScheduledChannelPlayer
 {
-    void Play(LiveChannelPlayback channel, TunerOnAir onAir);
-    void Stop();
+    /// <param name="vacated">The stream before it has been given back to the server, or was waited for long enough: an account may have only one.</param>
+    void Start(LiveChannelPlayback channel, ProgramStart start, Task vacated);
+    /// <summary>
+    /// Ends the program that was started last. Nothing is heard of it from here on, and the server is told
+    /// at once. The answer lets go of its stream, for when the picture that still stands is not wanted.
+    /// </summary>
+    Action Stop();
+    /// <summary>What the program shows now; null while there is nothing to tell.</summary>
+    ProgramPicture? Picture { get; }
+    /// <summary>To this second of the file, to play on from there.</summary>
+    void PlayFrom(double seconds);
 }
 
 /// <summary>What is known of the session on screen, for the playback information.</summary>
@@ -91,6 +106,8 @@ public sealed class LiveChannelDeps
     /// <summary>The zone in a few letters at this moment.</summary>
     public required Func<DateTimeOffset, string> ZoneLabel { get; init; }
     public Action? OpenGuide { get; init; }
+    /// <summary>Opens the guide at a channel and a time. Null without a guide.</summary>
+    public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
     public IScheduledChannelPlayer? Scheduled { get; init; }
     public bool Online { get; init; } = true;
@@ -113,7 +130,7 @@ public sealed record LiveSessionHooks(Func<bool> Offline, Func<bool> Hidden, Act
 /// whatever the few seconds the picture trails by. Pausing, going back or dragging leaves live; going
 /// to live, a move that reaches it, or playing on within a few seconds of it, returns to it.
 /// </summary>
-public sealed class LiveChannelPlayback : ILiveTransport
+public sealed partial class LiveChannelPlayback : ILiveTransport
 {
     /// <summary>How much rewind a session is asked for; null asks for the server's own window.</summary>
     public static int? TimeshiftSeconds => null;
@@ -228,6 +245,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private bool _shown = true;
     private bool _controlsShown = true;
     private bool _browsing;
+    // What the list takes of the window: a share of its right, or of its bottom.
+    private (double Right, double Bottom) _besideList;
     private Stall _stall;
     private IDisposable? _sampler;
     private IDisposable? _refillTimer;
@@ -243,7 +262,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private string _saidStall = "";
     private LiveBar? _saidBar;
     private string _saidTitle = "";
-    private bool _saidBrowsing;
+    private string _saidBrowsing = "false";
     // mpv waits for a few seconds of video, not for the first bit.
     private bool _heldLonger;
     private TvPlayChannel? _saidChannel;
@@ -257,7 +276,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _deps = deps;
         _online = deps.Online;
         _serverClock = new(clock);
-        // Scheduled channels have no player yet: channel up and down pass over them.
+        // Where scheduled channels have no player, channel up and down pass over them.
         var mode = deps.Scheduled == null ? "live" : null;
         _lineup = new(clock, deps.Channels, _revision, mode);
         _beside = new(clock, deps.Channels, _revision, mode);
@@ -266,6 +285,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _nowPlaying = new(clock, _serverClock, deps.OnNow, OnReadFailed);
         _controller = new(deps.Session(new(() => !_online, () => !_shown, OnUnsupported, () => _switching.Reload(), Track, TimeshiftSeconds)), clock);
         Transport = this;
+        _programs = NewPrograms();
 
         _tuner.Changed += OnTuner;
         _controller.Changed += OnSession;
@@ -295,7 +315,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     /// <summary>What the session says of the channel the viewer is on; null while it says nothing of it.</summary>
     private LiveState? Mine => _channelId is { } id && _session.ChannelId == id ? _session : null;
 
-    private bool HasPicture => _load is { Started: true };
+    private bool HasPicture => _load is { Started: true } || _programs is { HasPicture: true };
 
     // --- the viewer's channel
 
@@ -340,13 +360,16 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private void Move(string channelId, ChannelMove by, TvPlayChannel? channel)
     {
         var go = ++_goes;
+        _retryAfterProgram = null;
+        // The list is of the channel it was opened from.
+        if (_channelId != null && _channelId != channelId) CloseList();
         _channelId = channelId;
         _picked = channel;
         _restored = _returning = _rejoining = _disabled = false;
         _rememberTimer?.Dispose();
         _rememberTimer = null;
         DropPicture();
-        _deps.Scheduled?.Stop();
+        _programs?.Reset();
         // It may go on to the next channel of a run of presses, from in here.
         _switching.On(channelId, by);
         if (go != _goes) return;
@@ -360,19 +383,24 @@ public sealed class LiveChannelPlayback : ILiveTransport
         if (state is not (TunerTuning or TunerError)) _disabled = false;
         switch (state)
         {
-            case TunerLive:
+            case TunerLive live:
+                _programs?.Off();
                 Remember(state.ChannelId);
-                _controller.Watch(state.ChannelId);
-                // Turned back to before its session was let go: nothing new is said of it, and its picture was dropped.
-                if (_load == null && Mine is LivePlaying { Resting: false } playing) Load(playing.Session);
+                if (_session is LiveIdle && !_programStop.IsCompleted)
+                    WatchAfterProgram(live, _goes, _programStop);
+                else WatchLive(state.ChannelId);
                 break;
             case TunerTuning or TunerError:
+                _programs?.Off();
                 _controller.Unsettled(state.ChannelId);
+                break;
+            case TunerOnAir onAir when _programs != null:
+                PlayProgram(onAir);
                 break;
             default:
                 DropPicture();
+                _programs?.Off();
                 _controller.Leave();
-                if (state is TunerOnAir onAir) _deps.Scheduled?.Play(this, onAir);
                 if (state is TunerNotFound) FallBack();
                 break;
         }
@@ -416,9 +444,24 @@ public sealed class LiveChannelPlayback : ILiveTransport
 
     // --- the session
 
+    private void WatchLive(string channelId)
+    {
+        _controller.Watch(channelId);
+        // Turned back to before its session was let go: nothing new is said of it, and its picture was dropped.
+        if (_load == null && Mine is LivePlaying { Resting: false } playing) Load(playing.Session);
+    }
+
     private void OnSession(LiveState state)
     {
         if (_stopped) return;
+        if (state is LiveRefused { Refusal.Limit: LiveStreamLimit.Account } refused &&
+            state.ChannelId == _channelId && _retryAfterProgram is { } stopping)
+        {
+            _retryAfterProgram = null;
+            _ = RetryAfterProgramAsync(refused, _goes, stopping);
+            return;
+        }
+        if (state is LivePlaying or LiveIdle or LiveRefused or LiveEnded) _retryAfterProgram = null;
         _session = state;
         if (_switching.On(state) is { } back)
         {
@@ -1031,6 +1074,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     /// <summary>As close to live as the channel is played from the start.</summary>
     public void GoLive()
     {
+        if (GoLiveInProgram()) return;
         if (_stopped || _load is not { Started: true } load) return;
         if (Mine is LivePlaying { Resting: true } || _reloadOnPlay)
         {
@@ -1154,12 +1198,28 @@ public sealed class LiveChannelPlayback : ILiveTransport
     }
 
     public void OpenGuide() => _deps.OpenGuide?.Invoke();
-    public void ToggleList() => _deps.Tray?.Toggle(this);
+    public bool CanShowInGuide => _deps.ShowInGuide != null;
+    public void ShowInGuide(string channelId, DateTimeOffset at) => _deps.ShowInGuide?.Invoke(channelId, at);
 
-    /// <summary>The channel list is open beside the picture: the controls make room for it.</summary>
-    public void SetBrowsing(bool browsing)
+    public void ToggleList() => _deps.Tray?.Toggle(this);
+    public void CloseList() => _deps.Tray?.Close();
+
+    /// <summary>A digit typed while watching opens the list on that number, where there are channels to list.</summary>
+    public void TypeNumber(string digit)
+    {
+        if (!_stopped && digit is [>= '0' and <= '9'] && (_browsing || _lineup.View.HasLineup)) _deps.Tray?.Type(this, digit);
+    }
+
+    /// <summary>The group of the channel on, as its source names it: empty for none, null while the channel is not known.</summary>
+    public string? ChannelGroup => (Known ?? _picked) is { } channel ? channel.Group ?? "" : null;
+
+    /// <summary>The channel list is open: the controls go, and the cover keeps to the part of the window the picture has.</summary>
+    /// <param name="right">The share of the window's width the list takes at its right.</param>
+    /// <param name="bottom">The share of its height a list under the picture takes.</param>
+    public void SetBrowsing(bool browsing, double right = 0, double bottom = 0)
     {
         _browsing = browsing;
+        _besideList = browsing ? (right, bottom) : default;
         Publish();
     }
 
@@ -1232,6 +1292,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     {
         _saidHud = _saidCover = _saidStall = "";
         _saidBar = null;
+        _saidProgram = null;
         Publish();
     }
 
@@ -1256,14 +1317,15 @@ public sealed class LiveChannelPlayback : ILiveTransport
             _afterHold = null;
             foreach (var run in waiting) run();
         }
-        _deps.Scheduled?.Stop();
+        StopPrograms();
         _tuner.Stop();
         _switching.Stop();
         _nowPlaying.Stop();
         _controller.Leave();
+        CloseList();
         _surface.SetRunning(false);
         _surface.Send("osc-live-clear");
-        return _stopping = Task.WhenAny(Task.WhenAll(_stops), Task.Delay(TimeSpan.FromSeconds(3)));
+        return _stopping = WaitForRelease(Task.WhenAll(_stops));
     }
 
     // --- what is said
@@ -1296,11 +1358,15 @@ public sealed class LiveChannelPlayback : ILiveTransport
         if (channel != _saidChannel) _surface.ShowChannel(_saidChannel = channel);
         // The name first: the cover is drawn as it is told of.
         PublishHead(channel);
+        // The library's controls are up before the cover goes, and the cover is before they go.
+        if (_programs is { HasPicture: true }) PublishProgram();
         PublishCover();
+        PublishProgram();
         // After the cover: under it the last channel's bar may go.
         PublishBar();
         PublishStall();
-        if (_browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = _browsing) ? "true" : "false");
+        var browsing = _browsing ? FormattableString.Invariant($"true {_besideList.Right:0.####} {_besideList.Bottom:0.####}") : "false";
+        if (browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = browsing).Split(' '));
     }
 
     private void PublishHead(TvPlayChannel? channel)
@@ -1322,6 +1388,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         var year = program?.Year is > 0 ? program.Year : listed.FirstOrDefault(slot => slot.Program.Id == program?.Id)?.Summary?.Year;
         var hud = new Dictionary<string, object?>
         {
+            ["channel_sequence"] = _goes,
             ["number"] = channel?.Number ?? "",
             ["name"] = channel?.Name is { Length: > 0 } name ? name : AppStrings.Get("web.tv.title", null, "Live"),
             ["monogram"] = channel == null ? "" : ChannelTile.Monogram(channel.Name),
@@ -1430,6 +1497,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
             case TunerNotFound:
                 // Not said gone while its place is still being found out: the first channel may yet take over.
                 return _restored && _lineup.View.ResolvingFirst ? tuning : CoverText.Of(LiveRefusalText.ChannelGone);
+            case TunerOnAir when _programs != null:
+                return ProgramCover(_programs);
             case TunerOnAir:
                 return CoverText.Of(new(new LiveText("web.tv.player.startFailed.title", "This program can’t be played right now")));
             case not TunerLive:
@@ -1471,7 +1540,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private void PublishStall()
     {
         var stopped = HasPicture && !_paused && _stall != Stall.None;
-        var trouble = !HasPicture ? ""
+        // A program's waits are the library player's own to show.
+        var trouble = _load is not { Started: true } ? ""
             : !_online ? AppStrings.Get("web.tv.live.offline", null, "You’re offline. The channel continues when you’re back.")
             : (Mine is LivePlaying { Resting: false, Session.State: TvPlaySessionStates.Reconnecting }) || (stopped && _stall == Stall.Long)
                 ? AppStrings.Get("web.tv.live.reconnecting", null, "Reconnecting to the channel") : "";

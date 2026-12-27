@@ -12,6 +12,9 @@ public interface ILiveChannelPlayer
 /// <summary>The Live page. Registered by the guide; null when this build has none.</summary>
 public interface ILivePage
 {
+    /// <summary>The page can display a guide target at a specific channel and time, not just On Now.</summary>
+    bool CanShowInGuide => false;
+
     /// <summary>Opens the page at an address (the query string <see cref="LiveChannelRequest.Browse"/> carries).</summary>
     void Open(string? browse, string? profileId);
 

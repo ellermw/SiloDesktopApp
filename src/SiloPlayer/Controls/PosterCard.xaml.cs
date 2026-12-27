@@ -46,7 +46,9 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         Height = totalHeight;
         RootGrid.Width = safeWidth;
         RootGrid.Height = totalHeight;
-        PosterRow.Height = new GridLength(posterHeight);
+        // An audiobook among posters draws its square cover at the top of the poster's frame, its caption directly
+        // under it (official). The card keeps the frame's height, so a row or grid never changes height with it.
+        PosterRow.Height = new GridLength(SectionRowShape.HasSquareCover(MediaItem?.Type) ? safeWidth : posterHeight);
 
         GrowArtwork();
 
@@ -389,6 +391,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         _reveal.Hide();
         ThumbhashImage.Source = null;
         RevealCardActions(false);
+        // A recycled card gives up the square cover of the audiobook it showed.
+        if (Width > 0) SetCatalogGridLayout(Width);
         QuickWatchedButton.Visibility = Visibility.Collapsed;
         QuickFavoriteButton.Visibility = Visibility.Collapsed;
         _badges?.Clear();

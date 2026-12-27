@@ -55,7 +55,9 @@ public sealed partial class LoginPage : Page
         }
         // Password submission uses AuthService's configured API destination,
         // including returns from recovery/device pages without server metadata.
-        ViewModel.ServerUrl = App.Services.GetRequiredService<AuthService>().ConfiguredServerUrl;
+        var auth = App.Services.GetRequiredService<AuthService>();
+        InvitationLink.Visibility = auth.IsLoggedIn ? Visibility.Collapsed : Visibility.Visible;
+        ViewModel.ServerUrl = auth.ConfiguredServerUrl;
         ServerOriginText.Text = ServerOriginDisplay.Format(ViewModel.ServerUrl);
         ServerOriginText.Visibility = ServerOriginText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -111,6 +113,12 @@ public sealed partial class LoginPage : Page
 
     private void OpenSignInLink_Click(object sender, RoutedEventArgs e)
         => App.Services.GetRequiredService<NavigationService>().Navigate<PasswordRecoveryPage>(new PasswordRecoveryPage.SignInLinkEntry());
+
+    private void OpenInvitationLink_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.Services.GetRequiredService<AuthService>().IsLoggedIn) return;
+        App.Services.GetRequiredService<NavigationService>().Navigate<PasswordRecoveryPage>(new PasswordRecoveryPage.InvitationLinkEntry());
+    }
 
     private void BackButton_Click(object sender, RoutedEventArgs e)
     {

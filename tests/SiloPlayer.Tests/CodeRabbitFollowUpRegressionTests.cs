@@ -17,11 +17,39 @@ public sealed class CodeRabbitFollowUpRegressionTests
         Assert.InRange(editMode, create + 1, manualItems - 1);
         Assert.InRange(baselineReset, create + 1, manualItems - 1);
 
-        var addItem = source.IndexOf("await _collectionsApi.AddCollectionItemAtAsync(created.Id, item.MediaItemId, position++, SaveToken());", manualItems, StringComparison.Ordinal);
-        Assert.True(addItem > manualItems);
-        var trackPersistedItem = source.IndexOf("_originalManualItemIds.Add(item.MediaItemId);", addItem, StringComparison.Ordinal);
-        var reorder = source.IndexOf("await _collectionsApi.ReorderCollectionItemsAsync(created.Id, addedIds, SaveToken());", addItem, StringComparison.Ordinal);
-        Assert.True(addItem >= 0 && trackPersistedItem > addItem && reorder > trackPersistedItem);
+        var initialSave = ExtractMethod(source[manualItems..], "if (CollectionType");
+        AssertInOrder(initialSave,
+            "await WriteManualItemsAsync(created.Id, staged, SaveToken, 0);",
+            "_reviewManualItems = failed > 0;");
+        Assert.DoesNotContain("ReorderCollectionItemsAsync", initialSave, StringComparison.Ordinal);
+
+        var write = ExtractMethod(source, "private async Task<int> WriteManualItemsAsync");
+        AssertInOrder(write,
+            "await _collectionsApi.PatchCollectionItemsAsync(collectionId, add, remove, saveToken());",
+            "_originalManualItemIds.UnionWith(add);");
+        AssertInOrder(write,
+            "await _collectionsApi.AddCollectionItemAtAsync(collectionId, added, position++, saveToken());",
+            "_originalManualItemIds.Add(added);");
+        Assert.DoesNotContain("ReorderCollectionItemsAsync", write, StringComparison.Ordinal);
+
+        // Initial writes establish staged order. Only a retry with confirmed membership may repair it.
+        AssertInOrder(ExtractMethod(source, "private async Task<int> SaveManualItemsAsync"),
+            "await _collectionsApi.GetCollectionItemsAsync(collectionId, saveToken());",
+            "await WriteManualItemsAsync(collectionId, currentIds, saveToken, nextPosition);",
+            "if (failed > 0) return failed;",
+            "if (!await _collectionsApi.IsCompleteItemOrderAsync(collectionId, expectedOrder, saveToken()))",
+            "await _collectionsApi.ReorderCollectionItemsAsync(collectionId, currentIds, saveToken());");
+
+        static void AssertInOrder(string body, params string[] statements)
+        {
+            var start = 0;
+            foreach (var statement in statements)
+            {
+                var index = body.IndexOf(statement, start, StringComparison.Ordinal);
+                Assert.True(index >= 0, $"Missing or out of order: {statement}");
+                start = index + statement.Length;
+            }
+        }
     }
 
     [Fact]

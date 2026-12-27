@@ -31,6 +31,10 @@ public sealed class AdminLibrarySettingsControllerTests
         internal string Sources = """{"items":[{"source":"imdb","label":"IMDb","name":"IMDb","always_shown":true},{"source":"rt_critic","label":"Rotten Tomatoes critics","name":"RT","always_shown":false,"provider":"MDBList"}]}""";
         internal string Nodes = """{"items":[{"id":"1","name":"node","type":"transcode","enabled":true,"healthy":true}],"page":{"has_more":false}}""";
         internal string Sensitive = """{"configured":[],"managed_by_env":[]}""";
+        internal string ProfileLanguages = """{"languages":[]}""";
+        internal HttpStatusCode ProfileLanguagesStatus = HttpStatusCode.OK;
+        internal TaskCompletionSource<HttpResponseMessage>? HeldProfileLanguages;
+        internal readonly TaskCompletionSource ProfileLanguagesRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal HttpStatusCode CapabilityStatus = HttpStatusCode.OK, SourcesStatus = HttpStatusCode.OK, NodesStatus = HttpStatusCode.OK;
         internal HttpStatusCode SensitiveStatus = HttpStatusCode.OK, EffectiveStatus = HttpStatusCode.OK;
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>>? Write;
@@ -48,10 +52,16 @@ public sealed class AdminLibrarySettingsControllerTests
                 if (request.Method != HttpMethod.Get)
                     return Write?.Invoke(request) ?? Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.InternalServerError));
                 var path = request.RequestUri!.AbsolutePath;
+                if (path == "/api/v2/admin/settings/profile-metadata-languages" && HeldProfileLanguages is { } held)
+                {
+                    ProfileLanguagesRequested.TrySetResult();
+                    return held.Task;
+                }
                 HttpResponseMessage response = path switch
                 {
                     "/api/v2/admin/settings/effective" => AdminMonitorKit.Json(Effective, EffectiveStatus),
                     "/api/v2/admin/settings/sensitive-status" => AdminMonitorKit.Json(Sensitive, SensitiveStatus),
+                    "/api/v2/admin/settings/profile-metadata-languages" => AdminMonitorKit.Json(ProfileLanguages, ProfileLanguagesStatus),
                     "/api/v2/admin/settings/restart-keys" => AdminMonitorKit.Json("""{"keys":[],"prefixes":[]}"""),
                     "/api/v2/admin/rating-sources/capabilities" => AdminMonitorKit.Json(Capability, CapabilityStatus),
                     "/api/v2/admin/rating-sources" => AdminMonitorKit.Json(Sources, SourcesStatus),
@@ -98,7 +108,7 @@ public sealed class AdminLibrarySettingsControllerTests
         using (var older = new Harness())
         {
             await older.Controller.OpenAsync();
-            Assert.Equal([R.ShowUnavailableEpisodes, R.LocalizedTitles], older.Controller.State.UnreportedKeys);
+            Assert.Equal([R.ShowUnavailableEpisodes, R.LocalizedTitles, R.SavedLanguages], older.Controller.State.UnreportedKeys);
         }
         using var h = new Harness
         {
@@ -111,7 +121,7 @@ public sealed class AdminLibrarySettingsControllerTests
             return Saved("""{"catalog.show_unavailable_episodes":"false","metadata.localized_titles":"true"}""");
         };
         await h.Controller.OpenAsync();
-        Assert.Empty(h.Controller.State.UnreportedKeys);
+        Assert.Equal([R.SavedLanguages], h.Controller.State.UnreportedKeys);
         h.Controller.Set(R.ShowUnavailableEpisodes, "false");
         h.Controller.Set(R.LocalizedTitles, "true");
         await h.Controller.SaveAsync();
@@ -119,7 +129,7 @@ public sealed class AdminLibrarySettingsControllerTests
         Assert.Contains("\"metadata.localized_titles\":\"true\"", body);
         Assert.DoesNotContain("scope_versions_to_library", body);
         Assert.Empty(h.Controller.State.DirtyKeys);
-        Assert.Empty(h.Controller.State.UnreportedKeys);
+        Assert.Equal([R.SavedLanguages], h.Controller.State.UnreportedKeys);
     }
 
     // A conflict or unknown-outcome reload keeps drafts, and can reach a node without one of the new keys.
@@ -150,7 +160,7 @@ public sealed class AdminLibrarySettingsControllerTests
 
         h.Effective = With(kept);
         await h.Controller.ReloadAsync(preserveDraft: true);
-        Assert.Equal([dropped], h.Controller.State.UnreportedKeys);
+        Assert.Equal([dropped, R.SavedLanguages], h.Controller.State.UnreportedKeys);
         Assert.Equal(new[] { kept, R.MatcherWorkers }.Order(), h.Controller.State.DirtyKeys.Order());
         // The hidden row cannot be edited either.
         h.Controller.Set(dropped, draft[dropped]);
@@ -160,6 +170,88 @@ public sealed class AdminLibrarySettingsControllerTests
         using var sent = JsonDocument.Parse(bodies[^1]);
         var written = sent.RootElement.GetProperty("values").EnumerateObject().ToDictionary(value => value.Name, value => value.Value.GetString()!);
         Assert.Equal(new Dictionary<string, string> { [kept] = draft[kept], [R.MatcherWorkers] = "12" }.OrderBy(pair => pair.Key), written.OrderBy(pair => pair.Key));
+    }
+
+    private const string ProfileLanguagesRoute = "GET /api/v2/admin/settings/profile-metadata-languages";
+
+    private static string WithSavedLanguages(string value) => EffectiveJson.Replace("\"branding.server_name\"",
+        $"\"metadata.saved_languages\":\"{value}\",\"metadata.localized_titles\":\"true\",\"branding.server_name\"");
+
+    // Official #6879: the saved-languages choice replaces the titles switch, whose stored row the server may still report.
+    [Fact]
+    public async Task AServerWithSavedLanguagesRetiresTheTitlesSwitchAndReadsProfileLanguagesWithTheSettings()
+    {
+        using (var older = new Harness())
+        {
+            await older.Controller.OpenAsync();
+            Assert.DoesNotContain(older.Kit.Http.Requests, request => request == ProfileLanguagesRoute);
+            Assert.Empty(older.Controller.State.ProfileLanguages);
+            older.Controller.Set(R.SavedLanguages, "fr");
+            Assert.Empty(older.Controller.State.DirtyKeys);
+        }
+        using var h = new Harness { Effective = WithSavedLanguages(""), ProfileLanguages = """{"languages":["fr","de"]}""" };
+        string? body = null;
+        h.Write = async request =>
+        {
+            body = await request.Content!.ReadAsStringAsync();
+            return Saved("""{"metadata.saved_languages":"de,fr"}""");
+        };
+        await h.Controller.OpenAsync();
+        Assert.Single(h.Kit.Http.Requests, request => request == ProfileLanguagesRoute);
+        Assert.Equal(["fr", "de"], h.Controller.State.ProfileLanguages);
+        Assert.Equal([R.ShowUnavailableEpisodes, R.LocalizedTitles], h.Controller.State.UnreportedKeys);
+        h.Controller.Set(R.LocalizedTitles, "false");
+        Assert.Empty(h.Controller.State.DirtyKeys);
+
+        h.Controller.Set(R.SavedLanguages, R.JoinSavedLanguages(h.Controller.State.ProfileLanguages));
+        await h.Controller.SaveAsync();
+        using var sent = JsonDocument.Parse(body!);
+        Assert.Equal(["metadata.saved_languages=de,fr"], sent.RootElement.GetProperty("values").EnumerateObject()
+            .Select(value => value.Name + "=" + value.Value.GetString()));
+        Assert.Empty(h.Controller.State.DirtyKeys);
+    }
+
+    [Fact]
+    public async Task PendingSuggestionsDoNotBlockEditingAndCannotReplaceANewerReload()
+    {
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var h = new Harness { Effective = WithSavedLanguages(""), HeldProfileLanguages = pending };
+        var opening = h.Controller.OpenAsync();
+        await h.ProfileLanguagesRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(h.Controller.State.Loaded);
+        Assert.False(h.Controller.State.Loading);
+        Assert.True(h.Controller.State.ProfileLanguagesLoading);
+        h.Controller.Set(R.ScannerWorkers, "12");
+        h.Controller.Set(R.SavedLanguages, R.AllLanguages);
+        Assert.Equal("12", h.Controller.State.Values[R.ScannerWorkers]);
+        Assert.Equal("all", h.Controller.State.Values[R.SavedLanguages]);
+
+        h.HeldProfileLanguages = null;
+        h.ProfileLanguages = """{"languages":["nb"]}""";
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.ProfileLanguagesLoading);
+        Assert.Equal(["nb"], h.Controller.State.ProfileLanguages);
+        pending.SetResult(AdminMonitorKit.Json("""{"languages":["fr"]}"""));
+        await opening;
+        Assert.Equal(["nb"], h.Controller.State.ProfileLanguages);
+        Assert.Equal("12", h.Controller.State.Values[R.ScannerWorkers]);
+        Assert.Equal("all", h.Controller.State.Values[R.SavedLanguages]);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    [InlineData(HttpStatusCode.NotImplemented)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task AProfileLanguageReadThatFailsOffersNoSuggestionsAndKeepsTheSettings(HttpStatusCode status)
+    {
+        using var h = new Harness { Effective = WithSavedLanguages("all"), ProfileLanguagesStatus = status };
+        await h.Controller.OpenAsync();
+        Assert.True(h.Controller.State.Loaded);
+        Assert.Null(h.Controller.State.Error);
+        Assert.False(h.Controller.State.ProfileLanguagesLoading);
+        Assert.Empty(h.Controller.State.ProfileLanguages);
+        Assert.Equal("all", h.Controller.State.Values[R.SavedLanguages]);
     }
 
     [Fact]

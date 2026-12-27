@@ -82,6 +82,7 @@ internal static class AdminCollectionsNativeFixture
         public TaskCompletionSource? Hold;
         public bool EmptyList, MdbListSearch = true, JobTerminal, ServeActiveJob, AccountLists, AccountListsFail;
         public bool HideWatched = true, Artwork = true;
+        public bool ItemsBatch;
         public string AccountListsJson = """{"configured":true,"items":[{"name":"Weekend picks","url":"https://mdblist.com/lists/owner/weekend","media_types":["movie"],"items":42,"private":true,"dynamic":false,"owned":true},{"name":"Shows the owner liked from somebody else, a public list whose name keeps going well past one line","url":"https://mdblist.com/lists/someone/shows","media_types":["show"],"items":7,"private":false,"dynamic":true,"owned":false}]}""";
         /// <summary>Collections no row shows: their rows read is empty.</summary>
         public readonly HashSet<string> NoRows = [];
@@ -110,7 +111,7 @@ internal static class AdminCollectionsNativeFixture
             if (Intercept != null && await Intercept(method, request.RequestUri.PathAndQuery) is { } injected) return injected;
             var body = text.Length == 0 || !text.TrimStart().StartsWith('{') ? new JsonObject() : JsonNode.Parse(text)!.AsObject();
             var mutating = request.Method != HttpMethod.Get;
-            var guarded = request.Method == HttpMethod.Patch || request.Method == HttpMethod.Delete && !path.Contains("/items/") || path.EndsWith("/order") && mutating;
+            var guarded = request.Method == HttpMethod.Patch && !path.EndsWith("/items") || request.Method == HttpMethod.Delete && !path.Contains("/items/") || path.EndsWith("/order") && mutating;
             string? own = null;
             if (PerCollection && path.StartsWith("/api/v2/admin/collections/", StringComparison.Ordinal) && path.Split('/') is { Length: 6 } own6 && Collections.ContainsKey(own6[5])) own = $"\"p{own6[5]}-{Revisions.GetValueOrDefault(own6[5], 1)}\"";
             if (guarded && request.Headers.IfMatch.SingleOrDefault()?.ToString() != (own ?? $"\"r{_revision}\"")) return Reply(new() { ["type"] = "conflict", ["status"] = 412 }, HttpStatusCode.PreconditionFailed);
@@ -123,7 +124,9 @@ internal static class AdminCollectionsNativeFixture
             {
                 if (Hold != null) { var hold = Hold; Hold = null; await hold.Task; }
                 var capabilities = JsonNode.Parse("""{"state":"available","groups":true,"imports":true,"import_sources":["mdblist","tmdb","tmdb_list"],"artwork":true,"item_reorder":true,"section_references":true,"template_summaries":true,"mdblist_search":false}""")!.AsObject();
-                capabilities["artwork"] = Artwork; capabilities["mdblist_search"] = MdbListSearch; capabilities["mdblist_account_lists"] = AccountLists; capabilities["hide_watched"] = HideWatched; return Reply(capabilities);
+                capabilities["artwork"] = Artwork; capabilities["mdblist_search"] = MdbListSearch; capabilities["mdblist_account_lists"] = AccountLists; capabilities["hide_watched"] = HideWatched;
+                if (ItemsBatch) { capabilities["items_batch"] = true; capabilities["max_items_per_patch"] = 1000; }
+                return Reply(capabilities);
             }
             if (path == "/api/v2/admin/collections")
             {
@@ -230,6 +233,7 @@ internal static class AdminCollectionsNativeFixture
                 var parts = path.Split('/'); var id = parts[5];
                 if (parts.Length > 6)
                 {
+                    if (path.EndsWith("/items") && method == "PATCH") return Reply(JsonNode.Parse("""{"item_count":1,"matched":1,"removed":0,"unmatched":0,"unmatched_sample":[]}""")!.AsObject());
                     if (path.EndsWith("/items/order")) return Reply(JsonNode.Parse("""{"ordered_ids":["m1"],"has_more":false}""")!.AsObject());
                     if (path.EndsWith("/items")) return Reply(JsonNode.Parse("""{"items":[{"collection_id":"c1","media_item_id":"m1","title":"Fixture title","position":0}],"page":{"has_more":false}}""")!.AsObject());
                     if (path.EndsWith("/sync")) return Reply(new() { ["status"] = "success" });
@@ -1482,6 +1486,90 @@ internal static class AdminCollectionsNativeFixture
                 // The first Save's "Collection saved. Not added: …" notice is still shown. Only the exact text says this Save has finished, after any title it sent.
                 await Until(() => Texts(page).Any(t => t == "Collection saved"), "the next Save finishes with nothing left to report");
                 Check(server.Sent("PUT", "/api/v2/admin/collections/" + id + "/items/m1").Count() == staged, "the rejected title is not sent again with the next Save");
+                await BackToListAsync();
+            });
+
+            await Step("a rejected chunk appends after the confirmed count, not the first page", async () =>
+            {
+                server.ItemsBatch = true;
+                try
+                {
+                    await OpenAsync(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "manual").WithQuery("view", "list"), "CollectionName");
+                    await SetText(Find<TextBox>(page, "CollectionName")!, "Paged batch fixture");
+                    page.Controller.Capabilities!.MaxItemsPerPatch = 100;
+                    var staged = (Dictionary<string, string>)Field(page, "_pendingTitles")!;
+                    for (var i = 0; i <= 100; i++) staged.Add("m" + i, "Title " + i);
+                    var patches = 0;
+                    server.Intercept = (method, target) =>
+                    {
+                        if (method == "PATCH" && target.EndsWith("/items"))
+                            return Task.FromResult<HttpResponseMessage?>(++patches == 1
+                                ? server.Reply(new() { ["item_count"] = 100, ["matched"] = 100, ["removed"] = 0, ["unmatched"] = 0, ["unmatched_sample"] = new JsonArray() })
+                                : Server.Plain(new() { ["status"] = 422 }, HttpStatusCode.UnprocessableEntity));
+                        if (method == "GET" && target.Contains("/items?limit="))
+                            return Task.FromResult<HttpResponseMessage?>(server.Reply(new()
+                            {
+                                ["items"] = JsonSerializer.SerializeToNode(Enumerable.Range(0, AdminCollectionsApi.PageSize).Select(i => new { media_item_id = "m" + i, position = i })),
+                                ["page"] = new JsonObject { ["has_more"] = true, ["next_cursor"] = "second" }
+                            }));
+                        return Task.FromResult<HttpResponseMessage?>(null);
+                    };
+                    await Click(Find<Button>(page, "CollectionEditorSave"));
+                    await Until(() => Texts(page).Any(t => t == "Collection saved") && page.IsHitTestVisible, "paged batch saved");
+                    var members = "/api/v2/admin/collections/" + page.Controller.Editor!.Value["id"] + "/items/";
+                    var put = server.Sent("PUT", members).Single();
+                    Check(patches == 2 && put.Path == members + "m100" && JsonNode.Parse(put.Body)!["position"]!.GetValue<int>() == 100,
+                        "the remaining title follows all 100 confirmed titles");
+                }
+                finally { server.Intercept = null; server.ItemsBatch = false; }
+                await BackToListAsync();
+            });
+
+            await Step("titles go in one request where the server takes them", async () =>
+            {
+                server.ItemsBatch = true;
+                await OpenAsync(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "manual").WithQuery("view", "list"), "CollectionName");
+                await SetText(Find<TextBox>(page, "CollectionName")!, "Batched fixture");
+                async Task PickAsync(bool pair = false)
+                {
+                    await Click(Find<Button>(page, "CollectionAddTitles")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "title picker");
+                    var picker = Dialog(page)!; await SetText(Find<TextBox>(picker, "CollectionTitleSearch")!, "Fixture");
+                    await Click(Find<Button>(picker, "CollectionTitlesSearchButton")); await Until(() => Find<CheckBox>(picker, "CollectionTitlePick_m1") != null, "title result");
+                    Toggle(Find<CheckBox>(picker, "CollectionTitlePick_m1")!);
+                    if (pair) Toggle(Find<CheckBox>(picker, "CollectionTitlePick_m2")!);
+                    await Click(Tree(picker).OfType<Button>().First(b => b.Content?.ToString() == "Add titles"));
+                }
+                await PickAsync();
+                await Until(() => Dialog(page) == null && Texts(page).Any(t => t.EndsWith("titles ready to add")), "title staged");
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => page.Controller.Editor?.Value["id"]?.ToString().StartsWith("new") == true && Texts(page).Any(t => t == "Collection saved"), "created with its title");
+                var members = "/api/v2/admin/collections/" + page.Controller.Editor!.Value["id"] + "/items";
+                Check(server.Sent("PATCH", members).Count() == 1 && server.Sent("PATCH", members).Last().IfMatch == null
+                    && JsonNode.Parse(server.Sent("PATCH", members).Last().Body)!["add"]![0]!["content_id"]!.ToString() == "m1", "the staged title travels in one members request");
+                await PickAsync();
+                await Until(() => Dialog(page) == null && server.Sent("PATCH", members).Count() == 2, "title added to the saved collection");
+                Check(!server.Sent("PUT", members + "/").Any(), "no title was written by itself");
+                await Until(() => page.IsHitTestVisible && !page.Controller.Busy, "saved picker finished");
+                page.Controller.Capabilities!.MaxItemsPerPatch = 1;
+                var chunks = 0;
+                server.Intercept = (method, target) =>
+                {
+                    if (target.StartsWith("/api/v2/catalog?"))
+                        return Task.FromResult<HttpResponseMessage?>(server.Reply(JsonNode.Parse("""{"items":[{"content_id":"m1","title":"First"},{"content_id":"m2","title":"Second"}]}""")!.AsObject()));
+                    if (method == "PATCH" && target == members)
+                        return Task.FromResult<HttpResponseMessage?>(++chunks == 1
+                            ? server.Reply(JsonNode.Parse("""{"item_count":1,"matched":0,"removed":0,"unmatched":1,"unmatched_sample":[{"index":0}]}""")!.AsObject())
+                            : Server.Plain(new() { ["status"] = 503 }, HttpStatusCode.ServiceUnavailable));
+                    return Task.FromResult<HttpResponseMessage?>(null);
+                };
+                try
+                {
+                    await PickAsync(pair: true);
+                    await Until(() => page.Controller.OutcomeUnknown && page.IsHitTestVisible, "second chunk failed");
+                    Check(chunks == 2 && Texts(page).Any(t => t.Contains("The server could not complete the collection request.")),
+                        "an earlier unmatched title does not hide the failed chunk");
+                }
+                finally { server.Intercept = null; server.ItemsBatch = false; }
                 await BackToListAsync();
             });
 

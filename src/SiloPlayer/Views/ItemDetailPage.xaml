@@ -1045,6 +1045,61 @@
                     <controls:WrapPanel x:Name="PlaybackOptionsRow"
                                         HorizontalSpacing="8" VerticalSpacing="8" />
 
+                    <!-- ActionBar.tsx: the quiet line that offers "Catch me up" under the pickers. Its
+                         place is decided when the hero is composed; the text then fades in. -->
+                    <Button x:Name="CatchUpLine" Visibility="Collapsed" HorizontalAlignment="Left"
+                            MinHeight="32" MinWidth="0" Padding="4,0" Background="Transparent" BorderThickness="0"
+                            Foreground="{StaticResource SecondaryTextBrush}" FontSize="14" FontWeight="Medium"
+                            FontFamily="{StaticResource ThemeFontFamily}" CornerRadius="6"
+                            UseSystemFocusVisuals="True" Click="CatchUpLine_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Grid x:Name="Root" Background="Transparent" Padding="{TemplateBinding Padding}" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Viewbox Width="16" Height="16" VerticalAlignment="Center">
+                                        <Path x:Name="Sparkles" Width="24" Height="24" StrokeThickness="2" StrokeLineJoin="Round"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stroke="{TemplateBinding Foreground}"
+                                              Data="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z M20 2v4 M22 4h-4 M6 20a2 2 0 1 1-4 0 2 2 0 0 1 4 0" />
+                                    </Viewbox>
+                                    <ContentPresenter x:Name="Words" Grid.Column="1" Content="{TemplateBinding Content}"
+                                                      Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center" />
+                                    <Viewbox Grid.Column="2" Width="16" Height="16" VerticalAlignment="Center" Opacity="0.6">
+                                        <Path x:Name="Chevron" Width="24" Height="24" StrokeThickness="2" StrokeLineJoin="Round"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stroke="{TemplateBinding Foreground}"
+                                              Data="m9 18 6-6-6-6" />
+                                    </Viewbox>
+                                    <VisualStateManager.VisualStateGroups>
+                                        <VisualStateGroup x:Name="CommonStates">
+                                            <VisualState x:Name="Normal" />
+                                            <VisualState x:Name="PointerOver">
+                                                <VisualState.Setters>
+                                                    <Setter Target="Words.Foreground" Value="{StaticResource PrimaryTextBrush}" />
+                                                    <Setter Target="Sparkles.Stroke" Value="{StaticResource PrimaryTextBrush}" />
+                                                    <Setter Target="Chevron.Stroke" Value="{StaticResource PrimaryTextBrush}" />
+                                                </VisualState.Setters>
+                                            </VisualState>
+                                            <VisualState x:Name="Pressed">
+                                                <VisualState.Setters>
+                                                    <Setter Target="Words.Foreground" Value="{StaticResource PrimaryTextBrush}" />
+                                                    <Setter Target="Sparkles.Stroke" Value="{StaticResource PrimaryTextBrush}" />
+                                                    <Setter Target="Chevron.Stroke" Value="{StaticResource PrimaryTextBrush}" />
+                                                </VisualState.Setters>
+                                            </VisualState>
+                                        </VisualStateGroup>
+                                    </VisualStateManager.VisualStateGroups>
+                                </Grid>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <Button.OpacityTransition>
+                            <ScalarTransition />
+                        </Button.OpacityTransition>
+                        <TextBlock x:Name="CatchUpLineText" TextWrapping="Wrap" TextReadingOrder="DetectFromContent" />
+                    </Button>
+
                     <!-- Overview -->
                     <ScrollViewer x:Name="EpisodePartsHeader" Visibility="Collapsed" MaxWidth="672"
                                   HorizontalAlignment="Left" HorizontalScrollMode="Enabled"

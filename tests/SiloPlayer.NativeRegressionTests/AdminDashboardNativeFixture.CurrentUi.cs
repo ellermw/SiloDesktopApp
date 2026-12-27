@@ -37,6 +37,7 @@ internal static partial class AdminDashboardNativeFixture
         {
             row["media_type"] = "episode"; row["series_title"] = "Show"; row["season_number"] = 3; row["episode_number"] = 13;
             row["media_title"] = "Synthetic Episode"; row["media_item_id"] = "episode-item-1"; row["position_seconds"] = 2832.4; row["file_duration"] = 8980;
+            row["origin"] = "tv";
         }),
         CurrentSession(1, row => { row["media_type"] = "audiobook"; row["position_seconds"] = 600; row["file_duration"] = null; }),
         CurrentSession(2, row => { row["media_type"] = "episode"; row["username"] = LongUser; row["position_seconds"] = 65; row["file_duration"] = 0; }),
@@ -171,6 +172,8 @@ internal static partial class AdminDashboardNativeFixture
             }
             Check(texts.Any(text => text.Text == "Show") && texts.Any(text => text.Text == "S3E13 · Synthetic Episode"), "episode tile leads with the show and reads S3E13 · episode title under it, like Activity");
             Check(!texts.Any(text => text.Text == "Synthetic Episode"), "the episode's own title is not the tile's main line");
+            Check(Descendants(nowPlaying).OfType<Border>().Count(badge => AutomationProperties.GetAutomationId(badge) == "TvOriginPill") == 1,
+                "the play started from a Live channel carries one Live pill (official #7062)");
             foreach (var index in new[] { 0, 1, 2, 3 })
             {
                 var session = page.Store!.Get(DashboardDataStore.Sessions).As<IReadOnlyList<DashboardSession>>()![index];

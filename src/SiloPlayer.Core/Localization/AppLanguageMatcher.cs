@@ -30,13 +30,13 @@ public static class AppLanguageMatcher
         ["traditional chinese"] = "zh-Hant",
     };
 
-    // Canonical language aliases and the WebUI's Norwegian Bokmål matching.
+    // Canonical language aliases. Only interface matching treats Norwegian as Bokmål.
     private static readonly Dictionary<string, string> LanguageAliases = new(StringComparer.Ordinal)
     {
-        ["iw"] = "he", ["in"] = "id", ["ji"] = "yi", ["jw"] = "jv", ["mo"] = "ro", ["no"] = "nb",
+        ["iw"] = "he", ["in"] = "id", ["ji"] = "yi", ["jw"] = "jv", ["mo"] = "ro",
         ["eng"] = "en", ["spa"] = "es", ["deu"] = "de", ["ger"] = "de", ["fra"] = "fr", ["fre"] = "fr", ["por"] = "pt",
         ["nld"] = "nl", ["dut"] = "nl", ["ita"] = "it", ["pol"] = "pl", ["tur"] = "tr", ["swe"] = "sv", ["dan"] = "da",
-        ["nob"] = "nb", ["nor"] = "nb", ["fin"] = "fi", ["ces"] = "cs", ["cze"] = "cs", ["hrv"] = "hr", ["scr"] = "hr",
+        ["nob"] = "nb", ["nor"] = "no", ["fin"] = "fi", ["ces"] = "cs", ["cze"] = "cs", ["hrv"] = "hr", ["scr"] = "hr",
         ["hun"] = "hu", ["ron"] = "ro", ["rum"] = "ro", ["mol"] = "ro", ["slk"] = "sk", ["slo"] = "sk", ["slv"] = "sl",
         ["cat"] = "ca", ["lit"] = "lt", ["lav"] = "lv", ["lvs"] = "lv", ["est"] = "et", ["ekk"] = "et", ["ind"] = "id",
         ["msa"] = "ms", ["may"] = "ms", ["zsm"] = "ms", ["vie"] = "vi", ["ell"] = "el", ["gre"] = "el", ["bul"] = "bg",
@@ -74,7 +74,9 @@ public static class AppLanguageMatcher
     /// 2–3 letter primary subtag, or null otherwise. Only for
     /// comparison and display; stored values are never rewritten by reading.
     /// </summary>
-    public static string? Canonicalize(string? value)
+    public static string? Canonicalize(string? value) => Canonicalize(value, forInterface: true);
+
+    internal static string? Canonicalize(string? value, bool forInterface)
     {
         if (value == null) return null;
         var trimmed = value.Trim();
@@ -85,6 +87,8 @@ public static class AppLanguageMatcher
         var language = parts[0].ToLowerInvariant();
         if (language.Length is < 2 or > 3 || !language.All(char.IsAsciiLetter)) return null;
         if (LanguageAliases.TryGetValue(language, out var replacement)) language = replacement;
+        if (forInterface && language == "no") language = "nb";
+        if (!forInterface && language == "nno") language = "nn";
         var result = new List<string> { language };
         var index = 1;
         if (index < parts.Length && IsScript(parts[index]))

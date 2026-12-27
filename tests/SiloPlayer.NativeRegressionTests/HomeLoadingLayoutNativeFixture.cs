@@ -156,6 +156,8 @@ internal static class HomeLoadingLayoutNativeFixture
             // A row of audiobooks alone draws square covers one poster size down.
             ("Recently added audiobooks", "recently_added", "home.section.recentlyAddedAudiobooks", [Item("audiobook", "New audiobook"), Item("audiobook", "Newer audiobook")]),
             ("Recently released audiobooks", "recently_released", "home.section.recentlyReleasedAudiobooks", [Item("audiobook", "Released audiobook")]),
+            // A mixed row draws its audiobooks square among the upright posters.
+            (MixedRow, "recently_added", null, [Item("movie", "A film beside a book"), Item("audiobook", "An audiobook beside a film")]),
         })
         {
             var loading = HomeRow(width, new() { Id = "loading-" + pairs.Count, Title = name, SectionType = type, TitleKey = titleKey });
@@ -169,11 +171,32 @@ internal static class HomeLoadingLayoutNativeFixture
         pairs.Add(("Collections", collections, collected));
         column.Children.Add(collections); column.Children.Add(collected);
 
+        // For You builds its posters on later turns: an audiobook's placeholder already has the shape of its cover.
+        var sliced = new SectionRow { Width = width };
+        typeof(SectionRow).GetMethod("SlicePosterCards", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(sliced, [(Func<bool>)(() => true), width]);
+        var slots = (ItemsRepeater)sliced.FindName("CardsRepeater");
+        var placeholders = new Dictionary<int, double>();
+        slots.ElementPrepared += (_, args) =>
+        {
+            if (args.Element is SlicedContent slot && typeof(SlicedContent).GetField("_placeholder", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(slot) is Border placeholder)
+                placeholders[args.Index] = placeholder.Height;
+        };
+        sliced.Section = new() { Id = "sliced-mixed", Title = "For you", SectionType = "recently_added", LoadCompleted = true,
+            Items = new([Item("movie", "A recommended film"), Item("audiobook", "A recommended audiobook")]) };
+        column.Children.Insert(0, sliced);
+
         var scroller = new ScrollViewer { Content = column, Height = 900, Width = width };
         parent.Children.Add(scroller);
         try
         {
             column.UpdateLayout(); await Task.Delay(600); column.UpdateLayout();
+            for (var index = 0; index < 2; index++)
+            {
+                var card = (slots.TryGetElement(index) as SlicedContent)?.Children.OfType<PosterCard>().FirstOrDefault();
+                if (card is null || !placeholders.TryGetValue(index, out var reserved)) failures.Add($"{width}: For You slot {index} has no placeholder and card to compare.");
+                else if (Math.Abs(reserved - ArtworkHeight(card)) > 1 || Math.Abs(ArtworkHeight(card) - card.Width * (index == 1 ? 1 : 1.5)) > 1)
+                    failures.Add($"{width}: For You slot {index} reserves {reserved:F1} of artwork and its card draws {ArtworkHeight(card):F1} at {card.Width:F1} wide.");
+            }
             foreach (var (name, loading, loaded) in pairs)
             {
                 var header = (FrameworkElement)loading.FindName("SectionHeader");
@@ -213,8 +236,39 @@ internal static class HomeLoadingLayoutNativeFixture
                 Program.Log($"Home row {width} '{name}': loading {loading.ActualHeight:F1}, loaded {loaded.ActualHeight:F1}.");
             }
             await MediaParityNativeFixture.CaptureAsync(column, $"home-loading-rows-compare-{width:0}.png");
+            MixedCards(pairs.Single(pair => pair.Name == MixedRow).Loaded, width, failures);
         }
         finally { parent.Children.Remove(scroller); }
+    }
+
+    private const string MixedRow = "Recently added mixed";
+
+    private static double ArtworkHeight(PosterCard card) => ((RowDefinition)card.FindName("PosterRow")).Height.Value;
+
+    // The audiobook's cover is square with its caption under it, in a card as high as its neighbour's; a recycled card
+    // goes back to the upright frame.
+    private static void MixedCards(SectionRow row, double width, List<string> failures)
+    {
+        var cards = (ItemsRepeater)row.FindName("CardsRepeater");
+        if (cards.TryGetElement(0) is not PosterCard film || cards.TryGetElement(1) is not PosterCard book)
+        {
+            failures.Add($"{width}: the mixed row has no film and audiobook card.");
+            return;
+        }
+        if (Math.Abs(ArtworkHeight(film) - film.Width * 1.5) > 1 || Math.Abs(ArtworkHeight(book) - book.Width) > 1)
+            failures.Add($"{width}: the mixed row draws the film {ArtworkHeight(film):F1} and the audiobook {ArtworkHeight(book):F1} high at {book.Width:F1} wide.");
+        if (Math.Abs(book.ActualHeight - film.ActualHeight) > 1)
+            failures.Add($"{width}: the mixed row's audiobook card is {book.ActualHeight:F1} high, the film's {film.ActualHeight:F1}.");
+        var title = ((TextBlock)book.FindName("TitleText")).TransformToVisual(book).TransformPoint(default).Y;
+        if (Math.Abs(title - (ArtworkHeight(book) + 12)) > 1)
+            failures.Add($"{width}: the audiobook's title starts at {title:F1}, not under its {ArtworkHeight(book):F1} high cover.");
+        foreach (var (next, square) in new (MediaItem?, bool)[] { (Item("movie", "Reused for a film"), false), (Item("audiobook", "Reused for a book"), true), (null, false) })
+        {
+            book.MediaItem = next;
+            var expected = square ? book.Width : book.Width * 1.5;
+            if (Math.Abs(ArtworkHeight(book) - expected) > 1)
+                failures.Add($"{width}: a card reused for {next?.Type ?? "nothing"} has {ArtworkHeight(book):F1} of artwork, not {expected:F1}.");
+        }
     }
 
     // Exercise both loading paths without requiring an ultrawide display.

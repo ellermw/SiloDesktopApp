@@ -293,6 +293,27 @@ public class CollectionsApi(SiloApiClient client)
             RememberBaseline(orderPath, new { ordered_ids = JsonSerializer.Deserialize<string[]>(baseline.Fingerprint)!.Where(id => id != itemId).Append(itemId).ToArray() }, context);
     }
 
+    /// <summary>
+    /// Removes and adds manual members in one transaction (official #6505); added titles go after the existing ones in order.
+    /// Send it only when the capabilities say items_batch, with at most max_items_per_patch ids. A title the profile cannot
+    /// see answers 404 and nothing is written.
+    /// </summary>
+    public async Task PatchCollectionItemsAsync(string collectionId, IReadOnlyList<string> add, IReadOnlyList<string> remove, CancellationToken ct = default)
+    {
+        var context = client.CaptureContext();
+        var path = $"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items";
+        var orderPath = path + "/order";
+        _baselines.TryGetValue(orderPath, out var baseline);
+        var body = new Dictionary<string, object?>();
+        if (add.Count > 0) body["add"] = add;
+        if (remove.Count > 0) body["remove"] = remove;
+        await client.SendNoContentRequestAsync(HttpMethod.Patch, path, body, null, ct);
+        client.RecordServerCollectionsWrite();
+        if (baseline.Context == context && baseline.Fingerprint != null)
+            RememberBaseline(orderPath, new { ordered_ids = JsonSerializer.Deserialize<string[]>(baseline.Fingerprint)!
+                .Where(id => !remove.Contains(id) && !add.Contains(id)).Concat(add).ToArray() }, context);
+    }
+
     public async Task RemoveCollectionItemAsync(string collectionId, string itemId, CancellationToken ct = default)
     {
         var context = client.CaptureContext();
