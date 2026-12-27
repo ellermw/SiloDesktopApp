@@ -50,10 +50,11 @@ public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator read
                     RememberByGroup = byGroup => Remember(server, profile, byGroup),
                     CanShowInGuide = channel.CanShowInGuide,
                 },
-                // The list goes first: what comes next is drawn in the whole window.
                 Pick = id =>
                 {
-                    Close();
+                    // A switch closes the list inside Move, deferring the browsing update
+                    // until the outgoing program is retired. Only a re-pick needs dismissal.
+                    if (id == channel.ChannelId) Close();
                     channel.Pick(id);
                 },
                 ShowInGuide = (id, at) =>

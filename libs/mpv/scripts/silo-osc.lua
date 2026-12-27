@@ -3499,7 +3499,7 @@ local function render_stats()
     -- desktop-only diagnostics below (display area, scaling, upscaler,
     -- measured rates and their status words) have no catalog equivalent and
     -- remain English.
-    local s1 = { header = i18n.upper("web.player.info.section.player"), rows = {} }
+    local s1 = { header = i18n.upper("web.player.info.section.player"), rows = {}, locale_generation = osc_locale.generation }
     table.insert(s1.rows, { id = "player.player", label = T("web.player.info.player"), value = "libmpv (GPU)" })
     table.insert(s1.rows, { id = "player.playMethod", label = T("web.player.info.playMethod"), value = shown(state.play_method_str) })
     table.insert(s1.rows, { id = "player.protocol", label = T("web.player.info.protocol"), value = shown(state.protocol_str) })
