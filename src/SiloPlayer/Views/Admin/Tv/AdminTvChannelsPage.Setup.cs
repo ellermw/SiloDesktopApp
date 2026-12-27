@@ -158,7 +158,8 @@ public sealed partial class AdminTvChannelsPage
         // Two dialogs cannot be open at once: the one before has to be gone.
         await _dialogGone;
         if (!_active || _controller is not { Owner: { IsCurrent: true } owner } controller || Genres is not { } genres) return;
-        if (await genres.ShowAsync(this, owner) is { } warnings && _active && ReferenceEquals(controller, _controller)) controller.ChannelsMade(warnings);
+        if (await genres.ShowAsync(this, owner) is { } warnings && _active && ReferenceEquals(controller, _controller)
+            && owner.IsCurrent && ReferenceEquals(owner, controller.Owner)) controller.ChannelsMade(warnings);
     }
 
     // --- How would you like to add channels? ---------------------------------------------------

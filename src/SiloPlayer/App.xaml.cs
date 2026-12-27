@@ -432,6 +432,7 @@ public partial class App : Application
         services.AddAdminAutoscanSettings();
         services.AddAdminAutoscanActivity();
         services.AddAdminPreparedFiles();
+        services.AddAdminTvGenreChannels();
         services.AddAdminCollections();
         services.AddAdminTvChannels();
         services.AddAdminHomeSections();
