@@ -231,6 +231,7 @@ public sealed class AdminPlaybackHistoryApi(SiloApiClient client)
             AdaptationReasons = entry.AdaptationReasons is { } reasons ? Array.AsReadOnly(reasons.Where(reason => reason != null).ToArray()) : [],
             CompatOrigin = entry.CompatOrigin,
             IsJellyfinClient = entry.IsJellyfinClient == true,
+            Origin = entry.Origin,
             LibraryId = ParseOptionalNumericId(entry.LibraryId),
             LibraryName = entry.LibraryName,
             OutputContainer = entry.OutputContainer,

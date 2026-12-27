@@ -10,6 +10,8 @@ public class ProfilesResponse
     public bool RequestsAllowedSupported { get; set; }
     /// <summary>Profile writes accept the bundled <c>preset:farm-</c> avatars (official #6220); absent on an older server.</summary>
     public bool FarmAvatarsSupported { get; set; }
+    /// <summary>The server accepts and enforces <c>excluded_tags</c> (official #5820); absent on an older server, which is never sent the member.</summary>
+    public bool ExcludedTagsSupported { get; set; }
 }
 public class Profile
 {
@@ -38,6 +40,8 @@ public class Profile
     public bool RequireAdvisoryAge { get; set; }
     // Older servers omit this member; their profiles may still use Requests.
     public bool RequestsAllowed { get; set; } = true;
+    /// <summary>Custom tags whose titles this profile cannot see (official #5820); absent on an older server.</summary>
+    public List<string>? ExcludedTags { get; set; }
     public string QualityPreference { get; set; } = "";
     public string Language { get; set; } = "";
     public string? PreferredMetadataLanguage { get; set; }

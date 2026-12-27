@@ -8297,7 +8297,8 @@ end
 
 local function setup_key_bindings()
     local function minimize_window()
-        if state.playback_failure_visible or state.native_menu_request or native_dialog_active() or state.live_tv.on then return end
+        -- A live channel minimizes too: it goes on in the bar above the app's pages.
+        if state.playback_failure_visible or state.native_menu_request or native_dialog_active() or state.live_tv.list_open() then return end
         mp.commandv("script-message", "silo-minimize")
     end
     mp.add_forced_key_binding("n", "silo-window-minimize", minimize_window)

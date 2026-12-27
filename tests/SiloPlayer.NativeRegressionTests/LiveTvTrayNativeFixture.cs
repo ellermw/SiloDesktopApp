@@ -53,7 +53,22 @@ internal static partial class LiveTvPlaybackNativeFixture
         public bool CanShowInGuide => true;
         internal List<(string? Browse, string? ProfileId)> Opened { get; } = [];
         public void Open(string? browse, string? profileId) => Opened.Add((browse, profileId));
-        public ILiveDock CreateDock(string channelId, string? browse) => throw new NotSupportedException();
+        /// <summary>What was asked to stand beside the picture.</summary>
+        internal List<(string ChannelId, string? Browse)> Docked { get; } = [];
+        public ILiveDock CreateDock(string channelId, string? browse)
+        {
+            Docked.Add((channelId, browse));
+            return new Beside(browse ?? "");
+        }
+
+        private sealed class Beside(string browse) : ILiveDock
+        {
+            public object View { get; } = new Grid();
+            public string Browse => browse;
+            public void SetChannel(string channelId) { }
+            public bool TryHandleKey(int virtualKey) => false;
+            public void Dispose() { }
+        }
     }
 
     internal static async Task RunTrayAsync()
@@ -700,12 +715,12 @@ internal static partial class LiveTvPlaybackNativeFixture
             Drawn? later = null;
             await Until(() => !Model.Busy && (later = OnScreen().FirstOrDefault(row => row.Id == "n4")) != null, "The later program was not found.");
             Invoke(later!.Row);
-            await Until(() => _guide.Opened.Count == 1, "The guide did not open.");
-            var browse = LiveBrowse.Parse(_guide.Opened[0].Browse);
-            Require(browse.TargetChannelId == "n4" && browse.TargetAt == Lists.LaterAt && _guide.Opened[0].ProfileId == auth.SelectedProfileId, "The guide opened somewhere else: " + _guide.Opened[0]);
-            Require(Tray == null && service.State == PlayerState.Idle && !service.IsLiveTv, "The player stayed over the guide.");
-            await PictureLeaves(0, 0);
-            Program.Log("PASS: a program that starts later closes the player and opens the guide at its channel and time.");
+            await Until(() => _guide.Docked.Count == 1, "The guide did not open.");
+            var browse = LiveBrowse.Parse(_guide.Docked[0].Browse);
+            Require(browse.TargetChannelId == "n4" && browse.TargetAt == Lists.LaterAt && _guide.Docked[0].ChannelId == Playing, "The guide opened somewhere else: " + _guide.Docked[0]);
+            Require(Tray == null && service.State == PlayerState.Minimized && service.IsLiveTv && _guide.Opened.Count == 0, "The channel is not docked beside the guide.");
+            Program.Log("PASS: a program that starts later docks the channel and opens the guide beside it at its channel and time.");
+            await service.CloseAsync();
         }
     }
 
