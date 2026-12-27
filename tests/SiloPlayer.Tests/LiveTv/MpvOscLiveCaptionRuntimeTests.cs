@@ -33,6 +33,15 @@ public sealed partial class MpvOscRuntimeTests
             return rows
         end
         local function near(a, b) return math.abs(a - b) < 0.6 end
+        local function letterbox(mt, mb)
+            local native = mp.get_property_native
+            local dims = {w=1280, h=720, mt=mt, mb=mb, ml=0, mr=0}
+            mp.get_property_native = function(name, fallback)
+                if name == 'osd-dimensions' then return dims end
+                return native(name, fallback)
+            end
+            return dims
+        end
         """;
 
     private static string LiveCaptions(string test, int width = 1440, int height = 900) => Live(LiveCaptionSetup + "\n" + test, width, height);
@@ -174,7 +183,18 @@ public sealed partial class MpvOscRuntimeTests
         assert(#drawn() == 1 and drawn()[1].text == 'OLD', 'backward seek lost the earlier screen')
         at = 14 hidden(1)
         assert(#drawn() == 0, 'the earlier screen played past its replacement')
+        -- Five updates a second for 110 seconds, still inside the rewind window.
+        bar({span=114, available=114})
+        for i = 1, 550 do
+            at = 17 + i / 5
+            local start = string.format('0:%02d:%02d.%d0', math.floor(at / 60), math.floor(at) % 60, (i % 5) * 2)
+            hear('sub-text/ass-full', event(start, open, {15, 0, 'UPDATE ' .. i}))
+        end
+        hidden(1)
+        assert(drawn()[1].text == 'UPDATE 550', 'later updates were not received')
         at = 17
+        live.captions.discontinuity() live.captions.restarted() hidden(1)
+        assert(#drawn() == 0, 'rewinding after many updates revived a superseded screen')
         live.captions.new_file() live.captions.restarted() hidden(1)
         assert(#drawn() == 1 and drawn()[1].text == 'OLD', 'a previous file suppressed the new screen')
         """));
@@ -241,11 +261,7 @@ public sealed partial class MpvOscRuntimeTests
 
     [Fact]
     public void LetterboxedUpperCaptionRowsKeepTheirAuthoredHeights() => Assert.Equal("passed", LiveCaptions("""
-        local native = mp.get_property_native
-        mp.get_property_native = function(name, fallback)
-            if name == 'osd-dimensions' then return {w=1280, h=720, mt=90, mb=90, ml=0, mr=0} end
-            return native(name, fallback)
-        end
+        letterbox(90, 90)
         handlers['osc-live-captions']('true')
         local last = 0
         for row = 1, 3 do
@@ -254,6 +270,52 @@ public sealed partial class MpvOscRuntimeTests
             assert(y - half >= 90 and y + half <= 630, 'caption outside the picture')
             assert(y > last, 'letterboxing collapsed distinct upper rows')
             last = y
+        end
+        """, 1280, 720));
+
+    [Fact]
+    public void ChangingPictureMarginsRepositionsUnchangedCaptions() => Assert.Equal("passed", LiveCaptions("""
+        local dims = letterbox(0, 0)
+        handlers['osc-live-captions']('true')
+        says({1, 12, 'TOP'}, {12, 12, 'LOW'}) hidden(1)
+        local top = drawn()[1].y
+        dims.mt = 90
+        hidden(1)
+        assert(near(drawn()[1].y, top + 90), 'upper row stayed in the new black bar')
+        local low = drawn()[2].y
+        dims.mb = 90
+        hidden(1)
+        assert(drawn()[2].y < low and near(drawn()[1].y, top + 90), 'bottom margin change was ignored')
+        """, 1280, 720));
+
+    [Fact]
+    public void AddingRowSevenKeepsRowFiveAndTheBlankLine() => Assert.Equal("passed", LiveCaptions("""
+        letterbox(90, 90)
+        handlers['osc-live-captions']('true')
+        says({5, 12, 'UPPER'}) hidden(1)
+        local upper = drawn()[1].y
+        says({5, 12, 'UPPER'}, {7, 12, 'LOWER'}) hidden(1)
+        local rows = drawn()
+        assert(near(rows[1].y, upper), 'row five moved when row seven appeared')
+        assert(near(rows[2].y - rows[1].y, 2 * live.captions.look.step), 'lost the intervening blank row')
+        """, 1280, 720));
+
+    [Fact]
+    public void WiderCaptionGapsNeverReduceSeparation() => Assert.Equal("passed", LiveCaptions("""
+        letterbox(90, 90)
+        handlers['osc-live-captions']('true')
+        for _, size in ipairs({'48', '96'}) do
+            mp.set_property('sub-font-size', size)
+            local function separation(row)
+                says({1, 12, 'TOP'}, {row, 12, 'LOW'}) hidden(1)
+                local rows = drawn()
+                return rows[2].y - rows[1].y
+            end
+            local adjacent = separation(2)
+            local blank = separation(3)
+            local wider = separation(4)
+            assert(near(adjacent, live.captions.look.step) and near(blank, 2 * adjacent), 'lost the blank line')
+            assert(wider >= blank - 0.2, 'a wider gap moved the lower caption up')
         end
         """, 1280, 720));
 

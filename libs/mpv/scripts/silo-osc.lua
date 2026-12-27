@@ -8974,20 +8974,44 @@ function state.define_live_tv()
     -- What the decoder writes a row's place in: of a frame of 384 by 288, a tenth is left at each side.
     local caption_left, caption_column, caption_top, caption_row = 38.4, 9.6, 28.8, 15.36
 
+    -- First start strictly after this point. Rewinding can fill holes in the timeline.
+    local function after_start(starts, at)
+        local low, high = 1, #starts + 1
+        while low < high do
+            local mid = math.floor((low + high) / 2)
+            if starts[mid] <= at then low = mid + 1 else high = mid end
+        end
+        return low
+    end
+
+    local caption_lifetime = 16
+    local function remember_start(start)
+        local starts = captions.starts
+        local index = after_start(starts, start)
+        if starts[index - 1] == start then return end
+        table.insert(starts, index, start)
+        -- Keep the whole rewind span plus screens that can overlap its beginning.
+        -- Trim in batches, not on every letter typed at the live edge.
+        local cutoff = start - (tonumber(live.bar.span) or math.huge) - caption_lifetime
+        if starts[1] < cutoff - caption_lifetime then
+            local kept = {}
+            for i = after_start(starts, cutoff), #starts do kept[#kept + 1] = starts[i] end
+            captions.starts = kept
+        end
+    end
+
     -- Each event is a whole screen. mpv can keep several open over a seek. Use the newest,
     -- but never leave a screen up for more than sixteen seconds of playback without an update.
     local function caption_screen(text, landing)
         local screen, newest, expires = "", captions.newest or -math.huge, nil
         -- A seek can land on either side of a replacement, even after it has ended.
-        -- Keep only recent start times, never replay the text from before the seek.
+        -- Keep start times only, never replay the text from before the seek.
         local at = landing
         if not at and (captions.next_change or not captions.newest) then at = mp.get_property_number("time-pos") end
         if at and (not captions.newest or (captions.next_change and at >= captions.next_change)) then
-            captions.next_change = nil
-            for _, start in ipairs(captions.starts) do
-                if start <= at then newest = math.max(newest, start)
-                elseif not captions.next_change or start < captions.next_change then captions.next_change = start end
-            end
+            local index = after_start(captions.starts, at)
+            newest = math.max(newest, captions.starts[index - 1] or -math.huge)
+            captions.next_change = captions.starts[index]
         end
         local before = newest
         for event in tostring(text or ""):gmatch("[^\r\n]+") do
@@ -8996,15 +9020,12 @@ function state.define_live_tv()
             if h then
                 local from, to = h * 3600 + m * 60 + s, to_h * 3600 + to_m * 60 + to_s
                 if from >= newest and (not landing or from <= landing + 0.5) then
-                    screen, newest, expires = body, from, math.min(to, from + 16)
+                    screen, newest, expires = body, from, math.min(to, from + caption_lifetime)
                 end
             end
         end
         -- A superseded event can remain open after its replacement ends.
-        if newest > before then
-            captions.cursor = (captions.cursor or 0) % 512 + 1
-            captions.starts[captions.cursor] = newest
-        end
+        if newest > before then remember_start(newest) end
         if expires and captions.next_change and newest < captions.next_change then expires = math.min(expires, captions.next_change) end
         captions.newest = newest
         return screen, expires
@@ -9125,13 +9146,14 @@ function state.define_live_tv()
         end
         local lines, right, slots, groups, group = {}, 0, 0, {}, nil
         for _, row in ipairs(rows) do
-            -- Keep a single blank line within a block. Wider gaps separate blocks
-            -- positioned on the authored grid, not a stack of full-height text slots.
+            -- Reserve a blank line even between independently anchored blocks.
+            -- The grid supplies any extra distance unless the profile forces all rows to the top.
+            if group and row.row > group.last + 1 then
+                slots = slots + (look.top and row.row - group.last - 1 or 1)
+            end
             if not group or (not look.top and row.row > group.last + 2) then
                 group = { first = row.row, slot = slots }
                 groups[#groups + 1] = group
-            elseif row.row > group.last + 1 then
-                slots = slots + row.row - group.last - 1
             end
             local x = math.min(row.column * look.column, left + math.max(0, look.room - look.size * 1.2))
             for _, text in ipairs(caption_parts(row.text, look, look.room - (x - left))) do
@@ -9152,9 +9174,8 @@ function state.define_live_tv()
         local below = goes_on and captions.foot - foot == 1 and 1 or 0
         slots = slots + below
         group.last, group.after = foot + below, slots
-        local dims = mp.get_property_native("osd-dimensions") or {}
-        local top, bottom = look.margin + clamp(tonumber(dims.mt) or 0, 0, H / 3), H - look.margin
-        local picture_bottom = math.min(H, state.osd_height - clamp(tonumber(dims.mb) or 0, 0, H / 3)) - look.margin
+        local top, bottom = look.margin + captions.picture_top, H - look.margin
+        local picture_bottom = captions.picture_bottom - look.margin
         local pitch = math.max(0, (picture_bottom - top - look.step) / 14)
         -- Express each anchor relative to the packed slots. Nondecreasing offsets
         -- keep blocks apart even when the controls reduce the available height.
@@ -9163,7 +9184,7 @@ function state.define_live_tv()
             if not look.top then
                 -- Roll-up captions at the foot still rest at the window margin.
                 local preferred
-                if block.last <= 5 then preferred = top + math.max(0, block.first - 1) * pitch - block.slot * look.step
+                if block.first <= 5 then preferred = top + math.max(0, block.first - 1) * pitch - block.slot * look.step
                 elseif block.last >= 15 then preferred = bottom - block.after * look.step
                 else preferred = picture_bottom - (15 - block.last) * pitch - block.after * look.step end
                 offset = math.max(offset, preferred)
@@ -9240,7 +9261,7 @@ function state.define_live_tv()
 
     function captions.new_file()
         captions.discontinuity()
-        captions.starts, captions.cursor, captions.next_change = {}, nil, nil
+        captions.starts, captions.next_change = {}, nil
     end
 
     -- A cache refill also restarts playback. Only a seek or a new file needs a fresh decoder
@@ -9288,8 +9309,15 @@ function state.define_live_tv()
         local toward, lift = (state.target_alpha > 0 or state.current_alpha > 0) and not live.browsing and 1 or 0, captions.lift
         captions.lift = not lift and toward or lift < toward and math.min(toward, lift + dt / 0.2) or math.max(toward, lift - dt / 0.2)
         local controls = not live.browsing and (toward > 0 or captions.lift > 0)
+        local dims = mp.get_property_native("osd-dimensions") or {}
+        local picture_top = clamp(tonumber(dims.mt) or 0, 0, H / 3)
+        local picture_bottom = math.min(H, state.osd_height - clamp(tonumber(dims.mb) or 0, 0, H / 3))
         if captions.stale or captions.w ~= W or captions.h ~= H or captions.controls ~= controls
-            or captions.layout ~= state.layout or captions.head_top ~= live.head_top then arrange_captions(W, H, controls) end
+            or captions.layout ~= state.layout or captions.head_top ~= live.head_top
+            or captions.picture_top ~= picture_top or captions.picture_bottom ~= picture_bottom then
+            captions.picture_top, captions.picture_bottom = picture_top, picture_bottom
+            arrange_captions(W, H, controls)
+        end
         local look, eased = captions.look, captions.lift * captions.lift * (3 - 2 * captions.lift)
         local ass, beside = assdraw.ass_new(), look.pad
         for _, line in ipairs(captions.lines) do
