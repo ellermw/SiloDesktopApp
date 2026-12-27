@@ -192,6 +192,7 @@ public sealed partial class MainWindow : Window
         _playerService.StateChanged += OnPlayerStateChanged;
         _playerService.AudiobookPresentationChanged += OnMiniPlayerAudiobookPresentationChanged;
         _authService.LoggedOut += OnAuthLoggedOut;
+        InitializeViewAs();
         _authService.UserChanged += OnAccountAuthorityChanged;
         _authService.ProfileChanged += OnAccountAuthorityChanged;
         _authService.ProfileVerificationRequired += OnProfileVerificationRequired;
@@ -688,6 +689,7 @@ public sealed partial class MainWindow : Window
         _playerService.AudiobookPresentationChanged -= OnMiniPlayerAudiobookPresentationChanged;
         _uiCustomizationService.Changed -= OnUICustomizationChanged;
         _authService.LoggedOut -= OnAuthLoggedOut;
+        _authService.ViewAsChanged -= OnViewAsChanged;
         _authService.UserChanged -= OnAccountAuthorityChanged;
         _authService.ProfileChanged -= OnAccountAuthorityChanged;
         _authService.ProfileVerificationRequired -= OnProfileVerificationRequired;
@@ -2124,6 +2126,7 @@ public sealed partial class MainWindow : Window
     {
         void Refresh()
         {
+            UpdateViewAsBanner();
             // A switch in place (Settings) has no navigation of its own to drop the last person's history.
             _navigationService.ReconcileHistory();
             if (ContentFrame.Content is Views.Admin.AdminShellPage admin) admin.ReconcileFrameOwner();
@@ -4645,6 +4648,7 @@ public sealed partial class MainWindow : Window
     private void OnAuthLoggedOut()
     {
         if (_savedRestoreInProgress) return; // Restore owns its retry/login route and preserves the selected server.
+        if (_authService.IsLoggedIn) return; // Starting or ending View as: another session is already in place (OnViewAsChanged).
         _pendingAccessRefresh = false;
         RetireAppLanguageOwner();
         DispatcherQueue.TryEnqueue(async () =>
@@ -4660,6 +4664,8 @@ public sealed partial class MainWindow : Window
                 // Auth loss is authoritative; close the UI even if playback cleanup fails.
             }
 
+            RestorePersonalChoices();
+            UpdateViewAsBanner();
             var settings = _settingsService.Load();
             if (!string.IsNullOrEmpty(settings.LastProfileId))
             {

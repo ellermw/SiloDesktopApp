@@ -16,10 +16,10 @@ public sealed partial class AdminUsersPage
     private const string VerifyReceiptNotice = "The outcome is unknown. Verify it separately before choosing this action again.";
     private const string VerifyReceiptInWindow = "We couldn't confirm the outcome. Close this window and verify it separately before choosing this action again.";
 
-    private bool FormBlocked(AdminUsersOperation operation)
+    private bool FormBlocked(AdminUsersOperation operation, string? accountId = null)
     {
         if (_dialog != null) return true;
-        var account = _location.Segment(0);
+        var account = accountId ?? _location.Segment(0);
         if (!_workspace.NeedsReviewFor(account, operation)) return false;
         RenderAt();
         _notice.Text = _workspace.ReceiptReview(account, operation) != null

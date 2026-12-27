@@ -1504,11 +1504,7 @@ _webhookPlexAuthCts?.Cancel();
         }
         if (tag == "TitlePages") _ = ViewModel.LoadTitleArtAsync();
         else ViewModel.DeactivateTitleArt();
-        if (tag == "Profiles")
-        {
-            _ = LoadProfilesAsync();
-            StartHouseholdSessionsPolling();
-        }
+        if (tag == "Profiles") _ = OpenProfilesAsync();
 
         if (tag == "YourData")
         {
@@ -6310,6 +6306,13 @@ _webhookPlexAuthCts?.Cancel();
 
     // ===== Profiles Tab =====
 
+    private async Task OpenProfilesAsync()
+    {
+        if (!await UnlockHouseholdForViewAsAsync()) return;
+        _ = LoadProfilesAsync();
+        StartHouseholdSessionsPolling();
+    }
+
     private async Task LoadProfilesAsync()
     {
         var generation = Interlocked.Increment(ref _profilesLoadGeneration);
@@ -6634,102 +6637,159 @@ _webhookPlexAuthCts?.Cancel();
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
     {
         string? profileToken = null;
-        if (profile.HasPin)
+        // View as opens a locked profile without its PIN; the server allows it too.
+        if (profile.HasPin && !App.Services.GetRequiredService<AuthService>().IsViewingAs &&
+            (profileToken = await VerifyProfilePinAsync(profile)) == null) return;
+
+        SelectHouseholdProfile(profile, profileToken);
+        await LoadProfilesAsync();
+        App.MainWindowInstance?.NavigateToHome();
+    }
+
+    /// <summary>
+    /// View as opens a locked profile without its PIN, but managing the household still needs the primary profile's (official
+    /// ProfilesSettings). It is asked for before anything that needs it is read: the server refuses those reads, and that refusal
+    /// would send the app back to the profile picker. False when the section must not load.
+    /// </summary>
+    private async Task<bool> UnlockHouseholdForViewAsAsync()
+    {
+        var auth = App.Services.GetRequiredService<AuthService>();
+        if (!auth.IsViewingAs || auth.SelectedProfile is not { HasPin: true } ||
+            App.Services.GetRequiredService<SiloApiClient>().ProfileToken != null) return true;
+        if (_unlockingHousehold) return false;
+        _unlockingHousehold = true;
+        var authApi = App.Services.GetRequiredService<AuthApi>();
+        var owner = authApi.CaptureContext();
+        bool Current() => IsLoaded && !_showingSettingsOverview && ProfilesPanel.Visibility == Visibility.Visible && authApi.IsCurrentContext(owner);
+        try
         {
-            var pin = new PasswordBox
+            // Settings can open on this section before the page has a window to ask in.
+            if (!IsLoaded)
             {
-                PlaceholderText = L("web.profiles.pin.placeholder", "Enter 4-digit PIN"),
-                MaxLength = 4,
-                PasswordRevealMode = PasswordRevealMode.Hidden,
-                InputScope = new InputScope
-                {
-                    Names = { new InputScopeName(InputScopeNameValue.NumericPin) },
-                },
-            };
-            var error = new TextBlock
-            {
-                Foreground = (Brush)Application.Current.Resources["ErrorBrush"],
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                Visibility = Visibility.Collapsed,
-            };
-            var content = new StackPanel
-            {
-                Width = 280,
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = L("web.profiles.pin.label", "PIN"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
-                    pin,
-                    error,
-                },
-            };
-            var dialog = new ContentDialog
-            {
-                Title = L("web.profiles.pin.title", $"Enter PIN for {profile.Name}", Args(("name", profile.Name))),
-                Content = content,
-                PrimaryButtonText = L("web.profiles.pin.confirm", "Confirm"),
-                CloseButtonText = L("common.cancel", "Cancel"),
-                DefaultButton = ContentDialogButton.Primary,
-                IsPrimaryButtonEnabled = false,
-                XamlRoot = XamlRoot,
-            };
-            var verified = false;
-            pin.PasswordChanged += (_, _) =>
-                dialog.IsPrimaryButtonEnabled = pin.Password.Length > 0;
-            dialog.Opened += (_, _) => pin.Focus(FocusState.Programmatic);
-            dialog.PrimaryButtonClick += async (sender, args) =>
-            {
-                args.Cancel = true;
-                var deferral = args.GetDeferral();
-                try
-                {
-                    sender.IsPrimaryButtonEnabled = false;
-                    sender.PrimaryButtonText = L("web.profiles.pin.verifying", "Verifying...");
-                    error.Visibility = Visibility.Collapsed;
-                    var result = await App.Services.GetRequiredService<AuthApi>()
-                        .VerifyPinAsync(profile.Id, pin.Password);
-                    if (result.Valid && !string.IsNullOrWhiteSpace(result.ProfileToken))
-                    {
-                        profileToken = result.ProfileToken;
-                        verified = true;
-                        args.Cancel = false;
-                        return;
-                    }
-
-                    error.Text = L("web.profiles.pin.incorrect", "Incorrect PIN");
-                    error.Visibility = Visibility.Visible;
-                    pin.Password = "";
-                    pin.Focus(FocusState.Programmatic);
-                }
-                catch (Exception ex)
-                {
-                    error.Text = ProfilePinFeedback.Lockout(ex) ?? L("web.profiles.pin.verifyFailed", "Verification failed");
-                    if (ProfilePinFeedback.Lockout(ex) != null) pin.Password = "";
-                    error.Visibility = Visibility.Visible;
-                    pin.Focus(FocusState.Programmatic);
-                }
-                finally
-                {
-                    sender.PrimaryButtonText = L("web.profiles.pin.confirm", "Confirm");
-                    sender.IsPrimaryButtonEnabled = pin.Password.Length > 0;
-                    deferral.Complete();
-                }
-            };
-
-            await dialog.ShowAsync();
-            if (!verified) return;
+                var loaded = new TaskCompletionSource();
+                RoutedEventHandler ready = (_, _) => loaded.TrySetResult();
+                Loaded += ready;
+                try { await loaded.Task; } finally { Loaded -= ready; }
+            }
+            var primary = (await authApi.GetProfilesAsync()).Profiles.FirstOrDefault(profile => profile.IsPrimary);
+            if (!Current()) return false;
+            var token = primary == null ? null
+                : await VerifyProfilePinAsync(primary, L("web.profiles.picker.manageNeedsPin", "Managing profiles needs the primary profile's PIN."));
+            if (!Current()) return false;
+            if (primary == null || token == null) { ShowSettingsOverview(); return false; }
+            SelectHouseholdProfile(primary, token);
+            return true;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!Current()) return false;
+            NoProfilesText.Text = $"Failed to load profiles: {ex.DisplayMessage()}";
+            NoProfilesText.Visibility = Visibility.Visible;
+            return false;
+        }
+        catch (OperationCanceledException) { return false; }
+        finally { _unlockingHousehold = false; }
+    }
+    private bool _unlockingHousehold;
 
-        var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-        auth.SelectProfile(profile.Id, profileToken, profile);
+    private static void SelectHouseholdProfile(SiloPlayer.Core.Models.Auth.Profile profile, string? profileToken)
+    {
+        App.Services.GetRequiredService<AuthService>().SelectProfile(profile.Id, profileToken, profile);
         App.Services.GetRequiredService<CatalogApi>().InvalidateLibraryCache();
-        var settingsService = App.Services.GetRequiredService<SiloPlayer.Core.Services.SettingsService>();
+        var settingsService = App.Services.GetRequiredService<SettingsService>();
         var settings = settingsService.Load();
         settings.LastProfileId = profile.Id;
         settingsService.Save(settings);
-        await LoadProfilesAsync();
-        App.MainWindowInstance?.NavigateToHome();
+    }
+
+    /// <summary>Asks for a profile's PIN. The proof the server answers with, or null when the window was closed without it.</summary>
+    private async Task<string?> VerifyProfilePinAsync(SiloPlayer.Core.Models.Auth.Profile profile, string? reason = null)
+    {
+        string? profileToken = null;
+        var pin = new PasswordBox
+        {
+            PlaceholderText = L("web.profiles.pin.placeholder", "Enter 4-digit PIN"),
+            MaxLength = 4,
+            PasswordRevealMode = PasswordRevealMode.Hidden,
+            InputScope = new InputScope
+            {
+                Names = { new InputScopeName(InputScopeNameValue.NumericPin) },
+            },
+        };
+        var error = new TextBlock
+        {
+            Foreground = (Brush)Application.Current.Resources["ErrorBrush"],
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
+        var content = new StackPanel
+        {
+            Width = 280,
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = L("web.profiles.pin.label", "PIN"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                pin,
+                error,
+            },
+        };
+        if (reason != null) content.Children.Insert(0, new TextBlock { Text = reason, TextWrapping = TextWrapping.Wrap });
+        var dialog = new ContentDialog
+        {
+            Title = L("web.profiles.pin.title", $"Enter PIN for {profile.Name}", Args(("name", profile.Name))),
+            Content = content,
+            PrimaryButtonText = L("web.profiles.pin.confirm", "Confirm"),
+            CloseButtonText = L("common.cancel", "Cancel"),
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false,
+            XamlRoot = XamlRoot,
+        };
+        var verified = false;
+        pin.PasswordChanged += (_, _) =>
+            dialog.IsPrimaryButtonEnabled = pin.Password.Length > 0;
+        dialog.Opened += (_, _) => pin.Focus(FocusState.Programmatic);
+        dialog.PrimaryButtonClick += async (sender, args) =>
+        {
+            args.Cancel = true;
+            var deferral = args.GetDeferral();
+            try
+            {
+                sender.IsPrimaryButtonEnabled = false;
+                sender.PrimaryButtonText = L("web.profiles.pin.verifying", "Verifying...");
+                error.Visibility = Visibility.Collapsed;
+                var result = await App.Services.GetRequiredService<AuthApi>()
+                    .VerifyPinAsync(profile.Id, pin.Password);
+                if (result.Valid && !string.IsNullOrWhiteSpace(result.ProfileToken))
+                {
+                    profileToken = result.ProfileToken;
+                    verified = true;
+                    args.Cancel = false;
+                    return;
+                }
+
+                error.Text = L("web.profiles.pin.incorrect", "Incorrect PIN");
+                error.Visibility = Visibility.Visible;
+                pin.Password = "";
+                pin.Focus(FocusState.Programmatic);
+            }
+            catch (Exception ex)
+            {
+                error.Text = ProfilePinFeedback.Lockout(ex) ?? L("web.profiles.pin.verifyFailed", "Verification failed");
+                if (ProfilePinFeedback.Lockout(ex) != null) pin.Password = "";
+                error.Visibility = Visibility.Visible;
+                pin.Focus(FocusState.Programmatic);
+            }
+            finally
+            {
+                sender.PrimaryButtonText = L("web.profiles.pin.confirm", "Confirm");
+                sender.IsPrimaryButtonEnabled = pin.Password.Length > 0;
+                deferral.Complete();
+            }
+        };
+
+        await dialog.ShowAsync();
+        return verified ? profileToken : null;
     }
 
     private sealed record HouseholdSessionOwner(ApiIdentityContext Identity, long AccessGeneration, string? AccountId);

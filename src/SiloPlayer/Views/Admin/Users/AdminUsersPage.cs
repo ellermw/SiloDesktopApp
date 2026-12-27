@@ -181,8 +181,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         var dialog = _dialog;
         _dialog = null; _dialogDirty = false;
         dialog?.Hide();
-        _previewRead?.Cancel(); _previewRead?.Dispose(); _previewRead = null;
-        _preview?.Dispose(); _preview = null;
     }
     private Task LoadAsync(AdminRouteRequest request) => LoadLocationAsync(request, force: true);
 
@@ -595,7 +593,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     }
     private void ApplyWidth()
     {
-        if (UpdateWidth() && !_loading && _dialog == null && _review != null && _preview == null) Render();
+        if (UpdateWidth() && !_loading && _dialog == null && _review != null) Render();
     }
     private void Render() => RenderAt();
     private void RenderCore()
@@ -684,12 +682,5 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private bool AwaitingRead(string key) => _loadingLocation && !_loadErrors.ContainsKey(key) && !_data.Scopes.ContainsKey(key);
     private Border Failure(string key, string message, Button? retry) => AwaitingRead(key)
         ? AdminUsersUi.Empty("Loading Users…") : AdminUsersUi.Failure(message, retry);
-    private static LogsWrapPanel Inline() => new() { Spacing = 8, RowSpacing = 8 };
-    private static Border Card(string title, Panel body)
-    {
-        var content = Panel(); content.Children.Add(Text(title, 20)); content.Children.Add(body);
-        return new Border { Padding = new Thickness(16), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1),
-            BorderBrush = Application.Current.Resources["CardStrokeColorDefaultBrush"] as Brush, Child = content };
-    }
     private static string Label(string key) => string.Join(" ", key.Split('_').Select(part => part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..]));
 }

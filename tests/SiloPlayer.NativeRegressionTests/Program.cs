@@ -884,7 +884,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ProfileMenuNavigationNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "profile-menu-navigation" or "profile-history" or "grid-columns")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "profile-menu-navigation" or "profile-history" or "grid-columns" or "impersonation-shell")
             {
                 await ProfileMenuNavigationNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;

@@ -8,8 +8,11 @@ namespace SiloPlayer.Core.Api;
 
 public sealed record AdminUsersDocument(JsonObject? Body, string? ETag)
 {
-    public string? ViewAsBaseUrl { get; internal init; }
     internal Func<string, Task>? RevokeViewAs { get; init; }
+
+    /// <summary>The session the server opened to view the account with, or null on any other document.</summary>
+    public SiloPlayer.Core.Models.Auth.LoginResponse? ViewAsSession() =>
+        RevokeViewAs == null || Body == null ? null : SiloApiClient.ReadViewAsSession(Body);
     public Task DiscardViewAsAsync()
     {
         if (RevokeViewAs == null || Body == null) return Task.CompletedTask;

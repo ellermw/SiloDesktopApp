@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using SiloPlayer.Core.Models;
 
@@ -25,6 +26,15 @@ public class SettingsService
     private readonly object _fileLock = new();
     private long _snapshotRevision;
     private long _writtenRevision;
+    // What one person chose or left here, by JSON name, as it stood when an administrator started viewing as an account.
+    private JsonObject? _heldPersonal;
+    private static readonly string[] PersonalSettings =
+    [
+        nameof(AppSettings.LastProfileId), nameof(AppSettings.LastAppLanguageOverride), nameof(AppSettings.HiddenLibraryIds),
+        nameof(AppSettings.HomeBannerProfiles), nameof(AppSettings.LiveGuideProfiles), nameof(AppSettings.HomeOnNowPlaces),
+        nameof(AppSettings.UiDateFormat), nameof(AppSettings.UiTimeFormat), nameof(AppSettings.UiTextScale),
+        nameof(AppSettings.UiTextWeight), nameof(AppSettings.UiHighContrast),
+    ];
 
     public event Action? TextWeightChanged;
 
@@ -94,6 +104,47 @@ public class SettingsService
         settings.AdminNavOpenTopics ??= [];
     }
 
+    /// <summary>
+    /// From here on the personal choices (last profile, language, text size and what each profile left on Home and Live) belong to
+    /// the account an administrator is viewing as: they apply while the app runs and are never written. The file keeps the
+    /// administrator's, so a restart finds those. Settings of this PC are saved as usual.
+    /// </summary>
+    public void HoldPersonalChoices()
+    {
+        lock (_lock)
+        {
+            if (_heldPersonal != null) return;
+            var current = JsonSerializer.SerializeToNode(Load(), JsonOptions)!.AsObject();
+            _heldPersonal = [];
+            foreach (var name in PersonalSettings.Select(JsonNamingPolicy.CamelCase.ConvertName))
+                _heldPersonal[name] = current[name]?.DeepClone();
+        }
+    }
+
+    /// <summary>Puts the held choices back. True when they were held.</summary>
+    public bool RestorePersonalChoices()
+    {
+        lock (_lock)
+        {
+            if (_heldPersonal is not { } held) return false;
+            var kept = held.Deserialize<AppSettings>(JsonOptions)!;
+            RestoreMissingCollections(kept);
+            _heldPersonal = null;
+            var settings = Load();
+            foreach (var property in PersonalSettings.Select(name => typeof(AppSettings).GetProperty(name)!))
+                property.SetValue(settings, property.GetValue(kept));
+            return true;
+        }
+    }
+
+    private string Serialize(AppSettings settings)
+    {
+        if (_heldPersonal is not { } held) return JsonSerializer.Serialize(settings, JsonOptions);
+        var written = JsonSerializer.SerializeToNode(settings, JsonOptions)!.AsObject();
+        foreach (var (name, value) in held) written[name] = value?.DeepClone();
+        return written.ToJsonString(JsonOptions);
+    }
+
     public void Save(AppSettings settings)
     {
         var (json, revision, bolderText, _) = TakeSnapshot(settings);
@@ -124,7 +175,7 @@ public class SettingsService
         lock (_lock)
         {
             _cached = settings;
-            var json = JsonSerializer.Serialize(settings, JsonOptions);
+            var json = Serialize(settings);
             var revision = ++_snapshotRevision;
             var bolderText = settings.UiTextWeight == "strong";
             return (json, revision, bolderText, noteTextWeight && NoteSavedTextWeight(revision, bolderText));

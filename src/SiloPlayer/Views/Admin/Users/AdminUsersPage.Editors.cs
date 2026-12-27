@@ -15,10 +15,10 @@ public sealed partial class AdminUsersPage
     {
         if (!_activePage || _generation != generation || !_workspace.IsCurrent(generation)) throw new OperationCanceledException();
     }
-    private async Task<AdminUserReview> FreshReviewAsync(long generation)
+    private async Task<AdminUserReview> FreshReviewAsync(long generation, string? account = null)
     {
         RequireGeneration(generation);
-        var accountId = _review!.User.Text("id");
+        var accountId = account ?? _review!.User.Text("id");
         AdminUserReview review;
         try { review = await _workspace.ReadAsync(generation, (lease, token) => _api.ReviewAsync(lease, accountId, token)); }
         catch (Exception error)
