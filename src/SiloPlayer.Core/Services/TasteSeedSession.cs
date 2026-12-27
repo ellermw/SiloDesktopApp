@@ -24,6 +24,7 @@ public sealed class TasteSeedSession
 {
     public const int MinimumPicks = 3;
     private readonly RecommendationsApi _api;
+    private readonly long _accessGeneration;
     private readonly Dictionary<string, MediaItem> _items = new(StringComparer.Ordinal);
     private readonly List<string> _itemOrder = [];
     private readonly List<List<string>> _pages = [];
@@ -42,10 +43,13 @@ public sealed class TasteSeedSession
     {
         _api = api;
         Owner = api.CaptureIdentityContext();
+        _accessGeneration = api.AccessGeneration;
     }
 
     public ApiIdentityContext Owner { get; }
     public bool IsCurrentOwner => _api.IsCurrentIdentityContext(Owner);
+    private bool IsCurrentLineup => _api.TasteSeedPages.IsCurrent(Owner, _accessGeneration);
+    public bool CanPreserveOnReconnect => IsCurrentLineup;
     public event Action? Changed;
 
     /// <summary>The first cards are still being read.</summary>
@@ -115,7 +119,7 @@ public sealed class TasteSeedSession
 
     public bool LastRound => _rounds.Count > 0 && _rounds.Count >= TotalRounds;
     public bool CanRefine => Ready && !NeedsRefresh && _rounds.Count < TotalRounds;
-    public bool RoundFailed => RequestingRound && LoadError != null && _pages.Count > 0 && Ready;
+    public bool RoundFailed => RequestingRound && LoadError != null && _pages.Count > 0 && CanRefine;
     public bool MoreToBrowse => _items.Count > Browsed.Count || HasNextPage;
 
     /// <summary>Whether the grid may take more cards as it is scrolled.</summary>
@@ -141,11 +145,20 @@ public sealed class TasteSeedSession
         }
     }
 
-    public Task RetryLoadAsync(CancellationToken ct = default)
+    public async Task RetryLoadAsync(CancellationToken ct = default)
     {
-        if (_items.Count == 0) return LoadAsync(ct);
+        if (_items.Count == 0) { await LoadAsync(ct); return; }
         LoadError = null;
-        return BrowseMoreAsync(ct);
+        if (RequestingRound || _rounds.Count > 0 || NeedsRefresh || IsSaving)
+        {
+            // Back or an unpick can leave a failed round read without an eligible Next action.
+            // Retry the cursor without changing the visible round or appending to the grid.
+            RequestingRound = false;
+            if (HasNextPage) await FetchAsync(ct);
+            Raise();
+            return;
+        }
+        await BrowseMoreAsync(ct);
     }
 
     /// <summary>Appends the next cards, mixed by the picks at the time they arrive. Cards already shown never move.</summary>
@@ -168,7 +181,12 @@ public sealed class TasteSeedSession
                     var needChoice = read == 0 && picks.Count > 0 && buffered == pool.Count;
                     if (buffered >= TasteSeedPages.FirstPageSize + (needChoice ? 1 : 0)) break;
                     var page = await FetchAsync(ct);
-                    if (page == null) return;
+                    if (page == null)
+                    {
+                        // A failed lookahead must not strand cards already available for this batch.
+                        if (pool.Count == 0 || LoadError == null || ct.IsCancellationRequested || !IsCurrentLineup) return;
+                        break;
+                    }
                     var held = pool.Select(item => item.ContentId).ToHashSet(StringComparer.Ordinal);
                     pool.AddRange(page.Where(item => !browsed.Contains(item.ContentId) && held.Add(item.ContentId)));
                     if (page.Count == 0) break;
@@ -207,11 +225,14 @@ public sealed class TasteSeedSession
             {
                 RequestingRound = true;
                 LoadError = null;
-                var page = await FetchAsync(ct);
-                if (page == null) return false;
                 var held = fresh.Select(item => item.ContentId).ToHashSet(StringComparer.Ordinal);
-                available = Available();
-                fresh.AddRange(page.Where(item => !browsed.Contains(item.ContentId) && available(item) && held.Add(item.ContentId)));
+                do
+                {
+                    var page = await FetchAsync(ct);
+                    if (page == null) return false;
+                    available = Available();
+                    fresh.AddRange(page.Where(item => !browsed.Contains(item.ContentId) && available(item) && held.Add(item.ContentId)));
+                } while (HasNextPage && fresh.Count == 0 && !browsedCards.Any(available));
             }
             RequestingRound = false;
             if (TasteSeedRanking.Pool(fresh, picks, TasteSeedRanking.RoundSize).Count < TasteSeedRanking.RoundSize)
@@ -302,10 +323,11 @@ public sealed class TasteSeedSession
     public bool CanSkipPending => PendingUnavailable || !PendingIsRemoval && _checkFailed && _retryFailed;
     public MediaItem? Find(string id) => _items.GetValueOrDefault(id) ?? _edits.GetValueOrDefault(id)?.Item;
 
-    public async Task<TasteSeedRecoveryNotice> RefreshPendingAsync()
+    public async Task<TasteSeedRecoveryNotice> RefreshPendingAsync(Action<IReadOnlyDictionary<string, bool>>? onConfirmed = null)
     {
         if (!NeedsRefresh || IsRecovering) return TasteSeedRecoveryNotice.None;
         var pending = PendingIds;
+        var confirmed = new Dictionary<string, bool>(StringComparer.Ordinal);
         IsRecovering = true;
         Raise();
         try
@@ -313,11 +335,13 @@ public sealed class TasteSeedSession
             var membership = await TasteSeedSave.CheckAsync(_api, Owner, pending);
             _checked = membership;
             _checkFailed = false;
-            foreach (var (id, saved) in membership) SetFavorite(id, saved);
+            // Publish the known subset even if other titles are unavailable and later skipped.
+            foreach (var (id, saved) in membership)
+                if (_edits.TryGetValue(id, out var edit) && edit.Saved != saved) confirmed[id] = saved;
             _api.TasteSeedPages.Clear();
             if (membership.Count == pending.Count) Recovered(membership);
             else if (PendingIsRemoval) return TasteSeedRecoveryNotice.RefreshFailed;
-            return TasteSeedRecoveryNotice.None;
+            else Reconcile(membership);
         }
         catch (Exception)
         {
@@ -330,6 +354,8 @@ public sealed class TasteSeedSession
             IsRecovering = false;
             Raise();
         }
+        if (confirmed.Count > 0) onConfirmed?.Invoke(confirmed);
+        return TasteSeedRecoveryNotice.None;
     }
 
     /// <summary>Repeats only the interrupted request.</summary>
@@ -443,7 +469,9 @@ public sealed class TasteSeedSession
     {
         try
         {
-            var page = await _api.TasteSeedPages.ReadAsync(Owner, _cursor).WaitAsync(ct);
+            var page = await _api.TasteSeedPages.ReadAsync(Owner, _accessGeneration, _cursor).WaitAsync(ct);
+            // The shared read may have completed before this consumer resumed.
+            if (ct.IsCancellationRequested || !IsCurrentLineup) return null;
             var ids = new List<string>(page.Items.Count);
             foreach (var item in page.Items)
             {
@@ -457,7 +485,7 @@ public sealed class TasteSeedSession
             LoadError = null;
             return page.Items;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested || !IsCurrentOwner)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || !IsCurrentLineup)
         {
             return null;
         }

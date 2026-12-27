@@ -19,13 +19,20 @@ public sealed class TasteSeedPages(RecommendationsApi api)
 
     public TimeProvider Clock { get; set; } = TimeProvider.System;
 
+    internal bool IsCurrent(ApiIdentityContext owner, long access)
+        => api.IsCurrentIdentityContext(owner) && api.AccessGeneration == access;
+
     /// <summary>The page at <paramref name="cursor"/> (null is the first).</summary>
     public Task<TasteSeedItemsPage> ReadAsync(ApiIdentityContext owner, string? cursor)
+        => ReadAsync(owner, api.AccessGeneration, cursor);
+
+    internal Task<TasteSeedItemsPage> ReadAsync(ApiIdentityContext owner, long access, string? cursor)
     {
         lock (_gate)
         {
-            var key = (owner, api.AccessGeneration, api.LanguageGeneration);
+            var key = (owner, access, api.LanguageGeneration);
             var now = Clock.GetUtcNow();
+            if (!IsCurrent(owner, access)) return Task.FromCanceled<TasteSeedItemsPage>(new CancellationToken(canceled: true));
             if (_key != key || now - _readAt >= Lifetime)
             {
                 _pages.Clear();
@@ -33,12 +40,19 @@ public sealed class TasteSeedPages(RecommendationsApi api)
                 _readAt = now;
             }
             if (_pages.TryGetValue(cursor ?? "", out var held) && !held.IsFaulted && !held.IsCanceled) return held;
-            var read = api.GetTasteSeedPageAsync(owner, cursor == null ? FirstPageSize : NextPageSize, cursor);
+            var read = FetchAsync(owner, access, cursor);
             // A prefetch may have no reader left when its request fails.
             _ = read.ContinueWith(static failed => _ = failed.Exception, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             return _pages[cursor ?? ""] = read;
         }
+    }
+
+    private async Task<TasteSeedItemsPage> FetchAsync(ApiIdentityContext owner, long access, string? cursor)
+    {
+        var page = await api.GetTasteSeedPageAsync(owner, cursor == null ? FirstPageSize : NextPageSize, cursor);
+        if (!IsCurrent(owner, access)) throw new OperationCanceledException("The picker access changed.");
+        return page;
     }
 
     /// <summary>Reads the first page ahead of the picker.</summary>

@@ -2051,7 +2051,7 @@ public sealed partial class MainWindow : Window
                 ApplyPendingAccessRefresh();
                 return;
             }
-            if (ContentFrame.Content is IssueDetailPage or LivePage)
+            if (ContentFrame.Content is IssueDetailPage or LivePage or TasteSeedPage)
             {
                 // Catch up in place to keep drafts, filters, scroll and dialogs mounted.
                 _pendingDetailCatchUp = true;
@@ -2167,6 +2167,7 @@ public sealed partial class MainWindow : Window
         var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
         var catchUpLive = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as LivePage : null;
         var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null || catchUpLive != null
+            || ContentFrame.Content is TasteSeedPage picker && picker.ViewModel.Session?.CanPreserveOnReconnect == true
             || (!_pendingDetailCatchUpRequiresRemount
                 && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
                     || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect)));

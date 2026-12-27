@@ -72,7 +72,7 @@ public static class TasteSeedSave
     }
 
     private static bool Rejected(Exception cause)
-        => cause is ApiException problem && (problem.ProblemType != null || problem.StatusCode is >= 400 and < 500);
+        => cause is ApiException { StatusCode: >= 400 and < 500 };
 
     /// <summary>
     /// Current favorite state of <paramref name="ids"/>. A title outside the catalog has no readable membership and is

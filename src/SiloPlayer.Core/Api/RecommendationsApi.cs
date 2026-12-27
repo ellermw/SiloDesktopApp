@@ -51,8 +51,17 @@ public class RecommendationsApi(SiloApiClient client)
     {
         var path = $"/api/v2/recommendations/taste-seed/items?limit={Math.Clamp(limit, 1, 60)}";
         if (!string.IsNullOrEmpty(cursor)) path += "&cursor=" + Uri.EscapeDataString(cursor);
-        var page = await client.SendIdentityBoundRequestAsync<BrowseCollection<MediaItem>>(owner, HttpMethod.Get, path, null, ct);
-        return new() { Items = page.Items, NextCursor = string.IsNullOrEmpty(page.Page?.NextCursor) ? null : page.Page.NextCursor };
+        var page = await client.SendIdentityBoundRequestAsync<TasteSeedLineup>(owner, HttpMethod.Get, path, null, ct);
+        // Reject the whole page before the shared read can cache a partial or unusable lineup.
+        if (page.Items == null || page.Items.Any(item => string.IsNullOrWhiteSpace(item?.ContentId)))
+            throw new InvalidDataException("Invalid taste seed items");
+        var items = page.Items.DistinctBy(item => item.ContentId, StringComparer.Ordinal).ToList();
+        foreach (var item in items)
+        {
+            item.Genres ??= [];
+            item.Genres.RemoveAll(genre => genre == null);
+        }
+        return new() { Items = items, NextCursor = string.IsNullOrEmpty(page.Page?.NextCursor) ? null : page.Page.NextCursor };
     }
 
     public Task<TasteSeedSubmitResponse> SubmitTasteSeedAsync(ApiIdentityContext owner, IReadOnlyList<string> itemIds,
@@ -79,6 +88,13 @@ public class RecommendationsApi(SiloApiClient client)
         var answer = await client.SendIdentityBoundRequestAsync<TasteSeedMembership>(owner, HttpMethod.Get,
             $"/api/v2/favorites/{Uri.EscapeDataString(itemId)}/membership", null, ct);
         return answer.ItemId == itemId ? answer.IsMember : null;
+    }
+
+    // Unlike BrowseCollection, distinguish a missing items field from an empty lineup.
+    private sealed class TasteSeedLineup
+    {
+        public List<MediaItem>? Items { get; set; }
+        public BrowsePage? Page { get; set; }
     }
 
     private sealed class TasteSeedListsCapability { public bool MembershipSupported { get; set; } }

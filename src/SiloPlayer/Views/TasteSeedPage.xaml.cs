@@ -582,9 +582,11 @@ public sealed partial class TasteSeedPage : Page
             if (outcome.Added > 0 || outcome.Removed == 0) Toast?.Success(ViewModel.StatusMessage ?? "");
             if (outcome.Removed > 0) Toast?.Success(Text("web.common.toast.favorites.removed", "Removed from favorites"));
         }
-        if (visit != _visit || !ReferenceEquals(frame.Content, this)) return;
-        // An unfinished save shows the recovery panel instead of a toast.
-        if (!saved && outcome?.Failure != null) Toast?.Error(TasteSeedViewModel.SaveFailureText(outcome.Failure));
+        var stillHere = visit == _visit && ReferenceEquals(frame.Content, this);
+        // An unfinished save only has a recovery panel while its visit is still mounted.
+        if (!saved && outcome is { Sent: true } && (outcome.Failure != null || !stillHere))
+            Toast?.Error(TasteSeedViewModel.SaveFailureText(outcome.Failure ?? ViewModel.Session?.SaveError?.InnerException));
+        if (!stillHere) return;
         if (saved && ReferenceEquals(App.Services.GetRequiredService<NavigationService>().Frame, frame))
             ReturnFromPicker(completed: true);
     }

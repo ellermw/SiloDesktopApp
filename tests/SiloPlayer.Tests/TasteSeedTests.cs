@@ -76,6 +76,7 @@ public sealed class TasteSeedSessionTests
     {
         public readonly List<(string Method, string Path, string? Body)> Requests = [];
         public List<object[]> Pages = [Enumerable.Range(0, 12).Select(i => Card("m" + i)).ToArray()];
+        public Task? PageGate;
         public Func<string, HttpResponseMessage?>? Answer;
         public bool Membership = true;
         public readonly HashSet<string> Favorites = [];
@@ -94,6 +95,7 @@ public sealed class TasteSeedSessionTests
             if (Answer?.Invoke(key) is { } answer) return answer;
             if (path.StartsWith("/api/v2/recommendations/taste-seed/items", StringComparison.Ordinal))
             {
+                if (PageGate is { } gate) await gate.WaitAsync(ct);
                 var index = path.Contains("cursor=c", StringComparison.Ordinal) ? int.Parse(path[(path.IndexOf("cursor=c", StringComparison.Ordinal) + 8)..]) : 0;
                 return Json(new { items = Pages[index], page = new { has_more = index + 1 < Pages.Count, next_cursor = index + 1 < Pages.Count ? "c" + (index + 1) : null } });
             }
@@ -164,6 +166,30 @@ public sealed class TasteSeedSessionTests
     }
 
     [Fact]
+    public async Task FailedLookaheadStillShowsBufferedTitlesAndKeepsTheCursorRetryable()
+    {
+        var wire = new Wire { Pages = [Cards(0, 30), Cards(30, 60), Cards(90, 5)] };
+        var session = await Open(Connect(wire).Api);
+        session.Toggle("m0", true);
+        await session.BrowseMoreAsync();
+        var shown = Ids(session.Browsed).ToList();
+        Assert.Equal(60, shown.Count);
+        wire.Answer = _ => new(HttpStatusCode.ServiceUnavailable);
+
+        await session.BrowseMoreAsync();
+
+        Assert.Equal(shown, Ids(session.Browsed).Take(60));
+        Assert.Equal(90, Ids(session.Browsed).Distinct().Count());
+        Assert.NotNull(session.LoadError);
+        Assert.True(session.HasNextPage);
+        wire.Answer = null;
+        await session.RetryLoadAsync();
+        Assert.Null(session.LoadError);
+        Assert.Equal(95, session.Browsed.Count);
+        Assert.Equal(wire.Requests[^2].Path, wire.Requests[^1].Path);
+    }
+
+    [Fact]
     public async Task PagesThatShowNothingAreReadPast()
     {
         var wire = new Wire { Pages = [[], [], Cards(0, 3)] };
@@ -184,6 +210,56 @@ public sealed class TasteSeedSessionTests
         await session.RetryLoadAsync();
         Assert.Null(session.LoadError);
         Assert.Equal(12, session.Browsed.Count);
+    }
+
+    [Fact]
+    public async Task DuplicateFavoritesCountOnceInTheGridAndHeader()
+    {
+        var wire = new Wire { Pages = [[Wire.Card("a", true), Wire.Card("a", true), Wire.Card("b", true), Wire.Card("c")]] };
+        var session = await Open(Connect(wire).Api);
+        Assert.Equal(["a", "b", "c"], Ids(session.Browsed));
+        Assert.Equal(["a", "b"], Ids(session.Selected));
+        Assert.False(session.Ready);
+        session.Toggle("c", true);
+        Assert.Equal(["a", "b", "c"], Ids(session.Selected));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"items\":null}")]
+    [InlineData("{\"items\":[{\"content_id\":\"partial\"},null]}")]
+    [InlineData("{\"items\":[{\"content_id\":\"partial\"},{\"content_id\":\" \"}]}")]
+    public async Task MalformedPagesAreNotImportedOrReused(string json)
+    {
+        using var response = JsonDocument.Parse(json);
+        var wire = new Wire { Answer = _ => Wire.Json(response.RootElement) };
+        var session = await Open(Connect(wire).Api);
+        Assert.NotNull(session.LoadError);
+        Assert.False(session.HasItems);
+        Assert.Null(session.Find("partial"));
+
+        wire.Answer = null;
+        await session.RetryLoadAsync();
+        Assert.Equal(2, wire.Requests.Count);
+        Assert.Null(session.LoadError);
+        Assert.Equal(12, session.Browsed.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NullGenresOnPicksAndCandidatesDoNotBreakRanking(bool refine)
+    {
+        static object Title(string id, string?[]? genres) => new { content_id = id, genres };
+        var wire = new Wire { Pages = [[Title("a", null), Title("b", [null, "Drama"]), Wire.Card("c")],
+            [Title("d", null), Title("e", [null, "Drama"])]] };
+        var session = await Open(Connect(wire).Api);
+        foreach (var id in new[] { "a", "b", "c" }) session.Toggle(id, true);
+        if (refine) Assert.True(await session.RefineAsync());
+        else await session.BrowseMoreAsync();
+        Assert.Equal(["d", "e"], Ids(refine ? session.RoundCards : session.Browsed.Skip(3)).Order());
+        Assert.Empty(session.Find("d")!.Genres);
+        Assert.Equal(["Drama"], session.Find("e")!.Genres);
     }
 
     [Fact]
@@ -233,6 +309,53 @@ public sealed class TasteSeedSessionTests
         Assert.IsType<ApiException>(outcome.Failure);
         Assert.Null(session.SaveError);
         Assert.Equal(3, session.Selected.Count);
+    }
+
+    [Fact]
+    public async Task RecoveryWhileBrowsingIsBlockedCanRetryTheFailedRead()
+    {
+        var wire = new Wire { Pages = [Cards(0, 3), Cards(3, 12)] };
+        var session = await Open(Connect(wire).Api);
+        foreach (var id in new[] { "m0", "m1", "m2" }) session.Toggle(id, true);
+        wire.Answer = _ => new(HttpStatusCode.BadGateway);
+        await session.BrowseMoreAsync();
+        Assert.NotNull(session.LoadError);
+        await session.SaveAsync();
+        Assert.True(session.NeedsRefresh);
+        wire.Answer = null;
+        await session.RetryLoadAsync();
+        Assert.Null(session.LoadError);
+        Assert.NotNull(session.Find("m3"));
+        Assert.True(session.NeedsRefresh);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task GatewayTimeoutRequiresMembershipForBothWrites(bool typed, bool removal)
+    {
+        var wire = new Wire { Pages = [[Wire.Card("a", true), Wire.Card("b", true), Wire.Card("c", true), Wire.Card("target", removal)]] };
+        var session = await Open(Connect(wire).Api);
+        session.Toggle("target", !removal);
+        wire.Answer = _ => typed
+            ? Wire.Json(new { type = "about:blank", title = "Gateway Timeout" }, HttpStatusCode.GatewayTimeout)
+            : new(HttpStatusCode.GatewayTimeout);
+
+        Assert.False((await session.SaveAsync()).Saved);
+        Assert.Equal(["target"], session.PendingIds);
+        Assert.True(session.IsLocked("target"));
+        Assert.True(session.NeedsRefresh);
+        Assert.Equal(removal, session.PendingIsRemoval);
+
+        wire.Answer = null;
+        if (!removal) wire.Favorites.Add("target");
+        IReadOnlyDictionary<string, bool>? changes = null;
+        await session.RefreshPendingAsync(confirmed => changes = confirmed);
+        Assert.Equal(!removal, changes!["target"]);
+        Assert.True((await session.SaveAsync()).Saved);
+        Assert.Single(wire.Writes);
     }
 
     [Fact]
@@ -321,8 +444,11 @@ public sealed class TasteSeedSessionTests
         wire.Favorites.UnionWith(["m0", "m1"]);
         wire.Answer = key => key == "GET /api/v2/favorites/m2/membership" ? new(HttpStatusCode.NotFound) : null;
 
-        await session.RefreshPendingAsync();
+        IReadOnlyDictionary<string, bool>? changes = null;
+        await session.RefreshPendingAsync(confirmed => changes = confirmed);
 
+        Assert.Equal(["m0", "m1"], changes!.Keys.Order());
+        Assert.All(changes.Values, value => Assert.True(value));
         Assert.True(session.PendingUnavailable);
         Assert.Equal(["m2"], session.MissingIds);
         session.SkipPending();
@@ -402,6 +528,49 @@ public sealed class TasteSeedSessionTests
     }
 
     [Fact]
+    public async Task RefineReadsPastEmptyAndIneligiblePagesWhenThereIsNoFallback()
+    {
+        var wire = new Wire { Pages = [Cards(0, 3), [], [Wire.Card("old", true)], Cards(3, 12)] };
+        var session = await Open(Connect(wire).Api);
+        foreach (var id in new[] { "m0", "m1", "m2" }) session.Toggle(id, true);
+
+        Assert.True(await session.RefineAsync());
+        Assert.Equal(12, session.RoundCards.Count);
+        Assert.DoesNotContain("old", Ids(session.RoundCards));
+        Assert.Equal(4, wire.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RetryAfterBackOrUnpickReadsTheFailedCursorWithoutChangingRounds(bool back)
+    {
+        var wire = new Wire { Pages = [Cards(0, 3), Cards(3, 24), Cards(27, 12)] };
+        var session = await Open(Connect(wire).Api);
+        foreach (var id in new[] { "m0", "m1", "m2" }) session.Toggle(id, true);
+        Assert.True(await session.RefineAsync());
+        Assert.True(await session.RefineAsync());
+        wire.Answer = _ => new(HttpStatusCode.ServiceUnavailable);
+        Assert.False(await session.RefineAsync());
+        Assert.True(session.RoundFailed);
+        if (back) session.Back();
+        else session.Toggle("m2", false);
+        Assert.False(session.RoundFailed);
+        var round = session.CurrentRound;
+        var notified = false;
+        session.Changed += () => notified = session.LoadError == null;
+        wire.Answer = null;
+
+        await session.RetryLoadAsync();
+
+        Assert.True(notified);
+        Assert.Null(session.LoadError);
+        Assert.Same(round, session.CurrentRound);
+        Assert.NotNull(session.Find("m27"));
+        Assert.Equal(wire.Requests[^2].Path, wire.Requests[^1].Path);
+    }
+
+    [Fact]
     public async Task AFailedRoundReadOffersItAgain()
     {
         var wire = new Wire { Pages = [Cards(0, 12), Cards(12, 40)] };
@@ -432,6 +601,83 @@ public sealed class TasteSeedSessionTests
         Assert.False(outcome.Saved);
         Assert.Null(session.SaveError);
         Assert.Empty(wire.Writes);
+    }
+
+    [Fact]
+    public async Task RetiringAccessDuringRefineDoesNotImportTheLaterPage()
+    {
+        var wire = new Wire { Pages = [Cards(0, 12), Cards(12, 40)] };
+        var (client, api) = Connect(wire);
+        var session = await Open(api);
+        foreach (var id in new[] { "m0", "m1", "m2" }) session.Toggle(id, true);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.PageGate = gate.Task;
+        var refine = session.RefineAsync();
+        Assert.True(session.IsFetchingNextPage);
+        client.InvalidateAccessContext();
+        gate.SetResult();
+
+        Assert.False(await refine);
+        Assert.False(session.CanPreserveOnReconnect);
+        Assert.Null(session.Find("m12"));
+        Assert.Null(session.LoadError);
+        Assert.Empty(session.RoundCards);
+        Assert.Equal(3, session.Selected.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADelayedSharedPageCannotPopulateARetiredPicker(bool switchProfile)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wire = new Wire { PageGate = gate.Task };
+        var (client, api) = Connect(wire);
+        var session = new TasteSeedSession(api);
+        var published = false;
+        session.Changed += () => published |= session.HasItems;
+        var read = api.TasteSeedPages.ReadAsync(session.Owner, null);
+        var load = session.LoadAsync();
+        Assert.Single(wire.Requests);
+        Assert.True(session.IsFetching);
+
+        if (switchProfile) client.SetProfile("second");
+        else client.InvalidateAccessContext();
+        gate.SetResult();
+
+        await load;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+        Assert.False(published);
+        Assert.False(session.HasItems);
+        Assert.False(session.IsEmpty);
+        Assert.Null(session.LoadError);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARetiredPickerCannotReuseCachedCardsOrStartANewRead(bool switchProfile)
+    {
+        var wire = new Wire();
+        var (client, api) = Connect(wire);
+        var retired = new TasteSeedSession(api);
+        await api.TasteSeedPages.ReadAsync(retired.Owner, null);
+        if (switchProfile)
+        {
+            client.SetProfile("second");
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.TasteSeedPages.ReadAsync(retired.Owner, null));
+        }
+        else client.InvalidateAccessContext();
+
+        await retired.LoadAsync();
+        Assert.False(retired.CanPreserveOnReconnect);
+        Assert.False(retired.HasItems);
+        Assert.Null(retired.LoadError);
+        Assert.Single(wire.Requests);
+
+        wire.Pages = [[Wire.Card("current")]];
+        Assert.Equal(["current"], Ids((await Open(api)).Browsed));
+        Assert.Equal(2, wire.Requests.Count);
     }
 
     [Fact]

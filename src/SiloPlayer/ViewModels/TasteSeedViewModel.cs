@@ -111,7 +111,8 @@ public partial class TasteSeedViewModel(RecommendationsApi recommendationsApi) :
         : AppStrings.Get("web.home.tasteSeed.saveFailed", fallback: "Failed to save your picks");
 
     public async Task<TasteSeedRecoveryNotice> RefreshPendingAsync()
-        => _session is { } session ? await session.RefreshPendingAsync() : TasteSeedRecoveryNotice.None;
+        => _session is { } session ? await session.RefreshPendingAsync(confirmed => Publish(session, confirmed))
+            : TasteSeedRecoveryNotice.None;
 
     public async Task<(TasteSeedRecoveryNotice Notice, int Added)> RetryPendingAsync()
     {

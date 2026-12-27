@@ -13,6 +13,7 @@ using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Converters;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -52,6 +53,7 @@ internal static class TastePickerNativeFixture
             await RoundsAsync(frame, wire, 1440);
             await SaveAsync(frame, wire);
             await RecoveryAsync(frame, wire, api);
+            await AdditionRecoveryAsync(frame, wire, api);
             await NarrowAsync(frame, wire, api);
         }
         finally
@@ -159,6 +161,13 @@ internal static class TastePickerNativeFixture
             await Settle(frame);
             await Until(() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), heading), "the round heading did not take focus");
             Check(page.ViewModel.RoundItems.Count == 12 && page.ViewModel.RoundItems.All(item => seen.Add(item.ContentId)), "a round is not twelve new titles");
+            if (step == 1)
+            {
+                var round = page.ViewModel.Session!.CurrentRound;
+                Reconnect(page);
+                Check(ReferenceEquals(round, page.ViewModel.Session.CurrentRound) && page.ViewModel.SelectedCount == 3,
+                    "transport catch-up lost the open round or picks");
+            }
             Check(Columns(page, "TasteRoundGrid") == (width < 640 ? 3 : 6), "round columns");
             Check(Shown(back) && !Shown(Find<ItemsRepeater>(page, "TasteItemsGrid")) && Find<WrapPanel>(page, "TasteRoundGenres").Children.Count > 0,
                 "the round lacks Back or its genres");
@@ -203,6 +212,22 @@ internal static class TastePickerNativeFixture
         Program.Log("PASS: unpicking a favorite sends its DELETE, after one POST of the new picks.");
     }
 
+    private static void Reconnect(TasteSeedPage page)
+    {
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        Check(client.TryInvalidateAccessContext(client.CaptureContext(), out var context, transportCatchUp: true), "catch-up failed");
+        using var refresh = new RealtimeMediaStateRefresh(client, action => action());
+        refresh.CatchUp(context);
+        Check(page.ViewModel.Session?.CanPreserveOnReconnect == true, "transport catch-up required a picker remount");
+    }
+
+    private static ItemDetailPrefetchCache DetailCache()
+    {
+        var cache = new ItemDetailPrefetchCache((id, _) => Task.FromResult(new MediaItemDetail { ContentId = id }));
+        DetailCacheInvalidation.Attach(cache);
+        return cache;
+    }
+
     private static async Task RecoveryAsync(Frame frame, Wire wire, RecommendationsApi api)
     {
         // Additions land, the removal's answer is lost.
@@ -213,9 +238,16 @@ internal static class TastePickerNativeFixture
         Click(Card(page, 2)!);
         Click(Card(page, 3)!);
         await Until(() => page.ViewModel.CanSubmit && page.ViewModel.SelectedCount == 3, "the picks were not made");
+        wire.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Click(Find<Button>(page, "DoneButton"));
+        await Until(() => page.ViewModel.IsSaving && wire.Count("DELETE /api/v2/favorites/t0") == 2, "the removal did not start");
+        Reconnect(page);
+        Check(page.ViewModel.IsSaving, "catch-up dropped the pending save");
+        wire.Release();
         var panel = Find<Border>(page, "TasteSavePanel");
         await Until(() => Shown(panel) && Buttons(panel).Contains("Remove from Favorites"), "the lost removal offered no recovery");
+        Reconnect(page);
+        Check(Shown(panel) && page.ViewModel.Session!.IsLocked("t0"), "catch-up lost recovery state");
         await Settle(frame);
         Check(Buttons(panel).Contains("Refresh") && !Buttons(panel).Contains("Skip"), "the recovery choices are wrong");
         var texts = Texts(panel);
@@ -236,12 +268,34 @@ internal static class TastePickerNativeFixture
         await Capture(frame, "taste-picker-recovery-560.png");
 
         wire.FailDelete = false;
+        var cache = DetailCache();
+        var stale = await cache.GetAsync("t0", CancellationToken.None);
         Click(Buttons(panel, "Refresh"));
         await Until(() => !Shown(panel), "the membership check did not settle the save");
         Check(wire.Count("GET /api/v2/favorites/t0/membership") == 1 && page.ViewModel.CanSubmit, "membership was not read by ID");
+        Check(!ReferenceEquals(stale, await cache.GetAsync("t0", CancellationToken.None)), "confirmed removal left the cached favorite intact");
         frame.Width = 1440;
         await Settle(frame);
         Program.Log("PASS: a lost removal shows the recovery panel, locks the cards, and Refresh settles it by membership.");
+    }
+
+    private static async Task AdditionRecoveryAsync(Frame frame, Wire wire, RecommendationsApi api)
+    {
+        wire.DuplicateFavorite = true;
+        var page = await OpenAsync(frame, api);
+        wire.DuplicateFavorite = false;
+        Check(page.ViewModel.SelectedCount == 1 && Find<StackPanel>(page, "TastePickSlots").Children.OfType<Button>().Count() == 1,
+            "a duplicate favorite occupied two header slots");
+        Click(Card(page, 1)!);
+        Click(Card(page, 2)!);
+        await Until(() => page.ViewModel.CanSubmit, "the two additions were not selected");
+        wire.FailPost = true;
+        Check(!await page.ViewModel.SubmitAsync() && page.ViewModel.Session!.NeedsRefresh, "lost additions offered no recovery");
+        wire.FailPost = false;
+        var cache = DetailCache();
+        var stale = await cache.GetAsync("t1", CancellationToken.None);
+        await page.ViewModel.RefreshPendingAsync();
+        Check(!ReferenceEquals(stale, await cache.GetAsync("t1", CancellationToken.None)), "confirmed addition left the cached non-favorite intact");
     }
 
     private static async Task NarrowAsync(Frame frame, Wire wire, RecommendationsApi api)
@@ -378,7 +432,7 @@ internal static class TastePickerNativeFixture
     {
         private static readonly string[] Genres = ["Drama", "Comedy", "Crime", "Science Fiction", "Thriller"];
         internal TaskCompletionSource? Gate;
-        internal bool FailDelete, FailItems, Empty;
+        internal bool FailDelete, FailPost, FailItems, Empty, DuplicateFavorite;
         internal readonly List<string[]> Posted = [];
         private readonly List<string> _requests = [];
 
@@ -404,7 +458,7 @@ internal static class TastePickerNativeFixture
                 var later = path.Contains("cursor=c1", StringComparison.Ordinal);
                 return Json(new
                 {
-                    items = Enumerable.Range(later ? 30 : 0, later ? 60 : 30).Select(Card).ToArray(),
+                    items = Enumerable.Range(later ? 30 : 0, later ? 60 : 30).Select(i => Card(DuplicateFavorite && i == 29 ? 0 : i)).ToArray(),
                     page = new { has_more = !later, next_cursor = later ? null : "c1" },
                 });
             }
@@ -413,12 +467,20 @@ internal static class TastePickerNativeFixture
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 var ids = body.RootElement.GetProperty("item_ids").EnumerateArray().Select(value => value.GetString()!).ToArray();
                 Posted.Add(ids);
+                if (FailPost) throw new HttpRequestException("Lost answer");
                 return Json(new { added = ids.Length });
             }
             if (request.Method == HttpMethod.Delete)
+            {
+                if (Gate != null) await Gate.Task.WaitAsync(ct);
                 return FailDelete ? throw new HttpRequestException("Lost answer") : new(HttpStatusCode.NoContent);
+            }
             if (path == "/api/v2/capabilities/personal-lists") return Json(new { membership_supported = true });
-            if (path.EndsWith("/membership", StringComparison.Ordinal)) return Json(new { item_id = path.Split('/')[^2], is_member = false });
+            if (path.EndsWith("/membership", StringComparison.Ordinal))
+            {
+                var id = path.Split('/')[^2];
+                return Json(new { item_id = id, is_member = id is "t1" or "t2" });
+            }
             return new(HttpStatusCode.NotFound);
         }
 
