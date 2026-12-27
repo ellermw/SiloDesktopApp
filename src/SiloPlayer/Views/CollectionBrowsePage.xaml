@@ -86,10 +86,6 @@
                     Margin="0,0,0,14" />
                 <!-- A grid, not a horizontal stack: the title needs a real width to wrap in (the web wraps it). -->
                 <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
                     <Grid>
                     <Border x:Name="CollectionTitleShadow" IsHitTestVisible="False" />
                     <TextBlock
@@ -101,27 +97,6 @@
                         Foreground="{StaticResource PrimaryTextBrush}"
                         VerticalAlignment="Center" />
                     </Grid>
-
-                    <!-- Pin / Unpin to sidebar (webui parity with sidebar_pins user setting) -->
-                    <Button
-                        x:Name="PinButton"
-                        Grid.Column="1"
-                        Margin="12,0,0,0"
-                        Style="{StaticResource SecondaryButtonStyle}"
-                        CornerRadius="16"
-                        Padding="12,6"
-                        VerticalAlignment="Center"
-                        Visibility="Collapsed"
-                        Click="PinButton_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon x:Name="PinIcon" Glyph="&#xE840;" FontSize="13"
-                                      Foreground="{StaticResource SecondaryTextBrush}" />
-                            <TextBlock x:Name="PinLabel" Text="Pin to sidebar"
-                                       FontSize="12"
-                                       Foreground="{StaticResource SecondaryTextBrush}"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
                 </Grid>
 
                 <!-- "by Name · Read-only" under someone else's shared collection. -->
