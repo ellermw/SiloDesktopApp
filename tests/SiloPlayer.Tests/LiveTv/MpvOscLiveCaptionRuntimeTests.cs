@@ -296,13 +296,14 @@ public sealed partial class MpvOscRuntimeTests
             end
         end
 
-        local function fill(base, count)
-            local rows, unpack = {{base, 0, 'FIRST LINE.'}}, table.unpack or unpack
+        local function fill(base, count, finishOnRoll)
+            local rows, unpack = {{base, 0, finishOnRoll and 'L' or 'FIRST LINE.'}}, table.unpack or unpack
             screen(rows[1])
             for n = 2, count do
                 for _, row in ipairs(rows) do row[1] = row[1] - 1 end
+                if finishOnRoll then rows[n - 1][3] = 'L' .. (n - 1) .. ' DONE.' end
                 local up = screen(unpack(rows))
-                rows[n] = {base, 0, 'L' .. n}
+                rows[n] = {base, 0, finishOnRoll and 'L' or 'L' .. n}
                 local typed = screen(unpack(rows))
                 assert(#up == n - 1 and #typed == n, 'missing row while filling at ' .. base)
                 for i = 1, n - 1 do
@@ -316,6 +317,8 @@ public sealed partial class MpvOscRuntimeTests
                 dims.mt, dims.mb = margin, margin
                 fill(14, 3)
                 fill(13, 4)
+                fill(14, 3, true)
+                fill(13, 4, true)
             end
         end
         """, 1280, 720));

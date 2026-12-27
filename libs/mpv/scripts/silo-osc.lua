@@ -9140,10 +9140,11 @@ function state.define_live_tv()
         local look, rows = caption_look(W, H, size), captions.rows
         local before = captions.look == look and captions.shown or {}
         local goes_on, letters, left, foot = false, 0, math.huge, 0
-        -- A filling roll-up window moves every contiguous row up one without changing its text.
+        -- A filling roll-up window moves every contiguous row up one, even if the last letters arrive with the roll.
         local filling = #rows == #before
         for i, row in ipairs(rows) do
-            filling = filling and before[i].row == row.row + 1 and before[i].text == row.text
+            filling = filling and before[i].row == row.row + 1
+                and (begins(row.text, before[i].text) or begins(before[i].text, row.text))
                 and row.row == rows[1].row + i - 1
             letters, left, foot = letters + #row.text, math.min(left, row.column * look.column), math.max(foot, row.row)
             for _, old in ipairs(before) do
