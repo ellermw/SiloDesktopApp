@@ -328,6 +328,37 @@ public sealed class AdminTvAllowancesTests
         Assert.Equal(2, h.Server.Puts.Count);
     }
 
+    private sealed class StalledReplayStream : MemoryStream
+    {
+        public bool ReadStarted { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ReadStarted = true;
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
+
+    [Fact]
+    public async Task DeadlineDuringSuccessfulReplayBodyRemainsATimeout()
+    {
+        using var h = new Harness();
+        using var lease = h.Authority.Capture();
+        var body = new StalledReplayStream();
+        var attempts = 0;
+        h.Kit.Client.SetTokenRefresher(_ => Task.FromResult(true));
+        h.Kit.Client.AdminResourceTimeout = TimeSpan.FromSeconds(1);
+        h.Kit.Http.Respond = (_, _) => Task.FromResult(++attempts == 1
+            ? new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) });
+
+        var read = new AdminTvAccessApi(h.Kit.Client).AccessAsync(lease, AdminTvAccessSubjectRef.User("7"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, attempts);
+        Assert.True(body.ReadStarted);
+    }
+
     [Fact]
     public async Task CallerCancellationDuringUnauthorizedBodyRemainsCancellation()
     {

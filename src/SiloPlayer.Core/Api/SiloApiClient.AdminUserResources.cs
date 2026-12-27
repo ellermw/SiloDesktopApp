@@ -40,6 +40,7 @@ public partial class SiloApiClient
         {
             using var response = await SendWithRetryAsync(request, deadline.Token, allowTokenRefresh: !write,
                 onUnauthorized: () => receivedUnauthorized = true).ConfigureAwait(false);
+            receivedUnauthorized = false;
             lease.ThrowIfRetired();
             byte[] bytes;
             try
