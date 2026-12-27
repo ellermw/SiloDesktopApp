@@ -354,6 +354,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             _pendingBrowse = browse;
             if (_startingBrowse?.ChannelId == channelId) _startingBrowse = (channelId, browse);
             CommitBrowse();
+            if (_programs is { HasPicture: true }) CommitProgramBrowse();
             if (Mine is LiveRefused or LiveEnded) _controller.Retry();
             return;
         }

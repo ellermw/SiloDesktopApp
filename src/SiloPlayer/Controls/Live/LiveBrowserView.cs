@@ -330,8 +330,8 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     private async void OpenTitle(string id)
     {
         if (_disposed || !_model.IsCurrent()) return;
-        // Live has no minimized player. Expose the frame even when it already holds this title and Navigate is a no-op.
-        if (_dockedChannelId != null && App.Services.GetService<PlayerService>() is { IsLiveTv: true } player)
+        // The full-size stage covers the frame, even if it already holds this title. The shell bar does not.
+        if (_dockedChannelId != null && App.Services.GetService<PlayerService>() is { IsLiveTv: true, IsLiveDocked: false } player)
         {
             try { await player.CloseAsync(); }
             catch (Exception error)

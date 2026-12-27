@@ -289,6 +289,24 @@ public sealed class ScheduledPlaybackTests
     }
 
     [Fact]
+    public void ARefusedSwitchReturnsToTheScheduledChannelsGuideList()
+    {
+        var kit = new Kit();
+        kit.Player.Start("a", browse: new() { CollectionId = "first" });
+        kit.Channels.Show();
+        kit.Player.Pick("m", new() { CollectionId = "second" });
+        kit.Channels.Clock.Flush();
+        kit.Show();
+
+        kit.Channels.OnStart = (_, _) => Task.FromException<TvPlaySession>(Problems.Limit("account"));
+        kit.Player.Pick("b", new() { CollectionId = "third" });
+        kit.Channels.Clock.Flush();
+        Assert.Equal(["a", "b"], kit.Channels.Started);
+        Assert.Equal("m", kit.Player.ChannelId);
+        Assert.Equal("second", kit.Player.GuideAddress.CollectionId);
+    }
+
+    [Fact]
     public void GoingLiveSeeksToTheChannelAndOnlyFromBehindIt()
     {
         var kit = new Kit().Open().Show();
