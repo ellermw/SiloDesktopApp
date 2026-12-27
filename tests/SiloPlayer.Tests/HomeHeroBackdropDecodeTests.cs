@@ -35,6 +35,32 @@ public sealed class HomeHeroBackdropDecodeTests
     public void A_hero_of_unknown_size_decodes_whole(double width, double height, double scale)
         => Assert.Equal(0, HeroBackdropDecode.Width(width, height, scale, 3840, 2160));
 
+    [Fact]
+    public void Larger_displays_continue_in_steps_beyond_4k()
+    {
+        Assert.Equal(3840, HeroBackdropDecode.Width(3840, 900, 1, 15360, 8640));
+        Assert.Equal(4480, HeroBackdropDecode.Width(4000, 900, 1, 15360, 8640));
+        Assert.Equal(4480, HeroBackdropDecode.Width(4400, 900, 1, 15360, 8640));
+    }
+
+    [Theory]
+    [InlineData(15360, 8640)]
+    [InlineData(20000, 20000)]
+    [InlineData(100, 100000)]
+    [InlineData(1, 100000)]
+    [InlineData(100000, 1)]
+    public void Even_before_layout_large_sources_stay_within_the_decode_budget(int sourceWidth, int sourceHeight)
+    {
+        foreach (var frame in new[] { 0, 640, 32000 })
+        {
+            var width = HeroBackdropDecode.Width(frame, frame, 1, sourceWidth, sourceHeight);
+            var height = HeroBackdropDecode.Height(width, sourceWidth, sourceHeight);
+            Assert.InRange(width, 1, Math.Min(sourceWidth, 8192));
+            Assert.InRange(height, 1, Math.Min(sourceHeight, 8192));
+            Assert.True((long)width * height <= 16 * 1024 * 1024);
+        }
+    }
+
     [Theory]
     [InlineData(960, 1280, true)]
     [InlineData(1920, 0, true)]

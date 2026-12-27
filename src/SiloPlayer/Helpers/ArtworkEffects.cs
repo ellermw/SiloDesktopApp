@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Effects;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.Graphics.Imaging;
 
 namespace SiloPlayer.Helpers;
 
@@ -63,8 +64,20 @@ internal static class ArtworkEffects
         using var work = gate == null ? null : await gate.EnterAsync(ct);
         ct.ThrowIfCancellationRequested();
         using var input = new MemoryStream(bytes);
-        var device = CanvasDevice.GetSharedDevice();
-        return await CanvasBitmap.LoadAsync(device, input.AsRandomAccessStream());
+        var decoder = await BitmapDecoder.CreateAsync(input.AsRandomAccessStream());
+        ct.ThrowIfCancellationRequested();
+        // WIC scales before applying EXIF orientation. Limit the oriented effect input to 640 x 1280
+        // instead of allocating a full-resolution GPU bitmap just to shrink it for the blur.
+        var scale = Math.Min(1, Math.Min(640d / decoder.OrientedPixelWidth, 1280d / decoder.OrientedPixelHeight));
+        var transform = new BitmapTransform
+        {
+            ScaledWidth = (uint)Math.Max(1, Math.Round(decoder.PixelWidth * scale)),
+            ScaledHeight = (uint)Math.Max(1, Math.Round(decoder.PixelHeight * scale))
+        };
+        using var pixels = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+            transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb);
+        ct.ThrowIfCancellationRequested();
+        return CanvasBitmap.CreateFromSoftwareBitmap(CanvasDevice.GetSharedDevice(), pixels);
     }
 
     private static async Task<byte[]> RenderEpisodeBlurAsync(CanvasBitmap bitmap, CancellationToken ct, ArtworkDecodeGate? gate)
