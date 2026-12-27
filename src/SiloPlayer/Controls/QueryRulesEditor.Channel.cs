@@ -68,8 +68,17 @@ public sealed partial class QueryRulesEditor
             if (index > 0) body.Children.Add(JoinLine(group, index));
             for (var at = 0; at < group.Rules.Count; at++)
             {
-                var line = _lines[group.Rules[at]] = BuildRule(group, group.Rules[at]);
-                line.Loaded += (_, _) => Dress(line);
+                var rule = group.Rules[at];
+                var line = _lines[rule] = BuildRule(group, rule);
+                DressSelects(line);
+                line.Loaded += (_, _) =>
+                {
+                    Dress(line);
+                    // It can take focus now that it is laid out, and not before.
+                    if (!ReferenceEquals(rule, _fresh)) return;
+                    _fresh = null;
+                    FocusValueOf(rule);
+                };
                 body.Children.Add(line);
             }
             var actions = new WrapPanel { HorizontalSpacing = 4, VerticalSpacing = 4, Children = { AddRuleButton(() => group) } };
@@ -80,10 +89,13 @@ public sealed partial class QueryRulesEditor
         var panel = new Border { Child = list, Padding = new(ChannelPadding), BorderBrush = CollectionBrush("BorderBrush"), BorderThickness = new(1), CornerRadius = new(20) };
         panel.SizeChanged += (_, _) => panel.Padding = new(ChannelPadding);
         Children.Add(panel);
-        if (_fresh is not { } fresh) return;
-        _fresh = null;
-        // It can take focus once it is laid out.
-        DispatcherQueue.TryEnqueue(() => FocusValueOf(fresh));
+    }
+
+    /// <summary>The selects of a line take that look before they are drawn: what they are drawn with once is not asked for again.</summary>
+    private static void DressSelects(UIElement part)
+    {
+        if (part is ComboBox select) AdminSettingsUi.UseInputEdge(select);
+        else if (part is Panel panel) foreach (var child in panel.Children) DressSelects(child);
     }
 
     /// <summary>
@@ -100,7 +112,7 @@ public sealed partial class QueryRulesEditor
                 (box.Padding, box.CornerRadius, box.BorderThickness) = (new(12, 7, 12, 4), new(10), new(1));
                 AdminSettingsUi.UseInputEdge(box);
                 return;
-            case ComboBox choice: AdminSettingsUi.UseInputEdge(choice); return;
+            case ComboBox: return;
         }
         for (var child = 0; child < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(at); child++) Dress(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(at, child));
     }

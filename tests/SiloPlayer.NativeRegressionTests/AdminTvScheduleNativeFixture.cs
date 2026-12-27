@@ -238,7 +238,7 @@ internal static partial class AdminTvScheduleNativeFixture
             {
                 Color[] Stripes() => [.. Tree(Lane()).OfType<FrameworkElement>().Where(cell => cell.GetType().Name == "AdminTvPreviewCellView" && cell.Visibility == Visibility.Visible)
                     .SelectMany(cell => Tree(cell).OfType<Border>()).Where(part => part.Visibility == Visibility.Visible && part.CornerRadius is { TopLeft: 8, TopRight: 0 })
-                    .Select(part => ((SolidColorBrush)part.Background).Color).Distinct()];
+                    .Select(part => ((SolidColorBrush)part.BorderBrush).Color).Distinct()];
                 Check(Stripes().Length == 2, "movies and episodes have a color each");
                 Scroller().ChangeView(400, null, null, true);
                 await Task.Delay(200);
@@ -382,6 +382,10 @@ internal static partial class AdminTvScheduleNativeFixture
                 await KeyAsync(window, VirtualKey.Up, () => Body().Contains("\"ordering\":\"shuffle\""), "back up");
                 await KeyAsync(window, VirtualKey.Down, () => Body().Contains("\"newest_first\""), "the dates run the way they ran before");
                 await StayedAsync(before, "another way to play");
+                Get<ComboBox>("TvScheduleDirection").SelectedIndex = 0;
+                await Until(() => Lane().Opacity < 1, "the row of before is faded");
+                await Task.Delay(250);
+                await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), "schedule-updating-1440.png");
                 section!.Call("Discard");
                 await Until(() => !section.Is("Dirty") && IsShown(Find<FrameworkElement>(root, "TvScheduleReshuffleShows")), "the stored way is back");
                 await StayedAsync(before, "and back");

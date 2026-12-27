@@ -419,7 +419,7 @@ internal sealed class AdminTvPreviewPaint(string? color, string kind)
 internal sealed class AdminTvPreviewCellView : Panel
 {
     private const double Pad = 10, SmallPad = 4, MarkSize = 28, LineGap = 2, Stripe = 3;
-    // The kind's color goes as far under the cell's own ground as its corners are round.
+    // The kind's color is an edge of its own, and this wide for its round corners. Nothing of it lies under the ground, where a faded row would show it.
     private const double StripeWidth = 14;
 
     private readonly AdminTvPreviewLaneView _owner;
@@ -485,8 +485,8 @@ internal sealed class AdminTvPreviewCellView : Panel
         _ground.CornerRadius = paint.Stripe == null ? new(8) : new(5, 8, 8, 5);
         if (paint.Stripe != null)
         {
-            if (_stripe == null) Children.Insert(0, _stripe = new Border { CornerRadius = new(8, 0, 0, 8) });
-            _stripe.Background = paint.Stripe;
+            if (_stripe == null) Children.Insert(0, _stripe = new Border { CornerRadius = new(8, 0, 0, 8), BorderThickness = new(Stripe, 0, 0, 0) });
+            _stripe.BorderBrush = paint.Stripe;
         }
         Visible(_stripe, paint.Stripe != null);
         if (paint.IsDashed)
