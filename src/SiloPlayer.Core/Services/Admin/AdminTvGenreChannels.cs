@@ -22,6 +22,7 @@ public sealed class AdminTvGenreChannels : IDisposable
     private readonly CancellationTokenSource _ended = new();
     /// <summary>Only explicit choices override the defaults, also after a channel list read again finds a new duplicate.</summary>
     private readonly Dictionary<string, bool> _picked = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unconfirmed = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _numbers = new(StringComparer.Ordinal);
     private readonly List<string> _warnings = [];
 
@@ -30,7 +31,7 @@ public sealed class AdminTvGenreChannels : IDisposable
     private IReadOnlyList<AdminTvGenreBulkItem>? _counts;
     private Exception? _genresError, _channelsError, _countsError;
     private bool _genresLoading, _channelsLoading, _countsLoading;
-    private bool _numbering, _shown, _made, _uncertain;
+    private bool _shown, _made, _uncertain;
     private string? _asked;
     private CancellationTokenSource? _asking;
     private IReadOnlyList<AdminTvGenreRow> _rows = [];
@@ -47,7 +48,11 @@ public sealed class AdminTvGenreChannels : IDisposable
     public string Ordering { get; private set; } = AdminTvGenreRules.DefaultOrdering;
     /// <summary>The first number as typed; null while it is the server's.</summary>
     public string? TypedStart { get; private set; }
+    public bool IsCurrent => _lease.IsCurrent && !_ended.IsCancellationRequested;
     public bool Creating { get; private set; }
+    public bool Numbering => _asking != null;
+    public string? SelectionError { get; private set; }
+    public bool Unconfirmed(string genre) => _unconfirmed.Contains(genre);
     /// <summary>How many channels the creation that finished the dialog made.</summary>
     public int CreatedCount { get; private set; }
     /// <summary>Why the last creation stopped.</summary>
@@ -63,7 +68,7 @@ public sealed class AdminTvGenreChannels : IDisposable
     private bool Read => !Failed && !Loading && _channels != null && (_counts != null || NoRoom);
 
     /// <summary>The table is shown with what the server last said: genres can be picked and created.</summary>
-    public bool Ready => _shown && Read;
+    public bool Ready => _shown && Read && !Creating;
 
     public AdminTvGenreView View => Failed ? AdminTvGenreView.Failed
         : !Loading && _genres is { Count: 0 } && _channels != null ? AdminTvGenreView.NoGenres
@@ -85,7 +90,7 @@ public sealed class AdminTvGenreChannels : IDisposable
 
     public bool BadStart => !string.IsNullOrWhiteSpace(TypedStart) && AdminTvGenreRules.NumberStartOf(TypedStart) == null;
     private long? StartNumber => AdminTvGenreRules.NumberStartOf(TypedStart);
-    public bool CanCreate => Ready && !Creating && !BadStart && _rows.Any(IsTicked);
+    public bool CanCreate => Ready && IsCurrent && !Numbering && !BadStart && SelectionError == null && _rows.Any(IsTicked);
 
     /// <summary>
     /// What the page is to be told once the dialog closes: what the new schedules found, or null when certainly nothing was made. An outcome
@@ -108,12 +113,14 @@ public sealed class AdminTvGenreChannels : IDisposable
 
     public void SetOrdering(string ordering)
     {
+        if (Creating) return;
         Ordering = ordering;
         Update();
     }
 
     public void SetStart(string text)
     {
+        if (Creating) return;
         TypedStart = text;
         Update();
     }
@@ -121,21 +128,23 @@ public sealed class AdminTvGenreChannels : IDisposable
     /// <summary>The number box is left: emptied, it is the server's number again.</summary>
     public void LeaveStart()
     {
-        if (TypedStart is not { } typed || typed.Trim().Length > 0) return;
+        if (Creating || TypedStart is not { } typed || typed.Trim().Length > 0) return;
         TypedStart = null;
         Update();
     }
 
     public void Toggle(string genre, bool on)
     {
+        if (!Ready) return;
         _picked[genre] = on;
         Update();
     }
 
     public void ToggleAll(bool on)
     {
+        if (!Ready) return;
         _picked.Clear();
-        foreach (var row in _rows) _picked[row.Genre] = on;
+        foreach (var row in _rows) _picked[row.Genre] = on && !Unconfirmed(row.Genre);
         Update();
     }
 
@@ -156,24 +165,28 @@ public sealed class AdminTvGenreChannels : IDisposable
             // It stays creating while the dialog closes, so that nothing is made twice.
             return true;
         }
-        catch (Exception error) when (_lease.IsCurrent && !_ended.IsCancellationRequested)
+        catch (Exception error) when (IsCurrent)
         {
-            Error = error is ApiException { StatusCode: 409 }
-                ? AdminTvGenreText.T("channels.limitReached")
-                : AdminTvGenreRules.ErrorText(error, AdminTvGenreText.T("common.actionFailed"));
+            Error = error switch
+            {
+                ApiException { StatusCode: 409 } => AdminTvGenreText.T("channels.limitReached"),
+                AdminTvGenreRules.NumberContinuationException => AdminTvGenreText.CannotContinue,
+                _ => AdminTvGenreRules.ErrorText(error, AdminTvGenreRules.WasRefused(error)
+                    ? AdminTvGenreText.T("common.actionFailed") : AdminTvGenreText.Unconfirmed),
+            };
             Creating = false;
             // The list says which of them have a channel now, and the numbers are the server's to give again.
             _asked = null;
             await ReadChannelsAsync();
             return false;
         }
-        catch (Exception) when (!_lease.IsCurrent || _ended.IsCancellationRequested)
+        catch (Exception) when (!IsCurrent)
         {
             _uncertain = true;
             return false;
         }
 
-        // Made, a genre is not to be made again if a later request is refused. Where that is not known, only the list read again can say.
+        // A read can race a late commit. Only an individual tick may resubmit an unconfirmed genre.
         void Sent(int from, int count, IReadOnlyList<AdminTvGenreBulkItem>? made)
         {
             if (made != null)
@@ -184,8 +197,9 @@ public sealed class AdminTvGenreChannels : IDisposable
             else _uncertain = true;
             foreach (var name in names.Skip(from).Take(count))
             {
-                if (made != null) _picked[name] = false;
-                else _picked.Remove(name);
+                _picked[name] = false;
+                if (made == null) _unconfirmed.Add(name);
+                else _unconfirmed.Remove(name);
             }
             Update();
         }
@@ -232,7 +246,7 @@ public sealed class AdminTvGenreChannels : IDisposable
             // The counts do not depend on the order, so one dry run serves the dialog.
             var drafts = genres.Distinct(StringComparer.Ordinal).Select(genre => AdminTvGenreRules.Draft(genre, "shuffle", 0)).ToArray();
             _counts = await AdminTvGenreRules.InBatchesAsync(
-                (batch, from) => _api.BulkCreateAsync(_lease, batch, true, from, _ended.Token), drafts, null);
+                (batch, from) => _api.BulkCreateAsync(_lease, batch, true, from, _ended.Token), drafts, null, countsOnly: true);
         }
         catch (Exception error) when (!_ended.IsCancellationRequested) { _countsError = error; }
         catch (Exception) { return; }
@@ -249,7 +263,7 @@ public sealed class AdminTvGenreChannels : IDisposable
         if (_ended.IsCancellationRequested) return;
         AskNumbers();
         // First shown with its numbers, so that nothing appears in it afterwards.
-        if (!_shown && Read && !_numbering && _rows.Count > 0) _shown = true;
+        if (!_shown && Read && !Numbering && _rows.Count > 0) _shown = true;
         Changed?.Invoke();
     }
 
@@ -262,18 +276,23 @@ public sealed class AdminTvGenreChannels : IDisposable
         if (choice == _asked) return;
         _asked = choice;
         CancelNumbers();
-        if (names.Length == 0) return;
+        // Separate dry runs reserve no slots, so check the whole choice against the complete lineup.
+        SelectionError = names.Length > AdminTvGenreApi.ChannelLimit - _channels!.Count ? AdminTvGenreText.TooManyChannels : null;
+        if (names.Length == 0 || SelectionError != null)
+        {
+            _numbers.Clear();
+            return;
+        }
         var asking = _asking = CancellationTokenSource.CreateLinkedTokenSource(_ended.Token);
-        _numbering = true;
         NumbersSettled = FetchNumbersAsync(names, start, _shown ? NumbersRest : TimeSpan.Zero, asking);
     }
 
     /// <summary>The request in flight is no longer wanted; it disposes its own source when it has ended.</summary>
     private void CancelNumbers()
     {
-        _asking?.Cancel();
+        var asking = _asking;
         _asking = null;
-        _numbering = false;
+        asking?.Cancel();
     }
 
     private async Task FetchNumbersAsync(string[] names, long? start, TimeSpan rest, CancellationTokenSource asking)
@@ -282,6 +301,7 @@ public sealed class AdminTvGenreChannels : IDisposable
         await Task.Yield();
         var token = asking.Token;
         IReadOnlyList<AdminTvGenreBulkItem>? items = null;
+        string? selectionError = null;
         try
         {
             if (rest > TimeSpan.Zero) await _delay(rest, token);
@@ -290,13 +310,14 @@ public sealed class AdminTvGenreChannels : IDisposable
             items = await AdminTvGenreRules.InBatchesAsync((batch, from) => _api.BulkCreateAsync(_lease, batch, true, from, token),
                 [.. names.Select(AdminTvGenreRules.NumberDraft)], start);
         }
+        catch (AdminTvGenreRules.NumberContinuationException) { selectionError = AdminTvGenreText.CannotContinue; }
         catch (Exception) { } // Without numbers the channels can still be created: the server numbers them.
         // A newer choice may have taken its place.
         var wanted = ReferenceEquals(asking, _asking);
         asking.Dispose();
         if (!wanted) return;
         _asking = null;
-        _numbering = false;
+        SelectionError = selectionError;
         _numbers.Clear();
         for (var at = 0; items != null && at < items.Count; at++)
             if (!string.IsNullOrEmpty(items[at].Number)) _numbers[names[at]] = items[at].Number!;
@@ -306,8 +327,8 @@ public sealed class AdminTvGenreChannels : IDisposable
     public void Dispose()
     {
         if (_ended.IsCancellationRequested) return;
+        CancelNumbers();
         _ended.Cancel();
-        _asking = null;
         Changed = null;
     }
 }

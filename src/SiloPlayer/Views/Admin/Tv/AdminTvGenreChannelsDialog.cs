@@ -24,7 +24,7 @@ internal sealed class AdminTvGenreChannelsDialog(AdminTvGenreApi api) : IAdminTv
         if (owner.XamlRoot is not { } root || !lease.IsCurrent) return null;
         using var state = new AdminTvGenreChannels(api, lease);
         await new AdminTvGenreChannelsView(root, state).ShowAsync(owner, lease);
-        return state.Outcome;
+        return lease.IsCurrent ? state.Outcome : null;
     }
 }
 
@@ -262,7 +262,7 @@ internal sealed class AdminTvGenreChannelsView
 
     private async Task CreateAsync()
     {
-        if (!await _state.CreateAsync()) return;
+        if (!await _state.CreateAsync() || _leaving || !_state.IsCurrent) return;
         App.Services.GetService<ToastService>()?.Success(Text.Counted("builder.bulk.created", _state.CreatedCount));
         _leaving = true;
         _dialog.Hide();
@@ -344,6 +344,7 @@ internal sealed class AdminTvGenreChannelsView
         var table = view == AdminTvGenreView.Table;
         var ready = _state.Ready;
         _all.IsEnabled = _none.IsEnabled = ready;
+        _order.Box.IsEnabled = _start.IsEnabled = !_state.Creating;
         _order.Set(AdminTvGenreRules.Orders, _state.Ordering);
 
         var offered = _state.Offered ?? "";
@@ -375,14 +376,16 @@ internal sealed class AdminTvGenreChannelsView
         }
 
         var count = table ? _state.Chosen.Count : 0;
-        AdminSettingsUi.UpdateLiveText(_status, ready ? Text.Counted("builder.bulk.willCreate", count) : "");
+        AdminSettingsUi.UpdateLiveText(_status, !ready || _state.SelectionError != null ? ""
+            : _state.Numbering ? Text.UpdatingNumbers : Text.Counted("builder.bulk.willCreate", count));
         Parts.SetTip(_status, _status.Text.Length > 0 ? _status.Text : null);
         Parts.Relabel(_create, _state.Creating ? AppStrings.Get("web.ui.saving", fallback: "Saving\u2026") : Text.Counted("builder.bulk.create", count));
         _create.IsEnabled = _state.CanCreate;
         _cancel.IsEnabled = _close.IsEnabled = !_state.Creating;
 
-        Parts.Show(_error, _state.Error != null);
-        AdminSettingsUi.UpdateLiveText(_error, _state.Error ?? "");
+        var error = _state.SelectionError ?? _state.Error;
+        Parts.Show(_error, error != null);
+        AdminSettingsUi.UpdateLiveText(_error, error ?? "");
     }
 
     private void Draw(AdminTvGenreRowView view, int index)
@@ -390,7 +393,7 @@ internal sealed class AdminTvGenreChannelsView
         if (index < 0 || index >= _state.Rows.Count) return;
         var row = _state.Rows[index];
         Columns(view);
-        view.Show(row, _state.IsTicked(row), _state.NumberOf(row), divided: index > 0);
+        view.Show(row, _state.IsTicked(row), _state.NumberOf(row), _state.Ready, _state.Unconfirmed(row.Genre), divided: index > 0);
     }
 
     /// <summary>Tick, number, channel and matching titles, the same in the header, the placeholders and every row.</summary>
@@ -449,7 +452,7 @@ internal sealed class AdminTvGenreRowView : Grid
         _name.FontWeight = FontWeights.Medium;
         _name.TextReadingOrder = TextReadingOrder.DetectFromContent;
         // A press on the name ticks it, as a label does.
-        _name.Tapped += (_, _) => _tick.IsChecked = _tick.IsChecked != true;
+        _name.Tapped += (_, _) => { if (_tick.IsEnabled) _tick.IsChecked = _tick.IsChecked != true; };
         _existing.Foreground = Ui.Solid(Ui.Warning);
         _existing.TextReadingOrder = TextReadingOrder.DetectFromContent;
         var channel = new StackPanel { Margin = new(8, 10, 8, 10), Children = { _name, _existing } };
@@ -460,9 +463,10 @@ internal sealed class AdminTvGenreRowView : Grid
         foreach (var part in new FrameworkElement[] { _tick, _number, channel, _matches }) Children.Add(part);
     }
 
-    internal void Show(AdminTvGenreRow row, bool ticked, string? number, bool divided)
+    internal void Show(AdminTvGenreRow row, bool ticked, string? number, bool enabled, bool unconfirmed, bool divided)
     {
         _genre = row.Genre;
+        _tick.IsEnabled = enabled;
         BorderThickness = new(0, divided ? 1 : 0, 0, 0);
         _filling = true;
         try { _tick.IsChecked = ticked; }
@@ -473,8 +477,10 @@ internal sealed class AdminTvGenreRowView : Grid
         AutomationProperties.SetAutomationId(_number, "TvGenreNumber_" + row.Genre);
         Parts.SetText(_number, number ?? Text.None);
         Parts.SetText(_name, row.Genre);
-        Parts.Show(_existing, row.Existing != null);
-        Parts.SetText(_existing, row.Existing is { } channel ? AdminTvGenreRules.Existing(channel) : "");
+        var warning = row.Existing is { } channel ? AdminTvGenreRules.Existing(channel) : "";
+        if (unconfirmed) warning = warning.Length == 0 ? Text.UnknownOutcome : warning + "\n" + Text.UnknownOutcome;
+        Parts.Show(_existing, warning.Length > 0);
+        Parts.SetText(_existing, warning);
         Parts.SetText(_matches, AdminTvGenreRules.Matches(row));
         var ink = ticked ? Parts.Ink : Parts.Muted;
         _number.Foreground = _name.Foreground = _matches.Foreground = ink;

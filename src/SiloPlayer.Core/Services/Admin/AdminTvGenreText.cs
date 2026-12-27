@@ -11,6 +11,13 @@ public static class AdminTvGenreText
     /// <summary>Shown where a genre has no number or no count.</summary>
     public const string None = "\u2014";
 
+    // Desktop safeguards for requests spanning multiple batches and unconfirmed writes.
+    public const string UpdatingNumbers = "Updating channel numbers…";
+    public const string TooManyChannels = "These channels would exceed the limit of 500 virtual channels. Select fewer genres.";
+    public const string CannotContinue = "Cannot continue numbering across batches. Choose a lower starting number or fewer genres.";
+    public const string UnknownOutcome = "Creation is unconfirmed. Check the lineup before selecting this genre again.";
+    public const string Unconfirmed = "The server did not confirm creation. Channels may still appear in the lineup.";
+
     private static readonly IReadOnlyDictionary<string, string> English = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["builder.bulk.colChannel"] = "Channel",

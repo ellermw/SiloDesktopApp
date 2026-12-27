@@ -21,6 +21,7 @@ public sealed class AdminTvGenreChannelsTests
         public List<string> Genres = ["Charlie", "Comedy", "Drama", "Western"];
         public List<(string Name, string Number)> Channels = [("Charlie", "3")];
         public readonly List<JsonObject> Bulk = [];
+        public Func<JsonObject, Task>? BeforeReply;
         public Func<JsonObject, HttpResponseMessage?> Intercept = _ => null;
         public Func<HttpRequestMessage, HttpResponseMessage?> Read = _ => null;
         public int ChannelPageSize = 200;
@@ -51,6 +52,7 @@ public sealed class AdminTvGenreChannelsTests
                 }
                 var body = (JsonObject)JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
                 lock (Bulk) Bulk.Add(body);
+                if (BeforeReply != null) await BeforeReply(body);
                 return Intercept(body) ?? Made(body);
             };
         }
@@ -220,6 +222,14 @@ public sealed class AdminTvGenreChannelsTests
     {
         using var server = new Server { Genres = [.. Enumerable.Range(0, 60).Select(index => $"Genre {index:00}")], Channels = [] };
         var fail = true;
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.BeforeReply = body =>
+        {
+            if (body["dry_run"]!.GetValue<bool>() || server.Writes.Count != 2) return Task.CompletedTask;
+            second.SetResult();
+            return release.Task;
+        };
         server.Intercept = body =>
         {
             if (body["dry_run"]!.GetValue<bool>() || Server.Names(body)[0] != "Genre 50" || !fail) return null;
@@ -237,7 +247,20 @@ public sealed class AdminTvGenreChannelsTests
         state.ToggleAll(true);
         await Numbered(state);
 
-        Assert.False(await state.CreateAsync());
+        var creating = state.CreateAsync();
+        await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(state.Creating);
+        Assert.False(state.Ready);
+        state.ToggleAll(true);
+        state.Toggle("Genre 00", true);
+        state.Toggle("Genre 59", false);
+        state.SetOrdering("added");
+        state.SetStart("100");
+        Assert.Equal(AdminTvGenreRules.DefaultOrdering, state.Ordering);
+        Assert.Null(state.TypedStart);
+        Assert.Equal(server.Genres.Skip(50), state.Chosen.Select(row => row.Genre));
+        release.SetResult();
+        Assert.False(await creating);
         await Numbered(state);
         Assert.Equal(stored ? "The database went away." : "The second request was refused.", state.Error);
         Assert.Equal(AdminTvGenreView.Table, state.View);
@@ -256,6 +279,7 @@ public sealed class AdminTvGenreChannelsTests
             Assert.Equal(10, state.Chosen.Count);
             Assert.True(await state.CreateAsync());
             Assert.Equal(10, state.CreatedCount);
+            Assert.Equal(server.Genres.Skip(50), Server.Names(server.Writes[^1]));
         }
         Assert.Equal(server.Genres, server.Channels.Select(channel => channel.Name));
     });
@@ -273,9 +297,85 @@ public sealed class AdminTvGenreChannelsTests
         Assert.Null(state.Outcome);
         Assert.Equal(["Comedy", "Drama"], state.Chosen.Select(row => row.Genre));
 
+        await Numbered(state);
         status = HttpStatusCode.BadGateway;
         Assert.False(await state.CreateAsync());
         Assert.Empty(state.Outcome!);
+    });
+
+    [Fact]
+    public void ACommitAfterReconciliationIsNotAutomaticallyQueuedAgain() => AdminTvPump.Run(async () =>
+    {
+        using var server = new Server { Channels = [], Genres = ["Comedy", "Drama"] };
+        server.Intercept = body => body["dry_run"]!.GetValue<bool>() ? null : Server.Problem(HttpStatusCode.GatewayTimeout, "Timed out.");
+        using var state = server.State();
+        await Loaded(state);
+        Assert.False(await state.CreateAsync());
+        Assert.Null(Row(state, "Comedy").Existing);
+        Assert.True(state.Unconfirmed("Comedy"));
+        Assert.Empty(state.Chosen);
+        using var late = server.Made(Assert.Single(server.Writes));
+        state.ToggleAll(true);
+        await Numbered(state);
+        Assert.False(await state.CreateAsync());
+        Assert.Single(server.Writes);
+        state.Toggle("Drama", true);
+        await Numbered(state);
+        Assert.Equal("Drama", Assert.Single(state.Chosen).Genre);
+        Assert.True(state.CanCreate);
+    });
+
+    [Theory]
+    [InlineData(440, 70)]
+    [InlineData(0, 501)]
+    public void TheWholeSelectionMustFitBeforeWriting(int existing, int count) => AdminTvPump.Run(async () =>
+    {
+        using var server = new Server
+        {
+            Genres = [.. Enumerable.Range(1, count).Select(i => $"Genre {i}")],
+            Channels = [.. Enumerable.Range(1, existing).Select(i => ($"Other {i}", (1000 + i).ToString()))],
+        };
+        using var state = server.State();
+        await Loaded(state);
+        Assert.Equal(count, state.Chosen.Count);
+        Assert.Equal(AdminTvGenreText.TooManyChannels, state.SelectionError);
+        Assert.False(await state.CreateAsync());
+        Assert.Empty(server.Writes);
+        foreach (var genre in server.Genres.Skip(500 - existing)) state.Toggle(genre, false);
+        await Numbered(state);
+        Assert.Null(state.SelectionError);
+        Assert.True(state.CanCreate);
+    });
+
+    [Theory]
+    [InlineData("1000000", 0, false)]
+    [InlineData("999951", 0, false)]
+    [InlineData("999950", 2, false)]
+    [InlineData("999950", 1, false)]
+    [InlineData("999950", 0, true)]
+    public void ASecondBatchNeedsARepresentableStart(string start, int occupied, bool fits) => AdminTvPump.Run(async () =>
+    {
+        using var server = new Server { Genres = [.. Enumerable.Range(1, 51).Select(i => $"Genre {i}")] };
+        for (var i = 0; i < occupied; i++) server.Channels.Add(($"Other {i}", (999960 + i).ToString()));
+        using var state = server.State();
+        await Loaded(state);
+        state.SetStart(start);
+        await Numbered(state);
+        Assert.False(state.BadStart);
+        Assert.Equal(fits, state.CanCreate);
+        Assert.Equal(fits, await state.CreateAsync());
+        if (fits)
+        {
+            Assert.Equal(1_000_000L, server.Writes[1]["start_number"]!.GetValue<long>());
+            Assert.Equal("1000000", server.Channels[^1].Number);
+        }
+        else
+        {
+            Assert.Equal(AdminTvGenreText.CannotContinue, state.SelectionError);
+            Assert.Null(state.Offered);
+            Assert.Empty(server.Writes);
+        }
+        Assert.DoesNotContain(server.Bulk, body => body["start_number"]?.GetValue<long>() > 1_000_000);
     });
 
     [Fact]
@@ -293,10 +393,12 @@ public sealed class AdminTvGenreChannelsTests
 
         state.Toggle("Comedy", true);
         state.Toggle("Drama", true);
+        await Numbered(state);
         Assert.False(await state.CreateAsync());
         Assert.Equal(AdminTvGenreText.T("channels.limitReached"), state.Error);
         Assert.Equal(["Comedy", "Drama"], state.Chosen.Select(row => row.Genre));
         state.Toggle("Comedy", false);
+        await Numbered(state);
         Assert.True(await state.CreateAsync());
         Assert.Equal(["Drama"], Server.Names(server.Writes[^1]));
     });
@@ -321,6 +423,64 @@ public sealed class AdminTvGenreChannelsTests
         Assert.Single(server.Kit.Http.Requests, request => request.Contains("catalog/filters", StringComparison.Ordinal));
     });
 
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("""{"page":{"has_more":false}}""", false)]
+    [InlineData("""{"items":[]}""", false)]
+    [InlineData("""{"items":[null],"page":{"has_more":false}}""", false)]
+    [InlineData("""{"items":[{"name":null}],"page":{"has_more":false}}""", false)]
+    [InlineData("""{"items":[],"page":{"next_cursor":"2"}}""", true)]
+    [InlineData("""{"items":[],"page":{"has_more":false,"next_cursor":"2"}}""", true)]
+    [InlineData("""{"items":[],"page":{"has_more":true}}""", true)]
+    public void AnIncompleteLineupCannotRuleOutDuplicates(string response, bool continuation) => AdminTvPump.Run(async () =>
+    {
+        using var server = new Server { ChannelPageSize = 1 };
+        server.Channels.Add(("Drama", "10"));
+        server.Read = request => request.RequestUri!.AbsolutePath.EndsWith("/channels", StringComparison.Ordinal)
+            && (!continuation || request.RequestUri.Query.Contains("cursor=", StringComparison.Ordinal)) ? AdminMonitorKit.Json(response) : null;
+        using var state = server.State();
+        await Loaded(state);
+        Assert.Equal(AdminTvGenreView.Failed, state.View);
+        Assert.False(state.CanCreate);
+        server.Read = _ => null;
+        await state.RetryAsync();
+        await Numbered(state);
+        Assert.Equal("Comedy", Assert.Single(state.Chosen).Genre);
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NullGenreOrCountCanBeRetried(bool genre) => AdminTvPump.Run(async () =>
+    {
+        using var server = new Server { Genres = ["Comedy"] };
+        if (genre) server.Read = request => request.RequestUri!.AbsolutePath.EndsWith("/filters", StringComparison.Ordinal)
+            ? AdminMonitorKit.Json("""{"genres":[null]}""") : null;
+        else server.Intercept = _ => AdminMonitorKit.Json("""{"items":[null]}""");
+        using var state = server.State();
+        await Loaded(state);
+        Assert.Equal(AdminTvGenreView.Failed, state.View);
+        server.Read = _ => null;
+        server.Intercept = _ => null;
+        await state.RetryAsync();
+        await Numbered(state);
+        Assert.True(state.CanCreate);
+    });
+
+    [Fact]
+    public void MalformedNumberPreviewSettlesWithoutPreventingCreation() => AdminTvPump.Run(async () =>
+    {
+        using var server = new Server();
+        server.Intercept = body => body["items"]![0]!["schedule_rule"] == null
+            ? AdminMonitorKit.Json("""{"items":[null,{"number":"2"}]}""") : null;
+        using var state = server.State();
+        await Loaded(state);
+        Assert.Equal(AdminTvGenreView.Table, state.View);
+        Assert.False(state.Numbering);
+        Assert.Null(state.Offered);
+        Assert.True(await state.CreateAsync());
+    });
+
     [Fact]
     public void ALibraryWithoutGenresSaysSoAndAsksNothingElse() => AdminTvPump.Run(async () =>
     {
@@ -330,6 +490,44 @@ public sealed class AdminTvGenreChannelsTests
         Assert.Equal(AdminTvGenreView.NoGenres, state.View);
         Assert.False(state.Ready);
         Assert.Empty(server.Bulk);
+    });
+
+    [Fact]
+    public void CancellingAPendingRestKeepsNumbersAndCreationWaitsForTheNewPreview() => AdminTvPump.Run(async () =>
+    {
+        using var server = new Server();
+        var resting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var state = server.State((_, ct) =>
+        {
+            if (!resting.TrySetResult()) return Task.CompletedTask;
+            var delay = new TaskCompletionSource(); // The cancellation continuation can run inside Cancel().
+            ct.Register(() => delay.TrySetCanceled(ct));
+            return delay.Task;
+        });
+        await Loaded(state);
+        server.BeforeReply = body =>
+        {
+            if (!body["dry_run"]!.GetValue<bool>()) return Task.CompletedTask;
+            held.TrySetResult();
+            return release.Task;
+        };
+        state.SetStart("5");
+        await resting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        state.SetStart("50");
+        Assert.Equal("4", state.Offered);
+        Assert.Equal("5", state.NumberOf(Row(state, "Drama")));
+        Assert.False(state.CanCreate);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("4", state.Offered);
+        Assert.True(state.Numbering);
+        Assert.False(await state.CreateAsync());
+        Assert.Empty(server.Writes);
+        release.SetResult();
+        await Numbered(state);
+        Assert.Equal("50", state.Offered);
+        Assert.True(state.CanCreate);
     });
 
     [Fact]

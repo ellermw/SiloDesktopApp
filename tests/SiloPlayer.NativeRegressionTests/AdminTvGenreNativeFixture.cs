@@ -54,7 +54,7 @@ internal static class AdminTvGenreNativeFixture
         public List<string> Genres = [.. Library];
         public List<(string Name, string Number)> Lineup = [("Comedy", "12"), ("western", "4")];
         public readonly List<JsonObject> Bulk = [];
-        public TaskCompletionSource? HoldCounts, HoldWrite;
+        public TaskCompletionSource? HoldCounts, HoldWrite, HoldSecondWrite;
         public bool NoRoom, FailSecond, FailChannels;
 
         public List<JsonObject> Writes => [.. Bulk.Where(body => !body["dry_run"]!.GetValue<bool>())];
@@ -79,6 +79,7 @@ internal static class AdminTvGenreNativeFixture
             var counting = dry && drafts[0]!["schedule_rule"] != null;
             if (counting && HoldCounts is { } counts) await counts.Task.WaitAsync(ct);
             if (!dry && HoldWrite is { } write) await write.Task.WaitAsync(ct);
+            if (!dry && HoldSecondWrite is { } second && Writes.Count == 2) await second.Task.WaitAsync(ct);
             if (counting && NoRoom) return Problem(409, "The server holds 500 virtual channels.");
             if (!dry && FailSecond && Writes.Count == 2)
             {
@@ -157,15 +158,21 @@ internal static class AdminTvGenreNativeFixture
             field.SetValue(null, services);
             window.Content = root;
             toasts.Register(toastHost, window.DispatcherQueue);
+            Check(ClientPixels(1440, 900, 1.25) is { Width: 1800, Height: 1125 }, "125% scaling preserves the logical client size");
             await SizeAsync(1440);
             frame.Navigate(typeof(Page));
             await Until(() => frame.Content is Page { IsLoaded: true }, "the page under the dialog");
             var page = (Page)frame.Content;
 
+            static Windows.Graphics.SizeInt32 ClientPixels(int width, int height, double scale) =>
+                new((int)Math.Round(width * scale), (int)Math.Round(height * scale));
+
             async Task SizeAsync(int width, int height = 900)
             {
-                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height));
-                await Until(() => root.XamlRoot != null && Math.Abs(root.XamlRoot.Size.Width * root.XamlRoot.RasterizationScale - width) < 2 && Math.Abs(root.ActualWidth - root.XamlRoot.Size.Width) < 1,
+                await Until(() => root.XamlRoot != null, "the window scale");
+                window.AppWindow.ResizeClient(ClientPixels(width, height, root.XamlRoot.RasterizationScale));
+                await Until(() => Math.Abs(root.XamlRoot.Size.Width - width) < 1 && Math.Abs(root.XamlRoot.Size.Height - height) < 1
+                    && Math.Abs(root.ActualWidth - root.XamlRoot.Size.Width) < 1,
                     "window of " + width);
                 await Task.Delay(250);
             }
@@ -292,6 +299,8 @@ internal static class AdminTvGenreNativeFixture
             await Until(() => server.Writes.Count == 1, "the write");
             Check(!Command("TvGenreCreate").IsEnabled && Command("TvGenreCreate").Content as string != "Create 2 channels"
                 && !Command("TvGenreCancel").IsEnabled && !Command("TvGenreClose").IsEnabled, "while creating nothing can be pressed: " + Command("TvGenreCreate").Content);
+            Check(!Command("TvGenreSelectAll").IsEnabled && !Command("TvGenreSelectNone").IsEnabled && !Tick("Crime").IsEnabled
+                && !box.IsEnabled && !Part<ComboBox>("TvGenreOrder").IsEnabled, "the selection, order and start are frozen during creation");
             // What Escape does.
             dialog.Hide();
             await Task.Delay(500);
@@ -367,6 +376,20 @@ internal static class AdminTvGenreNativeFixture
             lease.Dispose();
             await Until(() => result.IsCompleted && Dialog(root) == null, "the dialog closes with the page's lease");
             Check(result.Result == null, "a dialog that ends with its page tells nothing");
+
+            // A confirmed first batch has warnings, but they belong only to the original lease.
+            lease = authority.Capture();
+            server.Genres = [.. Enumerable.Range(1, 60).Select(index => $"Genre {index:00}")];
+            server.Bulk.Clear();
+            server.HoldSecondWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            result = Show();
+            dialog = await DialogAsync();
+            await PressAsync(Command("TvGenreCreate"));
+            await Until(() => server.Writes.Count == 2 && server.Lineup.Count == 50, "the second batch is pending");
+            lease.Dispose();
+            await Until(() => result.IsCompleted && Dialog(root) == null, "the partially completed dialog retires");
+            server.HoldSecondWrite.TrySetResult();
+            Check(result.Result == null && !Texts(toastHost).Contains("Created 60 channels"), "no warnings or toast cross a retired lease");
         }
         finally
         {

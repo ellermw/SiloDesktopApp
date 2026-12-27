@@ -12,13 +12,18 @@ public sealed class AdminTvGenreApi(SiloApiClient client)
 {
     /// <summary>What one bulk creation, or its dry run, carries at most.</summary>
     public const int BatchSize = 50;
+    public const int ChannelLimit = 500;
     private const string Channels = "/api/v2/admin/tv/channels";
     private const int MaxPages = 100;
 
     /// <summary>The genres of the movies and shows in the libraries.</summary>
-    public async Task<IReadOnlyList<string>> GenresAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
-        (await client.AdminTvChannelsSendAsync<Filters>(lease, HttpMethod.Get, "/api/v2/catalog/filters?type=video&skip_technical=true", ct: ct)
-            .ConfigureAwait(false)).Genres ?? [];
+    public async Task<IReadOnlyList<string>> GenresAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    {
+        var filters = await client.AdminTvChannelsSendAsync<Filters>(lease, HttpMethod.Get, "/api/v2/catalog/filters?type=video&skip_technical=true", ct: ct)
+            .ConfigureAwait(false);
+        if (filters.Genres?.Any(string.IsNullOrWhiteSpace) == true) throw new InvalidDataException("Invalid genre name.");
+        return filters.Genres ?? [];
+    }
 
     /// <summary>Every virtual channel. A server holds at most 500 of them.</summary>
     public async Task<IReadOnlyList<AdminTvGenreChannel>> ScheduledChannelsAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
@@ -29,13 +34,16 @@ public sealed class AdminTvGenreApi(SiloApiClient client)
         for (var read = 0; read < MaxPages; read++)
         {
             var path = Channels + "?limit=200&kind=scheduled" + (cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
-            var page = await client.AdminTvChannelsSendAsync<ApiCollectionPage<AdminTvGenreChannel>>(lease, HttpMethod.Get, path, ct: ct)
+            var page = await client.AdminTvChannelsSendAsync<ChannelList>(lease, HttpMethod.Get, path, ct: ct)
                 .ConfigureAwait(false);
-            all.AddRange(page.Items);
-            if (page.Page is not { HasMore: true }) return all;
+            if (page.Items is not { } items || items.Any(channel => string.IsNullOrWhiteSpace(channel?.Name))
+                || page.Page is not { HasMore: bool more } info)
+                throw new InvalidDataException("Incomplete channel list.");
+            all.AddRange(items);
+            cursor = info.NextCursor;
+            if (!more && string.IsNullOrEmpty(cursor)) return all;
             // A cursor that repeats would loop for ever, and part of the lineup cannot say that a genre has no channel.
-            cursor = page.Page.NextCursor;
-            if (string.IsNullOrEmpty(cursor) || !seen.Add(cursor)) break;
+            if (!more || string.IsNullOrWhiteSpace(cursor) || !seen.Add(cursor)) break;
         }
         throw new InvalidDataException("Invalid channel list continuation.");
     }
@@ -55,7 +63,7 @@ public sealed class AdminTvGenreApi(SiloApiClient client)
         // The server gives a dry run and the builds of a write about 45 seconds.
         var answer = await client.AdminTvChannelsSendAsync<BulkResult>(lease, HttpMethod.Post, Channels + "/bulk-create", body,
             mayRefresh: dryRun, seconds: 60, ct: ct).ConfigureAwait(false);
-        if (answer.Items is not { } made || made.Count != drafts.Count)
+        if (answer.Items is not { } made || made.Count != drafts.Count || made.Any(item => item == null))
             throw new InvalidDataException("The server did not answer for every channel.");
         return made;
     }
@@ -64,6 +72,10 @@ public sealed class AdminTvGenreApi(SiloApiClient client)
     {
         public List<string>? Genres { get; init; }
     }
+
+    // Unlike the general collection model, an omitted list or has_more must not look like a complete lineup.
+    private sealed record ChannelList(List<AdminTvGenreChannel>? Items, ChannelPage? Page);
+    private sealed record ChannelPage(bool? HasMore, string? NextCursor = null);
 
     private sealed record BulkResult
     {

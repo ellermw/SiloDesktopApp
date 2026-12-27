@@ -16,6 +16,7 @@ public static class AdminTvGenreRules
 {
     public const string DefaultOrdering = "shuffle_shows";
     private const long NumberStartLimit = 1_000_000;
+    internal sealed class NumberContinuationException : Exception { }
 
     /// <summary>The orders a channel of one genre can have, as the server spells them.</summary>
     public static IReadOnlyList<(string Value, string Label)> Orders =>
@@ -109,8 +110,11 @@ public static class AdminTvGenreRules
     /// <param name="sent">The index of the request's first draft, how many it carried, and what the server answered.</param>
     public static async Task<IReadOnlyList<AdminTvGenreBulkItem>> InBatchesAsync(
         Func<IReadOnlyList<JsonObject>, long?, Task<IReadOnlyList<AdminTvGenreBulkItem>>> send, IReadOnlyList<JsonObject> drafts, long? startNumber,
-        Action<int, int, IReadOnlyList<AdminTvGenreBulkItem>?>? sent = null)
+        Action<int, int, IReadOnlyList<AdminTvGenreBulkItem>?>? sent = null, bool countsOnly = false)
     {
+        // Even without occupied numbers, the last batch must have a valid start.
+        var lastOffset = (drafts.Count - 1) / AdminTvGenreApi.BatchSize * AdminTvGenreApi.BatchSize;
+        if (startNumber > NumberStartLimit - lastOffset) throw new NumberContinuationException();
         var all = new List<AdminTvGenreBulkItem>(drafts.Count);
         for (var from = 0; from < drafts.Count; from += AdminTvGenreApi.BatchSize)
         {
@@ -124,7 +128,13 @@ public static class AdminTvGenreRules
             }
             sent?.Invoke(from, batch.Length, made);
             all.AddRange(made);
-            if (made.Count > 0 && NumberStartOf(made[^1].Number) is { } last) startNumber = last + 1;
+            if (from + batch.Length == drafts.Count) break;
+            // Assigned numbers can exceed the input range. Only title counts are independent of numbering.
+            if (made.Count > 0 && long.TryParse(made[^1].Number, NumberStyles.None, CultureInfo.InvariantCulture, out var last)
+                && last is > 0 and < NumberStartLimit)
+                startNumber = last + 1;
+            else if (countsOnly) startNumber = null;
+            else throw new NumberContinuationException();
         }
         return all;
     }
