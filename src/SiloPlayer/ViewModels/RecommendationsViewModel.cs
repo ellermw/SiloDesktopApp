@@ -365,6 +365,7 @@ public partial class RecommendationsViewModel : ObservableObject
                         BackdropUrl = detail.BackdropUrl,
                         BackdropThumbhash = detail.BackdropThumbhash,
                         LogoUrl = detail.LogoUrl,
+                        CustomOverlays = detail.CustomOverlays,
                         UserState = detail.UserState != null ? new UserState { Played = detail.UserState.Played,
                             IsFavorite = detail.UserState.IsFavorite, InWatchlist = detail.UserState.InWatchlist,
                             NotInterested = detail.UserState.NotInterested } : detail.UserData != null ? new UserState { Played = detail.UserData.Played } : null

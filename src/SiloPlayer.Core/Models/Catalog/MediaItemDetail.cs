@@ -94,6 +94,8 @@ public class MediaItemDetail
     public int? EpisodeNumber { get; set; }
     public bool? IsSpecials { get; set; }
     public OverlaySummary? OverlaySummary { get; set; }
+    /// <summary>Server-defined badges this title carries. Null from an older server.</summary>
+    public List<SiloPlayer.Core.Models.Settings.CustomOverlayCardEntry>? CustomOverlays { get; set; }
     public AudiobookDetailExtension? Audiobook { get; set; }
     public EbookDetailExtension? Ebook { get; set; }
     public MangaDetailExtension? Manga { get; set; }

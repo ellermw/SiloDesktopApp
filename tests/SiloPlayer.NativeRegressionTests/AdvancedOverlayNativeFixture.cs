@@ -367,7 +367,7 @@ internal static class AdvancedOverlayNativeFixture
         surface.Children.Clear();
     }
 
-    private static async Task CaptureBadgeFlyoutAsync(Button adjust, Flyout flyout, StackPanel host, string scale, bool shortWindow,
+    internal static async Task CaptureBadgeFlyoutAsync(Button adjust, Flyout flyout, StackPanel host, string scale, bool shortWindow,
         string? captureName = null)
     {
         flyout.ShowAt(adjust);

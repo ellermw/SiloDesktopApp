@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Helpers;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
@@ -49,6 +50,25 @@ internal static class OverlayBadgeRenderer
     // All of these casters use the same shadow with no custom receivers.
     [ThreadStatic] private static ThemeShadow? _badgeShadow;
     private static readonly SemaphoreSlim ImageDecodes = new(2, 2);
+
+    /// <summary>Decodes a library image off the UI thread, two at a time, unless nothing wants it any more.</summary>
+    internal static async Task<BitmapImage?> DecodeAsync(byte[] bytes, int height, Func<bool> wanted)
+    {
+        await ImageDecodes.WaitAsync();
+        try
+        {
+            if (!wanted()) return null;
+            using var input = new MemoryStream(bytes, false);
+            var decoder = await BitmapDecoder.CreateAsync(input.AsRandomAccessStream());
+            if (decoder.PixelWidth is 0 or > 600 || decoder.PixelHeight is 0 or > 300) return null;
+            input.Position = 0;
+            var bitmap = new BitmapImage { DecodePixelHeight = height };
+            await bitmap.SetSourceAsync(input.AsRandomAccessStream());
+            return bitmap;
+        }
+        finally { ImageDecodes.Release(); }
+    }
+
     /// <param name="lifetime">A card's badges live while it is attached (and refresh their caption then); without it a badge follows its own Loaded and Unloaded.</param>
     internal static Border Build(string text, string id, OverlayItemConfig config, string preset, double scale,
         OverlayStyle? style = null, string? valueKey = null, CardOverlayService? images = null, Func<string>? display = null, BadgeLifetime? lifetime = null, Action? changed = null)
@@ -136,9 +156,31 @@ internal static class OverlayBadgeRenderer
             content.Children.Add(Label(source is not null ? look.SourceChips ? score! : source + " " + score : DisplayText(), look.SourceChips && score is not null));
             changed?.Invoke();
         }
+        // A picture on a server-defined badge has its final place from the moment the badge is made: nothing on the card
+        // moves when it arrives. The badge falls back to its text only when the picture cannot be shown.
+        var custom = images is not null && CustomCardOverlays.IsId(id);
+        var wholeHeight = (look.FontSize + 2 * look.PaddingBlock) * scale * 1.6;
+        var decodeHeight = Math.Min(300, (int)Math.Ceiling(wholeHeight * 2));
+        var whole = custom ? OverlayBadgePicture.For(images!, OverlayRegistry.ResolveValueImage(config, id, valueKey), wholeHeight) : null;
+        var beside = custom ? OverlayBadgePicture.For(images!, config.Image, look.IconSize * scale) : null;
+        Action? frame = null;
+        void Compose()
+        {
+            frame?.Invoke();
+            if (whole is { Failed: false }) badge.Child = whole.Place(sized: false);
+            else
+            {
+                badge.Child = content;
+                if (beside is not { Failed: false }) { Plain(); return; }
+                content.Children.Clear();
+                content.Children.Add(beside.Place(sized: true));
+                content.Children.Add(Label(DisplayText()));
+            }
+            changed?.Invoke();
+        }
         void Caption()
         {
-            Plain();
+            if (custom) Compose(); else Plain();
             AutomationProperties.SetName(badge, source is null ? DisplayText() : source + " " + score);
         }
         AppLocalization.Follower? captions = null;
@@ -157,26 +199,35 @@ internal static class OverlayBadgeRenderer
         var originalBackground = badge.Background;
         var originalBorder = badge.BorderThickness;
         var originalShadow = badge.Shadow;
-        async Task<BitmapImage?> DecodeAsync(string? reference, int owner, ApiIdentityContext context)
+        var originalCorners = badge.CornerRadius;
+        var rounded = config.Position is not OverlayPosition.LeftEdge and not OverlayPosition.RightEdge || preset is "minimal" or "band";
+        if (custom)
+        {
+            // A picture that is the whole badge has no pill around it, only its own box.
+            frame = () =>
+            {
+                var bare = whole is { Failed: false };
+                badge.Width = bare ? whole!.Width : double.NaN;
+                badge.Height = bare ? whole!.Height : double.NaN;
+                badge.Padding = bare ? new(0) : originalPadding;
+                badge.Background = bare ? null : originalBackground;
+                badge.BorderThickness = bare ? new(0) : originalBorder;
+                badge.Shadow = bare ? null : originalShadow;
+                RoundedBadge.SetRadius(badge, 0);
+                badge.CornerRadius = bare ? new(0) : originalCorners;
+                if (!bare && rounded) RoundedBadge.Apply(badge, look.Radius * scale);
+            };
+            frame();
+        }
+        async Task<BitmapImage?> ReadAsync(string? reference, int owner, ApiIdentityContext context)
         {
             if (images is null || !SiloApiClient.IsOverlayImageRef(reference)) return null;
             try
             {
                 var bytes = await images.GetImageAsync(reference!);
                 if (bytes is null || owner != epoch || !Live() || !images.IsCurrentImageOwner(context)) return null;
-                await ImageDecodes.WaitAsync();
-                try
-                {
-                    if (owner != epoch || !Live() || !images.IsCurrentImageOwner(context)) return null;
-                    using var input = new MemoryStream(bytes, false);
-                    var decoder = await BitmapDecoder.CreateAsync(input.AsRandomAccessStream());
-                    if (decoder.PixelWidth is 0 or > 600 || decoder.PixelHeight is 0 or > 300) return null;
-                    input.Position = 0;
-                    var bitmap = new BitmapImage { DecodePixelHeight = Math.Min(300, (int)Math.Ceiling((look.FontSize + 2 * look.PaddingBlock) * scale * 1.6 * 2)) };
-                    await bitmap.SetSourceAsync(input.AsRandomAccessStream());
-                    return owner == epoch && Live() && images.IsCurrentImageOwner(context) ? bitmap : null;
-                }
-                finally { ImageDecodes.Release(); }
+                bool Wanted() => owner == epoch && Live() && images.IsCurrentImageOwner(context);
+                return await OverlayBadgeRenderer.DecodeAsync(bytes, decodeHeight, Wanted) is { } bitmap && Wanted() ? bitmap : null;
             }
             catch { return null; }
         }
@@ -186,7 +237,7 @@ internal static class OverlayBadgeRenderer
             var owner = ++epoch;
             var context = images.CaptureImageOwner();
             var valueRef = OverlayRegistry.ResolveValueImage(config, id, valueKey);
-            var bitmap = await DecodeAsync(valueRef, owner, context);
+            var bitmap = await ReadAsync(valueRef, owner, context);
             if (owner != epoch || !Live() || !images.IsCurrentImageOwner(context)) return;
             if (bitmap is not null)
             {
@@ -196,7 +247,7 @@ internal static class OverlayBadgeRenderer
                 changed?.Invoke();
                 return;
             }
-            bitmap = await DecodeAsync(config.Image, owner, context);
+            bitmap = await ReadAsync(config.Image, owner, context);
             if (bitmap is null || owner != epoch || !Live() || !images.IsCurrentImageOwner(context)) return;
             content.Children.Clear();
             content.Children.Add(new Image { FlowDirection = FlowDirection.LeftToRight, Source = bitmap, Height = look.IconSize * scale, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center });
@@ -204,19 +255,49 @@ internal static class OverlayBadgeRenderer
             badge.InvalidateMeasure();
             changed?.Invoke();
         }
+        // The pictures of a server-defined badge come from the decodes every card shares, so on most cards they are there at once.
+        async void LoadPictures()
+        {
+            // While the badge settings are read again, the pictures' places wait with them.
+            if (!images!.IsLoaded || configOwner is not { } bound || !images.IsCurrentImageOwner(bound)) return;
+            var owner = ++epoch;
+            foreach (var picture in new[] { whole, beside })
+            {
+                if (picture is null) continue;
+                var read = images.SupportsImages ? OverlayBadgePicture.ReadAsync(images, picture.Reference, bound, decodeHeight) : Task.FromResult<BitmapImage?>(null);
+                var bitmap = read.IsCompletedSuccessfully ? read.Result : await read;
+                if (owner != epoch || !Live() || !images.IsCurrentImageOwner(bound)) return;
+                if (bitmap is not null) { picture.Show(bitmap); return; }
+                picture.Failed = true;
+                Compose();
+            }
+        }
         void Reset()
         {
+            if (custom)
+            {
+                ++epoch;
+                var failed = whole is { Failed: true } || beside is { Failed: true };
+                whole?.Clear(); beside?.Clear();
+                if (failed) Compose();
+                return;
+            }
             ++epoch; badge.Child = content; badge.Padding = originalPadding; badge.Background = originalBackground; badge.BorderThickness = originalBorder;
             badge.Shadow = originalShadow;
-            if (config.Position is not OverlayPosition.LeftEdge and not OverlayPosition.RightEdge || preset is "minimal" or "band")
-                RoundedBadge.Apply(badge, look.Radius * scale);
+            if (rounded) RoundedBadge.Apply(badge, look.Radius * scale);
             Plain();
         }
-        void Retire() => badge.DispatcherQueue.TryEnqueue(Reset);
+        void LoadImages() { if (custom) LoadPictures(); else Load(badge, new RoutedEventArgs()); }
+        void Retire() => badge.DispatcherQueue.TryEnqueue(() =>
+        {
+            // The same profile is only reading its settings again; its pictures stay on screen until they are known.
+            if (custom && configOwner is { } bound && images!.IsCurrentImageOwner(bound)) return;
+            Reset();
+        });
         void Reload() => badge.DispatcherQueue.TryEnqueue(() =>
         {
             if (!Live()) return;
-            Reset(); Load(badge, new RoutedEventArgs());
+            Reset(); LoadImages();
         });
         void Unsubscribe() { if (images is not null) { images.ImagesInvalidated -= Retire; images.Changed -= Reload; } }
         void Attach()
@@ -224,7 +305,7 @@ internal static class OverlayBadgeRenderer
             // A repeated Loaded must not stack handlers on the long-lived service.
             Unsubscribe();
             if (images is not null) { images.ImagesInvalidated += Retire; images.Changed += Reload; }
-            Load(badge, new RoutedEventArgs());
+            LoadImages();
         }
         if (lifetime is null)
         {
@@ -239,8 +320,7 @@ internal static class OverlayBadgeRenderer
         else lifetime.Add(
             () => { attached = true; captions!.Attach(); Attach(); },
             () => { attached = false; captions!.Detach(); Unsubscribe(); Reset(); });
-        if (config.Position is not OverlayPosition.LeftEdge and not OverlayPosition.RightEdge || preset is "minimal" or "band")
-            RoundedBadge.Apply(badge, look.Radius * scale);
+        if (rounded && !custom) RoundedBadge.Apply(badge, look.Radius * scale);
         return badge;
     }
 

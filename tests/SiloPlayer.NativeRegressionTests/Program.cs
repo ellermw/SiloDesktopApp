@@ -1622,7 +1622,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
 
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "scroll-smoothness" or "scroll-smoothness-plain" or "scroll-smoothness-home" or "scroll-smoothness-dashboard")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "scroll-smoothness" or "scroll-smoothness-plain" or "scroll-smoothness-home" or "scroll-smoothness-home-custom-badges" or "scroll-smoothness-dashboard")
             {
                 var scrollSelector = Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")!;
                 await ScrollSmoothnessNativeFixture.RunAsync(_window, scrollSelector == "scroll-smoothness" ? "all" : scrollSelector["scroll-smoothness-".Length..]);
@@ -1805,6 +1805,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "card-badge-fit")
             {
                 await CardBadgeFitNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "custom-card-overlays")
+            {
+                await CustomCardOverlaysNativeFixture.RunAsync(parent, _window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "overlay-revisions")
