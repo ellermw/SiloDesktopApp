@@ -48,6 +48,17 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
         else page.Loaded += OnLoaded;
     }
 
+    /// <summary>
+    /// Watches the viewer page the shell's frame shows, after its navigation has walked it: rows, cards and episodes that load later take
+    /// the app's text size too. The Admin shell and Settings watch what they draw themselves, and two watches on one page would take each
+    /// other's marks.
+    /// </summary>
+    internal void WatchViewerPage(AccessibilityService? accessibility, object? content)
+    {
+        if (content is not FrameworkElement page or Views.Admin.AdminShellPage or Views.SettingsPage) { Stop(); return; }
+        Start(accessibility, page, newOnly: true);
+    }
+
     /// <summary>Forgets the page: what it reports from now on is ignored.</summary>
     internal void Stop()
     {

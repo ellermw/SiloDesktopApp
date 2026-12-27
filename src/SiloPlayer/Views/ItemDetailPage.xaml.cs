@@ -342,8 +342,8 @@ public sealed partial class ItemDetailPage : Page
         EnsureEpisodeGridLayout();
         TitleText.MaxLines = narrow ? 3 : 2;
         TitleText.CharacterSpacing = -25;
-        TitleText.FontSize = narrow ? Math.Clamp(ActualWidth * .06, 20, 30) : height > 800 ? 72 : 48;
-        TitleText.LineHeight = TitleText.FontSize * 1.15;
+        var heroTitleSize = narrow ? Math.Clamp(ActualWidth * .06, 20, 30) : height > 800 ? 72d : 48d;
+        SizeHeroTitle(heroTitleSize, heroTitleSize * 1.15);
         if (narrow)
         {
             DetailContentPanel.Padding = new Thickness(ActualWidth < 640 ? 16 : 24, 28, ActualWidth < 640 ? 16 : 24, 48);
@@ -893,12 +893,12 @@ public sealed partial class ItemDetailPage : Page
         DetailSkeletonPoster.Width = width >= 640 ? 220 : 170;
         DetailSkeletonPoster.Height = DetailSkeletonPoster.Width * 1.5;
 
-        TitleText.FontSize = isSeason
-            ? width >= 640 ? 36 : 30
-            : width >= 1024 ? 72 : width >= 640 ? 48 : 36;
+        var titleSize = isSeason
+            ? width >= 640 ? 36d : 30d
+            : width >= 1024 ? 72d : width >= 640 ? 48d : 36d;
         TitleText.CharacterSpacing = isSeason ? -25 : -50;
         TitleText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        TitleText.LineHeight = TitleText.FontSize * (isSeason ? 1.1d : 0.98d);
+        SizeHeroTitle(titleSize, titleSize * (isSeason ? 1.1d : 0.98d));
         HeroLogoImage.MaxWidth = TitleArtPending.MaxWidth = width >= 1024 ? 480 : 420;
         HeroLogoImage.Height = TitleArtPending.Height = width >= 1024 ? 112 : 80;
         HeroLogoImage.MaxHeight = HeroLogoImage.Height;

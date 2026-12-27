@@ -180,6 +180,22 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         if (baseline == null && settings.UiTextWeight == "strong") text.FontWeight = StrongWeight(text.FontWeight);
     }
 
+    /// <summary>
+    /// Text whose size and weight a control has just written again as its design values, such as a card bound to another item: the app's
+    /// text size goes on top of them. The caller writes both for every element it passes, so nothing is enlarged twice.
+    /// </summary>
+    public void ApplyToRewritten(params TextBlock[] texts)
+    {
+        var changes = ChangesText;
+        var strong = settingsService.Load().UiTextWeight == "strong";
+        foreach (var text in texts)
+        {
+            // The kept values are the ones just replaced.
+            text.ClearValue(BaselineProperty);
+            if (changes) ApplyTypography(text, TextScaleFactor, strong);
+        }
+    }
+
     private static string NormalizeScale(string? value) => value is "large" or "x-large" ? value : "default";
     private static FontWeight StrongWeight(FontWeight baseline) => new()
     {

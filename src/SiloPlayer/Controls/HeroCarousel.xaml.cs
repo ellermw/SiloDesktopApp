@@ -208,10 +208,9 @@ public sealed partial class HeroCarousel : UserControl
                 : width >= 1024 ? 60d
                 : width >= 640 ? 48d
                 : 36d;
-            HeroTitle.FontSize = titleSize;
-            HeroTitleShadow.FontSize = titleSize;
             // text-4xl has40px leading; the larger display sizes use1em.
-            HeroTitle.LineHeight = HeroTitleShadow.LineHeight = width < 640 ? 40 : titleSize;
+            SizeHeroText(HeroTitle, titleSize, width < 640 ? 40 : titleSize);
+            SizeHeroText(HeroTitleShadow, titleSize, width < 640 ? 40 : titleSize);
             HeroTitle.LineStackingStrategy = HeroTitleShadow.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             var (episodeSize, episodeLine) = HomeHeroTitle.EpisodeTitleType(width);
             SizeHeroText(HeroEpisodeTitle, episodeSize, episodeLine);
@@ -234,7 +233,7 @@ public sealed partial class HeroCarousel : UserControl
             _titleAvailableWidth = HeroContent.MaxWidth;
             SizeHeroLogoBox(width);
             BalanceTitle();
-            HeroOverview.FontSize = width >= 640 ? 16 : 14;
+            SizeHeroText(HeroOverview, width >= 640 ? 16 : 14, 28);
             HeroOverview.MaxLines = width >= 640 ? 3 : 2;
 
             var arrowSize = width >= 640 ? 36d : 28d;
@@ -561,6 +560,8 @@ public sealed partial class HeroCarousel : UserControl
         }
 
         HeroMetaPillsRow.Visibility = HeroMetaPillsRow.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        // The next slide's line can be as wide as the last one, so it is reported as rebuilt for the app's text size.
+        SiloPlayer.Services.TextSizeWatch.Rebuilt(HeroMetaPillsRow);
     }
 
     private void CancelBackdropLoad(bool clearImages)

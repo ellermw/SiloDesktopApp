@@ -347,6 +347,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
 
             UpdateProgressState(item);
             RemainingBadge.Visibility = Visibility.Collapsed;
+            // Each branch above wrote the three lines' design size and weight again, so a card bound to another item keeps the app's text size.
+            App.Services.GetService<Services.AccessibilityService>()?.ApplyToRewritten(TitleText, SubtitleText, TimeLeftText);
 
             SubtitleButton.Visibility = SubtitleText.Visibility;
             TimeLeftButton.Visibility = TimeLeftText.Visibility;
@@ -386,6 +388,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"]
             : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"];
         SubtitleText.Visibility = Visibility.Visible;
+        TimeLeftText.FontSize = 12;
+        TimeLeftText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         TimeLeftText.Text = item.Runtime > 0 ? MediaItemCardActions.Runtime(item.Runtime) : "";
         TimeLeftText.Visibility = item.Runtime > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -399,6 +403,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         SubtitleText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         SubtitleText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"];
         TimeLeftText.FontSize = 12;
+        TimeLeftText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         TimeLeftText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"];
     }
 
