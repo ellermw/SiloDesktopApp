@@ -186,7 +186,7 @@ Afterwards the request, and so the response's `RequestMessage`, has its logical 
 | `HlsProxy` (manifests and segments, mpv reads loopback) | proxy's `HttpClient` over the handler; an unavailable path ends the request with no retry |
 | `DirectHttpReader` (`silo-direct://` stream protocol, in process) | reader handler factory over the handler |
 | Subtitle sidecars and subtitle-sync reads (`PlayerService`) | per-call `HttpClient` over the handler |
-| Fonts | not fetched by the app: libmpv reads embedded fonts from the media. The handler routes a plan's `font_bundle_url` like any other URL of the saved base |
+| Attached subtitle fonts (a plan's `font_bundle_url`, `PlayerService`) | per-call `HttpClient` over the handler, only when an ASS/SSA sidecar is drawn. libmpv reads the fonts of an original file from the media itself |
 | The parts of a multi-part item | each part is a session of its own: its start asks as any start does, and its media is prepared in the one place all loads share (`PreparePlaybackTransportAsync`) |
 | Seek previews, trickplay, artwork, API calls | regular path (not media of the plan) |
 

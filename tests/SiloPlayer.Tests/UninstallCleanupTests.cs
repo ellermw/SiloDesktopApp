@@ -29,6 +29,8 @@ public sealed class UninstallCleanupTests : IDisposable
         Write(Path.Combine(temp, "SiloPlayer.exe.WebView2", "EBWebView", "Local State"));
         var subtitle = Write(Path.Combine(temp, "silo-subtitle-" + Guid.NewGuid().ToString("N") + ".srt"));
         var sync = Write(Path.Combine(temp, "silo-subtitle-sync-" + Guid.NewGuid().ToString("N") + ".ass"));
+        var fonts = Path.GetDirectoryName(Write(Path.Combine(temp, "silo-subtitle-fonts-" + Guid.NewGuid().ToString("N"), new string('b', 64) + ".ttf")))!;
+        var unrelatedFonts = Write(Path.Combine(temp, "silo-subtitle-fonts-mine", "keep.ttf"), "not ours either");
         var unrelatedTemp = Write(Path.Combine(temp, "silo-subtitle-notes.txt"), "not ours");
         var otherApp = Write(Path.Combine(local, "SiloPlayerTools", "keep.txt"), "another program");
         var outside = Write(Path.Combine(sandbox, "Documents", "keep.txt"), "outside the profile folder");
@@ -42,6 +44,8 @@ public sealed class UninstallCleanupTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(local, "SiloPlayer.exe.WebView2")));
         Assert.False(Directory.Exists(Path.Combine(temp, "SiloPlayer.exe.WebView2")));
         Assert.False(File.Exists(subtitle)); Assert.False(File.Exists(sync));
+        Assert.False(Directory.Exists(fonts));
+        Assert.Equal("not ours either", File.ReadAllText(unrelatedFonts));
         Assert.Equal("not ours", File.ReadAllText(unrelatedTemp));
         Assert.Equal("another program", File.ReadAllText(otherApp));
         Assert.Equal("outside the profile folder", File.ReadAllText(outside));
