@@ -529,6 +529,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await LiveTvPlaybackNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-dock")
+            {
+                await LiveTvPlaybackNativeFixture.RunDockAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-tray")
             {
                 await LiveTvPlaybackNativeFixture.RunTrayAsync();
@@ -537,6 +542,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-timeshift")
             {
                 await LiveTvPlaybackNativeFixture.RunTimeshiftAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-scheduled")
+            {
+                await LiveTvPlaybackNativeFixture.RunScheduledAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "transport-reload-controls")
@@ -1605,6 +1615,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-insights-downloads")
+            {
+                Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "insights-downloads");
+                await AdminMonitorShellNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-subtitle-jobs")
             {
                 Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "subtitle-jobs");
@@ -1977,6 +1993,14 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 // The Home row editor's save bodies (listed_ids, official #5826), through the actual Settings page of the account-coverage host.
                 Environment.SetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE", "advanced");
                 Environment.SetEnvironmentVariable("SILO_ACCOUNT_ADVANCED_CASE", "home-save");
+                await AccountCoverageNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "settings-webui-icons")
+            {
+                // The PIN key on Connect Apps and the audiobooks tour step, through the actual Settings page of the account-coverage host.
+                Environment.SetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE", "webui-icons");
                 await AccountCoverageNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed.");
                 return;

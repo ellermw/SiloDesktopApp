@@ -729,7 +729,7 @@ public sealed partial class SettingsPage
                     CharacterSpacing = 140,
                     Foreground = SecondaryText("").Foreground,
                 });
-                var profileButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                var profileButtons = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
                 profileBlock.Children.Add(profileButtons);
                 details.Children.Add(profileBlock);
 
@@ -807,11 +807,24 @@ public sealed partial class SettingsPage
 
                 foreach (var profile in profiles)
                 {
-                    var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    var content = new Grid { ColumnSpacing = 8 };
+                    content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     content.Children.Add(SiloPlayer.Controls.ProfilePicture.Create(profile.Name, profile.AvatarUrl, 24));
-                    content.Children.Add(new TextBlock { Text = profile.Name, VerticalAlignment = VerticalAlignment.Center });
+                    var name = new TextBlock { Text = profile.Name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+                    Grid.SetColumn(name, 1);
+                    content.Children.Add(name);
+                    // Official: a small key after the name of a profile that has a PIN.
+                    if (profile.HasPin)
+                    {
+                        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var key = SiloPlayer.Controls.WebUiIcon.Create("key-round", 14, (Brush)Application.Current.Resources["SecondaryTextBrush"]);
+                        key.VerticalAlignment = VerticalAlignment.Center;
+                        Grid.SetColumn(key, 2);
+                        content.Children.Add(key);
+                    }
                     var profileButton = new Button { Content = content, MinHeight = 40 };
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(profileButton, profile.Name);
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(profileButton, profile.HasPin ? profile.Name + ", PIN" : profile.Name);
                     profileButton.Click += (_, _) =>
                     {
                         selectedProfile = profile;

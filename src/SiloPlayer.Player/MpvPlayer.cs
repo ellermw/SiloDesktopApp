@@ -375,6 +375,10 @@ public sealed partial class MpvPlayer : IDisposable
         SetOption("input-default-bindings", "yes");
         SetOption("input-vo-keyboard", "yes");
         SetOption("input-cursor", "yes");
+        // mpv moves its window when the left button is held and the pointer moves, and begins by releasing the
+        // pointer capture. The picture is embedded and cannot be moved, and the release took the capture the host
+        // holds for a press: a drag of the Live rewind bar was given up at its first move.
+        SetOption("window-dragging", "no");
 
         // Player behavior
         SetOption("keep-open", "yes");

@@ -186,6 +186,9 @@ public sealed class MpvVideoWindow : IDisposable
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern IntPtr SetCapture(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -593,6 +596,33 @@ public sealed class MpvVideoWindow : IDisposable
         if (width > 0 && height > 0) _postRollPreviewBounds = (x, y, width, height);
     }
 
+    /// <summary>
+    /// Puts the picture in a slot of the owner's client area, given in its logical pixels: the bar a live channel is
+    /// docked in. A press on it expands the player, as on the mini player's picture.
+    /// </summary>
+    public void PlaceInClient(double x, double y, double width, double height)
+    {
+        if (_hwnd == IntPtr.Zero || _parentHwnd == IntPtr.Zero) return;
+        ExitPictureInPicture();
+        if (_isFullscreen) ExitFullscreen();
+        var origin = new POINT();
+        ClientToScreen(_parentHwnd, ref origin);
+        var scale = Math.Max(1d, GetDpiForWindow(_parentHwnd) / 96d);
+        // The controls that could have hidden the pointer are gone.
+        SetCursorVisible(true);
+        PositionAt(origin.X + (int)Math.Round(x * scale), origin.Y + (int)Math.Round(y * scale),
+            (int)Math.Round(width * scale), (int)Math.Round(height * scale));
+    }
+
+    public bool IsOwnerMinimized => _parentHwnd != IntPtr.Zero && IsIconic(_parentHwnd);
+
+    /// <summary>Gives the video the keyboard, only while the app has it: never from another program.</summary>
+    public void TakeKeys()
+    {
+        if (_hwnd != IntPtr.Zero && _parentHwnd != IntPtr.Zero && GetForegroundWindow() == _parentHwnd)
+            SetForegroundWindow(_hwnd);
+    }
+
     public void EnterPictureInPicture()
     {
         if (_hwnd == IntPtr.Zero) return;
@@ -787,7 +817,7 @@ public sealed class MpvVideoWindow : IDisposable
                 return new IntPtr(1); // TRUE — we handled it
             }
         }
-        else if (msg == WM_LBUTTONDOWN)
+        else if (msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK)
         {
             if (_consumeMenuPointerUp == WM_LBUTTONUP) _consumeMenuPointerUp = 0;
             // In mini-bar mode (small popup), click expands back to full player
@@ -799,8 +829,15 @@ public sealed class MpvVideoWindow : IDisposable
             _lbuttonDownX = x;
             _lbuttonDownY = y;
             ForwardMouseMove(x, y);
-            _mpv?.SendScriptMessage("osc-mouse-down", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x), SiloPlayer.Player.MpvPlayer.FormatCoordinate(y));
-            _mpv?.SendKeydown("MBTN_LEFT");
+            // Windows replaces the second down with WM_LBUTTONDBLCLK. Keep capture for
+            // slider drags and count both clean releases on the video body so a
+            // double-click preserves play/pause while toggling fullscreen.
+            _mpv?.SendScriptMessage("osc-mouse-down", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x),
+                SiloPlayer.Player.MpvPlayer.FormatCoordinate(y), msg == WM_LBUTTONDBLCLK ? "double" : "single");
+            if (msg == WM_LBUTTONDBLCLK)
+                _mpv?.SendKeypress("MBTN_LEFT_DBL");
+            else
+                _mpv?.SendKeydown("MBTN_LEFT");
         }
         else if (msg is WM_CAPTURECHANGED or WM_CANCELMODE && _lbuttonDownTicks != 0)
         {
@@ -830,17 +867,6 @@ public sealed class MpvVideoWindow : IDisposable
             {
                 _mpv?.SendScriptMessage("osc-video-click", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x), SiloPlayer.Player.MpvPlayer.FormatCoordinate(y));
             }
-        }
-        else if (msg == WM_LBUTTONDBLCLK)
-        {
-            // Windows replaces the second button-down with WM_LBUTTONDBLCLK.
-            // Seed the matching button-up as a second clean video click so a
-            // double-click preserves play/pause while toggling fullscreen.
-            int x = loWord(lParam), y = hiWord(lParam);
-            _lbuttonDownTicks = Environment.TickCount64;
-            _lbuttonDownX = x;
-            _lbuttonDownY = y;
-            _mpv?.SendKeypress("MBTN_LEFT_DBL");
         }
         else if (msg == WM_RBUTTONUP)
         {

@@ -48,7 +48,7 @@ public sealed class PlayerServiceLiveTvSourceTests
 
         var play = Service[Service.IndexOf("private async Task PlayWithOwnerAsync(", StringComparison.Ordinal)..];
         var gate = play.IndexOf("await _authoritySwitchGate.WaitAsync(cancellationToken);", StringComparison.Ordinal);
-        Assert.InRange(play.IndexOf("if (_live != null) await CloseAsync();", StringComparison.Ordinal), gate, play.IndexOf("await PlayRequestAsync(", StringComparison.Ordinal));
+        Assert.InRange(play.IndexOf("if (_channel != null && tvProgram == null) await CloseAsync();", StringComparison.Ordinal), gate, play.IndexOf("await PlayRequestAsync(", StringComparison.Ordinal));
 
         var stop = Read("Services", "PlayerService.LiveTv.cs");
         var stopping = stop[stop.IndexOf("private void StopLiveChannel(", StringComparison.Ordinal)..];
@@ -58,6 +58,38 @@ public sealed class PlayerServiceLiveTvSourceTests
         var opening = stop[stop.IndexOf("private void BeginLiveChannel(", StringComparison.Ordinal)..];
         Assert.InRange(opening.IndexOf("KeepVideoOutput(mpv, true);", StringComparison.Ordinal), 0, opening.IndexOf("SetState(PlayerState.Expanded);", StringComparison.Ordinal));
         Assert.Contains("Volatile.Read(ref _liveStopping)", Service);
+    }
+
+    /// <summary>A program is the library's to play and the channel's to end: each way out of the library's player asks for the channel first.</summary>
+    [Theory]
+    [InlineData("private void EnterPlaybackTerminalState(", "FailTvProgram(tv, error);", "RetireNativeMenus();")]
+    [InlineData("private void ProcessClaimedMpvEnd(", "tv.Channel.OnProgramEnded(", "HandleSeriesEnd(end);")]
+    [InlineData("private async Task MonitorFileLoadAsync(", "tv.Channel.OnProgramFailed(", "await CloseAsync();")]
+    [InlineData("private void SeekCore(", "Math.Min(positionSeconds, tv.LivePosition)", "SeekLoadedTransport(")]
+    [InlineData("private string? GetPrefsKey()", "if (_tvProgram != null) return null;", "return wd.SeriesId;")]
+    [InlineData("private async Task AutoDetectNextEpisodeAsync(", "_tvProgram != null) return;", "_episodeNavigation.TrySetResolved(")]
+    public void WhatTheLibraryDoesWithATitleIsAskedOfTheChannelFirst(string entry, string channel, string library)
+    {
+        var at = Service.IndexOf(entry, StringComparison.Ordinal);
+        Assert.True(at >= 0, entry);
+        var asked = Service.IndexOf(channel, at, StringComparison.Ordinal);
+        Assert.InRange(asked, at, Service.IndexOf(library, at, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AProgramLeavesTheWindowAndItsStateToTheChannel()
+    {
+        var core = Service[Service.IndexOf("private async Task PlayCoreAsync(", StringComparison.Ordinal)..Service.IndexOf("DescribePlaybackError(Exception ex)", StringComparison.Ordinal)];
+        Assert.Contains("ForChannel = tvProgram != null,", core);
+        Assert.Contains("if (tvProgram == null) SetState(IsAudiobook", core);
+        var failed = core.IndexOf("FailTvProgram(tvProgram, ex);", StringComparison.Ordinal);
+        Assert.InRange(failed, 0, core.LastIndexOf("SetState(PlayerState.Idle);", StringComparison.Ordinal));
+        var schedule = Read("Services", "PlayerService.TvSchedule.cs");
+        Assert.DoesNotContain("SetState(", schedule);
+        Assert.DoesNotContain("PlaybackProgressUpdated", schedule);
+        // The next program, or a live channel, may need the stream this one had.
+        Assert.Contains("program.Channel.ProgramStopping(stopping);", schedule);
+        Assert.Contains("AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>()", Read("App.xaml.cs"));
     }
 
     [Fact]

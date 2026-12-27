@@ -46,7 +46,7 @@ public partial class PlayerService
         {
             var manager = _playbackManager;
             var content = string.IsNullOrEmpty(manager?.WatchDetail?.ContentId) ? ContentId : manager!.WatchDetail!.ContentId;
-            return !_closing && !_postRollActive && _playbackTerminalState == null && !IsAudiobook && !string.IsNullOrEmpty(content) &&
+            return !_closing && !IsLiveTv && !_postRollActive && _playbackTerminalState == null && !IsAudiobook && !string.IsNullOrEmpty(content) &&
                 PlayerIssueReport.Offered(manager?.WatchDetail?.Type, manager?.CurrentSession?.SessionId, HasRemoteAuthority, canReport: true);
         }
     }

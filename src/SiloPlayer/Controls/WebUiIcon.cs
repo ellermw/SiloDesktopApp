@@ -26,6 +26,7 @@ public static class WebUiIcon
             return new Viewbox { Width = size, Height = size, Child = Navigation(name, 24, foreground), IsHitTestVisible = false };
         var data = name switch
         {
+            "key-round" => "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z M16.5 7.5h.01",
             "lock" => "M6 11h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M8 11V7a4 4 0 0 1 8 0v4",
             "pencil" => "m18 2 4 4-14 14-6 2 2-6z M15 5l4 4",
             "scissors" => "M8 8l12 12 M14 14l6-6 M8 16l3-3 M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0",

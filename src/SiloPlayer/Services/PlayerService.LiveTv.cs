@@ -17,9 +17,13 @@ namespace SiloPlayer.Services;
 // Live channels in the one player surface: opening and leaving them, and what reaches them from
 // around the player. A live channel has no playback session, no progress and no watch detail; while
 // one is on, none of the library machinery runs (each of its entry points looks at _live first).
+// A program of a scheduled channel is the exception: PlayerService.TvSchedule.cs.
 public partial class PlayerService
 {
-    // Set from the press to the exit. Read by mpv's thread.
+    // Set from the press to the exit.
+    private volatile LiveChannelPlayback? _channel;
+    // The same while mpv is the channel's own, and null while a scheduled channel's program has it: the
+    // library's machinery plays that. Read by mpv's thread.
     private volatile LiveChannelPlayback? _live;
     private LiveSurface? _liveSurface;
     private IDisposable? _liveEvents;
@@ -27,15 +31,17 @@ public partial class PlayerService
     private LatestSettingsWriter<(SettingsIdentityContext Owner, string ChannelId)>? _lastChannelWriter;
     private Task _liveOutput = Task.CompletedTask;
     private ApiIdentityContext _liveOwner;
+    // Where the channel was picked, as an address of the Live page.
+    private string? _liveBrowse;
     private TimeZoneInfo _liveZone = TimeZoneInfo.Local;
     private (string Zone, long HalfHour, string Language, string Label)? _liveZoneLabel;
     private bool _liveSnapshotSeen;
 
     /// <summary>A live channel is on, from the press to the exit.</summary>
-    public bool IsLiveTv => _live != null;
+    public bool IsLiveTv => _channel != null;
 
     /// <summary>The channel on, for the parts of the player that stand beside it.</summary>
-    internal LiveChannelPlayback? LiveChannel => _live;
+    internal LiveChannelPlayback? LiveChannel => _channel;
 
     private static TvPlaybackGate LiveGate => App.Services.GetRequiredService<TvPlaybackGate>();
 
@@ -69,16 +75,21 @@ public partial class PlayerService
             restored = !string.IsNullOrWhiteSpace(last);
             if (!restored)
             {
-                var page = await App.Services.GetRequiredService<TvPlaybackApi>().ChannelsAsync(owner, new(1) { Mode = "live" }, cancellationToken);
+                var known = await LiveGate.ReadAsync(cancellationToken);
+                if (!Current()) return true;
+                var page = await App.Services.GetRequiredService<TvPlaybackApi>().ChannelsAsync(owner,
+                    new(1) { Mode = known?.PlaysScheduled == true ? null : "live" }, cancellationToken);
                 if (!Current()) return true;
                 last = page.Items?.FirstOrDefault()?.Id;
             }
             if (string.IsNullOrWhiteSpace(last)) return false;
             request = new(last, owner.ProfileId);
         }
-        if (!_closing && _live is { IsStopped: false } current && owner == _liveOwner)
+        if (!_closing && _channel is { IsStopped: false } current && owner == _liveOwner)
         {
-            current.Pick(request.ChannelId, request.ProfileId == owner.ProfileId && request.Browse != null ? LiveBrowse.Parse(request.Browse) : null);
+            var browse = request.ProfileId == owner.ProfileId ? request.Browse : null;
+            current.Pick(request.ChannelId, browse == null ? null : LiveBrowse.Parse(browse));
+            if (browse != null) _liveBrowse = browse;
             if (State == PlayerState.Minimized) SetState(PlayerState.Expanded);
             return true;
         }
@@ -96,7 +107,7 @@ public partial class PlayerService
         {
             if (!Current()) return true;
             // A title that plays is stopped first: both take a stream of the account.
-            if (_closing || State != PlayerState.Idle || _live != null || _playbackManager != null || _playbackCts != null)
+            if (_closing || State != PlayerState.Idle || _channel != null || _playbackManager != null || _playbackCts != null)
             {
                 var closing = CloseAsync();
                 // Close advances the generation synchronously. Accept our close, not a later one.
@@ -152,7 +163,8 @@ public partial class PlayerService
         var owner = settingsOwner.Identity;
         var takesStalls = capabilities.LiveStallReports == true;
         // A page address made for another profile is not this one's way back.
-        var browse = request.ProfileId == owner.ProfileId && request.Browse != null ? LiveBrowse.Parse(request.Browse) : null;
+        _liveBrowse = request.ProfileId == owner.ProfileId ? request.Browse : null;
+        var browse = _liveBrowse == null ? null : LiveBrowse.Parse(_liveBrowse);
         var page = App.Services.GetService<ILivePage>();
 
         PublishPlaybackHudPreferences(mpv);
@@ -186,16 +198,16 @@ public partial class PlayerService
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
             // Reopen in the list of the latest tune, not at a one-shot program destination.
-            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, null, owner.ProfileId),
+            OpenGuide = page == null ? null : () => OpenLiveGuide(page, null),
             // A search in the player is always of the whole lineup, not the list playback started in.
             ShowInGuide = page?.CanShowInGuide != true ? null
-                : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Everything.ShowInGuide(id, at), owner.ProfileId),
+                : (id, at) => OpenLiveGuide(page, LiveBrowse.Everything.ShowInGuide(id, at)),
             Tray = App.Services.GetService<ITvChannelTray>(),
-            Scheduled = App.Services.GetService<IScheduledChannelPlayer>(),
+            Scheduled = capabilities.PlaysScheduled ? App.Services.GetService<IScheduledChannelPlayer>() : null,
             Online = IsLiveOnline(owner.BaseUrl),
         });
         surface.Channel = live;
-        _live = live;
+        _channel = _live = live;
         _liveEvents = SubscribeLiveEvents(live, dispatcher);
         SetState(PlayerState.Expanded);
         live.Start(request.ChannelId, restored, browse);
@@ -203,14 +215,14 @@ public partial class PlayerService
         LogToFile("state_trace.txt", "Live channel opened");
     }
 
-    private async Task OpenGuideAsync(ILivePage page, LiveBrowse? address, string? profileId)
+    private void OpenLiveGuide(ILivePage page, LiveBrowse? address)
     {
-        if (_live is not { IsStopped: false } live || _closing) return;
-        var browse = (address ?? live.GuideAddress).ToString();
-        if (App.Services.GetService<ITvChannelTray>() is LiveChannelTray tray && (LiveStage == null || tray.TryOpenGuide(live, page, browse))) return;
-        // A host without a dock can only show the full page after the player leaves.
-        await CloseAsync();
-        page.Open(browse, profileId);
+        if (_channel is not { IsStopped: false } live || _closing) return;
+        var browse = (address ?? (page.CanShowInGuide ? live.GuideAddress : new LiveBrowse { View = LiveView.OnNow })).ToString();
+        // The registered guide can stand on the live stage. Other hosts and scheduled programs use the shell dock.
+        if (page is LivePageHost && ReferenceEquals(live, _live) && State == PlayerState.Expanded && LiveStage != null
+            && App.Services.GetService<ITvChannelTray>() is LiveChannelTray tray && tray.TryOpenGuide(live, page, browse)) return;
+        DockLiveChannel(browse);
     }
 
     /// <summary>
@@ -220,7 +232,7 @@ public partial class PlayerService
     /// </summary>
     private async Task StopLiveChannelAsync()
     {
-        if (_live is not { } live) return;
+        if (_channel is not { } live) return;
         var dispatcher = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
         if (dispatcher is { HasThreadAccess: false })
         {
@@ -237,7 +249,7 @@ public partial class PlayerService
 
     private void StopLiveChannel(LiveChannelPlayback live)
     {
-        if (!ReferenceEquals(live, _live)) return;
+        if (!ReferenceEquals(live, _channel)) return;
         _liveEvents?.Dispose();
         _liveEvents = null;
         var stopping = live.StopAsync();
@@ -251,6 +263,7 @@ public partial class PlayerService
             KeepVideoOutput(mpv, false);
         }
         _live = null;
+        _channel = null;
         LogToFile("state_trace.txt", "Live channel left");
     }
 
@@ -310,7 +323,7 @@ public partial class PlayerService
             var chosen = values.Settings.FirstOrDefault(setting => setting.Key == "tv.timezone");
             var zone = chosen is { Source: not "default", Value.ValueKind: JsonValueKind.String } ? LiveZone.Find(chosen.Value.GetString()) : null;
             zone ??= TimeZoneInfo.Local;
-            if (!ReferenceEquals(live, _live) || zone.Id == _liveZone.Id) return;
+            if (!ReferenceEquals(live, _channel) || zone.Id == _liveZone.Id) return;
             _liveZone = zone;
             live.Refresh();
         }
@@ -338,7 +351,7 @@ public partial class PlayerService
         var events = App.Services.GetRequiredService<EventChannelClient>();
         void Run(Action act) => dispatcher.TryEnqueue(() =>
         {
-            if (ReferenceEquals(live, _live)) act();
+            if (ReferenceEquals(live, _channel)) act();
         });
         void OnSnapshot(string channel, JsonElement data)
         {
@@ -417,7 +430,7 @@ public partial class PlayerService
     /// <summary>A press on the live controls.</summary>
     private void OnLiveScriptMessage(string[] args)
     {
-        if (_live is not { } live) return;
+        if (_channel is not { } live) return;
         switch (args[0])
         {
             case "silo-live-channel" when args.Length > 1:

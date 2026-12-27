@@ -71,7 +71,7 @@ public partial class PlayerService : IWatchCompanionHost
             var session = manager?.CurrentSession;
             var detail = manager?.WatchDetail;
             // A channel, an audiobook and a play for another person's device offer none.
-            var offered = !_closing && _live == null && !IsAudiobook && !HasRemoteAuthority && State != PlayerState.Idle && manager != null &&
+            var offered = !_closing && _channel == null && !IsAudiobook && !HasRemoteAuthority && State != PlayerState.Idle && manager != null &&
                 detail is { Type: "movie" or "episode", ContentId.Length: > 0 };
             _companionPosition = UserSeekPosition;
             var retired = manager != null && !_activeAuthority.ApiClient.IsCurrentIdentityContext(owner);

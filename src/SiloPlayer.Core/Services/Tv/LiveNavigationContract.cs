@@ -18,8 +18,17 @@ public interface ILivePage
     /// <summary>Opens the page at an address (the query string <see cref="LiveChannelRequest.Browse"/> carries).</summary>
     void Open(string? browse, string? profileId);
 
+    void OpenFromDock(LiveDockVisit visit, string? profileId) => Open(visit.Browse, profileId);
+
     /// <summary>The page as a view to stand beside the picture. The caller hosts <see cref="ILiveDock.View"/>.</summary>
     ILiveDock CreateDock(string channelId, string? browse);
+}
+
+/// <summary>Each Stop is a new visit, even when the previous entry had the same address.</summary>
+public sealed class LiveDockVisit(string browse, LiveGuideChoices? choices)
+{
+    public string Browse { get; } = browse;
+    public LiveGuideChoices? Choices { get; } = choices;
 }
 
 public interface ILiveDock : IDisposable
@@ -27,6 +36,8 @@ public interface ILiveDock : IDisposable
     /// <summary>A FrameworkElement; typed as object because Core has no UI types.</summary>
     object View { get; }
     string Browse { get; }
+    LiveDockVisit CaptureVisit() => new(Browse, null);
+    Task CatchUpAfterReconnectAsync() => Task.CompletedTask;
     void SetChannel(string channelId);
     /// <summary>Reopen the playing channel's list when a switch was refused.</summary>
     void RestoreChannel(string channelId, LiveBrowse address) => SetChannel(channelId);

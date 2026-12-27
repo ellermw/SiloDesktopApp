@@ -41,7 +41,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     private string _shownFilter = "";
     private bool _active, _disposed;
 
-    internal LiveBrowserView(LiveBrowse browse, string? dockedChannelId = null)
+    internal LiveBrowserView(LiveBrowse browse, string? dockedChannelId = null, LiveDockEntry? entry = null)
     {
         _reads = App.Services.GetRequiredService<TvReadCoordinator>();
         _pageSettings = App.Services.GetRequiredService<LivePageSettings>();
@@ -64,7 +64,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         SmoothWheelScrolling.Attach(_page);
         ArtworkViewport.For(_page, ArtworkMotionPolicy.GridDeferSpeed);
         Content = new Grid { Children = { _page, _noticeHost } };
-        (_model, _view) = Make(browse);
+        (_model, _view) = Make(browse, entry);
         _openingBrowse = _model.Browse;
 
         _clock.Tick += (_, _) => Tick();
@@ -83,7 +83,9 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>Where the page is, as an address the way back carries.</summary>
-    internal string Browse => _model.Browse.ToString();
+    internal LiveBrowse CurrentBrowse => _model.Browse;
+    internal string Browse => CurrentBrowse.ToString();
+    internal LiveDockVisit CaptureVisit() => new(Browse, _model.Choices);
     internal string? ProfileId => _model.ProfileId;
     internal ScrollViewer PageScroller => _page;
     internal LiveView View => _model.View;
@@ -92,13 +94,14 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
 
     private void Post(Action action) => DispatcherQueue.TryEnqueue(() => action());
 
-    private (LiveViewModel, ILiveView) Make(LiveBrowse browse)
+    private (LiveViewModel, ILiveView) Make(LiveBrowse browse, LiveDockEntry? entry = null, bool exact = false)
     {
         var profile = _client.CaptureIdentityContext().ProfileId;
         _context.ProfileId = profile;
         _context.TextScale = App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
         var model = new LiveViewModel(_reads, _pageSettings, _settings, Post, _client.BaseUrl, profile, _host.KnownSettings, _dockedChannelId);
-        model.Open(browse);
+        // A rebuild keeps the current selection (even All), but takes preferences from the new model.
+        model.Open(browse, exact ? model.Choices : entry?.TakeChoices(model.Choices));
         // The guide's artwork is asked for before its first read.
         AskForArtwork();
         var view = MakeView(model);
@@ -138,14 +141,14 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>Another profile, or another size of text: everything is made again, for whoever is here now.</summary>
-    private void Remake(LiveBrowse browse)
+    private void Remake(LiveBrowse? current = null)
     {
         var active = _active;
         Deactivate();
         _model.Changed -= Draw;
         _view.Dispose();
         _model.Dispose();
-        (_model, _view) = Make(browse);
+        (_model, _view) = Make(current ?? LiveBrowse.Everything, exact: current != null);
         if (ActualWidth > 0) Fit(ActualWidth);
         if (active) Activate();
         else Draw();
@@ -162,7 +165,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>Goes to an address on this page.</summary>
-    internal void Open(LiveBrowse browse) => _model.Open(browse);
+    internal void Open(LiveBrowse browse, LiveDockEntry? entry = null) => _model.Open(browse, entry?.TakeChoices(_model.Choices));
 
     internal Task CatchUpAfterReconnectAsync() => _model.CatchUpAfterReconnectAsync();
 
@@ -172,7 +175,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         if (_active || _disposed) return;
         if (!_model.IsCurrent())
         {
-            Remake(LiveBrowse.Everything);
+            Remake();
             Activate();
             return;
         }
@@ -209,7 +212,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
 
     private void OnViewerChanged() => Post(() =>
     {
-        if (_active && _client.CaptureIdentityContext().ProfileId is var profile && profile != _model.ProfileId) Remake(LiveBrowse.Everything);
+        if (_active && _client.CaptureIdentityContext().ProfileId is var profile && profile != _model.ProfileId) Remake();
         // The same profile under another sign-in: what was read is gone, and is read again.
         else if (_active) Remake(_model.Browse);
     });

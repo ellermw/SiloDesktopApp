@@ -76,7 +76,8 @@ public partial class PlayerService
         }
     }
 
-    private IEnumerable<FileVersion> MarkerVersions() => Versions
+    // A channel plays what its schedule says from where that is: nothing of a program is marked or skipped.
+    private IEnumerable<FileVersion> MarkerVersions() => _tvProgram != null ? [] : Versions
         .Concat(WatchDetail?.Versions ?? [])
         .Concat((WatchDetail?.PlaybackVariants ?? []).SelectMany(variant => variant.Parts ?? [])
             .SelectMany(part => part.Versions ?? [])).Distinct();
