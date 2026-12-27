@@ -100,6 +100,7 @@ public sealed partial class QueryRulesEditor
                 (box.Padding, box.CornerRadius, box.BorderThickness) = (new(12, 7, 12, 4), new(10), new(1));
                 AdminSettingsUi.UseInputEdge(box);
                 return;
+            case ComboBox choice: AdminSettingsUi.UseInputEdge(choice); return;
         }
         for (var child = 0; child < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(at); child++) Dress(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(at, child));
     }
@@ -129,6 +130,8 @@ public sealed partial class QueryRulesEditor
         remove.Click += (_, _) => { Query.Groups.Remove(group); Rebuild(); Changed?.Invoke(); };
         remove.VerticalAlignment = VerticalAlignment.Top;
         remove.Margin = new(0, 4, 0, 0);
+        AdminSettingsUi.UseInputEdge(join);
+        AdminSettingsUi.UseInputEdge(match);
         var row = new Grid { ColumnSpacing = 8 };
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });

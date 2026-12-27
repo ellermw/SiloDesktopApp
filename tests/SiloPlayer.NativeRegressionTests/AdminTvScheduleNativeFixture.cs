@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
@@ -18,6 +19,8 @@ using SiloPlayer.Views.Admin;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
+using Windows.System;
+using Windows.UI;
 
 /// <summary>
 /// What a virtual channel plays and how, through its production registration, on a plain page that scrolls: the section is met through its seam, as the
@@ -110,7 +113,16 @@ internal static partial class AdminTvScheduleNativeFixture
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height));
                 await Until(() => root.XamlRoot != null && Math.Abs(root.XamlRoot.Size.Width * root.XamlRoot.RasterizationScale - width) < 2 && Math.Abs(root.ActualWidth - root.XamlRoot.Size.Width) < 1, "window of " + width);
+                await Until(() => Math.Abs(root.XamlRoot!.Size.Height * root.XamlRoot.RasterizationScale - height) < 2 && Math.Abs(root.ActualHeight - root.XamlRoot.Size.Height) < 1, "window " + height + " high");
                 await Task.Delay(200);
+            }
+
+            // The app has one set of lists for all visits: another one reads them again.
+            async Task ReadAgainAsync()
+            {
+                Leave();
+                await services.DisposeAsync();
+                field.SetValue(null, services = Build());
             }
 
             object Channel(string kind = "", string? color = "teal", int guideMin = 300, string number = "12") =>
@@ -145,9 +157,24 @@ internal static partial class AdminTvScheduleNativeFixture
                 await Until(() => Lane().Opacity == 1, "the row is of now");
                 await Task.Delay(250);
             }
-            Dictionary<string, Rect> Places(params string[] ids) => ids.ToDictionary(id => id, id => Bounds(Get<FrameworkElement>(id), body));
-            void Stayed(Dictionary<string, Rect> before, string what)
+            // Collections are asked for at the start: they are there, or refused, before the page is judged.
+            async Task SettledListsAsync()
             {
+                await Until(() => server.Calls.Any(call => call.Op.EndsWith("/api/v2/admin/collections")), "the collections were asked for");
+                await Task.Delay(300);
+            }
+            Dictionary<string, Rect> Places(params string[] ids) => ids.ToDictionary(id => id, id => Bounds(Get<FrameworkElement>(id), body));
+            string Body() => section!.Body ?? "";
+            JsonObject? LastAsked() => server.Calls.LastOrDefault(call => call.Op.EndsWith("schedule-rule-preview") && call.Body?["count_only"] == null).Body;
+            ScrollViewer Scroller() => (ScrollViewer)Property(Lane(), "Scroller")!;
+            void ClosePopups() { foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) popup.IsOpen = false; }
+            bool OffersCard(string choice) => IsShown(Find<FrameworkElement>(root, "TvScheduleOrder_" + choice));
+            async Task StayedAsync(Dictionary<string, Rect> before, string what)
+            {
+                // At the top of the page the held preview stands in its own place.
+                scroller.ChangeView(null, 0, null, true);
+                await Until(() => scroller.VerticalOffset == 0, "the top of the page");
+                await Task.Delay(60);
                 foreach (var (id, was) in before)
                 {
                     var now = Bounds(Get<FrameworkElement>(id), body);
@@ -168,7 +195,7 @@ internal static partial class AdminTvScheduleNativeFixture
                 server.HoldPreview.SetResult();
                 server.HoldPreview = null;
                 await SettledAsync();
-                Stayed(before, "from the placeholder to the row");
+                await StayedAsync(before, "from the placeholder to the row");
                 await CaptureAsync(root, "schedule-everything-1440.png");
                 await CaptureAsync(body, "schedule-everything-whole-1440.png");
                 Check(!section!.Is("Dirty") && section.Changes > 0, "looking at a channel changes nothing of it");
@@ -184,6 +211,47 @@ internal static partial class AdminTvScheduleNativeFixture
                 await Task.Delay(150);
                 Check(Texts(Get<FrameworkElement>("TvPreviewDetail")).Any(text => text.StartsWith("Cold Meridian")), "the line under the row says what is picked");
                 await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), "schedule-picked-1440.png");
+            });
+
+            await Step("the arrow keys go along the row", async () =>
+            {
+                Open(Everything);
+                await SettledAsync();
+                bool Says(string text) => Texts(Get<FrameworkElement>("TvPreviewDetail")).Any(line => line.StartsWith(text));
+                bool PickedIsDrawn() => Tree(Lane()).OfType<FrameworkElement>().Any(cell => cell.GetType().Name == "AdminTvPreviewCellView" && cell.Visibility == Visibility.Visible
+                    && ((ISelectionItemProvider)FrameworkElementAutomationPeer.CreatePeerForElement(cell).GetPattern(PatternInterface.SelectionItem)).IsSelected);
+                Activate(window);
+                Get<UserControl>("TvPreviewLane").Focus(FocusState.Keyboard);
+                await Until(() => Says("Night Harbor"), "the keys start at what is on");
+                await KeyAsync(window, VirtualKey.Right, () => Says("Cold Meridian"), "the next program");
+                await KeyAsync(window, VirtualKey.End, () => Scroller().HorizontalOffset > 3000, "the last program is in view");
+                await Task.Delay(150);
+                Check(PickedIsDrawn(), "the last program is drawn, and picked");
+                await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), "schedule-last-program-1440.png");
+                await KeyAsync(window, VirtualKey.Home, () => Scroller().HorizontalOffset == 0 && Says("Night Harbor"), "back at what is on");
+                await KeyAsync(window, VirtualKey.Right, () => Says("Cold Meridian"), "the next program again");
+                await KeyAsync(window, VirtualKey.Left, () => Says("Night Harbor"), "the program before");
+                Check(true, "Right, End, Home and Left each reach their program");
+            });
+
+            await Step("the channel is typed into while it is looked at", async () =>
+            {
+                Color[] Stripes() => [.. Tree(Lane()).OfType<FrameworkElement>().Where(cell => cell.GetType().Name == "AdminTvPreviewCellView" && cell.Visibility == Visibility.Visible)
+                    .SelectMany(cell => Tree(cell).OfType<Border>()).Where(part => part.Visibility == Visibility.Visible && part.CornerRadius is { TopLeft: 8, TopRight: 0 })
+                    .Select(part => ((SolidColorBrush)part.Background).Color).Distinct()];
+                Check(Stripes().Length == 2, "movies and episodes have a color each");
+                Scroller().ChangeView(400, null, null, true);
+                await Task.Delay(200);
+                var asked = server.Calls.Count;
+                section!.Call("ShowChannel", Channel(kind: "news", color: "pink", number: "7.1"));
+                await Task.Delay(1200);
+                Check(Stripes().Length == 1 && Texts(root).Contains("7.1"), "one type for the channel colors every program, and the number is the new one");
+                Check(Math.Abs(Scroller().HorizontalOffset - 400) < 1 && server.Calls.Count == asked, "neither moves the row nor asks for it again");
+                await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), "schedule-news-1440.png");
+                section.Call("ShowChannel", Channel(kind: "none", color: null));
+                await Task.Delay(150);
+                Check(Stripes().Length == 0, "no type colors none");
+                await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), "schedule-no-type-1440.png");
             });
 
             await Step("the preview stays in view, and takes what is pressed on it there", async () =>
@@ -220,7 +288,7 @@ internal static partial class AdminTvScheduleNativeFixture
                 // Text a test puts in the box is typed as far as the box can tell.
                 await Until(() => Texts(Get<FrameworkElement>("TvScheduleHits")).Contains("Quiet Harbor"), "the shows");
                 await Task.Delay(150);
-                Stayed(before, "the list hangs over the page");
+                await StayedAsync(before, "the list hangs over the page");
                 await CaptureAsync(root, "schedule-hits-1440.png");
                 await Click(Get<Button>("TvScheduleHit0"));
                 await Until(() => IsShown(Find<FrameworkElement>(root, "TvScheduleSeasons_series:a")), "the pick");
@@ -237,6 +305,197 @@ internal static partial class AdminTvScheduleNativeFixture
                 Check(!PopupTexts(root).Contains("Audiobooks"), "a library without video is not offered");
                 await CapturePopupAsync(root, "schedule-libraries-1440.png");
                 foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) popup.IsOpen = false;
+            });
+
+            await Step("the search is reached and left by the keys", async () =>
+            {
+                Open();
+                Check(!(bool)section!.Call("FocusStart")!, "a blank channel starts at its name");
+                await SettledListsAsync();
+                Activate(window);
+                Get<Control>("TvScheduleSearch").Focus(FocusState.Keyboard);
+                await KeyAsync(window, VirtualKey.Down, () => IsShown(Find<FrameworkElement>(root, "TvScheduleHits")), "the list opens");
+                await Until(() => Texts(Get<FrameworkElement>("TvScheduleHits")).Contains("Staff picks"), "the collections");
+                await KeyAsync(window, VirtualKey.Down, () => FocusedId(root) == "TvScheduleHit0", "into the list");
+                await KeyAsync(window, VirtualKey.Escape, () => FocusedId(root) == "TvScheduleSearch" && !IsShown(Find<FrameworkElement>(root, "TvScheduleHits")), "out of it");
+                await KeyAsync(window, VirtualKey.Down, () => IsShown(Find<FrameworkElement>(root, "TvScheduleHits")), "the list again");
+                await KeyAsync(window, VirtualKey.Tab, () => FocusedId(root) == "TvScheduleHit0", "Tab goes into the list");
+                Get<Control>("TvScheduleScope").Focus(FocusState.Keyboard);
+                await Until(() => !IsShown(Find<FrameworkElement>(root, "TvScheduleHits")), "the list closes when it is left");
+                Check(!section.Is("Touched"), "the list opens, takes the keys and closes, and nothing is chosen by it");
+            });
+
+            await Step("a rule, a library and the episodes", async () =>
+            {
+                Open();
+                await SettledListsAsync();
+                var before = Places("TvSchedulePreview");
+                await Click(Get<Button>("ChannelRuleAdd"));
+                await Until(() => IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished")), "a rule that is not filled in is counted");
+                await Until(() => Under(FocusManager.GetFocusedElement(root.XamlRoot) as DependencyObject, Get<FrameworkElement>("TvScheduleRules")), "its value takes focus");
+                Check(section!.Is("Touched") && section.Is("SelectsNothing") && section.Body == null, "a rule that is not filled in plays nothing");
+                Check(Texts(root).Contains("that match") && Texts(root).Contains("Nothing to play yet"), "the sentence goes on to the rules");
+                await StayedAsync(before, "a new rule");
+                await Click(Get<Button>("TvScheduleLibraries"));
+                await Until(() => PopupTexts(root).Contains("Shows"), "the libraries");
+                await ToggleAsync(root, "TvScheduleLibraries_2");
+                await Until(() => Body().Contains("\"library_ids\":[\"2\"]"), "the library is in the body");
+                ClosePopups();
+                await SettledAsync();
+                await Click(Get<Button>("TvScheduleEpisodes"));
+                Get<TextBox>("TvScheduleMentions").Text = "Christmas, holiday";
+                await Until(() => Body().Contains("\"mentions\":[\"Christmas\",\"holiday\"]"), "the words are in the body");
+                Get<ToggleSwitch>("TvScheduleSpecials").IsOn = false;
+                await Until(() => Body().Contains("\"skip_specials\":true"), "no specials");
+                await Task.Delay(300);
+                await CaptureAsync(body, "schedule-rule-library-episodes-1440.png");
+                await Click(Get<Button>("TvScheduleEpisodes"));
+                Check(Texts(Get<FrameworkElement>("TvScheduleEpisodes")).Any(text => text.StartsWith("No specials")), "closed, the episodes say what is chosen");
+                await StayedAsync(before, "all of it");
+            });
+
+            await Step("choosing how it plays", async () =>
+            {
+                Open(Everything);
+                await SettledAsync();
+                var before = Places("TvSchedulePreview", "TvScheduleWhat", "TvScheduleOrder_ShuffleShows");
+                Activate(window);
+                Get<Control>("TvScheduleOrder_ShuffleShows").Focus(FocusState.Keyboard);
+                await KeyAsync(window, VirtualKey.Down, () => Body().Contains("\"ordering\":\"shuffle\"") && FocusedId(root) == "TvScheduleOrder_Shuffle", "the next way, with focus on it");
+                await Until(() => IsShown(Find<FrameworkElement>(root, "TvScheduleReshuffle")), "its settings");
+                await Click(Get<Button>("TvScheduleReshuffle"));
+                await Until(() => Texts(root).Contains("The preview shows the new order; save to use it."), "the new order waits to be saved");
+                var seed = JsonNode.Parse(Body())!["seed"]!.GetValue<long>();
+                await Until(() => LastAsked()?["seed"]?.GetValue<long>() == seed, "the new order is previewed");
+                await SettledAsync();
+                await CaptureAsync(Get<FrameworkElement>("TvScheduleHow").Parent is FrameworkElement how ? how : root, "schedule-reshuffled-1440.png");
+                Get<Control>("TvScheduleReshuffle").Focus(FocusState.Keyboard);
+                await KeyAsync(window, VirtualKey.Down, () => true, "a key on the button changes no way");
+                Check(Body().Contains("\"ordering\":\"shuffle\""), "the arrow keys are the cards' alone");
+                Get<Control>("TvScheduleOrder_Shuffle").Focus(FocusState.Keyboard);
+                await KeyAsync(window, VirtualKey.Down, () => Body().Contains("\"oldest_first\"") && FocusedId(root) == "TvScheduleOrder_Date", "by release date");
+                await Until(() => IsShown(Find<FrameworkElement>(root, "TvScheduleDirection")), "which way the dates run");
+                Get<ComboBox>("TvScheduleDirection").SelectedIndex = 1;
+                await Until(() => Body().Contains("\"newest_first\""), "newest first");
+                await Task.Delay(200);
+                await CaptureAsync(body, "schedule-by-date-1440.png");
+                await KeyAsync(window, VirtualKey.Up, () => Body().Contains("\"ordering\":\"shuffle\""), "back up");
+                await KeyAsync(window, VirtualKey.Down, () => Body().Contains("\"newest_first\""), "the dates run the way they ran before");
+                await StayedAsync(before, "another way to play");
+                section!.Call("Discard");
+                await Until(() => !section.Is("Dirty") && IsShown(Find<FrameworkElement>(root, "TvScheduleReshuffleShows")), "the stored way is back");
+                await StayedAsync(before, "and back");
+            });
+
+            await Step("movies only", async () =>
+            {
+                Open(Everything);
+                await SettledAsync();
+                Get<ComboBox>("TvScheduleScope").SelectedIndex = 1;
+                await Until(() => !OffersCard("ShuffleShows") && !IsShown(Find<FrameworkElement>(root, "TvScheduleEpisodes")), "neither shows nor episodes are asked about");
+                Check(Texts(root).Contains("Any movie can come next.") && !IsShown(Find<FrameworkElement>(root, "TvScheduleSeasons_series:a")), "the words are of movies, and a show has no seasons");
+                Check(!Body().Contains("episodes\":{"), "the episodes are not in the body: " + Body());
+                await SettledAsync();
+                await CaptureAsync(body, "schedule-movies-only-1440.png");
+                Get<ComboBox>("TvScheduleScope").SelectedIndex = 0;
+                await Until(() => OffersCard("ShuffleShows") && Texts(root).Contains("Seasons 1\u20133"), "what was chosen of the shows is back");
+                Check(!section!.Is("Dirty"), "and nothing is unsaved");
+            });
+
+            await Step("an old rule, and one that plays nothing until it is saved", async () =>
+            {
+                Open("""{"sources":{"series_ids":["series:a","series:z"],"match":"any"},"filter":{"media_scope":"video"},"selector":{},"ordering":"shuffle_shows","seed":41,"anchor_at":"2026-01-01T00:00:00Z"}""");
+                await SettledAsync();
+                Check(Texts(root).Contains("This channel repeats one order until your next schedule change.") && Texts(root).Contains("Two-part episodes play together after your next schedule change."),
+                    "an old rule says that it repeats one order");
+                Check(!section!.Is("Dirty") && LastAsked() is { } old && old["rotation"] == null && old["seed"]!.GetValue<long>() == 41, "it is previewed as it airs, and nothing is unsaved");
+                await CaptureAsync(body, "schedule-old-rule-1440.png");
+                Open("""{"sources":{"library_collection_ids":["lc_4"],"series_ids":[],"match":"any"},"selector":{"library_collection_id":"lc_4"},"ordering":"shuffle"}""");
+                await Until(() => IsShown(Find<FrameworkElement>(root, "TvScheduleNeedsResave")), "it plays nothing until it is saved again");
+                Check(section!.Is("Dirty") && section.Body != null, "it is offered to be saved as it stands");
+                await SettledAsync();
+                await CaptureAsync(root, "schedule-needs-resave-1440.png");
+                section.Call("Adopt", "7", JsonNode.Parse(Body())!.AsObject(), false);
+                await Until(() => !IsShown(Find<FrameworkElement>(root, "TvScheduleNeedsResave")) && !section.Is("Dirty"), "saved, it plays");
+            });
+
+            await Step("a save, a conflict, and back to what is stored", async () =>
+            {
+                // A line that is not filled in is not stored: without one the panels are as high after the save.
+                var stored = JsonNode.Parse(Everything)!.AsObject();
+                stored["filter"]!["groups"]!.AsArray().RemoveAt(1);
+                Open(stored.ToJsonString());
+                await SettledAsync();
+                var before = Places("TvSchedulePreview", "TvScheduleWhat", "TvScheduleHow");
+                var changes = section!.Changes;
+                Get<ComboBox>("TvSchedulePerTurn").SelectedIndex = 4;
+                await Until(() => section.Is("Dirty") && section.Changes > changes, "an edit is unsaved, and the page is told");
+                await Until(() => LastAsked()?["rotation"]?["episodes_per_turn"]?.GetValue<int>() == 5, "the edit is previewed");
+                await SettledAsync();
+                var asked = server.Calls.Count(call => call.Op.EndsWith("schedule-rule-preview"));
+                section.Call("Adopt", "7", JsonNode.Parse(Body())!.AsObject(), true);
+                Check(!section.Is("Dirty"), "a save leaves nothing unsaved");
+                await Until(() => server.Calls.Count(call => call.Op.EndsWith("schedule-rule-preview")) > asked, "a save changes what the channel goes on from: the preview is read again");
+                await SettledAsync();
+                Check(Get<ComboBox>("TvSchedulePerTurn").SelectedIndex == 4, "what was saved stays chosen");
+                await StayedAsync(before, "a save");
+
+                await Click(Get<Button>("TvScheduleRemove_series:z"));
+                await Until(() => section.Is("Dirty") && Find<FrameworkElement>(root, "TvScheduleRemove_series:z") == null, "a show less");
+                section.Call("Discard");
+                await Until(() => !section.Is("Dirty") && Find<FrameworkElement>(root, "TvScheduleRemove_series:z") != null, "it is back");
+                await StayedAsync(before, "nothing is changed any more");
+
+                Get<ComboBox>("TvScheduleStart").SelectedIndex = 0;
+                await Until(() => section.Is("Dirty"), "another edit");
+                var latest = stored.DeepClone().AsObject();
+                latest["filter"] = JsonNode.Parse("""{"media_scope":"series","match":"all","groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}""");
+                var said = section.Call("Rebase", latest, true)!;
+                string Names(string part) => string.Join(", ", (IEnumerable<string>)Property(said, part)!);
+                // Episodes per turn went from the saved five to the two of the newer rule.
+                Check(Names("Updated") == "Rules, Episodes per turn" && Names("Kept") == "Shows start at" && Names("Overwrites") == "",
+                    $"a conflict says what is new ({Names("Updated")}), what stays ({Names("Kept")}) and what both changed ({Names("Overwrites")})");
+                await Until(() => Get<ComboBox>("TvScheduleScope").SelectedIndex == 2 && Tree(Get<FrameworkElement>("TvScheduleRules")).OfType<TextBox>().Any(box => box.Text == "Comedy"), "the rules are those of the newer rule");
+                Check(section.Is("Dirty") && Get<ComboBox>("TvScheduleStart").SelectedIndex == 0, "the edit of this page stays, unsaved");
+                await SettledAsync();
+                await CaptureAsync(body, "schedule-after-conflict-1440.png");
+            });
+
+            await Step("what cannot be read, and trying again", async () =>
+            {
+                (server.FailCollections, server.FailSeasons) = (true, true);
+                await ReadAgainAsync();
+                Open(Everything);
+                await SettledAsync();
+                await Until(() => Texts(root).Contains("Could not load collections."), "the collections failed");
+                Check(IsShown(Find<FrameworkElement>(root, "TvScheduleRemove_lc_1")) && !section!.Is("Dirty"), "what is picked stays, by its id");
+                await CaptureAsync(body, "schedule-collections-failed-1440.png");
+                await Click(Get<Button>("TvScheduleSeasons_series:a"));
+                await Until(() => PopupTexts(root).Contains("Retry"), "the seasons failed");
+                Check(PopupTexts(root).Contains("Season 2"), "a season that is chosen is there all the same");
+                await CapturePopupAsync(root, "schedule-seasons-failed-1440.png");
+                server.Reset();
+                await Click(InPopup<Button>(root, "TvScheduleSeasons_series:a_retry"));
+                await Until(() => PopupTexts(root).Contains("Specials"), "the seasons");
+                await ToggleAsync(root, "TvScheduleSeasons_series:a_2");
+                await Until(() => Texts(root).Contains("Seasons 1, 3"), "a season less");
+                Check(Body().Contains("\"seasons\":[1,3]") && Popups(root).Any(), "it is in the body, and the menu stays open: " + Body());
+                ClosePopups();
+                await Click(Get<Button>("TvScheduleCollectionsRetry"));
+                await Until(() => Texts(root).Contains("Staff picks") && !Texts(root).Contains("Could not load collections."), "the collections");
+
+                server.Preview = () => Server.Problem(503, "No room.", 1);
+                Open(Everything);
+                await Until(() => Texts(root).Contains("Server is still busy; preview unavailable."), "the server stays busy", 14000);
+                var asked = server.Calls.Count;
+                await Task.Delay(2500);
+                Check(server.Calls.Count == asked, "it is not asked again by itself");
+                var before = Places("TvSchedulePreview", "TvScheduleWhat");
+                await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), "schedule-preview-still-busy-1440.png");
+                server.Preview = null;
+                await Click(Get<Button>("TvPreviewTryAgain"));
+                await SettledAsync();
+                await StayedAsync(before, "asked again");
             });
 
             await Step("each start", async () =>
@@ -309,17 +568,67 @@ internal static partial class AdminTvScheduleNativeFixture
                 section.Call("SetBusy", false);
             });
 
+            await Step("a low window keeps its room", async () =>
+            {
+                await SizeAsync(1440, 640);
+                Open(Everything);
+                await SettledAsync();
+                scroller.ChangeView(null, 420, null, true);
+                await Until(() => Math.Abs(scroller.VerticalOffset - 420) < 1, "the scroll");
+                await Task.Delay(300);
+                bool PreviewIsOver() => VisualTreeHelper.FindElementsInHostCoordinates(root.TransformToVisual(null).TransformPoint(new Point(body.Padding.Left + 60, 28)), root)
+                    .Contains(Get<FrameworkElement>("TvSchedulePreview"));
+                Check(!PreviewIsOver(), "in a window 640 high the preview scrolls away");
+                await CaptureAsync(root, "schedule-low-1440.png");
+                await SizeAsync(1440);
+                await Task.Delay(300);
+                Check(PreviewIsOver(), "in a higher one it is held again");
+            });
+
             foreach (var width in new[] { 900, 430 })
                 await Step("narrow at " + width, async () =>
                 {
                     await SizeAsync(width);
-                    Open(Everything);
-                    await Until(() => IsShown(Find<FrameworkElement>(root, "TvPreviewFacts")), "the figures");
-                    await Task.Delay(300);
-                    await CaptureAsync(body, $"schedule-everything-{width}.png");
-                    await Click(Get<Button>("TvPreviewFold"));
-                    await SettledAsync();
-                    await CaptureAsync(root, $"schedule-unfolded-{width}.png");
+                    foreach (var unfolded in new[] { false, true })
+                    {
+                        server.HoldPreview = new();
+                        Open(Everything);
+                        await Until(() => Texts(root).Contains("Quiet Harbor") && Texts(root).Any(text => text.StartsWith("Films")), "what the channel is made from");
+                        if (unfolded) await Click(Get<Button>("TvPreviewFold"));
+                        await Task.Delay(300);
+                        var before = Places("TvSchedulePreview", "TvScheduleWhat", "TvScheduleHow");
+                        if (unfolded) await CaptureAsync(root, $"schedule-loading-{width}.png");
+                        server.HoldPreview.SetResult();
+                        server.HoldPreview = null;
+                        if (unfolded) await SettledAsync();
+                        await Until(() => IsShown(Find<FrameworkElement>(root, "TvPreviewFacts")), "the figures");
+                        await Task.Delay(300);
+                        await StayedAsync(before, unfolded ? "from the placeholder to the row" : "from the placeholder to the figures");
+                        await CaptureAsync(unfolded ? root : body, $"schedule-{(unfolded ? "unfolded" : "everything")}-{width}.png");
+                    }
+                    var held = Places("TvSchedulePreview", "TvScheduleWhat");
+                    await Click(Get<Button>("TvPreviewNext"));
+                    await Until(() => Texts(Get<FrameworkElement>("TvPreviewDetail")).Any(text => text.StartsWith("Night Harbor")), "Next picks what is on");
+                    await Click(Get<Button>("TvPreviewNext"));
+                    await Until(() => Texts(Get<FrameworkElement>("TvPreviewDetail")).Any(text => text.StartsWith("Cold Meridian")), "and then what follows");
+                    await StayedAsync(held, "a picked program");
+                    await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), $"schedule-picked-{width}.png");
+                    Get<TextBox>("TvScheduleSearch").Text = "harbor";
+                    await Until(() => Texts(Get<FrameworkElement>("TvScheduleHits")).Contains("Harbor Lights"), "the shows");
+                    await Task.Delay(200);
+                    await StayedAsync(held, "the list hangs over the page");
+                    await CaptureAsync(root, $"schedule-hits-{width}.png");
+                    var (row, outside) = (Scroller(), 0);
+                    foreach (var part in Tree(body).OfType<FrameworkElement>().Where(part => part is Button or ComboBox or TextBox or ToggleSwitch or RadioButton && IsShown(part)))
+                    {
+                        // The row scrolls inside its own frame.
+                        if (Under(part, row)) continue;
+                        var place = Bounds(part, body);
+                        if (place.X >= body.Padding.Left - 1 && place.Right <= body.ActualWidth - body.Padding.Right + 1) continue;
+                        outside++;
+                        Check(false, $"{AutomationProperties.GetAutomationId(part)} ({AutomationProperties.GetName(part)}) reaches out of the section: {place.X:0}..{place.Right:0}");
+                    }
+                    Check(outside == 0, "every control stands inside the section");
                 });
             Leave();
         }

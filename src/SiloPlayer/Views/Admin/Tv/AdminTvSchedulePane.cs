@@ -15,6 +15,9 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 internal sealed class AdminTvSchedulePane
 {
+    // On a phone the figures take up to four lines: open, they have that room before they are there.
+    private const double PhoneFacts = 64;
+
     private readonly AdminTvSchedulePreviewer _preview;
     private readonly ScalarTransition _fade = new() { Duration = TimeSpan.FromMilliseconds(150) };
     private readonly Grid _head = new() { MinHeight = 24 };
@@ -113,6 +116,7 @@ internal sealed class AdminTvSchedulePane
         Kit.Show(_fold, !wide && !_preview.MustSay);
         if (!wide) Kit.Relabel(_fold, Text.T(unfolded ? "builder.preview.hide" : "builder.preview.show"));
         Kit.Show(_body, unfolded);
+        _head.MinHeight = _window < AdminTvScheduleUi.Small && unfolded && !_preview.MustSay ? PhoneFacts : 24;
 
         DrawMessage(state);
         Kit.Show(_nothing, state == AdminTvPreviewState.Nothing);

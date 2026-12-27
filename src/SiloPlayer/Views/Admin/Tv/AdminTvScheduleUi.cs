@@ -314,6 +314,13 @@ internal sealed class AdminTvScheduleCard : RadioButton
         // Tab reaches the one that is chosen; the arrow keys go on from there.
         IsTabStop = chosen;
     }
+
+    /// <summary>Focus goes to the card just chosen. It is not a stop of Tab until it is drawn as chosen, and what is no stop takes no focus.</summary>
+    internal void Take(FocusState how)
+    {
+        IsTabStop = true;
+        Focus(how);
+    }
 }
 
 /// <summary>A line of a menu that stays open while its lines are ticked.</summary>

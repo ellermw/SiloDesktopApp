@@ -60,6 +60,7 @@ internal sealed class AdminTvScheduleOrder
             };
             var card = new AdminTvScheduleCard("TvScheduleOrder_" + choice, AdminTvOrderView.NameOf(choice), group);
             card.Checked += (_, _) => { if (!_writing) section.Choose(choice); };
+            card.Click += (_, _) => card.Take(FocusState.Pointer);
             var root = new StackPanel { Spacing = 8, Children = { card } };
             if (choice == AdminTvOrderChoice.Collection) root.Children.Add(_collectionProblem);
             if (settings != null) root.Children.Add(settings);
@@ -75,7 +76,7 @@ internal sealed class AdminTvScheduleOrder
             var shown = _byChoice.Values.Where(way => way.Root.Visibility == Visibility.Visible).Select(way => way.Card).ToArray();
             var next = shown[(Array.IndexOf(shown, at) + step + shown.Length) % shown.Length];
             next.IsChecked = true;
-            next.Focus(FocusState.Keyboard);
+            next.Take(FocusState.Keyboard);
         };
         _problem.Margin = new(0, 8, 0, 0);
         Root.Children.Add(_problem);

@@ -34,7 +34,9 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
     private const double Inset = 5, ColumnWidth = 224, PhoneColumnWidth = 96;
     /// <summary>The row, the gap and the line under it: the preview keeps this room whatever it shows.</summary>
     internal const double RowHeight = AdminTvPreviewLane.RulerHeight + AdminTvPreviewLane.Height + 2;
-    internal static double HeightAt(double window) => RowHeight + 8 + (window >= AdminTvScheduleUi.Wide ? 20 : 32);
+    internal static double HeightAt(double window) => RowHeight + 8 + LineHeightAt(window);
+    // On a narrow window what is picked can stand on two lines.
+    private static double LineHeightAt(double window) => window >= AdminTvScheduleUi.Wide ? 20 : 34;
 
     private readonly ColumnDefinition _column = new() { Width = new(ColumnWidth) };
     private readonly TextBlock _number = Kit.Text("", wrap: false).Tabular();
@@ -53,6 +55,7 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
     private readonly LogsWrapPanel _picked = new() { Spacing = 12, RowSpacing = 2 };
     private readonly TextBlock _spoken = Kit.Polite(new TextBlock { Width = 1, Height = 1, Opacity = 0, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top });
     private readonly Button _previous, _next;
+    private readonly Grid _line;
 
     private readonly Dictionary<int, AdminTvPreviewCellView> _shown = [];
     private readonly Stack<AdminTvPreviewCellView> _free = [];
@@ -136,6 +139,8 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
         Children.Add(new Border { Child = row, Background = Ui.Brush("CardBackgroundBrush"), BorderBrush = Kit.Line, BorderThickness = new(1), CornerRadius = new(Kit.RadiusXl) });
 
         _heading.FontWeight = FontWeights.SemiBold;
+        // A long title is cut and not wrapped: the panels under the row stay where they are from one program to the next.
+        (_heading.TextWrapping, _heading.TextTrimming) = (TextWrapping.NoWrap, TextTrimming.CharacterEllipsis);
         _picked.Children.Add(_heading);
         _picked.Children.Add(_facts);
         _picked.VerticalAlignment = _airtime.VerticalAlignment = VerticalAlignment.Center;
@@ -143,13 +148,13 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
         _previous.Click += (_, _) => Pick(At - 1);
         _next = Kit.IconAction("chevron-right", Text.T("builder.preview.next"), "TvPreviewNext");
         _next.Click += (_, _) => Pick(IndexOfPicked < 0 ? At : At + 1);
-        var line = new Grid { ColumnSpacing = 4, MinHeight = 20, Children = { new Grid { Margin = new(4, 0, 4, 0), Children = { Kit.Decorative(_picked), Kit.Decorative(_airtime), _spoken } }, _previous, _next } };
-        line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _line = new Grid { ColumnSpacing = 4, Children = { new Grid { Margin = new(4, 0, 4, 0), Children = { Kit.Decorative(_picked), Kit.Decorative(_airtime), _spoken } }, _previous, _next } };
+        _line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        _line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         Grid.SetColumn(_previous, 1);
         Grid.SetColumn(_next, 2);
-        Children.Add(Kit.Named(line, "TvPreviewDetail"));
+        Children.Add(Kit.Named(_line, "TvPreviewDetail"));
         Fit(AdminTvScheduleUi.Wide);
     }
 
@@ -162,10 +167,11 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
         _tile.Resize(phone ? 40 : 36, 36);
         Kit.Show(_name, !phone);
         var wide = window >= AdminTvScheduleUi.Wide;
+        _line.MinHeight = LineHeightAt(window);
         // To touch, a short program is too narrow a target: these reach each in turn.
         Kit.Show(_previous, !wide);
         Kit.Show(_next, !wide);
-        (_airtime.TextWrapping, _airtime.TextTrimming) = wide ? (TextWrapping.NoWrap, TextTrimming.CharacterEllipsis) : (TextWrapping.Wrap, TextTrimming.None);
+        (_airtime.TextWrapping, _airtime.TextTrimming, _airtime.MaxLines) = (wide ? TextWrapping.NoWrap : TextWrapping.Wrap, TextTrimming.CharacterEllipsis, wide ? 1 : 2);
         if (IsPhone == phone) return;
         IsPhone = phone;
         Redraw();
@@ -349,6 +355,7 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
         Canvas.SetLeft(_ring, cell.Left - 1);
         _ring.Width = Math.Max(2, cell.Width - 2) + 4;
         Kit.SetText(_heading, text.Heading);
+        Kit.SetTip(_heading, text.Heading);
         Kit.SetText(_facts, text.Facts);
         Controls.AdminSettingsUi.UpdateLiveText(_spoken, text.Heading + ", " + text.Facts);
         AutomationProperties.SetItemStatus(_row, text.Label);
