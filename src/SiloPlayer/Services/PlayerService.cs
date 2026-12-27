@@ -8357,9 +8357,11 @@ public partial class PlayerService : IDisposable
                 var nativeFile = Volatile.Read(ref _fileLoadGeneration);
                 var viewerChoice = Volatile.Read(ref _manualSubtitleChoiceVersion);
                 var readOutcome = await PrefetchSubtitleSidecarForSelectionAsync(track, CurrentSelection);
-                // A subtitle_ready replan can publish a new response while the initial selector
-                // waits for fonts. Only an applied in-place remap can carry its ready sidecar.
-                if (readCurrent == null && manager != null && session != null && SubtitleFontBundle.IsOffered(track) &&
+                // A subtitle_ready replan during the font wait can remap the cached sidecar
+                // or discard it when its route changes. Retry only on an applied inventory.
+                var retries = SubtitleInventoryApplicationRetries;
+                var initialFontSelection = readCurrent == null && SubtitleFontBundle.IsOffered(track);
+                while (initialFontSelection && manager != null && session != null &&
                     readOutcome is SubtitlePrefetchOutcome.Ready or SubtitlePrefetchOutcome.Retired &&
                     !ReferenceEquals(session, manager.CurrentSession))
                 {
@@ -8381,16 +8383,27 @@ public partial class PlayerService : IDisposable
                             viewerChoice == Volatile.Read(ref _manualSubtitleChoiceVersion) &&
                             ResolveCurrentSubtitleChoice(track, session.MediaFileId) is { } rebound &&
                             HasSameSubtitleReloadIdentity(track.TrackId, track.SyncKey, track.Id, rebound) &&
-                            rebound.Source == track.Source && rebound.Codec == track.Codec &&
-                            rebound.Url == track.Url && rebound.Delivery == track.Delivery &&
-                            _prefetchedSubtitleFiles.ContainsKey(rebound.Index))
+                            rebound.Source == track.Source && rebound.Codec == track.Codec)
                         {
+                            var carried = rebound.Url == track.Url && rebound.Delivery == track.Delivery &&
+                                _prefetchedSubtitleFiles.ContainsKey(rebound.Index);
                             session = applied;
                             track = rebound;
-                            if (!CurrentSelection()) return false;
-                            readOutcome = SubtitlePrefetchOutcome.Ready;
+                            if (!CurrentSelection()) break;
+                            if (carried)
+                            {
+                                readOutcome = SubtitlePrefetchOutcome.Ready;
+                                break;
+                            }
+                            if (retries-- == 0)
+                            {
+                                readOutcome = SubtitlePrefetchOutcome.Error;
+                                break;
+                            }
                         }
+                        else break;
                     }
+                    readOutcome = await PrefetchSubtitleSidecarForSelectionAsync(track, CurrentSelection);
                 }
                 if (!CurrentSelection())
                 {

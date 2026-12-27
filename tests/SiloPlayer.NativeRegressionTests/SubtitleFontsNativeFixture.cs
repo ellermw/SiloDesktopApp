@@ -54,9 +54,11 @@ internal static class SubtitleFontsNativeFixture
             Program.Log("PASS: the file's attached fonts draw a converted stream's styled subtitle; without them it is drawn with this PC's fonts.");
             await LateFontsAsync(owner, clip, attached, plain);
             await LateFontsForAnotherTrackAsync(owner, clip, attached);
+            await LateFontsUnderLiveCaptionsAsync(owner, clip, attached);
             await RefusedAsync(owner, clip, plain, attached);
             await InvalidAddressAsync(owner, clip, plain);
-            await InventoryRefreshAsync(owner, clip, attached);
+            await InventoryRefreshAsync(owner, clip, attached, renewUrl: false);
+            await InventoryRefreshAsync(owner, clip, attached, renewUrl: true);
             await RapidChoicesAsync(owner, clip, attached);
         }
         finally { File.Delete(clip); }
@@ -146,6 +148,36 @@ internal static class SubtitleFontsNativeFixture
         Program.Log("PASS: late fonts preserve the visible track and keyboard access to the refreshed track.");
     }
 
+    private static async Task LateFontsUnderLiveCaptionsAsync(Window owner, string clip, Frame attached)
+    {
+        await using var rig = await Rig.StartAsync(owner, clip, "late-live");
+        rig.Server.Hold = true;
+        Require(await rig.SelectAsync(0), "The styled subtitle was not shown before live captions.");
+        var styledSid = rig.ShownSid;
+        Call(rig.Service, "BeginLiveSubtitleTranslation", 77L, rig.Session.MediaFileId, "fr", "Translation");
+        try
+        {
+            Call(rig.Service, "ApplySubtitleTranslationCues", JsonSerializer.SerializeToElement(new
+                { job_id = 77, cues = new[] { new { start = 0, end = 10, text = "Live translation" } } }));
+            var liveSid = rig.ShownSid;
+            Require(liveSid > 0 && liveSid != styledSid && liveSid == (int)Get(rig.Service, "_liveSubtitleSid")!,
+                "Live captions did not cover the styled subtitle.");
+            rig.Server.Release.TrySetResult();
+            await Until(() => rig.MappedSid(0) != styledSid, "Late fonts did not refresh the covered subtitle.");
+            Require(!rig.Player.GetSubtitleTrackIds(externalOnly: true).Contains(styledSid) &&
+                (int)Get(rig.Service, "_preLiveSubtitleSid")! == rig.MappedSid(0), "Live captions retained the old SID.");
+
+            // This fixture has no replan grant, so a burn-in pick must roll back.
+            rig.Session.SubtitleUrls.Add(new() { Index = 2, TrackId = "dvd", Source = "embedded", Codec = "dvdsub", Delivery = "burn_in_only" });
+            Require(!await rig.SelectAsync(2) && rig.ShownSid == liveSid && rig.Service.ActiveSubtitleServerIndex == 0 &&
+                ReferenceEquals(Get(rig.Service, "_executedSubtitleTrack"), rig.Session.SubtitleUrls[0]),
+                "A refused bitmap pick lost the live captions or the executed styled subtitle.");
+        }
+        finally { Call(rig.Service, "ClearLiveSubtitleTranslation", true); }
+        Require(rig.ShownSid == rig.MappedSid(0), "Ending live captions did not restore the refreshed SID.");
+        await rig.UntilFrameAsync(attached, "The restored subtitle lost its attached fonts.");
+    }
+
     private static async Task RefusedAsync(Window owner, string clip, Frame plain, Frame attached)
     {
         await using var rig = await Rig.StartAsync(owner, clip, "refused");
@@ -170,17 +202,21 @@ internal static class SubtitleFontsNativeFixture
         await rig.UntilFrameAsync(plain, "The valid subtitle was not shown with substitute fonts.");
     }
 
-    private static async Task InventoryRefreshAsync(Window owner, string clip, Frame attached)
+    private static async Task InventoryRefreshAsync(Window owner, string clip, Frame attached, bool renewUrl)
     {
-        await using var rig = await Rig.StartAsync(owner, clip, "refresh");
+        await using var rig = await Rig.StartAsync(owner, clip, renewUrl ? "refresh-url" : "refresh");
+        if (renewUrl) rig.Session.SubtitleUrls[0].Url += "&st=original";
         rig.Server.Hold = true;
         var initial = rig.SelectAsync(0);
         await Until(() => rig.Cached(0) && !rig.Server.FontRequests.IsEmpty, "The initial sidecar was not ready.");
         Require(!initial.IsCompleted, "The fixture missed the initial font wait.");
-        rig.RefreshInventory();
+        rig.RefreshInventory(renewUrl);
         rig.Server.Release.TrySetResult();
         Require(await initial && rig.Service.ActiveSubtitleServerIndex == 2 && rig.ShownSid == rig.MappedSid(2) &&
             rig.ShownSid > 0 && rig.Server.FontRequests.Count == 1, "The inventory remap retired the initial subtitle.");
+        Require(rig.Server.StyledRequests.Count == (renewUrl ? 2 : 1) &&
+            (!renewUrl || rig.Server.StyledRequests.Last().Contains("st=replacement", StringComparison.Ordinal)),
+            "The remap did not reuse the unchanged sidecar or fetch the renewed URL.");
         await rig.UntilFrameAsync(attached, "The rebound initial subtitle lost its fonts.");
     }
 
@@ -228,11 +264,12 @@ internal static class SubtitleFontsNativeFixture
             lock (Get(Service, "_subtitleTrackStateLock")!)
                 return ((Dictionary<int, string>)Get(Service, "_prefetchedSubtitleFiles")!).ContainsKey(index);
         }
-        internal void RefreshInventory()
+        internal void RefreshInventory(bool renewUrl)
         {
             var previous = Session;
             var next = NewSession(true);
             next.SubtitleUrls[0].Index = 2;
+            if (renewUrl) next.SubtitleUrls[0].Url += "&st=replacement";
             lock (Get(Service, "_subtitleSyncGate")!)
             lock (Get(Service, "_subtitleTrackStateLock")!)
             {
@@ -269,6 +306,7 @@ internal static class SubtitleFontsNativeFixture
             Set(rig.Service, "_mpv", rig.Player); Set(rig.Service, "_playbackManager", rig._manager);
             typeof(PlayerService).GetProperty("State")!.SetValue(rig.Service, PlayerState.Expanded);
             typeof(PlayerService).GetProperty("ContentId")!.SetValue(rig.Service, "movie");
+            typeof(PlayerService).GetProperty("Versions")!.SetValue(rig.Service, rig._manager.WatchDetail!.Versions);
             return rig;
         }
 
@@ -388,6 +426,7 @@ internal static class SubtitleFontsNativeFixture
             File.ReadAllBytes(Path.Combine(Program.AppDirectory, "Assets", "Fonts", "Sora-VariableFont_wght.ttf")),
             File.ReadAllBytes(Path.Combine(Program.AppDirectory, "libs", "mpv", "fonts", "material-design-iconic-font.ttf"))];
         internal ConcurrentQueue<string> FontRequests { get; } = new();
+        internal ConcurrentQueue<string> StyledRequests { get; } = new();
         internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal FontServer()
@@ -423,6 +462,7 @@ internal static class SubtitleFontsNativeFixture
                 }
                 else if (path.EndsWith(".ass", StringComparison.Ordinal))
                 {
+                    StyledRequests.Enqueue(context.Request.Url.Query);
                     context.Response.ContentType = "text/x-ssa";
                     // Three icons of the second font's private-use area: no installed font has them.
                     body = Encoding.UTF8.GetBytes(Script.Replace("ICONS", "\uF3AA \uF3A7 \uF267", StringComparison.Ordinal));

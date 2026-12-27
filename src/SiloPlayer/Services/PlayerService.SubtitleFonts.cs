@@ -211,6 +211,15 @@ public partial class PlayerService
             if (Selected() == (selected == sid ? newIds[0] : selected))
             {
                 _loadedExternalSubtitleSids[track.Index] = newIds[0];
+                // Live captions can cover this SID. Rollback still needs proof of the underlying choice.
+                lock (_liveSubtitleLock)
+                {
+                    var load = Volatile.Read(ref _fileLoadGeneration);
+                    if (_liveSubtitleFileLoadGeneration == load && _preLiveSubtitleSid == sid)
+                        _preLiveSubtitleSid = newIds[0];
+                    if (_liveSubtitleSelection is { } live && live.FileLoadGeneration == load && live.PreviousSid == sid)
+                        Volatile.Write(ref _liveSubtitleSelection, live with { PreviousSid = newIds[0] });
+                }
                 mpv.RemoveSubtitle(sid);
                 return;
             }
