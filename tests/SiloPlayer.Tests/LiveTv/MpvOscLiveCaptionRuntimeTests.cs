@@ -295,6 +295,29 @@ public sealed partial class MpvOscRuntimeTests
                 end
             end
         end
+
+        local function fill(base, count)
+            local rows, unpack = {{base, 0, 'FIRST LINE.'}}, table.unpack or unpack
+            screen(rows[1])
+            for n = 2, count do
+                for _, row in ipairs(rows) do row[1] = row[1] - 1 end
+                local up = screen(unpack(rows))
+                rows[n] = {base, 0, 'L' .. n}
+                local typed = screen(unpack(rows))
+                assert(#up == n - 1 and #typed == n, 'missing row while filling at ' .. base)
+                for i = 1, n - 1 do
+                    assert(typed[i].y == up[i].y, 'row ' .. i .. ' moved as row ' .. n .. ' started at base ' .. base)
+                end
+            end
+        end
+        for _, size in ipairs({'48', '64'}) do
+            mp.set_property('sub-font-size', size)
+            for _, margin in ipairs({0, 90}) do
+                dims.mt, dims.mb = margin, margin
+                fill(14, 3)
+                fill(13, 4)
+            end
+        end
         """, 1280, 720));
 
     [Theory]

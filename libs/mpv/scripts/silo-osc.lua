@@ -9140,7 +9140,11 @@ function state.define_live_tv()
         local look, rows = caption_look(W, H, size), captions.rows
         local before = captions.look == look and captions.shown or {}
         local goes_on, letters, left, foot = false, 0, math.huge, 0
-        for _, row in ipairs(rows) do
+        -- A filling roll-up window moves every contiguous row up one without changing its text.
+        local filling = #rows == #before
+        for i, row in ipairs(rows) do
+            filling = filling and before[i].row == row.row + 1 and before[i].text == row.text
+                and row.row == rows[1].row + i - 1
             letters, left, foot = letters + #row.text, math.min(left, row.column * look.column), math.max(foot, row.row)
             for _, old in ipairs(before) do
                 -- Typed on, corrected, or moved up as a new row came in under it.
@@ -9173,9 +9177,9 @@ function state.define_live_tv()
         -- screen of 32 columns is in the middle.
         else origin = W / 2 - 16 * look.column end
         origin = clamp(origin, W * 0.05 + look.pad - left, W * 0.95 - look.pad - right)
-        -- Away from row 15, a full roll-up window keeps its first row; a moving block does not.
+        -- Reserve the incoming row during the roll. A full window keeps its first row.
         local below = goes_on and captions.foot - foot == 1
-            and (captions.foot == 15 or (before[1] and rows[1].row == before[1].row)) and 1 or 0
+            and (captions.foot == 15 or filling or (before[1] and rows[1].row == before[1].row)) and 1 or 0
         slots = slots + below
         group.last, group.after = foot + below, slots
         -- Give up the picture inset before shrinking text in a shallow picture.
