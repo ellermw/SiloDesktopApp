@@ -232,6 +232,11 @@ internal static partial class AdminTvScheduleNativeFixture
                 foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) popup.IsOpen = false;
                 await Task.Delay(150);
                 await CaptureAsync(root, "schedule-one-show-1440.png");
+                await Click(Get<Button>("TvScheduleLibraries"));
+                await Until(() => PopupTexts(root).Contains("Films"), "the libraries");
+                Check(!PopupTexts(root).Contains("Audiobooks"), "a library without video is not offered");
+                await CapturePopupAsync(root, "schedule-libraries-1440.png");
+                foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) popup.IsOpen = false;
             });
 
             await Step("each start", async () =>
@@ -272,10 +277,16 @@ internal static partial class AdminTvScheduleNativeFixture
                 Open(Everything);
                 await SettledAsync();
                 var made = (int)Property(Lane(), "CellsMade")!;
-                Check(made is > 100 and < 1000, made + " of 1440 cells are made");
+                Check(made is > 100 and < 700, made + " of 1440 cells are made");
                 var lane = (ScrollViewer)Property(Lane(), "Scroller")!;
                 lane.ChangeView(2400, null, null, true);
                 await Task.Delay(300);
+                // Another answer to the same rule leaves the row where it was scrolled to.
+                server.Day = Server.Schedule(2000, 60, """{"title_count":77}""");
+                section!.Call("ShowChannel", Channel(guideMin: 60));
+                await Until(() => Texts(root).Any(text => text.StartsWith("77 titles")), "the newer answer");
+                await SettledAsync();
+                Check(Math.Abs(lane.HorizontalOffset - 2400) < 1, $"a newer answer leaves the row at {lane.HorizontalOffset:0}");
                 await CaptureAsync(Get<FrameworkElement>("TvSchedulePreview"), "schedule-clips-1440.png");
                 server.Reset();
             });

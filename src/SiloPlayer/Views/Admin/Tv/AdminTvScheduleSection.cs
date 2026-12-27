@@ -156,6 +156,8 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
         _section.Changed -= OnChanged;
         _section.Drawn -= QueueDraw;
         _section.Preview.Changed -= QueuePane;
+        _sources.Close();
+        _rules.Close();
         _pin.Dispose();
         _life.Cancel();
         _life.Dispose();

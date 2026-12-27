@@ -28,6 +28,9 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 internal sealed class AdminTvPreviewLaneView : StackPanel
 {
+    private const int Many = 300;
+    // What is made ahead of the scroll takes no more of a turn than this.
+    private const double BudgetMs = 4;
     private const double Inset = 5, ColumnWidth = 224, PhoneColumnWidth = 96;
     /// <summary>The row, the gap and the line under it: the preview keeps this room whatever it shows.</summary>
     internal const double RowHeight = AdminTvPreviewLane.RulerHeight + AdminTvPreviewLane.Height + 2;
@@ -58,6 +61,7 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
     private string? _key;
     private int _hovered = -1;
     private (int First, int End) _range;
+    private bool _filling;
 
     /// <summary>The cells made now, for the fixture.</summary>
     internal int CellsMade => _shown.Count;
@@ -218,47 +222,64 @@ internal sealed class AdminTvPreviewLaneView : StackPanel
 
     private void Redraw()
     {
-        foreach (var cell in _shown.Values) Free(cell);
+        // Those on screen are drawn over, and only what is left is taken away.
+        foreach (var cell in _shown.Values) _free.Push(cell);
         _shown.Clear();
-        (_range, _hovered) = ((0, 0), -1);
+        _hovered = -1;
         Realize();
+        foreach (var cell in _free) Kit.Show(cell, false);
     }
 
-    private void Free(AdminTvPreviewCellView cell)
-    {
-        Kit.Show(cell, false);
-        _free.Push(cell);
-    }
-
-    /// <summary>Makes the cells in view and a screen on each side, and lets go of the others.</summary>
+    /// <summary>Makes the cells in view, lets go of those that are far from it, and leaves a screen on each side for when there is time.</summary>
     private void Realize()
     {
         var view = _scroll.ViewportWidth;
         if (_lane is not { } lane || view <= 0) return;
-        var range = lane.Within(_scroll.HorizontalOffset - view, _scroll.HorizontalOffset + 2 * view);
-        if (range == _range) return;
-        _range = range;
+        var from = _scroll.HorizontalOffset;
+        var range = lane.Within(from - view, from + 2 * view);
+        // A day of clips has hundreds in a screen: less is made ahead of it.
+        if (range.End - range.First > Many) range = lane.Within(from - view / 4, from + 1.25 * view);
         foreach (var gone in _shown.Keys.Where(at => at < range.First || at >= range.End).ToArray())
         {
-            Free(_shown[gone]);
+            Kit.Show(_shown[gone], false);
+            _free.Push(_shown[gone]);
             _shown.Remove(gone);
         }
-        for (var at = range.First; at < range.End; at++)
+        _range = range;
+        var (first, end) = lane.Within(from, from + view);
+        for (var at = first; at < end; at++) Make(lane, at);
+        if (!_filling && _shown.Count < range.End - range.First) _filling = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Fill);
+    }
+
+    private void Fill()
+    {
+        _filling = false;
+        if (_lane is not { } lane) return;
+        var began = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (var at = _range.First; at < Math.Min(_range.End, lane.Cells.Count); at++)
         {
-            if (_shown.ContainsKey(at)) continue;
-            if (!_free.TryPop(out var cell))
-            {
-                cell = new(this);
-                Canvas.SetTop(cell, Inset);
-                _cells.Children.Add(cell);
-            }
-            var place = lane.Cells[at];
-            Canvas.SetLeft(cell, place.Left + 1);
-            cell.Show(lane, at, Math.Max(2, place.Width - 2), AdminTvPreviewLane.Height - 2 * Inset);
-            cell.Paint(_paint.Of(lane, at, hovered: false));
-            Kit.Show(cell, true);
-            _shown[at] = cell;
+            Make(lane, at);
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds < BudgetMs) continue;
+            _filling = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Fill);
+            return;
         }
+    }
+
+    private void Make(AdminTvPreviewLane lane, int at)
+    {
+        if (_shown.ContainsKey(at)) return;
+        if (!_free.TryPop(out var cell))
+        {
+            cell = new(this);
+            Canvas.SetTop(cell, Inset);
+            _cells.Children.Add(cell);
+        }
+        var place = lane.Cells[at];
+        Canvas.SetLeft(cell, place.Left + 1);
+        cell.Show(lane, at, Math.Max(2, place.Width - 2), AdminTvPreviewLane.Height - 2 * Inset);
+        cell.Paint(_paint.Of(lane, at, hovered: false));
+        Kit.Show(cell, true);
+        _shown[at] = cell;
     }
 
     private int Find(Point point)

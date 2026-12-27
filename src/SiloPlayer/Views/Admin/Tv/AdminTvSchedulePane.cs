@@ -17,7 +17,7 @@ internal sealed class AdminTvSchedulePane
 {
     private readonly AdminTvSchedulePreviewer _preview;
     private readonly ScalarTransition _fade = new() { Duration = TimeSpan.FromMilliseconds(150) };
-    private readonly Grid _head = new() { ColumnSpacing = 16, MinHeight = 24 };
+    private readonly Grid _head = new() { MinHeight = 24 };
     private readonly TextBlock _title = AdminTvScheduleUi.Heading(Text.T("builder.preview.heading"), 16, AutomationHeadingLevel.Level2);
     private readonly TextBlock _facts = Kit.Named(Kit.Text("", 12, muted: true), "TvPreviewFacts").Foreign();
     private readonly TextBlock _status = Kit.Named(Kit.Text("", 12, muted: true, wrap: false), "TvPreviewStatus");
@@ -43,6 +43,8 @@ internal sealed class AdminTvSchedulePane
         _preview = preview;
         Lane = new(logos);
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) _head.ColumnDefinitions.Add(new() { Width = width });
+        // Each keeps its own distance: one that is not shown leaves no gap.
+        _title.Margin = new(0, 0, 16, 0);
         _head.Children.Add(_title);
         Grid.SetColumn(_facts, 1);
         _head.Children.Add(_facts);
@@ -50,6 +52,7 @@ internal sealed class AdminTvSchedulePane
         _head.Children.Add(_spoken);
         _fold = touch.Add(Kit.Action("", "TvPreviewFold"));
         _fold.Click += (_, _) => { _asked = !_asked; Draw(); };
+        _fold.Margin = new(16, 0, 0, 0);
         Grid.SetColumn(_fold, 3);
         _head.Children.Add(_fold);
 
@@ -105,6 +108,7 @@ internal sealed class AdminTvSchedulePane
         Kit.SetText(_status, status);
         Kit.Show(_status, status.Length > 0 && !_preview.StatusIsSpokenOnly);
         Grid.SetColumn(_status, shown ? 2 : 1);
+        _status.Margin = new(shown ? 16 : 0, 0, 0, 0);
         AdminSettingsUi.UpdateLiveText(_spoken, status);
         Kit.Show(_fold, !wide && !_preview.MustSay);
         if (!wide) Kit.Relabel(_fold, Text.T(unfolded ? "builder.preview.hide" : "builder.preview.show"));

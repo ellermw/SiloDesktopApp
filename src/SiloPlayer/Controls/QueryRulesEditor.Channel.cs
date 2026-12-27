@@ -69,6 +69,7 @@ public sealed partial class QueryRulesEditor
             for (var at = 0; at < group.Rules.Count; at++)
             {
                 var line = _lines[group.Rules[at]] = BuildRule(group, group.Rules[at]);
+                line.Loaded += (_, _) => Dress(line);
                 body.Children.Add(line);
             }
             var actions = new WrapPanel { HorizontalSpacing = 4, VerticalSpacing = 4, Children = { AddRuleButton(() => group) } };
@@ -83,6 +84,24 @@ public sealed partial class QueryRulesEditor
         _fresh = null;
         // It can take focus once it is laid out.
         DispatcherQueue.TryEnqueue(() => FocusValueOf(fresh));
+    }
+
+    /// <summary>
+    /// Gives the boxes of a line the look of the inputs around it: their ground, edge and corners, and their letters in the middle. A box that searches has its
+    /// own box inside, which is there once the line is.
+    /// </summary>
+    private static void Dress(DependencyObject at)
+    {
+        switch (at)
+        {
+            case AutoSuggestBox or CalendarDatePicker: ((Control)at).CornerRadius = new(10); break;
+            case TextBox box:
+                box.Background = CollectionBrush("AppBackgroundBrush");
+                (box.Padding, box.CornerRadius, box.BorderThickness) = (new(12, 7, 12, 4), new(10), new(1));
+                AdminSettingsUi.UseInputEdge(box);
+                return;
+        }
+        for (var child = 0; child < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(at); child++) Dress(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(at, child));
     }
 
     private double ChannelPadding => (XamlRoot?.Size.Width ?? 1280) < 640 ? 12 : 16;

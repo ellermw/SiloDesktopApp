@@ -120,6 +120,7 @@ internal sealed class AdminTvScheduleSources
     }
 
     internal bool Focus() => _search.Box.Focus(FocusState.Keyboard);
+    internal void Close() { foreach (var row in _rows.Values) row.Close(); }
 
     internal void Fit(double window)
     {
@@ -300,6 +301,8 @@ internal sealed class AdminTvScheduleSources
             _row.Children.Add(_remove);
             Root = new() { Child = _row, BorderBrush = Kit.Line };
         }
+
+        internal void Close() => _seasons?.Close();
 
         /// <summary>On a phone the seasons go under the name, which needs the line.</summary>
         internal void Fit(bool phone)
