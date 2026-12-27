@@ -80,7 +80,7 @@
             </ItemsControl>
             <controls:CenteredWrapPanel HorizontalAlignment="Center" HorizontalSpacing="12" VerticalSpacing="12" Margin="0,8,0,0">
                 <Button x:Name="ManageProfilesButton" Content="Manage profiles" loc:Localized.Content="web.profiles.picker.manage" AutomationProperties.Name="Manage profiles" loc:Localized.Name="web.profiles.picker.manage" IsEnabled="{x:Bind ViewModel.CanUseProfileCards, Mode=OneWay}" Style="{StaticResource OutlineButtonStyle}" Click="ManageProfilesButton_Click" />
-                <Button Content="Sign out" loc:Localized.Content="common.signOut" Style="{StaticResource OutlineButtonStyle}" Click="SignOutButton_Click" />
+                <Button x:Name="SignOutButton" Content="Sign out" loc:Localized.Content="common.signOut" IsEnabled="{x:Bind ViewModel.CanUseProfileCards, Mode=OneWay}" Style="{StaticResource OutlineButtonStyle}" Click="SignOutButton_Click" />
             </controls:CenteredWrapPanel>
         </StackPanel>
 

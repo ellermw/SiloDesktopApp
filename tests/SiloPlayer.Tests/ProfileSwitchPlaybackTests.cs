@@ -85,7 +85,7 @@ public sealed class ProfileSwitchPlaybackTests
         await kit.Model.SelectProfileCommand.ExecuteAsync(new Profile { Id = "first", Name = "First" });
         Assert.True(kit.Client.IsCurrentIdentityContext(before));
         Assert.Equal(1, selected);
-        // Saving the profile's own settings still starts a new identity.
+        // Without explicit continuity, even the same ID starts a new identity.
         kit.Auth.SelectProfile("first");
         Assert.False(kit.Client.IsCurrentIdentityContext(before));
     }

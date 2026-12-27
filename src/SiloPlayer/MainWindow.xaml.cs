@@ -4636,6 +4636,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await _playerService.CloseAsync();
+            await _playerService.DrainFinalPlaybackWritesAsync();
         }
         catch
         {

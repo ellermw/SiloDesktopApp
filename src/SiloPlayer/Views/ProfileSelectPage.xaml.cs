@@ -274,6 +274,7 @@ public sealed partial class ProfileSelectPage : Page
 
     private async void SignOutButton_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel.IsEndingPlayback) return;
         ViewModel.CancelProfileLoad(); _activePinDialog?.Hide();
         var authService = App.Services.GetRequiredService<AuthService>();
         await authService.LogoutAsync();

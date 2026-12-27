@@ -6630,6 +6630,11 @@ _webhookPlexAuthCts?.Cancel();
 
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
     {
+        var visit = _settingsVisit;
+        var chosen = ++_profileUseRevision;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var current = client.CaptureIdentityContext();
+        bool StillChosen() => visit == _settingsVisit && chosen == _profileUseRevision;
         string? profileToken = null;
         if (profile.HasPin)
         {
@@ -6715,23 +6720,21 @@ _webhookPlexAuthCts?.Cancel();
             };
 
             await dialog.ShowAsync();
-            if (!verified) return;
+            if (!verified || !StillChosen() || !client.IsCurrentIdentityContext(current)) return;
         }
 
         var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-        var client = App.Services.GetRequiredService<SiloApiClient>();
-        var chosen = ++_profileUseRevision;
-        var current = client.CaptureIdentityContext();
         if (App.Services.GetService<PlayerService>() is { } player && !await player.CloseBeforeProfileSwitchAsync(profile.Id)) return;
-        // Signed out, or another profile was chosen, while playback ended.
-        if (chosen != _profileUseRevision || !client.IsCurrentIdentityContext(current)) return;
+        if (!StillChosen() || !client.IsCurrentIdentityContext(current)) return;
         auth.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
         App.Services.GetRequiredService<CatalogApi>().InvalidateLibraryCache();
         var settingsService = App.Services.GetRequiredService<SiloPlayer.Core.Services.SettingsService>();
         var settings = settingsService.Load();
         settings.LastProfileId = profile.Id;
         settingsService.Save(settings);
+        var selected = client.CaptureIdentityContext();
         await LoadProfilesAsync();
+        if (!StillChosen() || !client.IsCurrentIdentityContext(selected)) return;
         App.MainWindowInstance?.NavigateToHome();
     }
 
@@ -7099,46 +7102,7 @@ _webhookPlexAuthCts?.Cancel();
         try
         {
             var result = await Dialogs.ProfileEditorDialog.ShowWithContextAsync(XamlRoot, profile);
-            var saved = result.Profile;
-            if (saved == null) return;
-
-            var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-            if (string.Equals(saved.Id, auth.SelectedProfileId, StringComparison.Ordinal))
-            {
-                var profileToken = App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>().ProfileToken;
-                if (string.IsNullOrWhiteSpace(profileToken) &&
-                    !string.IsNullOrWhiteSpace(result.Pin) &&
-                    saved.HasPin)
-                {
-                    try
-                    {
-                        var verification = await App.Services.GetRequiredService<SiloPlayer.Core.Api.AuthApi>()
-                            .VerifyPinAsync(saved.Id, result.Pin);
-                        if (verification.Valid && !string.IsNullOrWhiteSpace(verification.ProfileToken))
-                        {
-                            profileToken = verification.ProfileToken;
-                        }
-                        else
-                        {
-                            App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
-                                .Error(L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
-                            await LoadProfilesAsync();
-                            return;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
-                            .Error(ProfilePinFeedback.Lockout(ex) is { } lockout
-                                ? L("web.settings.profiles.savedWithLockout", $"Profile saved. {lockout}", Args(("lockout", lockout))) : L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
-                        await LoadProfilesAsync();
-                        return;
-                    }
-                }
-
-                auth.SelectProfile(saved.Id, profileToken, saved);
-            }
-            await LoadProfilesAsync();
+            if (result.Profile is { } saved) await ApplyEditedProfileAsync(saved, result.Pin);
         }
         catch (Exception ex)
         {
@@ -7151,5 +7115,44 @@ _webhookPlexAuthCts?.Cancel();
             };
             await errDialog.ShowAsync();
         }
+    }
+
+    private async Task ApplyEditedProfileAsync(Profile saved, string? pin)
+    {
+        var auth = App.Services.GetRequiredService<AuthService>();
+        if (string.Equals(saved.Id, auth.SelectedProfileId, StringComparison.Ordinal))
+        {
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var owner = client.CaptureIdentityContext();
+            var profileToken = client.ProfileToken;
+            if (string.IsNullOrWhiteSpace(profileToken) && !string.IsNullOrWhiteSpace(pin) && saved.HasPin)
+            {
+                try
+                {
+                    var verification = await App.Services.GetRequiredService<AuthApi>().VerifyPinAsync(saved.Id, pin);
+                    if (verification.Valid && !string.IsNullOrWhiteSpace(verification.ProfileToken))
+                        profileToken = verification.ProfileToken;
+                    else
+                    {
+                        App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                            .Error(L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
+                        await LoadProfilesAsync();
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                        .Error(ProfilePinFeedback.Lockout(ex) is { } lockout
+                            ? L("web.settings.profiles.savedWithLockout", $"Profile saved. {lockout}", Args(("lockout", lockout))) : L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
+                    await LoadProfilesAsync();
+                    return;
+                }
+            }
+
+            if (!client.IsCurrentIdentityContext(owner)) return;
+            auth.SelectProfile(saved.Id, profileToken, saved, keepIdentity: true);
+        }
+        await LoadProfilesAsync();
     }
 }

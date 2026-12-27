@@ -68,7 +68,7 @@ internal static class ExpiredSessionResumeNativeFixture
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "images")))
             .AddSingleton<ItemDetailPrefetchCache>()
-            .AddTransient<ProfileSelectViewModel>().AddSingleton<HomeApi>().AddSingleton<HomeViewModel>().AddSingleton<AdminMonitorAuthority>()
+            .AddTransient<ProfileSelectViewModel>().AddTransient<ServerSelectViewModel>().AddSingleton<HomeApi>().AddSingleton<HomeViewModel>().AddSingleton<AdminMonitorAuthority>()
             .AddSingleton(_ => new IssuesApi(api)).AddSingleton(sp => new IssueStatusStore(sp.GetRequiredService<IssuesApi>(), api, auth))
             .BuildServiceProvider();
         slot.SetValue(null, provider);
@@ -1538,6 +1538,10 @@ internal static class ExpiredSessionResumeNativeFixture
                     5, "The book's last position and stop did not go out as the profile that was listening.");
                 Check(auth.SelectedProfileId == "fixture" && ReferenceEquals(navigation.Frame!.Content, picker) && !picker.ViewModel.CanUseProfileCards,
                     "The picker did not wait for the book's last position.");
+                var signOut = (Button)picker.FindName("SignOutButton");
+                Check(!signOut.IsEnabled, "The picker allowed sign-out while ending playback.");
+                Call(picker, "SignOutButton_Click", signOut, new RoutedEventArgs());
+                Check(auth.SelectedProfileId == "fixture", "A queued sign-out retired the book's profile during its save.");
                 Check(service.State == PlayerState.Idle && service.ContentId == null && service.Title == "" && !service.IsAudiobook,
                     "The pending book save kept the old player visible.");
                 Check(bounds.SequenceEqual(Cards(picker).Select(card => card.TransformToVisual(picker).TransformBounds(new(0, 0, card.ActualWidth, card.ActualHeight)))),
@@ -1561,7 +1565,19 @@ internal static class ExpiredSessionResumeNativeFixture
             var stops = wire.Stops;
             navigation.Navigate<SettingsPage>("Profiles");
             await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not open.");
-            await (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Fixture", IsPrimary = true })!;
+            // Each phase fits its own bound, but a single five-second budget would expire before the DELETE.
+            var restart = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+            Check(await restart.WaitAsync(TimeSpan.FromSeconds(5)), "Could not delay local teardown.");
+            Task videoSwitch;
+            try
+            {
+                videoSwitch = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Fixture", IsPrimary = true })!;
+                await Task.Delay(3000);
+                wire.BeforeProgress = ct => Task.Delay(2500, ct);
+            }
+            finally { restart.Release(); }
+            try { await videoSwitch.WaitAsync(TimeSpan.FromSeconds(10)); }
+            finally { wire.BeforeProgress = null; }
             await HomeAsync("fixture");
             Check(service.State == PlayerState.Idle && service.Manager == null && wire.Stops == stops + 1 &&
                 wire.Writes.Skip(sent).Contains(("stop", "second")) && wire.Writes.Skip(sent).All(write => write.Profile == "second"),
@@ -1572,7 +1588,6 @@ internal static class ExpiredSessionResumeNativeFixture
             service.SetState(PlayerState.Minimized);
             navigation.Navigate<SettingsPage>("Profiles");
             await Until(() => navigation.Frame?.Content is SettingsPage { IsLoaded: true }, 10, "Settings did not reopen.");
-            var restart = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
             Check(await restart.WaitAsync(TimeSpan.FromSeconds(5)), "Could not hold the restart gate for the profile switch.");
             try
             {
@@ -1585,6 +1600,48 @@ internal static class ExpiredSessionResumeNativeFixture
             finally { restart.Release(); }
             await service.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
             Check(service.State == PlayerState.Idle && auth.SelectedProfileId == "fixture", "A late close committed the timed-out switch.");
+
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            var owner = api.CaptureIdentityContext();
+            var edited = new SiloPlayer.Core.Models.Auth.Profile { Id = "fixture", Name = "Renamed", IsPrimary = true };
+            await (Task)Call(navigation.Frame!.Content, "ApplyEditedProfileAsync", edited, "")!;
+            Check(api.IsCurrentIdentityContext(owner) && auth.SelectedProfile?.Name == edited.Name, "Editing the active profile replaced the book's owner.");
+            sent = wire.Writes.Count;
+            Set(service, "_lastAudiobookProgressReportTicks", 0L);
+            await Until(() => wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "The book stopped saving after the profile edit.");
+
+            sent = wire.Writes.Count;
+            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => release.Task.WaitAsync(ct);
+            Task abandoned;
+            try
+            {
+                abandoned = (Task)Call(navigation.Frame!.Content, "UseProfileAsync", new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })!;
+                await Until(() => service.State == PlayerState.Idle && wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "Settings did not start the final save.");
+                picker = await OpenPickerAsync();
+                Check(!abandoned.IsCompleted, "The Settings choice didn't wait for the save.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); }
+            await abandoned.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(auth.SelectedProfileId == "fixture" && ReferenceEquals(navigation.Frame!.Content, picker), "A departed Settings page selected a profile or redirected to Home.");
+            Choose(picker, "fixture");
+            await HomeAsync("fixture");
+
+            await BeginBookAsync();
+            service.SetState(PlayerState.Minimized);
+            sent = wire.Writes.Count;
+            release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => release.Task.WaitAsync(ct);
+            try
+            {
+                Call(window, "Logout_Click", window, new RoutedEventArgs());
+                await Until(() => service.State == PlayerState.Idle && wire.Writes.Skip(sent).Contains(("book", "fixture")), 5, "Sign-out did not close the player and send the final save.");
+                await Task.Delay(200);
+                Check(auth.SelectedProfileId == "fixture" && api.AccessToken != null, "Sign-out revoked the session before the final save finished.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); }
+            await Until(() => api.AccessToken == null && auth.SelectedProfileId == null, 5, "Sign-out did not finish after the final save.");
         }
 
         private async Task EndAsync(Case run)
@@ -1752,6 +1809,7 @@ internal static class ExpiredSessionResumeNativeFixture
         /// <summary>Every playback write with the profile it was sent as.</summary>
         internal ConcurrentQueue<(string Kind, string Profile)> Writes { get; } = new();
         internal Func<CancellationToken, Task>? BeforeSync;
+        internal Func<CancellationToken, Task>? BeforeProgress;
         internal TaskCompletionSource StartHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReplanHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1824,6 +1882,7 @@ internal static class ExpiredSessionResumeNativeFixture
             }
             if (request.Method == HttpMethod.Post && path.EndsWith("/progress"))
             {
+                if (BeforeProgress is { } beforeProgress) await beforeProgress(ct);
                 var (status, response) = Answer(id, _control.GetValueOrDefault(id));
                 _progress.GetOrAdd(id, _ => new()).Enqueue(status);
                 return response ?? Json(new { outcome = "applied" });

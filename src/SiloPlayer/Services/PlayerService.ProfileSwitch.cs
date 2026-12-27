@@ -2,7 +2,7 @@ namespace SiloPlayer.Services;
 
 public partial class PlayerService
 {
-    private static readonly TimeSpan ProfileSwitchDrain = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PlaybackDrainTimeout = TimeSpan.FromSeconds(5);
 
     // A start that is still being prepared may not have a visible player yet.
     private bool NeedsProfileSwitchClose => _closing || State != PlayerState.Idle || IsLiveTv ||
@@ -17,10 +17,9 @@ public partial class PlayerService
     public async Task<bool> CloseBeforeProfileSwitchAsync(string profileId)
     {
         if (HasRemoteAuthority || string.Equals(_localAuthority.Auth.SelectedProfileId, profileId, StringComparison.Ordinal)) return true;
-        using var drain = new CancellationTokenSource(ProfileSwitchDrain);
         if (NeedsProfileSwitchClose)
         {
-            try { await CloseAsync().WaitAsync(drain.Token); }
+            try { await CloseAsync().WaitAsync(PlaybackDrainTimeout); }
             catch (Exception ex)
             {
                 // WaitAsync cancels only the wait. The ongoing close can still own native output.
@@ -28,12 +27,18 @@ public partial class PlayerService
                 return false;
             }
         }
-        try
-        {
-            await Task.WhenAll(PendingProgressSave, Volatile.Read(ref _liveStopping)).WaitAsync(drain.Token);
-        }
-        catch (Exception ex) { LogToFile("state_trace.txt", $"Final playback writes did not finish before the profile switch: {ex.GetType().Name}"); }
+        await DrainFinalPlaybackWritesAsync();
         // Another local start may have arrived while the final writes were pending.
         return HasRemoteAuthority || !NeedsProfileSwitchClose;
+    }
+
+    // Start a fresh wait after local teardown: a session can spend three seconds reporting progress before sending its stop.
+    internal async Task DrainFinalPlaybackWritesAsync()
+    {
+        try
+        {
+            await Task.WhenAll(PendingProgressSave, Volatile.Read(ref _liveStopping)).WaitAsync(PlaybackDrainTimeout);
+        }
+        catch (Exception ex) { LogToFile("state_trace.txt", $"Final playback writes did not finish before the identity changed: {ex.GetType().Name}"); }
     }
 }
