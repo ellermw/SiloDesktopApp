@@ -19,6 +19,7 @@ public class SettingsSectionEntry : SiloPlayer.Core.Localization.IServerTitled, 
         : SiloPlayer.Core.Localization.SectionTitles.Display(DefaultTitle, DefaultTitleKey, DefaultTitleArgs, KeyedDefaultTitle);
     void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
     {
+        SectionType ??= "";
         TitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(TitleKey);
         KeyedTitle = TitleKey == null ? null : Title;
         DefaultTitleKey = SiloPlayer.Core.Localization.SectionTitles.Normalize(DefaultTitleKey);

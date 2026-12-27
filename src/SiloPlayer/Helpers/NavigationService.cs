@@ -51,6 +51,8 @@ public class NavigationService
     }
 
     public event EventHandler<NavigationEventArgs>? Navigated;
+    // An explicit request can reveal the current page without a Frame transition.
+    internal event Action? CurrentRouteRequested;
 
     public bool CanGoBack => !HistoryBlocked && (Frame?.CanGoBack ?? false);
     public bool CanGoForward => !HistoryBlocked && (Frame?.CanGoForward ?? false);
@@ -177,7 +179,10 @@ public class NavigationService
     {
         if (Frame == null) return false;
         if (_currentPageType == pageType && SameRouteParameter(pageType, _currentParameter, parameter))
+        {
+            CurrentRouteRequested?.Invoke();
             return false;
+        }
 
         if (NavigationRequestHandler?.Invoke(pageType, parameter) == true)
             return true;

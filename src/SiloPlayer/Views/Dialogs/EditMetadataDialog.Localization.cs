@@ -54,6 +54,7 @@ public sealed partial class EditMetadataDialog
         "studios" => "web.item.editMetadata.studios",
         "networks" => "web.item.editMetadata.networks",
         "countries" => "web.item.editMetadata.countries",
+        "custom_tags" => "web.item.editMetadata.customTags",
         "imdb_id" => "web.item.dialog.imdbId",
         "tmdb_id" => "web.item.dialog.tmdbId",
         "tvdb_id" => "web.item.dialog.tvdbId",

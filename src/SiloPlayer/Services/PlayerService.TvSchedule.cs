@@ -35,7 +35,7 @@ public partial class PlayerService
     // What the on-screen controls or a key may still ask for, and a channel's program does not offer.
     private static readonly HashSet<string> NotOfAProgram =
     [
-        "silo-minimize", "silo-version-select", "silo-report-problem", "silo-subtitle-search", "silo-subtitle-ai",
+        "silo-version-select", "silo-report-problem", "silo-subtitle-search", "silo-subtitle-ai",
         "silo-subtitle-sync", "silo-subtitle-reset-timing", "silo-subtitle-sync-reload", "silo-subtitle-sync-refresh",
         "silo-next-episode", "silo-prev-episode",
     ];

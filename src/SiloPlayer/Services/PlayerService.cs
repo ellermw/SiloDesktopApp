@@ -2808,6 +2808,7 @@ public partial class PlayerService : IDisposable
             }
             return;
         }
+        LiveDockChanging(newState);
         State = newState;
 
         // Fullscreen can be entered through the main Win32 window or through
@@ -2853,8 +2854,8 @@ public partial class PlayerService : IDisposable
 
     public void Minimize()
     {
-        // A channel has no minimized player to go to.
-        if (IsLiveTv) return;
+        // A channel is docked above the page instead of going to the mini player.
+        if (IsLiveTv) { DockLiveChannel(); return; }
         if (State == PlayerState.Expanded || State == PlayerState.Fullscreen)
         {
             if (State == PlayerState.Fullscreen)
@@ -10232,6 +10233,8 @@ public partial class PlayerService : IDisposable
     private void HandleUnhandledPlaybackEscape()
     {
         if (BufferingQualityPill is "prompt" or "undo") { KeepBufferingQuality(); return; }
+        // A docked channel goes back to the player; only there does Escape leave it.
+        if (IsLiveDocked) { Expand(); return; }
         if (_videoWindow == null || State == PlayerState.Idle)
             return;
 
@@ -10418,6 +10421,7 @@ public partial class PlayerService : IDisposable
     {
         if (_videoWindow == null) return;
         if (IsAudiobook) { _videoWindow.Hide(); return; }
+        if (IsLiveTv) { PositionLiveDockPicture(); return; }
         var mw = App.MainWindowInstance;
         if (mw == null) { _videoWindow.Hide(); return; }
 

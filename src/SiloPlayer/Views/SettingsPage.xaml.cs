@@ -3458,9 +3458,14 @@ _webhookPlexAuthCts?.Cancel();
         grip.DragStarting += (_, args) => { args.Data.SetText(section.Id); args.Data.RequestedOperation = DataPackageOperation.Move; };
         grid.Children.Add(grip);
         var art = new Grid { Width = 72, Height = 60, Visibility = section.Hidden ? Visibility.Collapsed : Visibility.Visible };
-        art.Children.Add(new FontIcon { Glyph = "\uE8B9", FontSize = 22, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
         Grid.SetColumn(art, 1); grid.Children.Add(art);
-        if (!section.Hidden) AttachHomeRowPeek(art, section);
+        if (!section.Hidden)
+        {
+            // Behind the poster peek stands the row's group icon (official rowIcons.ts GROUP_ICONS).
+            art.Children.Add(SiloPlayer.Views.Admin.AdminHomeSectionsUi.Icon(SiloPlayer.Views.Admin.AdminHomeSectionsUi.GroupIconName(
+                SiloPlayer.Core.Services.Admin.AdminHomeSectionsKinds.Group(section.SectionType)), 22, (Brush)Application.Current.Resources["SecondaryTextBrush"]));
+            AttachHomeRowPeek(art, section);
+        }
         var info = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         var title = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 4 };
         if (section.Hidden)
@@ -6625,7 +6630,10 @@ _webhookPlexAuthCts?.Cancel();
             _ => L("web.profiles.helpers.access.anyQuality", "Any quality"),
         };
         var age = profile.MaxAdvisoryAge.HasValue ? $"Advisory age {profile.MaxAdvisoryAge} and under{(profile.RequireAdvisoryAge ? "; rated titles only" : "")}" : null;
-        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests") }.Where(value => value != null));
+        var tagCount = profile.ExcludedTags?.Count ?? 0;
+        var hiddenTags = tagCount == 0 ? null : L("web.profiles.helpers.access.hiddenTags", tagCount == 1 ? "Hides 1 tag" : $"Hides {tagCount} tags",
+            Args(("count", tagCount), ("count_text", tagCount.ToString("N0", AppStrings.FormatCulture))));
+        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests"), hiddenTags }.Where(value => value != null));
     }
 
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
@@ -7102,6 +7110,13 @@ _webhookPlexAuthCts?.Cancel();
         try
         {
             var result = await Dialogs.ProfileEditorDialog.ShowWithContextAsync(XamlRoot, profile);
+            if (result.ProfileMissing)
+            {
+                App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                    .Warning(L("web.settings.profiles.unavailable", "This profile is no longer available."));
+                await LoadProfilesAsync();
+                return;
+            }
             if (result.Profile is { } saved) await ApplyEditedProfileAsync(saved, result.Pin);
         }
         catch (Exception ex)
