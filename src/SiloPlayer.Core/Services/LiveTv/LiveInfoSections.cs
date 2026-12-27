@@ -30,6 +30,10 @@ public sealed record LivePlayerReading(int? PlayerWidth = null, int? PlayerHeigh
 public static class LiveInfoSections
 {
     private const string Dash = "—";
+    private const int MaxReasons = 64;
+    // Leave room in the 64 KiB snapshot for 28 other rows (64 label + 128 value,
+    // even at six JSON characters per code unit), headers, stable ids and framing.
+    private const int ReasonBudget = 24_000;
 
     public static IReadOnlyList<LiveInfoSection> Build(string sessionId, JsonElement? playback, LivePlayerReading player, TvPlayStalls stalls)
     {
@@ -59,30 +63,44 @@ public static class LiveInfoSections
         var health = Member(facts, "health");
         var method = Text(facts, "method");
 
-        var videoCodec = LivePlaybackText.Codec(Text(video, "codec"));
-        var videoValue = Text(video, "action") == "copy" ? Copied(videoCodec) : Converted(videoCodec);
-        var audioCodec = LivePlaybackText.Codec(Text(audio, "codec"));
-        var audioValue = Text(audio, "action") switch { "none" => Dash, "copy" => Copied(audioCodec), _ => Converted(audioCodec) };
+        var videoAction = Text(video, "action");
+        var audioAction = Text(audio, "action");
         var picture = new List<string> { Size(Whole(video, "width"), Whole(video, "height")) };
         if (Is(video, "deinterlaced")) picture.Add(T("web.tv.live.info.deinterlaced", "deinterlaced"));
         if (Is(video, "scaled")) picture.Add(T("web.tv.live.info.scaled", "scaled down"));
         List<LiveInfoRow> stream =
         [
             Row("live.stream.method", "web.player.info.playMethod", "Play method", Or(LivePlaybackText.Method(method))),
-            Row("live.stream.video", "web.player.info.videoCodec", "Video codec", videoValue),
+            Row("live.stream.video", "web.player.info.videoCodec", "Video codec", Delivery(videoAction, Text(video, "codec"))),
             Row("live.stream.resolution", "web.player.info.videoResolution", "Video resolution", string.Join(", ", picture)),
-            Row("live.stream.audio", "web.player.info.audioCodec", "Audio codec", audioValue),
+            Row("live.stream.audio", "web.player.info.audioCodec", "Audio codec", Delivery(audioAction, Text(audio, "codec"))),
             Row("live.stream.channels", "web.player.info.audioChannels", "Audio channels", Or(Channels(Whole(audio, "channels")))),
             Row("live.stream.bitrate", "web.player.info.bitrate", "Bitrate", Bitrate(Whole(health, "output_bitrate_kbps"))),
         ];
-        // One row a reason: the sentence is the value, so a long one wraps rather than being cut.
-        var reasons = new List<string>();
-        if (Member(facts, "reasons") is { ValueKind: JsonValueKind.Array } why)
-            foreach (var reason in why.EnumerateArray())
-                if (Text(reason, "code") is { Length: > 0 } code) reasons.Add(LivePlaybackText.Reason(code, Text(reason, "value")));
-        if (reasons.Count == 0) reasons.Add(T("web.tv.live.info.noChange", "Nothing to change: the stream plays as it comes"));
-        for (var at = 0; at < reasons.Count && at < 64; at++)
-            stream.Add(new($"live.stream.why.{at}", at == 0 ? T("web.tv.live.info.why", "Why") : "", reasons[at]));
+        // Bound inspected entries too: a malformed reason still uses one slot.
+        var why = Member(facts, "reasons");
+        var count = 0;
+        var remaining = ReasonBudget;
+        if (why.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var reason in why.EnumerateArray().Take(MaxReasons))
+            {
+                if (Text(reason, "code") is not { } code) continue;
+                var sentence = Limit(LivePlaybackText.Reason(code, Text(reason, "value")), 256);
+                remaining -= JsonEncodedText.Encode(sentence).EncodedUtf8Bytes.Length;
+                if (remaining < 0) break;
+                var label = count == 0 ? Limit(T("web.tv.live.info.why", "Why"), 64) : "";
+                stream.Add(new($"live.stream.why.{count}", label, sentence));
+                count++;
+            }
+        }
+        if (count == 0)
+        {
+            var unchanged = method == "copy" && why.ValueKind == JsonValueKind.Array && why.GetArrayLength() == 0
+                && (videoAction is null or "copy") && (audioAction is null or "copy" or "none");
+            stream.Add(Row("live.stream.why.0", "web.tv.live.info.why", "Why",
+                unchanged ? T("web.tv.live.info.noChange", "Nothing to change: the stream plays as it comes") : Dash));
+        }
         if (Member(facts, "replanned") is { ValueKind: JsonValueKind.Object } replanned)
         {
             var from = LivePlaybackText.Method(Text(replanned, "from"));
@@ -105,8 +123,12 @@ public static class LiveInfoSections
                 VideoCodec(Text(source, "video_codec"), Text(source, "video_profile"), Whole(source, "video_level"))),
             Row("live.source.resolution", "web.player.info.videoResolution", "Video resolution", Size(Whole(source, "width"), Whole(source, "height"))),
             Row("live.source.frameRate", "web.tv.live.info.frameRate", "Frame rate", frameRate is > 0 ? Fps(Decimal(frameRate.Value, "0.##")) : Dash),
-            Row("live.source.scan", "web.tv.live.info.scan", "Scan",
-                Is(source, "interlaced") ? T("web.tv.live.info.interlaced", "Interlaced") : T("web.tv.live.info.progressive", "Progressive")),
+            Row("live.source.scan", "web.tv.live.info.scan", "Scan", Member(source, "interlaced").ValueKind switch
+            {
+                JsonValueKind.True => T("web.tv.live.info.interlaced", "Interlaced"),
+                JsonValueKind.False => T("web.tv.live.info.progressive", "Progressive"),
+                _ => Dash,
+            }),
             Row("live.source.format", "web.tv.live.info.format", "Pixel format", depth is > 0 && !string.IsNullOrEmpty(chroma)
                 ? AppStrings.Get("web.tv.live.info.formatValue", new Dictionary<string, object?> { ["depth"] = Number(depth.Value), ["chroma"] = chroma }, $"{Number(depth.Value)}-bit {chroma}")
                 : Dash),
@@ -124,7 +146,7 @@ public static class LiveInfoSections
             Row("live.health.speed", "web.tv.live.info.speed", "Packager speed", speed is null or 0 ? Dash
                 : AppStrings.Get("web.tv.live.info.speedValue", new Dictionary<string, object?> { ["speed"] = Decimal(speed.Value, "0.00") }, $"{Decimal(speed.Value, "0.00")}×")),
         ];
-        if (Text(video, "action") == "transcode")
+        if (videoAction == "transcode")
         {
             var encoder = Amount(health, "encoder_fps");
             runs.Add(Row("live.health.encoder", "web.tv.live.info.encoderFps", "Encoder speed", encoder is null or 0 ? Dash : Fps(Decimal(encoder.Value, "0.0"))));
@@ -141,19 +163,33 @@ public static class LiveInfoSections
     }
 
     private static LiveInfoSection Section(string key, string english, IReadOnlyList<LiveInfoRow> rows)
-        => new(AppStrings.Uppercase(T(key, english)), rows);
+        => new(Limit(AppStrings.Uppercase(T(key, english)), 64), rows);
 
-    private static LiveInfoRow Row(string id, string key, string english, string value) => new(id, T(key, english), value);
+    private static LiveInfoRow Row(string id, string key, string english, string value)
+        => new(id, Limit(T(key, english), 64), Limit(value, 128));
+
+    private static string Limit(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        var end = char.IsHighSurrogate(text[max - 2]) ? max - 2 : max - 1;
+        return text[..end] + "…";
+    }
 
     private static string T(string key, string english) => AppStrings.Get(key, null, english);
 
     private static string Or(string text) => text.Length > 0 ? text : Dash;
 
-    private static string Copied(string codec)
-        => AppStrings.Get("web.player.info.codec.copy", new Dictionary<string, object?> { ["codec"] = codec }, $"{codec} (copy)");
-
-    private static string Converted(string codec)
-        => AppStrings.Get("web.player.info.codec.transcoded", new Dictionary<string, object?> { ["codec"] = codec }, $"{codec} (transcoded)");
+    private static string Delivery(string? action, string? rawCodec)
+    {
+        if (rawCodec == null) return Dash;
+        var codec = LivePlaybackText.Codec(rawCodec);
+        return action switch
+        {
+            "copy" => AppStrings.Get("web.player.info.codec.copy", new Dictionary<string, object?> { ["codec"] = codec }, $"{codec} (copy)"),
+            "transcode" => AppStrings.Get("web.player.info.codec.transcoded", new Dictionary<string, object?> { ["codec"] = codec }, $"{codec} (transcoded)"),
+            _ => Dash,
+        };
+    }
 
     private static string Number(long value) => value.ToString(AppStrings.FormatCulture);
 
@@ -216,7 +252,16 @@ public static class LiveInfoSections
         => parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) ? value : default;
 
     private static string? Text(JsonElement parent, string name)
-        => Member(parent, name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+    {
+        if (Member(parent, name) is not { ValueKind: JsonValueKind.String } value) return null;
+        try
+        {
+            var text = value.GetString();
+            if (text == null || text.AsSpan(0, Math.Min(text.Length, 64)).IsWhiteSpace()) return null;
+            return Limit(text, 64);
+        }
+        catch (InvalidOperationException) { return null; } // Invalid escaped UTF-16 in a display-only field.
+    }
 
     private static bool Is(JsonElement parent, string name) => Member(parent, name).ValueKind == JsonValueKind.True;
 

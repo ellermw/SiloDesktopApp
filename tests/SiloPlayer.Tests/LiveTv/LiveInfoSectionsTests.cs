@@ -1,6 +1,7 @@
 using System.Text.Json;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Services.LiveTv;
 using SiloPlayer.Services.PlaybackMenus;
 
 namespace SiloPlayer.Tests.LiveTv;
@@ -98,6 +99,44 @@ public sealed class LiveInfoSectionsTests
         Assert.Equal("something_new", sections[0].Rows[0].Value);
         Assert.Equal("Another reason (brand_new)", sections[0].Rows.Single(row => row.Id == "live.stream.why.0").Value);
         Assert.DoesNotContain(sections[0].Rows, row => row.Id == "live.stream.why.1");
+        Assert.Contains("Video codec|—", Lines(sections[0]));
+        Assert.Contains("Audio codec|—", Lines(sections[0]));
+        Assert.Contains("Scan|—", Lines(sections[1]));
+    }
+
+    [Theory]
+    [InlineData("""{"method":"transcode"}""")]
+    [InlineData("""{"method":"direct_stream","video":{"action":"copy"},"audio":{"action":"transcode","codec":" "},"reasons":[]}""")]
+    [InlineData("""{"video":{"action":"other","codec":"h264"},"audio":{"codec":"aac"},"source":{"interlaced":"false"},"reasons":[{}]}""")]
+    public void MissingFactsDoNotImplyConversionProgressiveScanOrUnchangedDelivery(string json)
+    {
+        var sections = LiveInfoSections.Build("s", Json(json), new(), default);
+        Assert.Contains("Video codec|—", Lines(sections[0]));
+        Assert.Contains("Audio codec|—", Lines(sections[0]));
+        Assert.Contains("Why|—", Lines(sections[0]));
+        Assert.Contains("Scan|—", Lines(sections[1]));
+    }
+
+    [Fact]
+    public void LargeMetadataStaysInsideTheSpokenSnapshotAndOnlyTheFirstReasonsAreInspected()
+    {
+        var longText = new string('界', 4096);
+        var facts = JsonSerializer.SerializeToElement(new
+        {
+            method = longText,
+            source = new { video_codec = longText, video_profile = longText },
+            reasons = Enumerable.Repeat(new { code = longText }, 65).Concat(Enumerable.Repeat(new { code = "interlaced" }, 5000)),
+        });
+        var sections = LiveInfoSections.Build(longText, facts, new(), default);
+        var rows = PlaybackStatsSnapshot.Parse(JsonSerializer.Serialize(sections));
+        Assert.NotNull(rows);
+        Assert.All(rows, row => Assert.True(row.Value.Length <= 256));
+        var reasons = rows.Where(row => row.Id.StartsWith("live.stream.why.", StringComparison.Ordinal)).ToList();
+        Assert.InRange(reasons.Count, 1, 64);
+        Assert.All(reasons, row => Assert.StartsWith("Another reason (界", row.Value));
+
+        var invalid = JsonSerializer.SerializeToElement(new { reasons = Enumerable.Repeat(new { code = "" }, 64).Append(new { code = "interlaced" }) });
+        Assert.Contains("Why|—", Lines(LiveInfoSections.Build("s", invalid, new(), default)[0]));
     }
 
     [Fact]
@@ -105,8 +144,24 @@ public sealed class LiveInfoSectionsTests
     {
         var rows = LiveInfoSections.Build("s", Json(Transcoded), new(1440, 900, 1280, 720, 3, 5, 7), default).SelectMany(section => section.Rows);
         Assert.Equal(
-            ["live.stream.bitrate", "live.health.speed", "live.health.encoder", "live.player.bufferAhead", "live.player.behindLive", "live.player.dropped"],
+            ["live.stream.bitrate", "live.health.speed", "live.health.encoder", "live.player.bufferAhead", "live.player.behindLive", "live.player.stalls", "live.player.dropped"],
             rows.Where(row => PlaybackStatsSnapshot.IsLiveCounter(row.Id)).Select(row => row.Id));
+    }
+
+    [Fact]
+    public void ALongStallIsSpokenAtIntervalsAndCatchesUpAfterRecovery()
+    {
+        const string id = "live.player.stalls";
+        var spoken = new Dictionary<string, string> { [id] = "0" };
+        var announcements = new List<string>();
+        for (var second = 1; second <= 60; second++)
+        {
+            var sections = LiveInfoSections.Build("s", null, new(), new(1, Math.Min(34, second) * 1000));
+            var row = sections[1].Rows.Single(r => r.Id == id);
+            var changes = PlaybackStatsSnapshot.ChangedRows([new(id, sections[1].Header, row.Label, row.Value)], spoken, second % 15 == 0);
+            announcements.AddRange(changes.Select(change => change.Value));
+        }
+        Assert.Equal(["1 time (15 s)", "1 time (30 s)", "1 time (34 s)"], announcements);
     }
 
     [Fact]
@@ -229,6 +284,10 @@ public sealed class LiveInfoPlaybackTests
         kit.OnBeat = id => Task.FromResult(kit.Session(id, "a") with { Playback = playback });
         kit.Play(16);
         Assert.Equal("Direct Play", Value(kit, "live.stream.method"));
+        Assert.Equal("—", Value(kit, "live.stream.video"));
+        Assert.Equal("—", Value(kit, "live.stream.audio"));
+        Assert.Equal("—", Value(kit, "live.source.scan"));
+        Assert.Equal("Nothing to change: the stream plays as it comes", Value(kit, "live.stream.why.0"));
 
         kit.Player.SetInfoShown(false);
         (said, measured) = (Said(kit), kit.Screen.Measured);
@@ -239,6 +298,48 @@ public sealed class LiveInfoPlaybackTests
         kit.Player.SetInfoShown(true);
         kit.Clock.Flush();
         Assert.Equal(said + 1, Said(kit));
+    }
+
+    [Fact]
+    public void InvalidEscapedUnicodeIsMissingWithoutInterruptingPublication()
+    {
+        var kit = new ChannelKit();
+        using var document = JsonDocument.Parse("""{"method":"\uD800","audio":{"action":"copy","codec":"aac"},"reasons":[{"code":"\uDC00"}]}""");
+        kit.OnStart = (_, _) => Task.FromResult(kit.Session("s1", "a") with { Playback = document.RootElement });
+        kit.On("a");
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal("—", Value(kit, "live.stream.method"));
+        Assert.Equal("—", Value(kit, "live.stream.why.0"));
+        Assert.Equal("AAC (copy)", Value(kit, "live.stream.audio"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadingsMustStartAndFinishOnTheSameRunningPicture(bool reload)
+    {
+        var kit = new ChannelKit();
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        if (reload) kit.Show();
+        var pending = new TaskCompletionSource<LivePlayerReading>();
+        kit.Screen.PendingReading = pending.Task;
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal(1, kit.Screen.Measured);
+        if (reload) kit.Last.Say(LiveRelayEvent.EpochRetired);
+        kit.Show();
+        Assert.Equal(reload ? 2 : 1, kit.Relays.Count);
+        pending.SetResult(new(1440, 900, 640, 360, 99, 12));
+        kit.Clock.Flush();
+        foreach (var id in new[] { "video", "dropped", "bufferAhead", "behindLive" })
+            Assert.Equal("—", Value(kit, "live.player." + id));
+        kit.Screen.PendingReading = null;
+        kit.Screen.Reading = new(1440, 900, 1280, 720, 1, 4);
+        kit.Clock.Advance(1000);
+        Assert.Equal("1280×720", Value(kit, "live.player.video"));
+        Assert.Equal("1", Value(kit, "live.player.dropped"));
     }
 
     [Fact]

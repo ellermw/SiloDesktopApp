@@ -10,7 +10,7 @@ internal static class PlaybackStatsSnapshot
     internal static bool IsLiveCounter(string id) => id is
         "video.display-area" or "video.droppedFrames" or
         "stream.video-bitrate-measured" or "stream.audio-bitrate-measured" or
-        "live.player.bufferAhead" or "live.player.behindLive" or "live.player.dropped" or
+        "live.player.bufferAhead" or "live.player.behindLive" or "live.player.stalls" or "live.player.dropped" or
         "live.stream.bitrate" or "live.health.speed" or "live.health.encoder" or
         // Legacy English OSC payloads did not carry explicit row ids.
         "VIDEO INFO\nDisplay area" or "VIDEO INFO\nDropped frames" or

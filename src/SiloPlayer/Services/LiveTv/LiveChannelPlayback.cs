@@ -1375,8 +1375,14 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         _headTimer?.Dispose();
         _headTimer = null;
-        // Nobody sees them: they are right again as they come up.
-        if (!_controlsShown && HasPicture) return;
+        // Retire the subscription even when the controls are hidden (the I key still works).
+        var infoKey = Mine is LivePlaying { Resting: false } playing ? playing.LoadKey : "";
+        if (infoKey != _infoKey)
+        {
+            SetInfoShown(false);
+            _infoKey = infoKey;
+        }
+        else if (!_controlsShown && HasPicture) return;
         var now = _serverClock.NowMs;
         var times = _deps.Times();
         var color = ChannelTile.ColorOf(channel?.Color);
@@ -1417,7 +1423,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["guide"] = _deps.OpenGuide != null,
             ["channels"] = _deps.Tray != null,
             // Playback information is of a session that plays; it closes when this changes.
-            ["info"] = (Mine as LivePlaying)?.LoadKey ?? "",
+            ["info"] = _infoKey,
             ["live"] = AppStrings.Get("web.tv.player.live", null, "Live"),
             ["live_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.live", null, "Live")),
             ["golive_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.goLive", null, "Go to live")),

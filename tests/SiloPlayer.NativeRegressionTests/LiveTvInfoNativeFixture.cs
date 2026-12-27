@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 
 /// <summary>
@@ -16,7 +15,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         [
             new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse" },
             new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden", OpensIn = 1.5 },
-            new("c", "News Now", "7", "red", 0) { Program = "Evening Report" },
+            new("c", "News Now", "7", "red", 0) { Program = "Evening Report", Hangs = true },
         ], await LogoAsync());
         await WatchAsync(server, viewer => viewer.RunInfoAsync());
     }
@@ -27,7 +26,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             ItClosesByItsCloseKeyAndEscape, AnotherChannelClosesIt, ItStandsOnTheCover, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         // What the panel was last drawn with, as it is handed to the screen reader.
-        private readonly ConcurrentDictionary<string, string> _rows = new();
+        private volatile IReadOnlyDictionary<string, string> _rows = new Dictionary<string, string>();
 
         private const string Transcoded = """
             {"method":"transcode",
@@ -45,15 +44,21 @@ internal static partial class LiveTvPlaybackNativeFixture
             Mpv.ScriptMessageReceived += message =>
             {
                 if (message is not ["silo-stats-panel-rows", "open" or "update", var json]) return;
-                _rows.Clear();
+                var rows = new Dictionary<string, string>();
                 using var document = JsonDocument.Parse(json);
                 foreach (var section in document.RootElement.EnumerateArray())
                     foreach (var row in section.GetProperty("rows").EnumerateArray())
-                        _rows[row.GetProperty("id").GetString()!] = row.GetProperty("value").GetString()!;
+                        rows[row.GetProperty("id").GetString()!] = row.GetProperty("value").GetString()!;
+                _rows = rows;
             };
         }
 
-        private string Row(string id) => _rows.TryGetValue(id, out var value) ? value : "";
+        private async Task<IReadOnlyDictionary<string, string>> WaitForRows(Func<IReadOnlyDictionary<string, string>, bool> ready, string message)
+        {
+            var rows = _rows;
+            await Until(() => ready(rows = _rows), message);
+            return rows;
+        }
 
         private Task<State> PanelOpen(string message = "The panel did not come.")
             => screen.Until(state => state.Rects.ContainsKey("stats_panel"), message);
@@ -81,8 +86,9 @@ internal static partial class LiveTvPlaybackNativeFixture
             var before = await screen.ShowControls();
             await ClickAsync("btn_live_info");
             var state = await PanelOpen();
-            await Until(() => Row("live.stream.method") == "Not known yet" && Row("live.player.bufferAhead").EndsWith(" s", StringComparison.Ordinal),
-                "The panel did not say that nothing is known yet: " + Row("live.stream.method"));
+            var rows = await WaitForRows(r => r.GetValueOrDefault("live.stream.method") == "Not known yet" && r["live.player.bufferAhead"].EndsWith(" s", StringComparison.Ordinal),
+                "The panel did not say that nothing is known yet.");
+            string Row(string id) => rows[id];
             Require(Row("live.player.video") == "640×352" && Row("live.player.size").StartsWith("1440×", StringComparison.Ordinal) && Row("live.player.dropped").Length > 0
                 && Row("live.player.behindLive").EndsWith(" s", StringComparison.Ordinal) && Row("live.support.session") == server.Latest.Id,
                 $"What the player measures is not said: {Row("live.player.video")}, {Row("live.player.size")}, {Row("live.player.behindLive")}, {Row("live.support.session")}.");
@@ -98,7 +104,8 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             var session = server.Latest;
             server["a"].Playback = JsonDocument.Parse(Transcoded).RootElement.Clone();
-            await Until(() => Row("live.stream.method") == "Transcode", "A heartbeat did not bring what the server does.");
+            var rows = await WaitForRows(r => r.GetValueOrDefault("live.stream.method") == "Transcode", "A heartbeat did not bring what the server does.");
+            string Row(string id) => rows[id];
             Require(Row("live.stream.why.2").StartsWith("Passing this stream through failed", StringComparison.Ordinal) && Row("live.source.video") == "MPEG-2 Main 4.0"
                 && Row("live.health.encoder") == "59.9 fps" && Row("live.source.sampleRate") == "48,000 Hz", "The rows are not the session's: " + Row("live.source.video"));
             // The controls stay while the panel is open, long after they would have gone.
@@ -144,10 +151,10 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             await ClickAsync("stats_close");
             await PanelClosed();
-            _rows.Clear();
+            _rows = new Dictionary<string, string>();
             Press(KeyI);
             await PanelOpen("The I key did not open the panel.");
-            await Until(() => Row("live.stream.method") == "Transcode", "The panel opened again without its rows.");
+            await WaitForRows(r => r.GetValueOrDefault("live.stream.method") == "Transcode", "The panel opened again without its rows.");
             Press(KeyI);
             await PanelClosed("The I key did not close the panel.");
             Press(KeyI);
@@ -176,8 +183,6 @@ internal static partial class LiveTvPlaybackNativeFixture
             var asked = server.Count("POST", "/api/v2/tv/channels/c/session");
             Press(PageUp);
             await Until(() => server.Count("POST", "/api/v2/tv/channels/c/session") > asked && server.Latest.ChannelId == "c", "No session was started.");
-            // Its stream is never answered: the session plays, and the cover stays for the picture.
-            server.Latest.Hangs = true;
             await screen.Until(state => state.Cover && state.Name == "News Now" && state.Rects.ContainsKey("btn_live_info"), "The cover of a session that plays has no button.");
             await ClickAsync("btn_live_info");
             await PanelOpen("The panel did not open on the cover.");

@@ -50,6 +50,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         internal double? Held { get; init; }
         /// <summary>How long its source takes to open.</summary>
         internal double OpensIn { get; set; }
+        internal bool Hangs { get; init; }
         /// <summary>The session's playback member: what the server says it does with the stream. Absent until set.</summary>
         internal object? Playback { get; set; }
         /// <summary>The problem every start is answered with: its status, type and code.</summary>
@@ -78,6 +79,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         {
             (_channel, Replaces, _now) = (channel, replaces, now);
             _encoder = new(channel.Size.Width, channel.Size.Height, channel.Hue);
+            Hangs = channel.Hangs;
             _readyAt = now() + channel.OpensIn;
             _listed = Math.Max(Listed, (int)Math.Ceiling(channel.Rewind / SegmentSeconds));
             // It has been running for as long as it keeps.

@@ -4002,7 +4002,7 @@ local function tick()
     render_osc()
     if state.live_tv.on then
         -- A channel has no markers, no next episode and no waits of the library's.
-        request_cursor_visibility(state.current_alpha > 0.1)
+        request_cursor_visibility(state.stats_panel_rect ~= nil or state.current_alpha > 0.1)
         return
     end
 
@@ -8344,6 +8344,7 @@ local function setup_key_bindings()
 
     mp.add_key_binding("mbtn_left_dbl", "silo-osc-mbtn-left-dbl", function()
         -- Double-click toggles fullscreen only if NOT on the control bar
+        if state.live_tv.on_panel(state.mouse_x, state.mouse_y) then return end
         if not state.mouse_in_bar or state.current_alpha < 0.1 then
             handle_mbtn_left_dbl()
         end
@@ -8580,7 +8581,7 @@ function state.define_live_tv()
     local live = {
         -- A scheduled channel's program: the library's HUD plays it, with the channel's head, card and way to live.
         program = nil, program_names = {},
-        on = false, hud = {}, bar = { at_live = true }, cover = { on = false }, shown_cover = {}, stall = {}, tiles = {}, widths = {}, margins = {},
+        on = false, hud = {}, bar = { at_live = true }, cover = { on = false }, shown_cover = {}, stall = {}, tiles = {}, widths = {}, margins = {}, width_count = 0,
         cover_alpha = 0, picture_alpha = 0, stall_alpha = 0, last_draw = 0, names = {},
         overlay_ids = { head = 20, cover = 21, frame = 22 }, shown_bitmaps = {}, steps = 5, overhang = 4, taken = { right = 0, bottom = 0 },
     }
@@ -8626,7 +8627,10 @@ function state.define_live_tv()
         end
         local drawn = margin and drawn_width(text, size, bold, weight)
         local width = drawn and math.max(1, drawn - margin) or i18n.units(text) * size * 0.56
+        -- Live counters keep producing new strings even at a fixed resolution.
+        if live.width_count >= 1024 then live.widths, live.width_count = {}, 0 end
         live.widths[key] = width
+        live.width_count = live.width_count + 1
         return width
     end
 
@@ -8759,7 +8763,9 @@ function state.define_live_tv()
     end
 
     local function remeasure(W, H)
-        if live.measured_for ~= W * 65536 + H then live.measured_for, live.widths, live.margins = W * 65536 + H, {}, {} end
+        if live.measured_for ~= W * 65536 + H then
+            live.measured_for, live.widths, live.margins, live.width_count = W * 65536 + H, {}, {}, 0
+        end
     end
 
     function live.layout()
@@ -8978,8 +8984,8 @@ function state.define_live_tv()
     function live.mouse_down(mx, my)
         compute_layout()
         local L = state.layout
-        if live.browsing or state.current_alpha < 0.1 then return end
-        if live.press_info(mx, my) then return end
+        if live.browsing or live.press_info(mx, my) then return end
+        if state.current_alpha < 0.1 then return end
         if L.btn_exit and point_in_rect(mx, my, L.btn_exit) then
             -- Held until the same button's release, as in the library player.
             state.pressed_control = "btn_exit"
@@ -9003,7 +9009,7 @@ function state.define_live_tv()
 
     -- A click on the picture plays and pauses. There is none under the cover.
     function live.video_click(mx, my)
-        if live.cover.on or (state.current_alpha > 0.1 and live.hit(mx, my)) then return end
+        if live.cover.on or live.on_panel(mx, my) or (state.current_alpha > 0.1 and live.hit(mx, my)) then return end
         send("silo-pause-toggle")
     end
 
@@ -9760,16 +9766,29 @@ state.define_live_tv()
 function state.define_live_info()
     local live = state.live_tv
 
-    -- Whether there is a session to tell about.
-    function live.info_offered() return live.on and not live.browsing and (live.hud.info or "") ~= "" end
+    -- Leave space for the header, a scrollable viewport and the full seek target below it.
+    local function fits()
+        local sc = ui_scale()
+        return state.osd_width >= 320 * sc and state.osd_height >= 304 * sc
+    end
+
+    function live.info_offered() return live.on and not live.browsing and (live.hud.info or "") ~= "" and fits() end
+
+    local function refresh_hover()
+        if state.mouse_in_window then state.mouse_in_bar = state.hit_hud(state.mouse_x, state.mouse_y) end
+    end
 
     function live.tell_info(open)
         if (live.info_told or false) == open then return end
         live.info_told = open
         live.info, live.info_placed = nil, nil
         mp.commandv("script-message", "silo-live-info", open and "true" or "false")
-        -- The controls were held for it: their clock starts again.
-        if not open then show_osc() end
+        if not open then
+            compute_layout()
+            refresh_hover()
+        end
+        -- Reverse a fade on keyboard open; restart the idle clock on close.
+        show_osc()
     end
 
     function live.toggle_info() toggle_stats() end
@@ -9790,7 +9809,7 @@ function state.define_live_info()
         local W, H, sc = state.osd_width, state.osd_height, ui_scale()
         local roomy, head = W >= 640 * sc, state.layout.live_head
         local px = math.floor
-        local where = { x = px((roomy and 32 or 16) * sc), y = px(80 * sc), w = math.min(px(352 * sc), W - px(32 * sc)) }
+        local where = { x = px((roomy and 32 or 16) * sc), y = px(80 * sc), w = math.min(px(352 * sc), W - px(96 * sc)) }
         local top = head and head.bottom - math.max(live.head_tile(sc, roomy), live.head_lines(sc)) or H - 224 * sc
         where.max_h = px(math.max(160 * sc, top - 32 * sc - where.y))
         if live.info_low() then
@@ -9798,6 +9817,8 @@ function state.define_live_info()
             where.x = px(W - 80 * sc) - where.w
             where.max_h = px(math.max(96 * sc, H - 224 * sc))
         end
+        local bar = state.layout.live_bar
+        if bar then where.max_h = math.min(where.max_h, px(bar.y - 24 * sc) - where.y) end
         return where
     end
 
@@ -9812,11 +9833,14 @@ function state.define_live_info()
         return table.concat({ panel.x, panel.y, panel.w, panel.h }, " ")
     end
 
-    function live.on_info(mx, my)
-        local button = state.layout.btn_live_info
-        if button and point_in_rect(mx, my, button) then return true end
+    function live.on_panel(mx, my)
         local panel = live.info_told and state.stats_panel_rect
         return panel and point_in_rect(mx, my, panel) or false
+    end
+
+    function live.on_info(mx, my)
+        local button = state.layout.btn_live_info
+        return (button and point_in_rect(mx, my, button)) or live.on_panel(mx, my)
     end
 
     -- The panel takes its own presses: its Close, and nothing under it.
@@ -9836,13 +9860,18 @@ function state.define_live_info()
 
     -- render_stats hands over while a channel is on. Nothing is drawn before the first rows are here.
     function live.render_info()
-        live.tell_info(true)
         update_osd_dimensions()
         compute_layout()
+        if not fits() then
+            state.stats_visible = false
+            return render_stats()
+        end
+        live.tell_info(true)
         local where = place()
         live.info_placed = placed_as(where)
         if live.browsing or not live.info then
             state.stats_panel_rect, state.stats_scroll_max = nil, 0
+            refresh_hover()
             if state.stats_overlay then
                 state.stats_overlay.data = ""
                 state.stats_overlay:update()
@@ -9859,6 +9888,7 @@ function state.define_live_info()
             sections[#sections + 1] = { header = section.header, rows = rows }
         end
         state.draw_stats_panel(sections, where)
+        refresh_hover()
         request_tick()
     end
 
@@ -10137,7 +10167,7 @@ local function setup_script_messages()
         local my = tonumber(y) or 0
         compute_layout()
         local L = state.layout
-        local hit = state.playback_failure_visible or point_on_floating_action_button(mx, my)
+        local hit = state.playback_failure_visible or point_on_floating_action_button(mx, my) or state.live_tv.on_panel(mx, my)
         if not hit and state.current_alpha > 0.1 and L.bar_hit then
             hit = state.hit_hud(mx, my)
         end

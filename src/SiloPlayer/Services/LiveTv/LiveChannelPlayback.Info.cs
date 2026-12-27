@@ -11,6 +11,7 @@ public sealed partial class LiveChannelPlayback
 {
     private const long InfoMs = 1_000;
 
+    private string _infoKey = "";
     private bool _infoShown;
     // Counts the readings: one that was asked for before the panel closed is dropped.
     private long _infoReads;
@@ -19,7 +20,7 @@ public sealed partial class LiveChannelPlayback
 
     public void SetInfoShown(bool shown)
     {
-        if (_stopped || shown == _infoShown) return;
+        if (_stopped || shown == _infoShown || (shown && _infoKey.Length == 0)) return;
         _infoShown = shown;
         _infoReads++;
         _infoTimer?.Dispose();
@@ -34,16 +35,18 @@ public sealed partial class LiveChannelPlayback
         _infoTimer = null;
         if (_stopped || !_infoShown) return;
         var read = ++_infoReads;
-        _clock.Observe(_surface.ReadPlayerAsync, reading => SayInfo(read, reading), _ => SayInfo(read, new()));
+        // Capture readiness as well as identity: a relay reload can keep the session key.
+        var picture = _load is { Started: true } load ? load : null;
+        _clock.Observe(_surface.ReadPlayerAsync, reading => SayInfo(read, picture, reading), _ => SayInfo(read, picture, new()));
     }
 
-    private void SayInfo(long read, LivePlayerReading reading)
+    private void SayInfo(long read, Loaded? picture, LivePlayerReading reading)
     {
         if (_stopped || !_infoShown || read != _infoReads) return;
+        if (Mine is not LivePlaying { Resting: false, Session: var session }) return;
         _infoTimer = _clock.After(InfoMs, ReadInfo);
-        if (Mine is not LivePlaying { Session: var session }) return;
         // Before the first picture mpv may still name what it played before.
-        var player = _load is { Started: true }
+        var player = picture != null && picture == _load
             ? reading with { BehindLive = BehindLiveEdge() }
             : new LivePlayerReading(reading.PlayerWidth, reading.PlayerHeight);
         Say("osc-live-info", new Dictionary<string, object?>

@@ -101,6 +101,85 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void TheKeyReversesAFadeAndThePanelOwnsPressesBeforeTheNextFrame() => Assert.Equal("passed", LiveInfo("""
+        s.idle, s.pause = false, false
+        playing()
+        for _, elapsed in ipairs({1, 0.28}) do
+            handlers['osc-hide']()
+            now = now + elapsed
+            osc_test_tick()
+            assert(not s.visible and s.current_alpha < 0.1 and (s.current_alpha == 0) == (elapsed == 1), 'wrong fade state')
+            keys.I()
+            assert(s.visible and s.target_alpha == 1, 'I did not restore the HUD')
+            rows()
+            local p, close = s.stats_panel_rect, s.stats_close_rect
+            sent = {}
+            handlers['osc-video-click'](p.x + 30, p.y + 50)
+            handlers['osc-mouse-down'](close.x + 10, close.y + 10)
+            handlers['osc-mouse-up'](close.x + 10, close.y + 10)
+            handlers['osc-video-click'](close.x + 10, close.y + 10)
+            assert(not s.stats_visible and not has(all(), 'silo-pause-toggle'), 'Close lost its click during fade')
+            now = now + 1
+            osc_test_tick()
+            assert(s.current_alpha == 1 and s.osc_overlay.data ~= '', 'controls stayed hidden')
+        end
+        """));
+
+    [Fact]
+    public void TheFormerPanelDoesNotHoldTheIdleTimer() => Assert.Equal("passed", LiveInfo("""
+        s.idle, s.pause = false, false
+        playing() open()
+        local timers, timeout = {}, mp.add_timeout
+        mp.add_timeout = function(delay, fn)
+            local timer = timeout(delay, fn)
+            timers[timer] = {delay=delay, run=fn}
+            return timer
+        end
+        local p = s.stats_panel_rect
+        handlers['osc-mouse-move'](p.x + 40, p.y + 100)
+        assert(s.mouse_in_window and s.mouse_in_bar, 'not hovering over the panel')
+        keys.I()
+        assert(not s.stats_visible and s.hide_timer, 'no idle timer after close')
+        for _ = 1, 3 do
+            local timer = s.hide_timer and timers[s.hide_timer]
+            now = now + (timer and timer.delay or 3)
+            if timer then timer.run() end
+            osc_test_tick()
+        end
+        assert(not s.mouse_in_bar and not s.visible and s.current_alpha == 0, 'former panel pinned the controls')
+        """));
+
+    [Fact]
+    public void LiveMeasurementsStayBoundedAtOneResolution() => Assert.Equal("passed", LiveInfo("""
+        playing() open()
+        for i = 1, 4096 do live.wrap(tostring(i) .. ' s', 180, 14) end
+        rows('4096 s')
+        local count = 0
+        for _ in pairs(live.widths) do count = count + 1 end
+        assert(count > 0 and count <= 1024 and has(drawn(), '4096 s'), 'retained widths: ' .. count)
+        """));
+
+    [Fact]
+    public void PictureInPictureLeavesTheTimelineAndPlayAccessible() => Assert.Equal("passed", LiveInfo("""
+        playing() bar() open()
+        local native = mp.get_property_native
+        mp.get_property_native = function(name, fallback)
+            if name == 'osd-dimensions' then return {w=480, h=270} end
+            return native(name, fallback)
+        end
+        sent = {}
+        shown(1)
+        assert(not s.stats_visible and not s.stats_panel_rect and has(all(), 'silo-live-info false'), 'resize left the panel over the bar')
+        keys.I()
+        assert(not s.stats_visible and not s.layout.btn_live_info, 'offered a panel without room')
+        local b = s.layout.live_bar
+        handlers['osc-mouse-down'](b.x1 + 20, b.y)
+        assert(s.dragging_seek, 'timeline was blocked')
+        handlers['osc-mouse-up'](b.x1 + 20, b.y)
+        assert(has(press('btn_play'), 'silo-pause-toggle'), 'Play was blocked')
+        """));
+
+    [Fact]
     public void AnotherSessionNoneAndTheChannelListTakeThePanelAway() => Assert.Equal("passed", LiveInfo("""
         playing() open()
         -- The same session, said again: it stays.
