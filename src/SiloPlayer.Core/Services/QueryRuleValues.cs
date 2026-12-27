@@ -39,19 +39,27 @@ public static class QueryRuleValues
             var parts = text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             if (op == "between" && parts.Length != 2) throw new FormatException("Enter two values separated by a comma.");
             if (parts.Length == 0) throw new FormatException("Enter at least one value.");
-            return IsNumeric(field) ? parts.Select(Number).ToArray() : parts;
+            return IsNumeric(field) ? parts.Select(ParseNumber).ToArray() : parts;
         }
         if (IsBoolean(field)) return bool.TryParse(text, out var flag) ? flag : throw new FormatException("Choose True or False.");
-        if (IsNumeric(field)) return Number(text);
+        if (IsNumeric(field)) return ParseNumber(text);
         return text.Trim();
     }
 
-    private static double Number(string value) => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)
+    private static bool TryNumber(string value, out double number) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) && double.IsFinite(number);
+
+    public static double ParseNumber(string value) => TryNumber(value, out var number)
         ? number : throw new FormatException("Enter a valid number (use a dot for decimals).");
+
+    // A channel can rebuild the editor while a number is unfinished. Keep the text, not the last valid number.
+    private sealed record UnfinishedNumber(string Text);
+    public static object DraftNumber(string text) => TryNumber(text, out var number) ? number : new UnfinishedNumber(text);
 
     public static string Format(object? value) => value switch
     {
         null => "",
+        UnfinishedNumber number => number.Text,
         JsonElement { ValueKind: JsonValueKind.Array } json => string.Join(", ", json.EnumerateArray().Select(element => Format(element))),
         JsonElement { ValueKind: JsonValueKind.String } json => json.GetString() ?? "",
         JsonElement { ValueKind: JsonValueKind.True } => "true",
@@ -66,6 +74,7 @@ public static class QueryRuleValues
     public static bool HasValue(object? value) => value switch
     {
         null => false,
+        UnfinishedNumber => false,
         string text => !string.IsNullOrWhiteSpace(text),
         JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => false,
         JsonElement { ValueKind: JsonValueKind.String } json => !string.IsNullOrWhiteSpace(json.GetString()),
