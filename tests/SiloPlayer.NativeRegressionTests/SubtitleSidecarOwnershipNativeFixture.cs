@@ -1257,7 +1257,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 Call(service, "ApplySubtitleSyncState", new SubtitleSyncState
                 {
                     Key = key, MediaFileId = 42, Source = "external", Format = "srt", Timing = new(),
-                }, CancellationToken.None, false);
+                }, CancellationToken.None);
             Property(service, "IsLoading", true);
             await service.SetSubtitleTrackAndPersistAsync(1, track.Language, track);
             Property(service, "IsLoading", false);

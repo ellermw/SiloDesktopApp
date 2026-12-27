@@ -8,28 +8,20 @@ namespace SiloPlayer.Services;
 
 public partial class PlayerService
 {
-    private enum SyncCueLoad { NotApplied, Loading, Applied, Failed }
-
-    private sealed class SyncEntry : SubtitleSyncObservation
+    private sealed class SyncEntry
     {
+        public SubtitleSyncState State = new();
+        public long Revision;
         public bool TimingObserved;
-        public long LastPollOrder;
-        public bool Busy, Forbidden, Unsupported, Reading, RefreshPending, WatchOnRead;
-        public string? AnnouncedJobId, PendingOutcomeJobId;
-        public SyncCueLoad CueLoad;
-        public bool TimeoutPending, ReadFailurePending;
-        public DateTimeOffset LastReload;
+        public bool Busy, Forbidden, Unsupported, PollStopped, Reading, ReadAgain, WatchOnRead;
+        public string? Error, WatchedJobId, AnnouncedJobId;
+        public DateTimeOffset Started, LastReload;
         public SubtitleTiming? LastReloadTiming;
         public SubtitleTiming? LastAppliedTiming;
+        public DateTimeOffset? LastPush;
     }
     private readonly object _subtitleSyncGate = new();
     private readonly Dictionary<string, SyncEntry> _subtitleSyncEntries = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _subtitleSyncRemovals = new(StringComparer.Ordinal);
-    private long _subtitleSyncRemovalOrder;
-    private long _subtitleSyncInventoryOrder, _subtitleSyncAcceptedInventory;
-    private const int MaxSubtitleSyncPolls = 4;
-    private readonly HashSet<SyncEntry> _subtitleSyncPolls = [];
-    private long _subtitleSyncPollOrder;
     private CancellationTokenSource? _subtitleSyncCts;
     private ApiRequestContext? _subtitleSyncAuthority;
     private PlaybackAuthorityScope? _subtitleSyncOwner;
@@ -38,9 +30,6 @@ public partial class PlayerService
     private SubtitleSyncCapability? _subtitleSyncCapability;
     private bool _subtitleSyncInventoryError;
     private string? _subtitleSyncApplyingKey, _subtitleSyncApplyingJob;
-    private (string? Key, string? Job) _subtitleSyncNoticeOwner;
-    private SyncNoticeKind? _subtitleSyncShowingResult;
-    private long _subtitleSyncNoticeVersion;
     private readonly List<string> _subtitleSyncFiles = [];
     // Worker/CDN reads never carry account headers, including on redirect hops.
     private static readonly HttpClient SubtitleSyncDownloadClient = new(new HttpClientHandler { MaxAutomaticRedirections = 5 })
@@ -63,13 +52,7 @@ public partial class PlayerService
             _subtitleSyncSession = null; _subtitleSyncAuthority = null; _subtitleSyncOwner = null; _subtitleSyncCapability = null;
             _subtitleSyncInventoryError = false;
             _subtitleSyncApplyingKey = _subtitleSyncApplyingJob = null;
-            _subtitleSyncNoticeOwner = default;
-            _subtitleSyncShowingResult = null;
             _subtitleSyncEntries.Clear();
-            _subtitleSyncRemovals.Clear();
-            _subtitleSyncRemovalOrder = 0;
-            _subtitleSyncPolls.Clear();
-            _subtitleSyncPollOrder = 0;
             // Prefetched sidecars are deleted below with the other files; a pending
             // prefetch must not register a file after this cleanup.
             lock (_subtitleTrackStateLock)
@@ -113,65 +96,30 @@ public partial class PlayerService
     {
         try
         {
-            // Realtime can establish a job before either startup request finishes.
-            _ = ReloadSubtitleSyncInventoryAsync(ct);
+            await ReloadSubtitleSyncInventoryAsync(ct);
             while (SyncCurrent(ct))
             {
                 await Task.Delay(SubtitleSyncPolicy.PollInterval, ct);
-                PollSubtitleSync(DateTimeOffset.UtcNow, ct);
+                string[] keys;
+                lock (_subtitleSyncGate)
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    foreach (var entry in _subtitleSyncEntries.Values)
+                        if (!entry.PollStopped && SubtitleSyncPolicy.InProgress(entry.State.Sync) && now - entry.Started >= SubtitleSyncPolicy.PollLifetime)
+                        {
+                            entry.PollStopped = true; entry.Error = "Sync is taking longer than expected. Reload its status to check again.";
+                            if (entry.WatchedJobId == entry.State.Sync?.Id) SendSubtitleSyncNotice("Sync is taking longer than expected", "Reload its status to check again.", "warning");
+                        }
+                    keys = _subtitleSyncEntries.Where(pair => !pair.Value.PollStopped &&
+                        SubtitleSyncPolicy.ShouldPoll(pair.Value.State.Sync, pair.Value.Started, pair.Value.LastPush, now))
+                        .Select(pair => pair.Key).ToArray();
+                    SendSubtitleSyncState();
+                }
+                foreach (var key in keys) await ReadSubtitleSyncAsync(key, ct);
             }
         }
         catch (OperationCanceledException) { }
         catch { /* Capability/list failure is exposed as Reload in the menu. */ }
-    }
-
-    private void PollSubtitleSync(DateTimeOffset now, CancellationToken ct)
-    {
-        lock (_subtitleSyncGate)
-        {
-            if (!SyncCurrent(ct)) return;
-            foreach (var entry in _subtitleSyncEntries.Values)
-                if (entry.TryExpire(now) && entry.WatchedJobId == entry.State.Sync?.Id)
-                    entry.TimeoutPending = true;
-            ShowNextSubtitleSyncNotice();
-
-            // Snapshot the budget too: even synchronous replies must not cause a burst.
-            // Alternate priority and oldest-first slots so a busy track can't starve others.
-            var slots = MaxSubtitleSyncPolls - _subtitleSyncPolls.Count;
-            var beforeTick = _subtitleSyncPollOrder;
-            var active = _playbackManager?.CurrentSession?.SubtitleUrls.FirstOrDefault(t => t.Index == _activeSubtitleServerIndex);
-            var activeKey = active == null ? null : SubtitleSyncPolicy.Key(active);
-            int Priority(SyncEntry e) => e.State.Key == activeKey ? 0 : e.WatchedJobId == e.State.Sync?.Id ? 1 : 2;
-            // Reserve per waiting job, including temporarily fresh pushes but not suspended reads.
-            int Waiting(int priority) => _subtitleSyncEntries.Values.Count(e => Priority(e) == priority && !e.Reading && e.AwaitingPoll);
-            var reserveActive = Waiting(0);
-            var reserveWatched = Waiting(1);
-            for (var i = 0; i < slots; i++)
-            {
-                var remaining = slots - i;
-                var reserved = reserveActive + reserveWatched;
-                var prioritize = _subtitleSyncPollOrder % 2 == 0;
-                var next = _subtitleSyncEntries.Values
-                    .Where(e => e.LastPollOrder <= beforeTick && !e.Reading && e.CanPoll(now))
-                    .Where(e => remaining > reserved || Priority(e) == 0 ||
-                        (Priority(e) == 1 && remaining > reserveActive))
-                    .MinBy(e => (prioritize ? Priority(e) : 0, e.LastPollOrder));
-                if (next == null || !next.TryBeginPoll(now)) break;
-                if (Priority(next) == 0) reserveActive--;
-                if (Priority(next) == 1) reserveWatched--;
-                next.LastPollOrder = ++_subtitleSyncPollOrder;
-                _ = ReadSubtitleSyncAsync(next.State.Key, ct, automatic: true);
-            }
-            SendSubtitleSyncState();
-        }
-    }
-
-    private void RemoveSubtitleSyncEntry(SyncEntry entry)
-    {
-        // A delayed inventory must also see changes that left no live entry.
-        _subtitleSyncRemovals[entry.State.Key] = ++_subtitleSyncRemovalOrder;
-        _subtitleSyncEntries.Remove(entry.State.Key);
-        ClearSubtitleSyncNotice(entry.State);
     }
 
     private async Task ReloadSubtitleSyncInventoryAsync(CancellationToken ct)
@@ -180,13 +128,7 @@ public partial class PlayerService
         if (scope == null || !SyncCurrent(ct) || _subtitleSyncAuthority is not { } authority) return;
         var api = new SubtitleSyncApi(scope.ApiClient);
         Dictionary<string, long> revisions;
-        long removalOrder, inventoryOrder;
-        lock (_subtitleSyncGate)
-        {
-            inventoryOrder = ++_subtitleSyncInventoryOrder;
-            removalOrder = _subtitleSyncRemovalOrder;
-            revisions = _subtitleSyncEntries.ToDictionary(pair => pair.Key, pair => pair.Value.Revision);
-        }
+        lock (_subtitleSyncGate) revisions = _subtitleSyncEntries.ToDictionary(pair => pair.Key, pair => pair.Value.Revision);
         try
         {
             var capabilityTask = ReadCapabilityAsync();
@@ -196,24 +138,23 @@ public partial class PlayerService
             var inventory = await inventoryTask;
             lock (_subtitleSyncGate)
             {
-                if (!SyncCurrent(ct) || inventoryOrder < _subtitleSyncAcceptedInventory) return;
-                _subtitleSyncAcceptedInventory = inventoryOrder;
+                if (!SyncCurrent(ct)) return;
                 _subtitleSyncCapability = capability;
                 _subtitleSyncInventoryError = false;
                 foreach (var state in inventory.Subtitles)
                 {
                     if (state.MediaFileId != _subtitleSyncFile || !SubtitleSyncPolicy.IsKey(state.Key)) continue;
-                    if (_subtitleSyncRemovals.GetValueOrDefault(state.Key) > removalOrder) continue;
                     if (_subtitleSyncEntries.TryGetValue(state.Key, out var existing) &&
                         (!revisions.TryGetValue(state.Key, out var revision) || existing.Revision != revision)) continue;
                     ApplySubtitleSyncState(state, ct);
                 }
                 foreach (var pair in _subtitleSyncEntries.ToArray())
-                    if (_subtitleSyncRemovals.GetValueOrDefault(pair.Key) <= removalOrder &&
-                        !inventory.Subtitles.Any(state => state.Key == pair.Key) && revisions.TryGetValue(pair.Key, out var revision) && revision == pair.Value.Revision)
+                    if (!inventory.Subtitles.Any(state => state.Key == pair.Key) && revisions.TryGetValue(pair.Key, out var revision) && revision == pair.Value.Revision)
                     {
-                        pair.Value.Revision++; pair.Value.RefreshPending = false;
-                        RemoveSubtitleSyncEntry(pair.Value);
+                        pair.Value.Revision++; pair.Value.ReadAgain = false;
+                        _subtitleSyncEntries.Remove(pair.Key);
+                        if (_subtitleSyncApplyingKey == pair.Key)
+                        { _subtitleSyncApplyingKey = _subtitleSyncApplyingJob = null; _mpv?.SendScriptMessage("osc-subtitle-sync-notice", "{}"); }
                     }
                 SendSubtitleSyncState();
             }
@@ -221,9 +162,7 @@ public partial class PlayerService
         catch (OperationCanceledException) { }
         catch
         {
-            lock (_subtitleSyncGate)
-                if (SyncCurrent(ct) && inventoryOrder >= _subtitleSyncAcceptedInventory)
-                { _subtitleSyncInventoryError = true; SendSubtitleSyncState(); }
+            if (SyncCurrent(ct)) { _subtitleSyncInventoryError = true; SendSubtitleSyncState(); }
         }
         async Task<SubtitleSyncCapability?> ReadCapabilityAsync()
         {
@@ -233,125 +172,100 @@ public partial class PlayerService
         }
     }
 
-    private async Task ReadSubtitleSyncAsync(string key, CancellationToken ct, bool watch = false, bool automatic = false)
+    private async Task ReadSubtitleSyncAsync(string key, CancellationToken ct, bool watch = false)
     {
         var scope = _subtitleSyncOwner;
         if (scope == null || !SyncCurrent(ct) || _subtitleSyncAuthority is not { } authority) return;
         SyncEntry entry;
-        long sentRevision, pollGeneration;
+        long sentRevision = 0;
         lock (_subtitleSyncGate)
         {
             if (!_subtitleSyncEntries.TryGetValue(key, out entry!))
                 _subtitleSyncEntries[key] = entry = new() { State = new() { Key = key, MediaFileId = _subtitleSyncFile } };
             entry.WatchOnRead |= watch;
-            if (entry.Reading) { if (!automatic) entry.RefreshPending = true; return; }
+            if (entry.Reading) { entry.ReadAgain = true; return; }
             entry.Reading = true;
-            entry.RefreshPending = false;
-            sentRevision = entry.Revision;
-            pollGeneration = entry.PollGeneration;
-            if (automatic) _subtitleSyncPolls.Add(entry);
-        }
-        bool WithinDeadline() => !automatic || (entry.PollGeneration == pollGeneration && !entry.TimedOut &&
-            DateTimeOffset.UtcNow - entry.Started < SubtitleSyncPolicy.PollLifetime);
-        bool CurrentRead()
-        {
-            if (!SyncCurrent(ct) || !WithinDeadline() || !ReferenceEquals(_subtitleSyncEntries.GetValueOrDefault(key), entry)) return false;
-            if (SubtitleSyncPolicy.CanApplyObservation(sentRevision, entry.Revision)) return true;
-            // Only an independent refresh (e.g. timing changed) is owed
-            // another read. A superseded poll never queues its own retry.
-            if (!automatic) entry.RefreshPending = true;
-            return false;
         }
         try
         {
-            var result = await new SubtitleSyncApi(scope.ApiClient).GetAsync(authority, _subtitleSyncFile, key, ct);
-            lock (_subtitleSyncGate)
+            do
             {
-                if (!CurrentRead()) return;
-                if (entry.WatchOnRead && result.Body.Subtitle.Sync != null) entry.WatchedJobId = result.Body.Subtitle.Sync.Id;
-                entry.WatchOnRead = false;
-                ApplySubtitleSyncState(result.Body.Subtitle, ct);
-            }
+                long revision;
+                lock (_subtitleSyncGate) { entry.ReadAgain = false; sentRevision = revision = entry.Revision; }
+                var result = await new SubtitleSyncApi(scope.ApiClient).GetAsync(authority, _subtitleSyncFile, key, ct);
+                lock (_subtitleSyncGate)
+                {
+                    if (!SyncCurrent(ct)) return;
+                    if (!_subtitleSyncEntries.TryGetValue(key, out var observedEntry) || !ReferenceEquals(observedEntry, entry)) return;
+                    if (!SubtitleSyncPolicy.CanApplyObservation(revision, entry.Revision)) { entry.ReadAgain = true; continue; }
+                    if (entry.WatchOnRead && result.Body.Subtitle.Sync != null) entry.WatchedJobId = result.Body.Subtitle.Sync.Id;
+                    entry.WatchOnRead = false;
+                    ApplySubtitleSyncState(result.Body.Subtitle, ct);
+                }
+            } while (entry.ReadAgain && SyncCurrent(ct));
         }
         catch (OperationCanceledException) { }
         catch (ApiException ex) when (ex.StatusCode == 404)
         {
-            lock (_subtitleSyncGate)
+            lock (_subtitleSyncGate) if (SyncCurrent(ct))
             {
-                if (!CurrentRead()) return;
-                RemoveSubtitleSyncEntry(entry);
+                if (!SubtitleSyncPolicy.CanApplyObservation(sentRevision, entry.Revision)) entry.ReadAgain = true;
+                else if (_subtitleSyncEntries.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
+                {
+                    _subtitleSyncEntries.Remove(key);
+                    if (entry.WatchedJobId != null && entry.WatchedJobId == entry.State.Sync?.Id)
+                    { _subtitleSyncApplyingKey = _subtitleSyncApplyingJob = null; _mpv?.SendScriptMessage("osc-subtitle-sync-notice", "{}"); }
+                }
             }
         }
         catch
-        {
-            lock (_subtitleSyncGate)
+        { lock (_subtitleSyncGate) if (SyncCurrent(ct))
             {
-                if (!SyncCurrent(ct) || !WithinDeadline() || !entry.TryFailRead(_subtitleSyncEntries.GetValueOrDefault(key), sentRevision)) return;
-                if (entry.WatchedJobId != null && entry.WatchedJobId == entry.State.Sync?.Id)
-                {
-                    entry.ReadFailurePending = true;
-                    ShowNextSubtitleSyncNotice();
-                }
+                entry.PollStopped = true; entry.Error = "Couldn't check sync status. Reload to try again.";
+                if (entry.WatchedJobId == entry.State.Sync?.Id) SendSubtitleSyncNotice("Couldn't check sync status", "Reload to try again.", "warning");
             }
         }
         finally
         {
             lock (_subtitleSyncGate)
             {
-                if (automatic) _subtitleSyncPolls.Remove(entry);
                 entry.Reading = false;
-                if (SyncCurrent(ct))
-                {
-                    SendSubtitleSyncState();
-                    if (entry.RefreshPending && ReferenceEquals(_subtitleSyncEntries.GetValueOrDefault(key), entry))
-                        _ = ReadSubtitleSyncAsync(key, ct);
-                }
+                if (SyncCurrent(ct)) { SendSubtitleSyncState(); if (entry.ReadAgain) _ = ReadSubtitleSyncAsync(key, ct); }
             }
         }
     }
 
-    private void ApplySubtitleSyncState(SubtitleSyncState state, CancellationToken ct, bool fromPush = false)
+    private void ApplySubtitleSyncState(SubtitleSyncState state, CancellationToken ct)
     {
         if (!SyncCurrent(ct) || state.MediaFileId != _subtitleSyncFile || !SubtitleSyncPolicy.IsKey(state.Key)) return;
-        _subtitleSyncEntries.TryGetValue(state.Key, out var entry);
+        var existed = _subtitleSyncEntries.TryGetValue(state.Key, out var entry);
         entry ??= new();
+        if (state.Sync != null && !SubtitleSyncPolicy.AcceptJob(entry.State.Sync, state.Sync)) return;
         // Per-key reads create placeholders before inventory arrives. Their
         // default timing is not an observation of the already applied cues.
-        var previous = entry.State;
-        var changed = entry.TimingObserved && previous.Timing != state.Timing;
-        if (entry.Observe(state, fromPush) != SubtitleSyncUpdate.Applied) return;
-        var superseded = state.Sync is { Status: "synced" } completed && completed.Result != state.Timing;
-        if (previous.Sync?.Id != state.Sync?.Id || superseded)
-        {
-            entry.PendingOutcomeJobId = null;
-            entry.CueLoad = SyncCueLoad.NotApplied;
-            entry.TimeoutPending = false;
-            entry.ReadFailurePending = false;
-            ClearSubtitleSyncNotice(previous);
-        }
-        if (!entry.PollStopped) entry.ReadFailurePending = false;
-        entry.TimingObserved = true;
+        var changed = entry.TimingObserved && entry.State.Timing != state.Timing;
+        if (!existed || entry.State.Sync?.Id != state.Sync?.Id) { entry.Started = DateTimeOffset.UtcNow; entry.PollStopped = false; }
+        entry.State = state; entry.TimingObserved = true; entry.Revision++;
         _subtitleSyncEntries[state.Key] = entry;
         if (changed) InvalidateSubtitleTimingCache(state.Key);
         var job = state.Sync;
         var watched = job != null && job.Id == entry.WatchedJobId;
-        if (watched && SubtitleSyncPolicy.InProgress(job) && !entry.PollStopped)
-            SendSubtitleSyncNotice(state, SyncText("web.subtitles.syncNotice.trackSyncing", "Syncing {name} subtitles", SyncTrackName(state)),
-                SubtitleSyncPolicy.Phase(job!), "progress", SubtitleSyncPolicy.ProgressPercent(job!));
-        else if (watched && !superseded && job is { Status: "synced" or "already_synced" or "no_match" or "failed" } &&
-            entry.AnnouncedJobId != job.Id && entry.PendingOutcomeJobId != job.Id)
+        if (watched && SubtitleSyncPolicy.InProgress(job))
+            SendSubtitleSyncNotice(SyncText("web.subtitles.syncNotice.trackSyncing", "Syncing {name} subtitles", SyncTrackName(state)),
+                SubtitleSyncPolicy.Phase(job!), "progress", (int)Math.Round(Math.Clamp(job!.Progress ?? 0, 0, 1) * 100));
+        else if (watched && entry.AnnouncedJobId != job!.Id)
         {
-            entry.PendingOutcomeJobId = job.Id;
+            entry.AnnouncedJobId = job.Id;
             if (job.Status == "synced" && IsActiveSyncKey(state.Key))
             {
-                entry.CueLoad = SyncCueLoad.Loading;
-                SendSubtitleSyncNotice(state, AppStrings.Get("web.subtitles.syncNotice.applying", fallback: "Applying new timing…"), "", "progress", 100, SyncNoticeKind.Applying);
-                _ = FinishSubtitleApplyingAfterBoundAsync(entry, state, ct);
+                _subtitleSyncApplyingKey = state.Key; _subtitleSyncApplyingJob = job.Id;
+                SendSubtitleSyncNotice(AppStrings.Get("web.subtitles.syncNotice.applying", fallback: "Applying new timing…"), "", "progress", 100, applying: true);
+                _ = FinishSubtitleApplyingAfterBoundAsync(state.Key, job.Id, ct);
                 _ = ReloadCorrectedSubtitleAsync(entry, ct, own: true);
             }
-            else ShowNextSubtitleSyncNotice();
+            else SendSubtitleSyncOutcome(state);
         }
-        if (changed && IsActiveSyncKey(state.Key) && (superseded || !watched || job?.Status != "synced"))
+        if (changed && IsActiveSyncKey(state.Key) && !(watched && job?.Status == "synced"))
             _ = ReloadCorrectedSubtitleAsync(entry, ct, own: false);
         SendSubtitleSyncState();
     }
@@ -400,7 +314,7 @@ public partial class PlayerService
         if (action is "reload" or "refresh")
         {
             lock (_subtitleSyncGate)
-                foreach (var entry in _subtitleSyncEntries.Values) { entry.Error = null; entry.RestartPolling(DateTimeOffset.UtcNow); entry.LastReloadTiming = null; }
+                foreach (var entry in _subtitleSyncEntries.Values) { entry.Error = null; entry.PollStopped = false; entry.Started = DateTimeOffset.UtcNow; entry.LastReloadTiming = null; }
             await ReloadSubtitleSyncInventoryAsync(ct);
             SyncEntry? active;
             lock (_subtitleSyncGate) active = _subtitleSyncEntries.Values.FirstOrDefault(entry => IsActiveSyncKey(entry.State.Key));
@@ -474,7 +388,8 @@ public partial class PlayerService
         {
             if (!_subtitleSyncEntries.TryGetValue(key, out var entry))
             { _ = ReadSubtitleSyncAsync(key, ct); return; }
-            if (timingChanged) { entry.LastPush = DateTimeOffset.UtcNow; entry.Revision++; _ = ReadSubtitleSyncAsync(key, ct); return; }
+            entry.LastPush = DateTimeOffset.UtcNow;
+            if (timingChanged) { entry.Revision++; _ = ReadSubtitleSyncAsync(key, ct); return; }
             var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
                 NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString };
             try
@@ -484,7 +399,7 @@ public partial class PlayerService
                     StoredSubtitleId = entry.State.StoredSubtitleId,
                     Timing = payload.GetProperty("timing").Deserialize<SubtitleTiming>(options) ?? entry.State.Timing,
                     Sync = payload.TryGetProperty("job", out var job) ? job.Deserialize<SubtitleSyncJob>(options) : entry.State.Sync };
-                ApplySubtitleSyncState(next, ct, fromPush: true);
+                ApplySubtitleSyncState(next, ct);
             }
             catch (JsonException) { _ = ReadSubtitleSyncAsync(key, ct); }
             catch (KeyNotFoundException) { _ = ReadSubtitleSyncAsync(key, ct); }
@@ -501,8 +416,8 @@ public partial class PlayerService
         // must not repeatedly attach the same corrected cues.
         if (entry.LastReloadTiming == timing && DateTimeOffset.UtcNow - entry.LastReload < TimeSpan.FromSeconds(5))
         {
-            if (own && entry.LastAppliedTiming == timing)
-                FinishSubtitleCueLoad(entry, state, SyncCueLoad.Applied);
+            if (own && IsApplyingOwnedTiming(entry, entry.LastAppliedTiming))
+                SendSubtitleSyncOutcome(entry.State);
             return;
         }
         entry.LastReload = DateTimeOffset.UtcNow;
@@ -559,12 +474,7 @@ public partial class PlayerService
             lock (_subtitleSyncGate)
             lock (_subtitleTrackStateLock)
             {
-                if (!SyncCurrent(ct) || entry.State.Timing != timing || _mpv == null) return;
-                if (!IsActiveSyncKey(state.Key))
-                {
-                    FinishSubtitleCueLoad(entry, state, SyncCueLoad.NotApplied);
-                    return;
-                }
+                if (!SyncCurrent(ct) || entry.State.Timing != timing || !IsActiveSyncKey(state.Key) || _mpv == null) return;
                 var index = pair.Value.Track.Index;
                 _loadedExternalSubtitleSids.TryGetValue(index, out var oldSid);
                 var mpv = _mpv;
@@ -607,20 +517,18 @@ public partial class PlayerService
                 _prefetchedSubtitleFiles[index] = path;
                 _subtitleSyncFiles.Add(path); path = null;
                 entry.LastAppliedTiming = timing;
-                // The matching timing read can have started before the watched job was known.
-                if (!FinishSubtitleCueLoad(entry, entry.State, SyncCueLoad.Applied) && !own &&
-                    !(entry.State.Sync is { Trigger: "auto", Status: "synced" } job && job.Result == timing))
-                    SendSubtitleSyncNotice(entry.State, AppStrings.Get("web.subtitles.syncNotice.timingUpdated", fallback: "Subtitle timing updated"), "", "info");
+                if (IsApplyingOwnedTiming(entry, timing)) SendSubtitleSyncOutcome(entry.State);
+                else if (!own && !(entry.State.Sync is { Trigger: "auto", Status: "synced" } job && job.Result == timing))
+                    SendSubtitleSyncNotice(AppStrings.Get("web.subtitles.syncNotice.timingUpdated", fallback: "Subtitle timing updated"), "", "info");
             }
         }
         catch (Exception) when (SyncCurrent(ct))
         {
             lock (_subtitleSyncGate)
             {
-                if (!SyncCurrent(ct) || entry.State.Timing != timing || entry.State.Sync?.Id != state.Sync?.Id) return;
                 entry.Error = "Timing changed, but the new cues couldn't load. Reload to try again.";
                 SendSubtitleSyncState();
-                FinishSubtitleCueLoad(entry, state, SyncCueLoad.Failed);
+                if (_subtitleSyncApplyingKey == state.Key && _subtitleSyncApplyingJob == state.Sync?.Id) SendSubtitleSyncNotice("Couldn't load the synced subtitles", "Your current subtitles are still showing.", "warning");
             }
         }
         catch { /* Playback ownership changed while a cue download was finishing. */ }
@@ -651,52 +559,18 @@ public partial class PlayerService
         }
     }
 
-    // Keep pending work on its live entry so removal or a session change retires it.
-    private void ShowNextSubtitleSyncNotice()
+    private void SendSubtitleSyncOutcome(SubtitleSyncState state)
     {
-        if (_subtitleSyncApplyingKey != null || _subtitleSyncShowingResult != null ||
-            _subtitleSyncCts is not { } owner || !SyncCurrent(owner.Token)) return;
-        foreach (var entry in _subtitleSyncEntries.Values)
-            if (entry.PendingOutcomeJobId is { } id && entry.WatchedJobId == id && entry.State.Sync?.Id == id &&
-                entry.CueLoad != SyncCueLoad.Loading)
-            {
-                SendSubtitleSyncOutcome(entry);
-                return;
-            }
-        foreach (var entry in _subtitleSyncEntries.Values)
-        {
-            if (!entry.TimeoutPending) continue;
-            entry.TimeoutPending = false;
-            if (!entry.TimedOut || entry.WatchedJobId != entry.State.Sync?.Id) continue;
-            SendSubtitleSyncNotice(entry.State, "Sync is taking longer than expected", "Reload its status to check again.", "warning", kind: SyncNoticeKind.Timeout);
-            return;
-        }
-        foreach (var entry in _subtitleSyncEntries.Values)
-        {
-            if (!entry.ReadFailurePending) continue;
-            entry.ReadFailurePending = false;
-            if (!entry.PollStopped || entry.TimedOut || entry.WatchedJobId == null || entry.WatchedJobId != entry.State.Sync?.Id) continue;
-            SendSubtitleSyncNotice(entry.State, "Couldn't check sync status", "Reload to try again.", "warning", kind: SyncNoticeKind.ReadFailure);
-            return;
-        }
-    }
-
-    private void SendSubtitleSyncOutcome(SyncEntry entry)
-    {
-        var state = entry.State;
-        void Outcome(string title, string detail, string tone) => SendSubtitleSyncNotice(state, title, detail, tone, kind: SyncNoticeKind.Outcome);
         // useSubtitleSyncFeedback.ts: the track's language name, else its label, else "Subtitles".
         var name = SyncTrackName(state);
         switch (state.Sync?.Status)
         {
-            case "synced" when entry.CueLoad == SyncCueLoad.Failed:
-                Outcome("Couldn't load the synced subtitles", "Your current subtitles are still showing.", "warning"); break;
-            case "synced": Outcome(entry.CueLoad == SyncCueLoad.Applied && IsActiveSyncKey(state.Key) ? AppStrings.Get("web.subtitles.syncNotice.synced", fallback: "Subtitles synced")
+            case "synced": SendSubtitleSyncNotice(IsActiveSyncKey(state.Key) ? AppStrings.Get("web.subtitles.syncNotice.synced", fallback: "Subtitles synced")
                 : SyncText("web.subtitles.syncNotice.trackSynced", "{name} subtitles synced", name), SubtitleSyncPolicy.Describe(state.Timing), "success"); break;
-            case "already_synced": Outcome(SyncText("web.subtitles.syncNotice.trackAlreadyMatches", "{name} subtitles already match the audio", name), "", "info"); break;
-            case "no_match": Outcome(SyncText("web.subtitles.syncNotice.trackNoMatch", "{name} subtitles don't match the audio", name),
+            case "already_synced": SendSubtitleSyncNotice(SyncText("web.subtitles.syncNotice.trackAlreadyMatches", "{name} subtitles already match the audio", name), "", "info"); break;
+            case "no_match": SendSubtitleSyncNotice(SyncText("web.subtitles.syncNotice.trackNoMatch", "{name} subtitles don't match the audio", name),
                 AppStrings.Get("web.subtitles.syncNotice.noMatchDetail", fallback: "They're probably for another release. The timing wasn't changed."), "warning"); break;
-            case "failed": Outcome(SyncText("web.subtitles.syncNotice.trackFailed", "Couldn't sync {name} subtitles", name), SubtitleSyncPolicy.Failure(state.Sync.Failure), "warning"); break;
+            case "failed": SendSubtitleSyncNotice(SyncText("web.subtitles.syncNotice.trackFailed", "Couldn't sync {name} subtitles", name), SubtitleSyncPolicy.Failure(state.Sync.Failure), "warning"); break;
         }
     }
 
@@ -707,88 +581,29 @@ public partial class PlayerService
 
     private static string SyncText(string key, string english, string name)
         => AppStrings.Get(key, new Dictionary<string, object?> { ["name"] = name }, fallback: english.Replace("{name}", name, StringComparison.Ordinal));
+    private bool IsApplyingOwnedTiming(SyncEntry entry, SubtitleTiming? loadedTiming)
+        => _subtitleSyncApplyingKey == entry.State.Key && _subtitleSyncApplyingJob == entry.State.Sync?.Id &&
+            SubtitleSyncPolicy.ShouldAnnounceAppliedTiming(entry.State, entry.WatchedJobId, entry.AnnouncedJobId, loadedTiming);
 
-    // Cue requests outlive overlay ownership when the viewer switches tracks.
-    private bool FinishSubtitleCueLoad(SyncEntry entry, SubtitleSyncState state, SyncCueLoad result)
-    {
-        if (entry.CueLoad != SyncCueLoad.Loading && result != SyncCueLoad.Applied) return false;
-        if (!ReferenceEquals(_subtitleSyncEntries.GetValueOrDefault(state.Key), entry) ||
-            entry.PendingOutcomeJobId != state.Sync?.Id ||
-            !SubtitleSyncPolicy.ShouldAnnounceAppliedTiming(entry.State, entry.WatchedJobId, entry.PendingOutcomeJobId, state.Timing)) return false;
-        entry.CueLoad = result;
-        if (_subtitleSyncApplyingKey == state.Key && _subtitleSyncApplyingJob == state.Sync?.Id) SendSubtitleSyncOutcome(entry);
-        else ShowNextSubtitleSyncNotice();
-        return true;
-    }
-
-    private async Task FinishSubtitleApplyingAfterBoundAsync(SyncEntry entry, SubtitleSyncState state, CancellationToken ct)
+    private async Task FinishSubtitleApplyingAfterBoundAsync(string key, string jobId, CancellationToken ct)
     {
         try
         {
             await Task.Delay(SubtitleSyncPolicy.ApplyingLifetime, ct);
             lock (_subtitleSyncGate)
-                if (SyncCurrent(ct)) FinishSubtitleCueLoad(entry, state, SyncCueLoad.Failed);
+            {
+                if (!SyncCurrent(ct) || _subtitleSyncApplyingKey != key || _subtitleSyncApplyingJob != jobId ||
+                    !_subtitleSyncEntries.TryGetValue(key, out var entry) || entry.WatchedJobId != jobId || entry.State.Sync?.Id != jobId) return;
+                if (entry.Error != null) SendSubtitleSyncNotice("Couldn't load the synced subtitles", "Your current subtitles are still showing.", "warning");
+                else SendSubtitleSyncOutcome(entry.State);
+            }
         }
         catch (OperationCanceledException) { }
     }
-
-    private void ClearSubtitleSyncNotice(SubtitleSyncState state)
+    private void SendSubtitleSyncNotice(string title, string detail, string tone, int? percent = null, bool applying = false)
     {
-        if (_subtitleSyncNoticeOwner != (state.Key, state.Sync?.Id)) return;
-        _subtitleSyncNoticeOwner = default;
-        _subtitleSyncShowingResult = null;
-        _subtitleSyncNoticeVersion++;
-        _subtitleSyncApplyingKey = _subtitleSyncApplyingJob = null;
-        _mpv?.SendScriptMessage("osc-subtitle-sync-notice", "{}");
-        ShowNextSubtitleSyncNotice();
-    }
-
-    private async Task ReleaseSubtitleSyncResultAsync(long version, string tone, CancellationToken ct)
-    {
-        // Match osc-subtitle-sync-notice's auto-dismiss timer in silo-osc.lua.
-        try { await Task.Delay(TimeSpan.FromSeconds(tone == "warning" ? 9 : 6), ct); }
-        catch (OperationCanceledException) { return; }
-        lock (_subtitleSyncGate)
-        {
-            if (!SyncCurrent(ct) || version != _subtitleSyncNoticeVersion) return;
-            _subtitleSyncShowingResult = null;
-            _subtitleSyncNoticeOwner = default;
-            ShowNextSubtitleSyncNotice();
-        }
-    }
-
-    private enum SyncNoticeKind { Update, Applying, Outcome, Timeout, ReadFailure }
-
-    private void SendSubtitleSyncNotice(SubtitleSyncState state, string title, string detail, string tone, int? percent = null,
-        SyncNoticeKind kind = SyncNoticeKind.Update)
-    {
-        // While corrected cues load, unrelated jobs still update their menu rows,
-        // but only the applying job (or a new active application) owns the overlay.
-        var applying = kind == SyncNoticeKind.Applying;
-        if (!applying && _subtitleSyncShowingResult != null) return;
-        if (!applying && _subtitleSyncApplyingKey != null &&
-            (kind != SyncNoticeKind.Outcome || _subtitleSyncNoticeOwner != (state.Key, state.Sync?.Id))) return;
-        if (_mpv == null || _subtitleSyncCts is not { } owner || !SyncCurrent(owner.Token)) return;
-        // Applying replaces the OSC timer. Replay the interrupted result for a full interval.
-        if (applying && _subtitleSyncShowingResult is { } interrupted && _subtitleSyncNoticeOwner is (string key, string id) &&
-            _subtitleSyncEntries.TryGetValue(key, out var previous) && previous.WatchedJobId == id && previous.State.Sync?.Id == id)
-        {
-            if (interrupted == SyncNoticeKind.Timeout) previous.TimeoutPending = true;
-            else if (interrupted == SyncNoticeKind.ReadFailure) previous.ReadFailurePending = true;
-            else { previous.PendingOutcomeJobId = id; previous.AnnouncedJobId = null; }
-        }
-        _subtitleSyncNoticeVersion++;
-        _subtitleSyncNoticeOwner = (state.Key, state.Sync?.Id);
-        _subtitleSyncApplyingKey = applying ? state.Key : null;
-        _subtitleSyncApplyingJob = applying ? state.Sync?.Id : null;
-        _mpv.SendScriptMessage("osc-subtitle-sync-notice", JsonSerializer.Serialize(new Dictionary<string, object?>
+        if (!applying) _subtitleSyncApplyingKey = _subtitleSyncApplyingJob = null;
+        _mpv?.SendScriptMessage("osc-subtitle-sync-notice", JsonSerializer.Serialize(new Dictionary<string, object?>
         { ["title"] = title, ["detail"] = detail, ["tone"] = tone, ["percent"] = percent }));
-        if (kind == SyncNoticeKind.Outcome && _subtitleSyncEntries.TryGetValue(state.Key, out var entry))
-        {
-            entry.AnnouncedJobId = state.Sync?.Id;
-            entry.PendingOutcomeJobId = null;
-        }
-        _subtitleSyncShowingResult = kind is SyncNoticeKind.Outcome or SyncNoticeKind.Timeout or SyncNoticeKind.ReadFailure ? kind : null;
-        if (_subtitleSyncShowingResult != null) _ = ReleaseSubtitleSyncResultAsync(_subtitleSyncNoticeVersion, tone, owner.Token);
     }
 }
