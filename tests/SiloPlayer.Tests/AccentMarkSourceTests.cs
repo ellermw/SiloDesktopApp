@@ -64,6 +64,7 @@ public sealed class AccentMarkSourceTests
     }
 
     [Theory]
+    [InlineData("Controls/DownloadRow.cs", "\"ready\" => Theme(\"AccentTextBrush\")")]
     [InlineData("Controls/EpisodeCardCaption.cs", "current ? \"AccentTextBrush\"")]
     [InlineData("Controls/LandscapeCard.xaml.cs", "BadgeText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[\"AccentTextBrush\"]")]
     [InlineData("Views/ItemDetailPage.SeriesCards.cs", "Foreground = upcoming ? SeriesBrush(\"AccentTextBrush\")")]

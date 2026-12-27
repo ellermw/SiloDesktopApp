@@ -48,7 +48,7 @@ internal static class AccentMarksNativeFixture
         using var services = new ServiceCollection()
             .AddSingleton(images).AddSingleton(http).AddSingleton(client).AddSingleton(api).AddSingleton(settings).AddSingleton(theme).AddSingleton(accessibility).AddSingleton(vm)
             .AddSingleton(new CatalogApi(client)).AddSingleton(new AuthApi(client)).AddSingleton(new RequestsApi(client))
-            .AddTransient<CalendarViewModel>().AddSingleton(new DownloadsApi(client)).AddTransient<DownloadsViewModel>()
+            .AddTransient<CalendarViewModel>()
             .AddSingleton(new AuthService(client, new AuthApi(client))).AddSingleton(new CardOverlayService(api))
             .AddSingleton(new UICustomizationService(api)).AddSingleton(new ToastService())
             .BuildServiceProvider();
@@ -203,7 +203,11 @@ internal static class AccentMarksNativeFixture
         var card = new LandscapeCard { Width = 315, MediaItem = new() { ContentId = "premiere", Type = "episode", Title = "Pilot",
             SeasonNumber = 1, EpisodeNumber = 1, ItemSource = "next_up", Badges = ["season_premiere"] } };
         var activity = new ServerActivityButton();
-        var samples = new StackPanel { Children = { card, activity } };
+        var download = new DownloadRow();
+        void ShowDownload(string status, bool saving) => download.Show("sample", status, saving,
+            DownloadPresentation.Row(new Download { Status = status }, null, null, false, saving, date => date));
+        ShowDownload("ready", saving: false);
+        var samples = new StackPanel { Children = { card, activity, download } };
         parent.Children.Add(samples);
         try
         {
@@ -213,15 +217,20 @@ internal static class AccentMarksNativeFixture
             var icons = ((Grid)trigger.Content).Children.OfType<Viewbox>().ToArray();
             var active = Stroke(icons[1]);
             Require(ColorOf(premiere.Background) == "#ffffff" && ColorOf(active) == "#ffffff", "Expected a bright starting palette.");
+            var downloadCard = (Border)download.Content;
+            var info = ((Grid)downloadCard.Child).Children.OfType<Grid>().Single(grid => Grid.GetColumn(grid) == 1);
+            var meta = info.Children.OfType<Grid>().Single(grid => Grid.GetRow(grid) == 2);
+            var badge = meta.Children.OfType<Border>().Single();
+            void CheckDownload() => CheckBadge(badge, (TextBlock)badge.Child, ColorOf(downloadCard.Background), .15);
+            CheckDownload();
             handler.Accent = "#242424";
             await theme.SyncFromServerAsync();
             Require(ColorOf(premiere.BorderBrush) == handler.Accent && ColorOf(active) == Resource("AccentTextBrush"), "Mounted controls retained the old accent.");
             CheckBadge(premiere, (TextBlock)premiere.Child, Page, .2);
 
-            var download = (Border)Invoke(new DownloadsPage(), "CreateDownloadRow", new Download { Status = "ready" });
-            var info = ((Grid)download.Child).Children.OfType<StackPanel>().First();
-            var ready = info.Children.OfType<StackPanel>().Single().Children.OfType<Border>().Single();
-            CheckBadge(ready, (TextBlock)ready.Child, ColorOf(download.Background), .15);
+            CheckDownload();
+            ShowDownload("completed", saving: true);
+            CheckDownload();
 
             var assembly = typeof(ThemeService).Assembly;
             var autoscan = assembly.GetType("SiloPlayer.Views.Admin.AutoscanUi", true)!;
@@ -238,6 +247,7 @@ internal static class AccentMarksNativeFixture
 
             handler.Accent = "#000000";
             await theme.SyncFromServerAsync();
+            CheckDownload();
             var calendar = new CalendarPage();
             foreach (var kind in new[] { "series_premiere", "season_premiere" })
             {
