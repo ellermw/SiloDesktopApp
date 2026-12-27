@@ -197,6 +197,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
     internal ConcurrentQueue<Call> Calls { get; } = new();
     internal volatile Func<Call, Task>? BeforeReply;
     internal volatile bool SingleStream;
+    internal volatile bool TvAllowed = true;
     internal volatile int SubtitleOffsetMs;
     internal volatile string? LastChannel;
     internal volatile string Revision = "lineup-1";
@@ -285,7 +286,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         switch (call.Method, string.Join('/', parts.Skip(2)))
         {
             case ("GET", "tv/capabilities"):
-                await JsonAsync(context, 200, new { state = "available", allowed = true, supported_modes = Channels.Any(channel => channel.Schedule != null) ? new[] { "scheduled", "live" } : ["live"], timeshift_window_seconds = 1800, live_stall_reports = true, revision = "one" });
+                await JsonAsync(context, 200, new { state = "available", allowed = TvAllowed, supported_modes = Channels.Any(channel => channel.Schedule != null) ? new[] { "scheduled", "live" } : ["live"], timeshift_window_seconds = 1800, live_stall_reports = true, revision = "one" });
                 return;
             case ("GET", "playback/capabilities"):
                 await JsonAsync(context, 200, new { allowed = true, state = "available", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1" }, installation_id = Installation });

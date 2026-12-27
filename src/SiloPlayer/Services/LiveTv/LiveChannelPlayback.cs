@@ -1367,6 +1367,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         PublishStall();
         var browsing = _browsing ? FormattableString.Invariant($"true {_besideList.Right:0.####} {_besideList.Bottom:0.####}") : "false";
         if (browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = browsing).Split(' '));
+        TellDock();
     }
 
     private void PublishHead(TvPlayChannel? channel)
@@ -1417,7 +1418,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["live"] = AppStrings.Get("web.tv.player.live", null, "Live"),
             ["live_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.live", null, "Live")),
             ["golive_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.goLive", null, "Go to live")),
-            ["guide_text"] = AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
+            ["guide_text"] = _deps.ShowInGuide == null ? AppStrings.Get("web.tv.view.onNow", null, "On Now")
+                : AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
             ["channels_text"] = AppStrings.Get("web.tv.player.channels", null, "Channels"),
             ["buttons"] = ExtraButtons.Select(button => new Dictionary<string, object?>
             {
@@ -1461,7 +1463,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         _coverTimer?.Dispose();
         _coverTimer = null;
-        var cover = HasPicture ? null : Cover();
+        var cover = _coverSaid = HasPicture ? null : Cover();
         Say("osc-live-cover", new Dictionary<string, object?>
         {
             ["on"] = cover != null,
