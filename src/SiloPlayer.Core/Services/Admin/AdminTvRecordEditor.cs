@@ -23,6 +23,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     private string? _error;
     private bool _saveFailed;
     private HeldScope? _askingHeld;
+    private readonly HashSet<string> _invalidEtags = new(StringComparer.Ordinal);
+    private int _detailRead, _acceptedRead, _missingThrough;
 
     private protected AdminTvRecordEditor(AdminTvSourcesApi api, AdminTvSourcesStore store, AdminMonitorAuthority authority, TimeProvider? time) : base(api, store, authority, time) { }
 
@@ -41,7 +43,11 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     /// <summary>The record or its lists moved: what the page reads beside them is read again.</summary>
     private protected virtual void ListsChanged() { }
     /// <summary>A replacement was saved or the stored configuration may have changed elsewhere.</summary>
-    private protected virtual void ConfigurationChanged(string? invalidatedEtag = null) { }
+    private protected virtual void ConfigurationChanged(string? invalidatedEtag = null)
+    {
+        if (invalidatedEtag != null) _invalidEtags.Add(invalidatedEtag);
+        if (DetailMissing || _askingHeld?.Etag == invalidatedEtag) _askingHeld = null;
+    }
 
     public abstract AdminTvAddressKind AddressKind { get; }
 
@@ -105,6 +111,24 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     }
 
     private protected virtual void Loaded() { }
+
+    private protected bool DetailMissing => _missingThrough != 0;
+
+    // A detail 404 overrides the cached row, but not a later accepted read. Keep the form for recovery.
+    private protected async Task<(TRecord Record, int Read)> ReadDetailAsync(MonitorAuthorityLease owner)
+    {
+        var read = ++_detailRead;
+        try { return (await ReadAsync(owner, Id, owner.Token), read); }
+        catch (ApiException error) when (error.StatusCode == 404)
+        {
+            if (IsMine(owner) && !IsDeleted && read > _acceptedRead)
+            {
+                _missingThrough = _detailRead;
+                ConfigurationChanged();
+            }
+            throw;
+        }
+    }
 
     private protected bool IsMine(MonitorAuthorityLease owner) => owner.IsCurrent && ReferenceEquals(owner, Owner);
 
@@ -301,11 +325,11 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         Raise();
         try
         {
-            var latest = await ReadAsync(owner, Id, owner.Token);
+            var (latest, read) = await ReadDetailAsync(owner);
             if (!IsMine(owner)) return;
             HasConflict = false;
             ClearError();
-            Carry(record, latest, say: true);
+            Carry(record, latest, read, say: true);
         }
         catch (Exception error)
         {
@@ -321,8 +345,14 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     /// Carries the form over to a newer record, field by field: an edit stays, and every field left alone takes the newer value, so that a later save
     /// does not write an old value back over someone else's change.
     /// </summary>
-    private void Carry(TRecord previous, TRecord latest, bool say)
+    private void Carry(TRecord previous, TRecord latest, int read, bool say)
     {
+        // Only a read begun after the last 404 and accepted by the editor can restore the source.
+        if (latest.Id == Id && read > _missingThrough)
+        {
+            _acceptedRead = Math.Max(_acceptedRead, read);
+            _missingThrough = 0;
+        }
         if (previous.Etag != latest.Etag) ConfigurationChanged();
         Record = latest;
         var (next, outcome) = AdminTvReloadOutcome.Rebase(Fields, Draft!, DraftOf(previous), DraftOf(latest));
@@ -351,7 +381,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         if (Record is not { } asked || Owner is not { IsCurrent: true } owner) return;
         try
         {
-            var latest = await ReadAsync(owner, Id, owner.Token);
+            var (latest, read) = await ReadDetailAsync(owner);
             // A write that landed meanwhile is newer than this read: the read is dropped. The form is as it is now, not as it was when this was asked.
             if (!IsMine(owner) || Record.Etag != asked.Etag || HasConflict || IsDeleting || IsDeleted) return;
             var previous = Record;
@@ -363,7 +393,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
                 else EnterConflict(previous.Etag);
                 return;
             }
-            Carry(previous, latest, say: false);
+            Carry(previous, latest, read, say: false);
         }
         finally
         {
@@ -440,8 +470,13 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     public string? HeldText => Held is { } held ? Health.HeldText(held) : null;
     public string? HeldAgainText => Held is { } held ? Health.HeldAgainText(held) : null;
 
+    // Both testing and applying a hold send only the ID. Never use a configuration known to be obsolete.
+    private protected TRecord? TrustedStatus => !DetailMissing && Status is { ConfigPresent: true } status
+        && !string.IsNullOrWhiteSpace(status.Etag) && !status.Etag.StartsWith("W/", StringComparison.Ordinal)
+        && !_invalidEtags.Contains(status.Etag) ? status : null;
+    public bool CanApplyHeld => CanRefresh && CurrentHeldScope != null;
     private sealed record HeldScope(string Etag, AdminTvHeldRefresh Held, long? RemoveAfterDays);
-    private HeldScope? CurrentHeldScope => Status is { ConfigPresent: true } status && Health.Held(status) is { } held
+    private HeldScope? CurrentHeldScope => TrustedStatus is { } status && Health.Held(status) is { } held
         ? new(status.Etag, held, status is AdminTvSourceRecord source ? source.RemoveUnlistedAfterDays : null) : null;
 
     /// <summary>The question before it is applied anyway, while it is asked.</summary>
@@ -552,6 +587,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         LoadError = DeleteError = null;
         _deleteRecord = null;
         _askingHeld = null;
+        _invalidEtags.Clear();
+        _detailRead = _acceptedRead = _missingThrough = 0;
         NameMissing = NotFound = IsBusy = HasConflict = IsSwitching = IsDeleting = IsDeleted = false;
         ClearError();
     }

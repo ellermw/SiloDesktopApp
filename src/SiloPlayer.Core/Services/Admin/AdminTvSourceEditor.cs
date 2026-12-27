@@ -34,17 +34,8 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     /// <summary>Moves with every new address: a test answers for the one that was stored when it began.</summary>
     private int _addressVersion;
     private string? _testEtag;
-    private readonly HashSet<string> _invalidTestEtags = new(StringComparer.Ordinal);
-    private bool _testSourceMissing;
 
-    private protected override async Task<AdminTvSourceRecord> ReadAsync(MonitorAuthorityLease owner, string id, CancellationToken ct)
-    {
-        // Only a detail read started after the verification 404 can restore testing.
-        var missing = _testSourceMissing;
-        var record = await Api.SourceAsync(owner, id, ct);
-        if (missing && IsMine(owner) && record.Id == id) _testSourceMissing = false;
-        return record;
-    }
+    private protected override Task<AdminTvSourceRecord> ReadAsync(MonitorAuthorityLease owner, string id, CancellationToken ct) => Api.SourceAsync(owner, id, ct);
 
     private protected override Task<AdminTvSourceRecord> WriteAsync(MonitorAuthorityLease owner, AdminTvSourceRecord record, JsonObject patch, CancellationToken ct) =>
         Api.UpdateSourceAsync(owner, record, patch, ct);
@@ -250,9 +241,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     // --- Trying the stored address --------------------------------------------------------
 
     // On a timestamp tie a cached list and a fresh detail read can disagree. Wait for the list to catch up.
-    private AdminTvSourceRecord? TestSource => !IsDeleted && !_testSourceMissing && Status is { ConfigPresent: true } status
-        && !string.IsNullOrWhiteSpace(status.Etag) && !status.Etag.StartsWith("W/", StringComparison.Ordinal)
-        && !_invalidTestEtags.Contains(status.Etag) && status.Etag == SectionSource?.Etag ? status : null;
+    private AdminTvSourceRecord? TestSource => !IsDeleted && TrustedStatus is { } status && status.Etag == SectionSource?.Etag ? status : null;
     private bool TestIsCurrent => _testEtag != null && _testEtag == TestSource?.Etag;
     private AdminTvSourcesTestResult? _tested;
     private string? _testError;
@@ -260,12 +249,12 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     public bool CanTest => !IsTesting && TestSource != null;
     public string TestLabel => Text.T(IsTesting ? "live.test.running" : "live.test.run");
     public AdminTvSourceTestText? Tested => _tested != null && TestIsCurrent ? Health.TestText(_tested) : null;
-    public string? TestError => _testSourceMissing ? Text.T("live.detail.notFoundTitle") : _testError != null && TestIsCurrent ? _testError : null;
+    public string? TestError => DetailMissing ? Text.T("live.detail.notFoundTitle") : _testError != null && TestIsCurrent ? _testError : null;
 
     private protected override void ConfigurationChanged(string? invalidatedEtag = null)
     {
+        base.ConfigurationChanged(invalidatedEtag);
         if (HasConflict) _askingSave = null;
-        if (invalidatedEtag != null) _invalidTestEtags.Add(invalidatedEtag);
         _addressVersion++;
         _testEtag = null;
         _tested = null;
@@ -290,27 +279,24 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         AdminTvSourceRecord? verified = null;
         if (_addressVersion == asked && TestIsCurrent)
         {
-            try { verified = await Api.SourceAsync(owner, Id, owner.Token); }
+            try { verified = (await ReadDetailAsync(owner)).Record; }
             catch (ApiException error) when (error.StatusCode == 404)
             {
-                if (!IsMine(owner)) return;
-                _testSourceMissing = true;
-                ConfigurationChanged();
-                Store.Sources.Invalidate();
+                if (IsMine(owner)) Store.Sources.Invalidate();
             }
             catch (Exception) { }
             if (!IsMine(owner)) return;
         }
         IsTesting = false;
-        // A shared read may have finished before its notification reaches the page thread.
-        if (_addressVersion == asked && TestIsCurrent)
+        // Even if a conflict retired the result, verification can still disprove the listed validator.
+        if (verified != null && (verified.Id != source.Id || !verified.ConfigPresent || verified.Etag != source.Etag))
+        {
+            ConfigurationChanged(source.Etag);
+            Store.Sources.Invalidate();
+        }
+        else if (_addressVersion == asked && TestIsCurrent)
         {
             if (verified == null) _testError = Text.T("live.test.unverified");
-            else if (verified.Id != source.Id || !verified.ConfigPresent || verified.Etag != source.Etag)
-            {
-                ConfigurationChanged(source.Etag);
-                Store.Sources.Invalidate();
-            }
             else
             {
                 _tested = result;
@@ -433,8 +419,6 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         Groups = null;
         Reach?.Dispose();
         Reach = null;
-        _invalidTestEtags.Clear();
-        _testSourceMissing = false;
         _testEtag = null;
         _tested = null;
         _testError = null;

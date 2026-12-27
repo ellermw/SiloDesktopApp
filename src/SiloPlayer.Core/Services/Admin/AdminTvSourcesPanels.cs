@@ -313,16 +313,14 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     /// <summary>Saves a channel's delay at once. A failed reread must not undo an acknowledged change.</summary>
     public async Task SetDelayAsync(string channelId, long? seconds)
     {
-        var snapshot = _performance;
-        if (_disposed || !_owner.IsCurrent || snapshot?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel
+        if (_disposed || !_owner.IsCurrent || _performance?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel
             || channel.FixedDelaySeconds == seconds || !_page.Store.TryBeginDelay(_owner, channelId)) return;
         _saving++;
         try
         {
             _page.Raise();
             await _page.Api.SetDelayAsync(_owner, channelId, seconds, _owner.Token);
-            // Another channel's verification may already have read a newer value for this one.
-            if (ReferenceEquals(snapshot, _performance)) ApplyDelay(channelId, seconds);
+            ApplyDelay(channel, seconds);
             _page.Store.AcknowledgeDelay(_owner);
             _page.Say(AdminTvSourcesToastKind.Success, Text.T("live.performance.saved", ("channel", channel.ChannelName)));
             await ReadAsync();
@@ -339,10 +337,11 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         }
     }
 
-    private void ApplyDelay(string channelId, long? seconds)
+    private void ApplyDelay(AdminTvSourcesPlayed original, long? seconds)
     {
         if (_performance?.Channels is not { } channels) return;
-        var index = channels.FindIndex(row => row.ChannelId == channelId);
+        // Keep a changed delay seen by another read, but not an unchanged value read before the PUT committed.
+        var index = channels.FindIndex(row => row.ChannelId == original.ChannelId && row.FixedDelaySeconds == original.FixedDelaySeconds);
         if (index >= 0) channels[index] = channels[index] with { FixedDelaySeconds = seconds };
     }
 

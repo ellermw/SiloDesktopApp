@@ -11,7 +11,7 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// <summary>What the status card tells of a source now.</summary>
 /// <param name="Review">The source has no channels and was never read: its refresh is what the page is for.</param>
 /// <param name="CanRefresh">Not while one runs, nor while there is nothing to read.</param>
-internal sealed record AdminTvSourcesRefreshView(string Label, bool Review, bool Running, bool CanRefresh, bool HasAddress, IReadOnlyList<AdminTvSourceFact> Facts,
+internal sealed record AdminTvSourcesRefreshView(string Label, bool Review, bool Running, bool CanRefresh, bool CanApplyHeld, bool HasAddress, IReadOnlyList<AdminTvSourceFact> Facts,
     IReadOnlyList<AdminTvSourceLine> Lines, bool ReadFailed, string? Held, string? HeldAgain, string? Notice);
 
 /// <summary>
@@ -81,7 +81,7 @@ internal sealed class AdminTvSourcesRefreshCard
         Kit.Show(_heldBox, view.Held != null);
         AdminSettingsUi.UpdateLiveText(_held, view.Held ?? "");
         Kit.SetText(_heldAgain, view.HeldAgain ?? "");
-        _apply.IsEnabled = view.CanRefresh;
+        _apply.IsEnabled = view.CanApplyHeld;
         _notice.Say(view.Notice);
         Kit.Show(_noAddress, !view.HasAddress);
         _lines.Set(view.Lines);

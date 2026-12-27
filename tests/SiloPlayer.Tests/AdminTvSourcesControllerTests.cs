@@ -394,8 +394,10 @@ public sealed class AdminTvSourcesControllerTests
         Assert.Equal(30, reopened.Rows[0].Delay);
     });
 
-    [Fact]
-    public void ADelayedPutCannotOverwriteAnotherChannelsVerificationInTheSamePanel() => Run(async () =>
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(12, 20)]
+    public void ADelayedPutReconcilesOnlyItsOwnDelayAfterAnotherChannelsVerification(long observed, long expected) => Run(async () =>
     {
         const string get = "GET /live/performance", put = "PUT /channels/ch-1/delay";
         using var bench = new AdminTvSourcesBench();
@@ -410,11 +412,11 @@ public sealed class AdminTvSourcesControllerTests
         var saving = panel.SetDelayAsync("ch-1", 20);
         await UntilAsync(() => bench.Server.Calls(put).Count == 1, "the pending acknowledgement");
 
-        performance["channels"]![0]!["fixed_delay_seconds"] = 30;
+        performance["channels"]![0]!["fixed_delay_seconds"] = observed;
         performance["channels"]![1]!["fixed_delay_seconds"] = 15;
         bench.Server.On("PUT /channels/ch-2/delay", new JsonObject { ["fixed_delay_seconds"] = 15 });
         await panel.SetDelayAsync("ch-2", 15);
-        Assert.Equal(30, panel.Rows![0].Delay);
+        Assert.Equal(observed, panel.Rows![0].Delay);
         Assert.True(panel.Rows[0].Saving);
 
         bench.Server.On(get, _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
@@ -422,8 +424,12 @@ public sealed class AdminTvSourcesControllerTests
         await saving;
         Assert.True(panel.Failed);
         Assert.False(panel.Rows[0].Saving);
-        Assert.Equal(30, panel.Rows[0].Delay);
+        Assert.Equal(expected, panel.Rows[0].Delay);
         Assert.Equal(15, panel.Rows[1].Delay);
+        bench.Server.On(put, new JsonObject { ["fixed_delay_seconds"] = 12 });
+        await panel.SetDelayAsync("ch-1", 12);
+        Assert.Equal(2, bench.Server.Calls(put).Count);
+        Assert.Equal(12, panel.Rows[0].Delay);
     });
 
     [Fact]

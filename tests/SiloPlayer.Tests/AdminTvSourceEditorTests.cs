@@ -573,6 +573,37 @@ public sealed class AdminTvSourceEditorTests
     });
 
     [Fact]
+    public void ARejectedRemovalPolicyCannotBeAppliedWhileTheListIsStale() => Run(async () =>
+    {
+        using var bench = Bench(("status", "held"), ("status_code", "shrank"),
+            ("held", AdminTvSourcesServer.Parse("""{"absent":5,"listed":1,"new":0,"since":"2026-11-14T10:00:00Z"}""")));
+        var page = await bench.OpenSourceAsync();
+        page.SetName("Mine");
+        page.AskHeld();
+        Assert.Equal(AdminTvSourceHealth.HeldQuestion(page.Held!, 7), page.AskingHeld);
+        AdminTvSourcesServer.With(bench.Server.Sources[0], ("etag", "\"s1-2\""), ("updated_at", "2026-11-14T11:00:00Z"), ("remove_unlisted_after_days", 0));
+        bench.Server.On(Patch, _ => AdminTvSourcesServer.Problem(412, "precondition_failed", "Changed."));
+        bench.Server.On("GET /sources", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        await page.SaveAsync();
+        await UntilAsync(() => bench.Store.Sources.Error != null, "the failed list read");
+        Assert.True(page.HasConflict);
+        Assert.False(page.CanApplyHeld);
+        Assert.Null(page.AskingHeld);
+        await page.ConfirmHeldAsync();
+        page.AskHeld();
+        Assert.Null(page.AskingHeld);
+        await page.ConfirmHeldAsync();
+        Assert.Empty(bench.Server.Calls(Refresh));
+
+        bench.Server.Routes.TryRemove("GET /sources", out _);
+        await bench.Store.Sources.ReadAgainAsync();
+        Assert.True(page.HasConflict);
+        Assert.True(page.CanApplyHeld);
+        page.AskHeld();
+        Assert.Equal(AdminTvSourceHealth.HeldQuestion(page.Held!, 0), page.AskingHeld);
+    });
+
+    [Fact]
     public void AHoldThatEndsEndsItsQuestion() => Run(async () =>
     {
         using var bench = Bench(("status", "held"), ("status_code", "shrank"), ("held", AdminTvSourcesServer.Parse("""{"absent":5,"listed":1,"new":0,"since":"2026-11-14T10:00:00Z"}""")));
@@ -752,8 +783,10 @@ public sealed class AdminTvSourceEditorTests
         else await UntilAsync(() => page.Status?.AddressOrigin == "https://other.test", "the replacement address");
     });
 
-    [Fact]
-    public void ALateConflictCannotRestoreTestingOfAnAlreadyDisprovedListedAddress() => Run(async () =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AConflictAndVerificationInvalidateBothAddressesInEitherOrder(bool conflictFirst) => Run(async () =>
     {
         using var bench = Bench();
         const string test = "POST /sources/s1/test";
@@ -769,13 +802,27 @@ public sealed class AdminTvSourceEditorTests
         bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-3\""), ("updated_at", "2026-11-14T12:00:00Z"))];
         bench.Server.On(test, new JsonObject { ["ok"] = true });
         bench.Server.On("GET /sources", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
-        await page.TestAsync();
-        await UntilAsync(() => bench.Store.Sources.Error != null, "the failed list read after verification");
-        Assert.False(page.CanTest);
-        var answers = bench.Store.Sources.Answers;
-        patch.SetResult(AdminTvSourcesServer.Problem(412, "precondition_failed", "Changed."));
-        await saving;
-        await UntilAsync(() => bench.Store.Sources.Answers > answers, "the list read after the conflict");
+        var detail = bench.Server.Hold(Get);
+        var testing = page.TestAsync();
+        await UntilAsync(() => bench.Server.Calls(Get).Count == 2, "the pending verification");
+        foreach (var conflict in new[] { conflictFirst, !conflictFirst })
+        {
+            var answers = bench.Store.Sources.Answers;
+            if (conflict)
+            {
+                patch.SetResult(AdminTvSourcesServer.Problem(412, "precondition_failed", "Changed."));
+                await saving;
+            }
+            else
+            {
+                detail.SetResult(AdminTvSourcesServer.Json(bench.Server.Sources[0]));
+                await testing;
+            }
+            await UntilAsync(() => bench.Store.Sources.Answers > answers && bench.Store.Sources.Error != null, "the failed list read");
+            Assert.False(page.CanTest);
+        }
+        Assert.Null(page.Tested);
+        Assert.False(page.IsTesting);
         Assert.True(page.HasConflict);
         Assert.Equal("\"s1-2\"", page.Status!.Etag);
         Assert.False(page.CanTest);
@@ -813,6 +860,81 @@ public sealed class AdminTvSourceEditorTests
         await page.ReloadAsync();
         Assert.True(page.CanTest);
         Assert.Null(page.TestError);
+    });
+
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("section")]
+    [InlineData("reload")]
+    public void AMissingDetailClearsPreviousTestsWithoutDiscardingTheDraft(string read) => Run(async () =>
+    {
+        using var bench = Bench();
+        const string test = "POST /sources/s1/test";
+        bench.Server.On(test, new JsonObject { ["ok"] = true });
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+        var page = await bench.OpenSourceAsync();
+        page.SetName("Mine");
+        await page.TestAsync();
+        Assert.NotNull(page.Tested);
+        bench.Server.Sources = [];
+        if (read == "reload") await page.ReloadAsync();
+        else
+        {
+            if (read == "section") await page.SectionWroteAsync();
+            else
+            {
+                await page.RefreshAsync();
+                Assert.True(page.Refresh.ReadFailed);
+            }
+            await UntilAsync(() => bench.Store.Sources.Value is { Count: 0 }, "the empty list");
+        }
+        Assert.Null(page.Tested);
+        Assert.Equal("Source not found", page.TestError);
+        Assert.False(page.CanTest);
+        await page.TestAsync();
+        Assert.Single(bench.Server.Calls(test));
+        Assert.Equal("Mine", page.Draft!.Name);
+
+        bench.Server.Sources = [AdminTvSourcesServer.Source()];
+        await page.ReloadAsync();
+        Assert.True(page.CanTest);
+        Assert.Null(page.Tested);
+        Assert.Null(page.TestError);
+    });
+
+    [Fact]
+    public void ADiscardedRefreshDetailCannotRestoreTestingOfAMissingListedAddress() => Run(async () =>
+    {
+        using var bench = Bench();
+        const string test = "POST /sources/s1/test";
+        var page = await bench.OpenSourceAsync();
+        page.SetName("Mine");
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-2\""), ("updated_at", "2026-11-14T11:00:00Z"))];
+        bench.Server.On(Patch, _ => AdminTvSourcesServer.Problem(412, "precondition_failed", "Changed."));
+        await page.SaveAsync();
+        await UntilAsync(() => page.Status?.Etag == "\"s1-2\"", "the listed replacement");
+        Assert.True(page.HasConflict);
+        Assert.True(page.CanTest);
+
+        bench.Server.On(test, new JsonObject { ["ok"] = true });
+        bench.Server.On("GET /sources", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        bench.Server.Sources = [];
+        await page.TestAsync();
+        await UntilAsync(() => bench.Store.Sources.Error != null, "the failed list read");
+        Assert.False(page.CanTest);
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-3\""), ("updated_at", "2026-11-14T12:00:00Z"))];
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+        await page.RefreshAsync();
+        Assert.Single(bench.Server.Calls(Refresh));
+        Assert.Equal("\"s1-2\"", page.Status!.Etag);
+        Assert.False(page.CanTest);
+        await page.TestAsync();
+        Assert.Single(bench.Server.Calls(test));
+
+        await page.ReloadAsync();
+        Assert.Equal("\"s1-3\"", page.Status!.Etag);
+        Assert.True(page.CanTest);
+        Assert.Equal("Mine", page.Draft!.Name);
     });
 
     [Fact]

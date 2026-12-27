@@ -301,7 +301,7 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         DrawHeader(record);
         DrawNotices();
         var refresh = Editor.Refresh;
-        Status.Show(new(RefreshLabel, IsReview, Editor.IsRefreshing, Editor.CanRefresh, status.ConfigPresent, Editor.StatusFacts, Editor.RefreshLines, refresh.ReadFailed,
+        Status.Show(new(RefreshLabel, IsReview, Editor.IsRefreshing, Editor.CanRefresh, Editor.CanApplyHeld, status.ConfigPresent, Editor.StatusFacts, Editor.RefreshLines, refresh.ReadFailed,
             Editor.HeldText, Editor.HeldAgainText, Editor.StatusNotice));
         DrawForm(record, status);
         DrawMore();
