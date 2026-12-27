@@ -29,6 +29,10 @@ internal static partial class ProfileAvatarNativeFixture
         await ResizeAsync(window, owner, 1440, 1000);
         var bea = new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-bea", AvatarSource = "preset" };
 
+        // Settings must distinguish a stale card from a user cancelling the editor.
+        var missing = await ProfileEditorDialog.ShowWithContextAsync(owner.XamlRoot, new Profile { Id = "deleted" });
+        Check(missing.ProfileMissing && missing.Profile == null, "A deleted profile looked like an ordinary cancellation");
+
         // A stored farm picture: its category first, its tile marked, the preview showing it.
         var (dialog, closed) = await OpenAsync(owner, wire, bea);
         Check(Selected(dialog) == "farmers" && Tiles(dialog).Length == 16, "A stored farmer does not open the picker on Farmers with its sixteen pictures");
@@ -266,7 +270,7 @@ internal static partial class ProfileAvatarNativeFixture
         var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Views.Admin.AdminUsersProfileForm", true)!;
         var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = "preset:farm-red-tractor", ["avatar_source"] = "preset",
             ["avatar_url"] = "/profile-avatars/farm-red-tractor.png" };
-        using var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
+        using var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null, null]);
         var content = (FrameworkElement)type.GetProperty("Content", Hidden)!.GetValue(form)!;
         owner.Children.Add(content);
         var original = LocaleService.Shared.Current.Resolution;
@@ -437,7 +441,7 @@ internal static partial class ProfileAvatarNativeFixture
                  })
         {
             var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = avatar, ["avatar_source"] = source, ["avatar_url"] = url };
-            var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
+            var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null, null]);
             var content = (FrameworkElement)type.GetProperty("Content", Hidden)!.GetValue(form)!;
             owner.Children.Add(content);
             object Part(string name) => type.GetField(name, Hidden)!.GetValue(form)!;
@@ -458,7 +462,9 @@ internal static partial class ProfileAvatarNativeFixture
 
     private static async Task<(ContentDialog, Task<ProfileEditorResult>)> OpenAsync(Panel owner, Wire wire, Profile? profile)
     {
-        var closed = ProfileEditorDialog.ShowWithContextAsync(owner.XamlRoot, profile);
+        // Only the id on a retained card is reliable. The fresh list supplies the saved avatar and other fields.
+        wire.OpeningProfile = profile;
+        var closed = ProfileEditorDialog.ShowWithContextAsync(owner.XamlRoot, profile == null ? null : new Profile { Id = profile.Id });
         ContentDialog? dialog = null;
         await UntilAsync(() =>
         {

@@ -6628,7 +6628,10 @@ _webhookPlexAuthCts?.Cancel();
             _ => L("web.profiles.helpers.access.anyQuality", "Any quality"),
         };
         var age = profile.MaxAdvisoryAge.HasValue ? $"Advisory age {profile.MaxAdvisoryAge} and under{(profile.RequireAdvisoryAge ? "; rated titles only" : "")}" : null;
-        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests") }.Where(value => value != null));
+        var tagCount = profile.ExcludedTags?.Count ?? 0;
+        var hiddenTags = tagCount == 0 ? null : L("web.profiles.helpers.access.hiddenTags", tagCount == 1 ? "Hides 1 tag" : $"Hides {tagCount} tags",
+            Args(("count", tagCount), ("count_text", tagCount.ToString("N0", AppStrings.FormatCulture))));
+        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests"), hiddenTags }.Where(value => value != null));
     }
 
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
@@ -7096,6 +7099,13 @@ _webhookPlexAuthCts?.Cancel();
         try
         {
             var result = await Dialogs.ProfileEditorDialog.ShowWithContextAsync(XamlRoot, profile);
+            if (result.ProfileMissing)
+            {
+                App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                    .Warning(L("web.settings.profiles.unavailable", "This profile is no longer available."));
+                await LoadProfilesAsync();
+                return;
+            }
             var saved = result.Profile;
             if (saved == null) return;
 
