@@ -336,7 +336,7 @@ public sealed class AdminTvGenreChannelsTests
     public void ATypedStartIsAskedForOnceItRestsAndATextThatIsNoNumberAsksNothing() => AdminTvPump.Run(async () =>
     {
         using var server = new Server();
-        var rests = new List<(TimeSpan Rest, TaskCompletionSource Done)>();
+        var rests = new List<(TimeSpan After, TaskCompletionSource Done)>();
         using var state = server.State((rest, ct) =>
         {
             var done = new TaskCompletionSource();
@@ -351,7 +351,7 @@ public sealed class AdminTvGenreChannelsTests
         state.SetStart("5");
         state.SetStart("50");
         for (var i = 0; i < 20 && rests.Count < 2; i++) await Task.Delay(10);
-        Assert.All(rests, rest => Assert.Equal(TimeSpan.FromMilliseconds(200), rest.Rest));
+        Assert.All(rests, one => Assert.Equal(TimeSpan.FromMilliseconds(200), one.After));
         // What is on screen stays until the new numbers are in.
         Assert.Equal("4", state.Offered);
         rests[^1].Done.SetResult();
