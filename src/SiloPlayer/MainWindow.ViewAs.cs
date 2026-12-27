@@ -76,8 +76,9 @@ public sealed partial class MainWindow
     // The new session is in place and nothing has read with it yet: leave the previous person's page first.
     private void OnViewAsChanged(ViewAsChange change)
     {
-        if (DispatcherQueue.HasThreadAccess) ApplyViewAsChange(change);
-        else DispatcherQueue.TryEnqueue(() => ApplyViewAsChange(change));
+        void Apply() => TryShellAction("view_as", () => ApplyViewAsChange(change));
+        if (DispatcherQueue.HasThreadAccess) Apply();
+        else DispatcherQueue.TryEnqueue(Apply);
     }
 
     private void ApplyViewAsChange(ViewAsChange change)
@@ -114,8 +115,9 @@ public sealed partial class MainWindow
             TryEnterAuthenticatedPage(typeof(HomePage), null, out _);
     }
 
-    private void UpdateViewAsBanner() =>
-        ViewAsBannerControl.Show(_authService.IsViewingAs ? _authService.CurrentUser?.Username : null, _authService.ViewAsAdminName);
+    // Decoration of a session that is already in place: a failure to draw it never stops the page change that goes with it.
+    private void UpdateViewAsBanner() => TryShellAction("view_as_banner", () =>
+        ViewAsBannerControl.Show(_authService.IsViewingAs ? _authService.CurrentUser?.Username : null, _authService.ViewAsAdminName));
 
     /// <summary>The administrator's own text size, language cache and last profile come back with them.</summary>
     private void RestorePersonalChoices()

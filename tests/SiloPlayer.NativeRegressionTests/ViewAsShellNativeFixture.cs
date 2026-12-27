@@ -89,7 +89,10 @@ internal static class ViewAsShellNativeFixture
             await Until(() => Math.Abs(root.ActualWidth - width) < 2, "window " + width);
             await Task.Delay(500);
         }
-        void Show(string user, string admin) => typeof(ViewAsBanner).GetMethod("Show", Private)!.Invoke(banner, [user, admin]);
+        // The shell logs and survives a failure to draw the banner: here it is a failure of the check.
+        void Show(string? user, string? admin) => typeof(ViewAsBanner).GetMethod("Show", Private)!.Invoke(banner, [user, admin]);
+        await Until(() => banner.IsLoaded, "the shell");
+        Show("laura", "Owner"); await Task.Delay(100); Show(null, null);
         bool OnAdmin() => frame.Content is AdminShellPage shell && shell.CurrentRequest.Href == Route;
         async Task Enter()
         {

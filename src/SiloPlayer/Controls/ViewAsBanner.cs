@@ -231,13 +231,17 @@ public sealed class ViewAsBanner : UserControl
             return;
         }
         if (_pulsing != null) return;
-        var ease = new KeySpline { ControlPoint1 = new(0, 0), ControlPoint2 = new(.2, 1) };
         DoubleAnimationUsingKeyFrames Track(DependencyObject target, string property, double from, double to)
         {
             var track = new DoubleAnimationUsingKeyFrames
             {
                 Duration = TimeSpan.FromSeconds(1), RepeatBehavior = RepeatBehavior.Forever,
-                KeyFrames = { new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = from }, new SplineDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(750), Value = to, KeySpline = ease } },
+                KeyFrames =
+                {
+                    new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = from },
+                    // A key spline belongs to one key frame: sharing it across the tracks is refused.
+                    new SplineDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(750), Value = to, KeySpline = new() { ControlPoint1 = new(0, 0), ControlPoint2 = new(.2, 1) } },
+                },
             };
             Storyboard.SetTarget(track, target); Storyboard.SetTargetProperty(track, property);
             return track;
