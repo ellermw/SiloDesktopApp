@@ -6641,8 +6641,9 @@ _webhookPlexAuthCts?.Cancel();
         if (profile.HasPin && !App.Services.GetRequiredService<AuthService>().IsViewingAs &&
             (profileToken = await VerifyProfilePinAsync(profile)) == null) return;
 
+        // Leave management before switching: a viewed profile may only be authorized to browse.
+        StopHouseholdSessionsPolling();
         SelectHouseholdProfile(profile, profileToken);
-        await LoadProfilesAsync();
         App.MainWindowInstance?.NavigateToHome();
     }
 
@@ -6869,6 +6870,12 @@ _webhookPlexAuthCts?.Cancel();
     {
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var auth = App.Services.GetRequiredService<AuthService>();
+        if (!AuthorizationPolicy.CanManageHousehold(auth) || auth.SelectedProfileId != client.ProfileId ||
+            (auth.SelectedProfile is { HasPin: true } && string.IsNullOrWhiteSpace(client.ProfileToken)))
+        {
+            StopHouseholdSessionsPolling();
+            return;
+        }
         if (_householdSessionsClient == null)
         {
             _householdSessionsClient = client;
@@ -6883,7 +6890,7 @@ _webhookPlexAuthCts?.Cancel();
             RetireHouseholdSessions();
             _householdSessionsOwner = owner;
         }
-        if (_householdSessionsRead != null || !auth.IsLoggedIn) return;
+        if (_householdSessionsRead != null) return;
 
         var lifetime = _householdSessionsLifetime ??= new CancellationTokenSource();
         using var read = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);

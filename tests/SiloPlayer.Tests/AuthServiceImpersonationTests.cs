@@ -145,6 +145,48 @@ public sealed class AuthServiceImpersonationTests
     }
 
     [Fact]
+    public async Task TransientRenewalFailureWhileEndingKeepsViewingUntilRetry()
+    {
+        using var app = new Fixture();
+        await app.BeginAsync();
+        app.Respond = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath == "/api/v2/auth/refresh"
+            ? Json("""{"error":"unavailable","message":"Try again"}""", HttpStatusCode.ServiceUnavailable)
+            : Json("""{"error":"unauthorized","message":"Expired"}""", HttpStatusCode.Unauthorized));
+
+        await Assert.ThrowsAsync<ApiException>(() => app.Auth.EndViewAsAsync());
+
+        Assert.True(app.Auth.IsViewingAs);
+        Assert.Equal("viewed-refresh", app.Auth.RefreshToken);
+        Assert.Single(app.Requests, line => line.StartsWith("POST /api/v2/auth/refresh ", StringComparison.Ordinal));
+        app.AssertAdministratorIsStored();
+        app.Respond = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("/end")
+            ? new HttpResponseMessage(HttpStatusCode.NoContent) : Json("""{"id":"1","username":"Owner","role":"admin"}"""));
+        Assert.True(await app.Auth.EndViewAsAsync());
+        app.AssertAdministratorIsBack();
+    }
+
+    [Fact]
+    public async Task LegacyLogoutUsesTheBearerRenewedByTheEndRequest()
+    {
+        using var app = new Fixture();
+        await app.BeginAsync();
+        app.Respond = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v2/auth/impersonation/end" => request.Headers.Authorization?.Parameter == "viewed-access"
+                ? Json("{}", HttpStatusCode.Unauthorized) : Json("{}", HttpStatusCode.NotFound),
+            "/api/v2/auth/refresh" => Json("""{"access_token":"viewed-access-2","refresh_token":"viewed-refresh-2","expires_in":3600}"""),
+            "/api/v2/account/me" when request.Headers.Authorization?.Parameter == "viewed-access-2" => Json("""{"id":"2","username":"laura","role":"user"}"""),
+            "/api/v2/account/me" => Json("""{"id":"1","username":"Owner","role":"admin"}"""),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent),
+        });
+
+        Assert.True(await app.Auth.EndViewAsAsync());
+
+        Assert.Equal("POST /api/v2/auth/logout viewed-access-2", Assert.Single(app.Requests, line => line.Contains("logout")));
+        app.AssertAdministratorIsBack();
+    }
+
+    [Fact]
     public async Task SigningOutWhileViewingLeavesNeitherSession()
     {
         using var app = new Fixture();
@@ -157,6 +199,34 @@ public sealed class AuthServiceImpersonationTests
         Assert.Null(app.Client.AccessToken);
         Assert.True(app.Store.IsEmpty);
         Assert.Equal(new[] { "POST /api/v2/auth/logout viewed-access", "POST /api/v2/auth/logout admin-access" }, app.Requests.Where(line => line.Contains("logout")));
+    }
+
+    [Fact]
+    public async Task SigningOutRenewsARefusedAdministratorBearerOnlyForRevocation()
+    {
+        using var app = new Fixture();
+        await app.BeginAsync();
+        string? refreshBody = null;
+        app.Respond = async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v2/auth/refresh")
+            {
+                refreshBody = await request.Content!.ReadAsStringAsync(ct);
+                return Json("""{"access_token":"admin-access-2","refresh_token":"admin-refresh-2","expires_in":3600}""");
+            }
+            return request.Headers.Authorization?.Parameter == "admin-access"
+                ? Json("{}", HttpStatusCode.Unauthorized) : new(HttpStatusCode.NoContent);
+        };
+
+        await app.Auth.LogoutAsync();
+
+        Assert.Contains("admin-refresh", refreshBody);
+        Assert.Equal(new[] { "POST /api/v2/auth/logout viewed-access", "POST /api/v2/auth/logout admin-access",
+            "POST /api/v2/auth/refresh ", "POST /api/v2/auth/logout admin-access-2" }, app.Requests);
+        Assert.False(app.Auth.IsLoggedIn);
+        Assert.Null(app.Client.AccessToken);
+        Assert.Null(app.Auth.RefreshToken);
+        Assert.True(app.Store.IsEmpty);
     }
 
     [Fact]

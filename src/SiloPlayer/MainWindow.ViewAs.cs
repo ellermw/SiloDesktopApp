@@ -69,7 +69,13 @@ public sealed partial class MainWindow
 
     private async Task CloseOwnPlaybackAsync()
     {
-        try { await _playerService.CloseAsync(); }
+        try
+        {
+            using var drain = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _playerService.CloseAsync().WaitAsync(drain.Token);
+            // Video close queues the final progress and stop under the outgoing identity.
+            await _playerService.AllPendingProgressSaves.WaitAsync(drain.Token);
+        }
         catch { /* A failed last report must not keep the administrator from changing who the app is. */ }
     }
 
@@ -85,6 +91,8 @@ public sealed partial class MainWindow
     {
         // A refused session can be followed by another sign-in before this runs.
         if (_windowClosed || !_authService.IsLoggedIn || _authService.IsViewingAs != change.Active) return;
+        // The temporary picker may never resolve a profile, even though it belongs to a different session.
+        _navigationService.ReconcileHistory(sessionChanged: true);
         RetireAppLanguageOwner();
         _catalogApi.InvalidateLibraryCache();
         _catalogApi.InvalidateFilterCache();

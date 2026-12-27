@@ -17,6 +17,7 @@ using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
+using SiloPlayer.Services;
 using SiloPlayer.Views;
 using SiloPlayer.Views.Admin;
 
@@ -34,6 +35,7 @@ internal static class ViewAsShellNativeFixture
     private static HttpStatusCode s_end = HttpStatusCode.NoContent;
     private static bool s_refuseViewed, s_holdProfiles;
     private static TaskCompletionSource s_profiles = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static readonly TaskCompletionSource ReleaseProgress = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Answers what depends on who asks; null leaves the request to the shell fixture.</summary>
     internal static async Task<HttpResponseMessage?> RespondAsync(HttpRequestMessage request)
@@ -41,6 +43,16 @@ internal static class ViewAsShellNativeFixture
         var path = request.RequestUri!.AbsolutePath;
         var bearer = request.Headers.Authorization?.Parameter;
         Requests.Enqueue((request.Method + " " + path, bearer, request.Headers.TryGetValues("X-Profile-Id", out var values) ? values.Single() : null));
+        if (path == "/api/v2/playback/capabilities")
+            return Reply(HttpStatusCode.OK, new { allowed = true, state = "available", installation_id = "fixture", protocol_versions = new[] { 3 } });
+        if (path == "/api/v2/playback/start") return Reply(HttpStatusCode.OK, new { outcome = "playable", session_id = "outgoing" });
+        if (path == "/api/v2/playback/outgoing/progress")
+        {
+            await ReleaseProgress.Task;
+            return Reply(HttpStatusCode.OK, new { outcome = "applied" });
+        }
+        if (path == "/api/v2/playback/outgoing" && request.Method == HttpMethod.Delete)
+            return Reply(HttpStatusCode.OK, new { outcome = "stopped" });
         if (path == "/api/v2/auth/refresh" && s_refuseViewed || bearer == "viewed-access" && s_refuseViewed)
             return Reply(HttpStatusCode.Unauthorized, new { error = "unauthorized", message = "Session ended" });
         if (path == "/api/v2/auth/impersonation/end")
@@ -52,8 +64,10 @@ internal static class ViewAsShellNativeFixture
         if (path == "/api/v2/profiles" && bearer == "viewed-access")
         {
             if (s_holdProfiles) await s_profiles.Task;
-            return Reply(HttpStatusCode.OK, new { items = new object[] { new { id = "v1", name = "Laura", is_primary = true, has_pin = true }, new { id = "v2", name = "Kids", is_primary = false, is_child = true, has_pin = false } } });
+            return Reply(HttpStatusCode.OK, new { items = new object[] { new { id = "v1", name = "Laura", is_primary = true, has_pin = true }, new { id = "v2", name = "Kids", is_primary = false, is_child = true, has_pin = true } } });
         }
+        if (path == "/api/v2/profiles/household/sessions" && bearer == "viewed-access" && !request.Headers.Contains("X-Profile-Token"))
+            return Reply(HttpStatusCode.Forbidden, new { error = "profile_unverified", message = "Verify the primary profile." });
         if (path == "/api/v2/profiles/v1/verify-pin") return Reply(HttpStatusCode.OK, new { valid = true, profile_token = "v1-proof" });
         return null;
     }
@@ -107,10 +121,27 @@ internal static class ViewAsShellNativeFixture
         Check(AdminShellPage.TryOpenHref(Route) is { OpensRoute: true }, "the admin page opens");
         await Until(OnAdmin, "admin page");
 
-        // Start: the picker of the account, under the banner, before and after its profiles arrive.
+        // Attach a real server playback session without a native video surface. Close queues its stop
+        // behind the final progress response; the app must still be the administrator at that point.
+        var playback = services.GetRequiredService<PlaybackApi>();
+        var started = await playback.StartPlaybackV3Async(new() { FileId = 1, ProfileId = "first" });
+        var manager = new PlaybackManager(playback, services.GetRequiredService<CatalogApi>(), auth, client);
+        typeof(PlaybackManager).GetField("_sessionId", Private)!.SetValue(manager, started.SessionId);
+        typeof(PlayerService).GetField("_playbackManager", Private)!.SetValue(services.GetRequiredService<PlayerService>(), manager);
         s_holdProfiles = true;
-        await Enter();
+        var entering = Enter();
+        try
+        {
+            await Until(() => Requests.Any(item => item.Request == "POST /api/v2/playback/outgoing/progress"), "final progress");
+            Check(!entering.IsCompleted && !auth.IsViewingAs, "the identity waits for final progress");
+        }
+        finally { ReleaseProgress.TrySetResult(); }
+        await entering;
+        Check(Requests.Any(item => item == ("DELETE /api/v2/playback/outgoing", "fixture-access", "first")), "the outgoing administrator stops playback before the swap");
+
+        // Start: the picker of the account, under the banner, before and after its profiles arrive.
         await Until(() => frame.Content is ProfileSelectPage { IsLoaded: true }, "profile picker");
+        Check(!frame.CanGoBack && !frame.CanGoForward, "the picker has no administrator history");
         await Until(() => banner is { Visibility: Visibility.Visible, ActualHeight: > 0 }, "banner");
         await Task.Delay(200);
         var bannerAtPicker = Bounds(banner); var frameAtPicker = Bounds(frame);
@@ -169,8 +200,16 @@ internal static class ViewAsShellNativeFixture
         await Until(() => Dialog() == null && HouseholdReads() > 0 && ((Panel)settings.FindName("ProfileCardsPanel")).Children.Count == 2, "the household's profiles");
         Check(client.ProfileToken == "v1-proof" && auth.IsViewingAs && SavedProfile() == "first", "the PIN opens the household's profiles for this session only");
         await Capture(root, "view-as-settings-profiles-1440.png");
-        navigation.Navigate<HomePage>();
-        await Until(() => frame.Content is HomePage { IsLoaded: true }, "Home again");
+        // Keep an in-flight management read pending across Use and End. Use must not wait for a reload.
+        s_profiles = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        s_holdProfiles = true;
+        var pendingProfiles = (Task)typeof(SettingsPage).GetMethod("LoadProfilesAsync", Private)!.Invoke(settings, null)!;
+        Check(!pendingProfiles.IsCompleted, "the management read is still pending before Use");
+        var cards = (Panel)settings.FindName("ProfileCardsPanel");
+        Click(Descendants(cards.Children[1]).OfType<Button>().Single(button => Descendants(button).OfType<TextBlock>().Any(text => text.Text == "Use")));
+        await Until(() => frame.Content is HomePage { IsLoaded: true }, "Home as the locked secondary profile");
+        Check(auth.SelectedProfileId == "v2" && client.ProfileToken == null && !Requests.Any(item =>
+            item.Request == "GET /api/v2/profiles/household/sessions" && item.Profile == "v2"), "Use leaves management without a protected read as the secondary profile");
 
         // Long names give way to the button and are cut, never pushed over it.
         foreach (var width in new[] { 1100, 700, 400 })
@@ -193,13 +232,23 @@ internal static class ViewAsShellNativeFixture
 
         Click(end);
         await Until(() => !auth.IsViewingAs && OnAdmin(), "the administrator's page");
+        s_holdProfiles = false; s_profiles.TrySetResult();
+        await pendingProfiles;
         await Task.Delay(400);
+        Check(OnAdmin(), "late profiles cannot navigate away from the administrator's page");
         Check(auth.CurrentUser?.Username == "Owner" && auth.SelectedProfileId == "first" && client.AccessToken == "fixture-access", "the administrator is back with their profile");
         Check(banner.Visibility == Visibility.Collapsed && Math.Abs(Corner().Y - top) < 1, "the banner is gone and its room with it");
         Check(local.Load().LastProfileId == "first" && SavedProfile() == "first", "the administrator's own choices are back");
         Check(!services.GetRequiredService<NavigationService>().CanGoBack, "Back does not lead into the account's pages");
         Check(Requests.Last(item => item.Request == "POST /api/v2/auth/impersonation/end").Bearer == "viewed-access", "the viewing session ended itself");
         await Capture(root, "view-as-ended-1440.png");
+
+        // No viewed profile has been selected, so the history owner alone cannot detect this boundary.
+        await Enter();
+        await Until(() => frame.Content is ProfileSelectPage { IsLoaded: true }, "picker before manual end");
+        Click(end);
+        await Until(() => !auth.IsViewingAs && OnAdmin(), "manual end at the picker");
+        Check(!frame.CanGoBack && !frame.CanGoForward, "manual end leaves no picker history");
 
         // The server ends it: the next read brings the administrator back by itself.
         await Enter();
@@ -208,11 +257,12 @@ internal static class ViewAsShellNativeFixture
         try { await client.GetAsync<Dictionary<string, object?>>("/api/v2/home/layout"); } catch (Exception) { }
         await Until(() => !auth.IsViewingAs && OnAdmin(), "return after a refusal");
         s_refuseViewed = false;
+        Check(!frame.CanGoBack && !frame.CanGoForward, "renewal refusal leaves no picker history");
         Check(auth.CurrentUser?.Username == "Owner" && banner.Visibility == Visibility.Collapsed, "a session the server refused ends the viewing, not the administrator's sign-in");
 
         // Log out while viewing: neither account is left.
         await Enter();
-        await Until(() => frame.Content is ProfileSelectPage { IsLoaded: true }, "picker a third time");
+        await Until(() => frame.Content is ProfileSelectPage { IsLoaded: true }, "picker before logout");
         await auth.LogoutAsync();
         await Until(() => frame.Content is ServerSelectPage, "signed out");
         Check(!auth.IsLoggedIn && !auth.IsViewingAs && banner.Visibility == Visibility.Collapsed && string.IsNullOrEmpty(local.Load().LastProfileId), "signing out leaves neither account");

@@ -92,15 +92,18 @@ public class NavigationService
     /// Drops the history and the kept pages of whoever used the app before, when the person really changed
     /// (official #6668). The shell calls it when the identity changes; every navigation calls it too.
     /// </summary>
-    public void ReconcileHistory()
+    public void ReconcileHistory() => ReconcileHistory(sessionChanged: false);
+
+    internal void ReconcileHistory(bool sessionChanged)
     {
-        if (CurrentPerson?.Invoke() is not { } now || !_history.Observe(now.SignedIn, now.Person)) return;
+        if (CurrentPerson?.Invoke() is not { } now) return;
+        if (!_history.Observe(now.SignedIn, now.Person) && !sessionChanged) return;
         // A cached page would otherwise come back with the last person's titles, search or filters.
         foreach (var reference in _localizedPages)
             if (reference.TryGetTarget(out var page)) page.NavigationCacheMode = NavigationCacheMode.Disabled;
         // The page on screen is theirs too and would enter the history with the next navigation. Settings
         // switches the person in place and belongs to nobody, unless the session ended.
-        _dropNextEntry = !now.SignedIn || Frame?.Content is not SiloPlayer.Views.SettingsPage;
+        _dropNextEntry = sessionChanged || !now.SignedIn || Frame?.Content is not SiloPlayer.Views.SettingsPage;
         ClearHistory();
     }
 

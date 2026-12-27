@@ -332,13 +332,13 @@ public partial class AuthService : IDisposable
         string? serverUrl;
         string? accessToken;
         string? refreshToken;
-        string? adminAccessToken;
+        SetAsideSession? admin;
         long generation;
         lock (_stateGate)
         {
             serverUrl = _sessionServerUrl;
             accessToken = _apiClient.AccessToken;
-            adminAccessToken = _viewAsAdmin?.AccessToken;
+            admin = _viewAsAdmin;
             refreshToken = RefreshToken;
             generation = _sessionGeneration;
         }
@@ -354,7 +354,8 @@ public partial class AuthService : IDisposable
         if (string.IsNullOrWhiteSpace(serverUrl)) return;
         await SignOutQuietlyAsync(serverUrl, accessToken, ct).ConfigureAwait(false);
         // Signing out while viewing as an account leaves neither session on this device.
-        await SignOutQuietlyAsync(serverUrl, adminAccessToken, ct).ConfigureAwait(false);
+        if (admin != null)
+            await SignOutQuietlyAsync(admin.ServerUrl, admin.AccessToken, ct, admin).ConfigureAwait(false);
     }
 
     public async Task<bool> TryRefreshAsync(CancellationToken ct = default)

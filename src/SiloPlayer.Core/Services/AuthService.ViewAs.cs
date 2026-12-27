@@ -87,24 +87,31 @@ public partial class AuthService
     public async Task<bool> EndViewAsAsync(CancellationToken ct = default)
     {
         long generation;
-        string serverUrl, accessToken;
         lock (_stateGate)
         {
-            if (_viewAsAdmin is not { } admin) return false;
+            if (_viewAsAdmin == null) return false;
             generation = _sessionGeneration;
-            serverUrl = admin.ServerUrl;
-            accessToken = _apiClient.AccessToken ?? "";
         }
 
         try { await _authApi.EndViewAsAsync(ct); }
+        // A refused renewal already restored the administrator. A 401 in the same generation can be
+        // the original response after a transient renewal failure, not confirmation that viewing ended.
         catch (Exception) when (SessionGeneration != generation) { return false; }
-        catch (ApiException ex) when (ex.StatusCode == 401 || ex is { StatusCode: 409, ErrorCode: "conflict" } or { StatusCode: 409, ProblemType: "conflict" }
+        catch (ApiException ex) when (ex is { StatusCode: 409, ErrorCode: "conflict" } or { StatusCode: 409, ProblemType: "conflict" }
             or { StatusCode: 400, ErrorCode: "not_impersonating" })
         {
         }
         catch (ApiException ex) when (ex.StatusCode is 404 or 405 or 501)
         {
-            // A server without the route: sign the viewing session out instead.
+            // The end request may have renewed the viewing session before discovering the missing route.
+            string serverUrl;
+            string? accessToken;
+            lock (_stateGate)
+            {
+                if (_sessionGeneration != generation || _viewAsAdmin is not { } admin) return false;
+                serverUrl = admin.ServerUrl;
+                accessToken = _apiClient.AccessToken;
+            }
             await SignOutQuietlyAsync(serverUrl, accessToken, ct);
         }
         return RestoreViewAsAdmin(generation);
@@ -165,13 +172,37 @@ public partial class AuthService
         RaiseSafely(UserChanged);
     }
 
-    private async Task SignOutQuietlyAsync(string serverUrl, string? accessToken, CancellationToken ct)
+    private async Task SignOutQuietlyAsync(string serverUrl, string? accessToken, CancellationToken ct, SetAsideSession? admin = null)
     {
         if (string.IsNullOrWhiteSpace(accessToken)) return;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            // The set-aside session had no scheduled renewal. Renew at most once, solely for
+            // revocation: never install the result into a signed-out or replacement session.
+            if (admin != null)
+            {
+                var due = admin.RefreshDueAt <= DateTimeOffset.UtcNow;
+                if (!due)
+                {
+                    try
+                    {
+                        await _authApi.LogoutAsync(serverUrl, accessToken, timeout.Token).ConfigureAwait(false);
+                        return;
+                    }
+                    catch (ApiException ex) when (ex.StatusCode == 401) { }
+                }
+                try
+                {
+                    var renewed = await _authApi.RefreshAsync(serverUrl, admin.RefreshToken, timeout.Token).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(renewed.AccessToken)) accessToken = renewed.AccessToken;
+                }
+                catch when (due && !timeout.IsCancellationRequested)
+                {
+                    // Renewal is due before expiry, so the original bearer may still work.
+                }
+            }
             await _authApi.LogoutAsync(serverUrl, accessToken, timeout.Token).ConfigureAwait(false);
         }
         catch
