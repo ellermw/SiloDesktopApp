@@ -35,7 +35,8 @@ internal static partial class LivePageNativeFixture
         public Task OpenAsync(LiveChannelRequest request, CancellationToken cancellationToken = default) { Opened.Add(request); return Task.CompletedTask; }
     }
 
-    internal static bool Selected => Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-page";
+    private static string? Only => Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY");
+    internal static bool Selected => Only is "live-page" or "live-guide" or "live-guide-mouse" or "scroll-smoothness-guide";
 
     internal static void Configure(IServiceCollection services)
     {
@@ -58,6 +59,12 @@ internal static partial class LivePageNativeFixture
         // This page needs no picture: keep the shell from making a player host.
         typeof(MainWindow).GetField("_playerPrewarmed", Any)!.SetValue(window, true);
         await ResizeAsync(1440, 1000);
+        if (Only != "live-page")
+        {
+            await RunGuideAsync(provider);
+            if (Failures.Count > 0) throw new InvalidOperationException($"{Failures.Count} checks of the guide failed; the first: {Failures[0]}");
+            return;
+        }
 
         FrameworkElement Page() => navigation.Frame?.Content as LivePage ?? throw new InvalidOperationException("The Live page is not open.");
         void Leave(LiveGuideChoices choices) { LiveGuidePreferences.Set(settings.Load(), client.BaseUrl, "first", choices); settings.Save(settings.Load()); }
@@ -270,6 +277,103 @@ internal static partial class LivePageNativeFixture
             await Until(() => Items(page).Length >= 8, "and All types brings them back");
         });
 
+        // ---- the Full Guide ----------------------------------------------------------------------------------------
+        await Part("full guide", async () =>
+        {
+            var page = Page();
+            Press(Named<Button>(page, "Full Guide"));
+            await Until(() => GuideCells(page).Count >= 40 && Shows(page, "Arrow keys move through the guide. Enter watches the channel. Space shows details."), "the guide opens on its programs, with the details beside it");
+            var grid = Descendants(page).OfType<Control>().First(node => node.GetType().Name == "GuideGridView");
+            await Task.Delay(900);
+            await CaptureAsync(s_root, "live-guide-1440.png");
+            Check(!nav.IsPaneOpen, "the guide has the sidebar's room");
+            Check(Server.Count("guide?") is > 0 and <= 5, $"a few blocks of the lineup are read, not all of it: {Server.Count("guide?")}");
+            Check(GuideCells(page).Count < 700, $"only the programs near the screen are made: {GuideCells(page).Count}");
+            Check(Scroller(page).ScrollableHeight < 1, "the page itself does not scroll");
+            bool Key(Windows.System.VirtualKey key) => (bool)grid.GetType().GetMethod("Key", Any)!.Invoke(grid, [key])!;
+            grid.Focus(FocusState.Keyboard);
+            foreach (var key in new[] { Windows.System.VirtualKey.Down, Windows.System.VirtualKey.Down, Windows.System.VirtualKey.Right }) Check(Key(key), key + " moves the keyboard in the guide");
+            await Task.Delay(500);
+            Check(grid.FocusState != FocusState.Unfocused, "and the guide keeps the focus");
+            await CaptureAsync(s_root, "live-guide-keyboard-1440.png");
+            // The card at the mouse, as a rest on the selected program's mark opens it.
+            var guide = Descendants(page).OfType<FrameworkElement>().First(node => node.GetType().Name == "GuideView");
+            var selected = ((SiloPlayer.ViewModels.FullGuideViewModel)guide.GetType().GetProperty("Model", Any)!.GetValue(guide)!).Selected!;
+            var card = grid.GetType().GetField("_card", Any)!.GetValue(grid)!;
+            FrameworkElement? Card() => card.GetType().GetProperty("Surface", Any)!.GetValue(card) as FrameworkElement;
+            card.GetType().GetMethod("Over", Any)!.Invoke(card, [selected.Row, selected.Cell, 620d]);
+            await Until(() => Card() is { Opacity: 1, ActualHeight: > 150 }, "the card at the mouse opens");
+            await Task.Delay(700);
+            await CaptureAsync(Card()!, "live-guide-hover-card.png");
+            Check(grid.FocusState != FocusState.Unfocused, "and takes no focus");
+            card.GetType().GetMethod("Pressed", Any)!.Invoke(card, [false]);
+            Check(Card() == null, "a press anywhere puts it away");
+            Press(Named<Button>(page, "Later"));
+            await Task.Delay(1200);
+            await CaptureAsync(s_root, "live-guide-later-1440.png");
+            Press(Named<Button>(page, "Now"));
+            await Task.Delay(400);
+            // Moved in time by the wheel: the text of what began earlier stays in view, and runs over nothing.
+            grid.GetType().GetMethod("Across", Any)!.Invoke(grid, [430d]);
+            await Task.Delay(1500);
+            await CaptureAsync(s_root, "live-guide-across-1440.png");
+            Press(Named<Button>(page, "Now"));
+            var choices = (SiloPlayer.ViewModels.LiveViewModel)guide.GetType().GetField("_page", Any)!.GetValue(guide)!;
+            choices.SetColorBy(GuideColorBy.Channel);
+            await Task.Delay(400);
+            await CaptureAsync(s_root, "live-guide-by-channel-1440.png");
+            choices.SetColorBy(GuideColorBy.Type);
+            var box = Descendants(page).OfType<TextBox>().First();
+            box.Text = "news";
+            await Until(() => ByStart(page, "Harbor News Special") != null, "a search names over the guide what it found further on");
+            await Task.Delay(700);
+            await CaptureAsync(s_root, "live-guide-search-1440.png");
+            Press(ByStart(page, "Harbor News Special")!);
+            await Task.Delay(1200);
+            await CaptureAsync(s_root, "live-guide-match-1440.png");
+            box.Text = "";
+            // The page draws before the box has told of the change.
+            choices.PickKind("news");
+            await Task.Delay(1000);
+            Check(box.Text.Length == 0 && ByStart(page, "Harbor News Special") == null, "a search that is emptied stays empty while the page draws something else");
+            await CaptureAsync(s_root, "live-guide-type-1440.png");
+            // A list of fewer rows than fit goes to another time too.
+            choices.ShowAll();
+            Press(ByStart(page, "Favorites")!);
+            Press(Named<Button>(page, "Compact rows"));
+            await Task.Delay(500);
+            Press(Named<Button>(page, "Now"));
+            await Task.Delay(700);
+            Check(Descendants(grid).OfType<TextBlock>().Any(text => text.Text.StartsWith("Now ", StringComparison.Ordinal) && text.Parent is Border { Opacity: 1 }), "a short list goes back to now");
+            await CaptureAsync(s_root, "live-guide-favorites-1440.png");
+            Check(Descendants(grid).OfType<Panel>().Where(lane => lane.GetType().Name == "GuideLane").SelectMany(lane => lane.Children.OfType<Border>()).Where(line => line.RenderTransform is ScaleTransform).ToList() is { Count: > 5 } lines
+                && lines.All(line => Canvas.GetZIndex(line) > 0), "how far a program has played is drawn over every cell of its row");
+            Press(Named<Button>(page, "Compact rows"));
+            choices.ShowAll();
+            choices.PickKind(null);
+            Press(Named<Button>(page, "Now"));
+            Press(Named<Button>(page, "Compact rows"));
+            await Task.Delay(900);
+            await CaptureAsync(s_root, "live-guide-compact-1440.png");
+            Check(Descendants(grid).OfType<TextBlock>().Any(text => text.Text.StartsWith("Now ", StringComparison.Ordinal) && text.Parent is Border { Opacity: 1 }), "the guide is at now, as its button says");
+            Press(Named<Button>(page, "Compact rows"));
+            Press(Named<Button>(page, "Details panel"));
+            await ResizeAsync(900, 1000);
+            await Until(() => ByStart(page, "Details of ") != null, "a narrower window names the selection under the guide");
+            await Task.Delay(700);
+            await CaptureAsync(s_root, "live-guide-narrow-900.png");
+            Press(ByStart(page, "Details of ")!);
+            await Until(() => Overlay() is { IsLoaded: true }, "and opens its details in a sheet");
+            await CloseOverlayAsync();
+            await ResizeAsync(560, 1000);
+            await Task.Delay(700);
+            await CaptureAsync(s_root, "live-guide-narrow-560.png");
+            await ResizeAsync(1440, 1000);
+            Press(Named<Button>(page, "Details panel"));
+            Press(Named<Button>(page, "On Now"));
+            await Until(() => Items(page).Length >= 8 && nav.IsPaneOpen, "On Now comes back, and the sidebar with it");
+        });
+
         // ---- the dialogs -------------------------------------------------------------------------------------------
         await Part("picker", async () =>
         {
@@ -448,12 +552,22 @@ internal static partial class LivePageNativeFixture
         // ---- beside the picture ------------------------------------------------------------------------------------
         await Part("dock", async () =>
         {
-            using var dock = live.CreateDock("ch-6", "show=favorites");
+            using (var guide = live.CreateDock("ch-6", null))
+            {
+                var place = (Page)navigation.Frame!.Content;
+                place.Content = new Border { Width = 900, Height = 600, Child = (FrameworkElement)guide.View, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+                await Until(() => GuideCells((FrameworkElement)guide.View).Count >= 15 && ByStart((FrameworkElement)guide.View, "Details of Rivers of the North") != null, "the dock opens on the Full Guide, at the channel on the picture");
+                await Task.Delay(700);
+                await CaptureAsync((FrameworkElement)place.Content, "live-guide-docked.png");
+                Check(guide.TryHandleKey(0x22), "Page Down is the docked guide's");
+                place.Content = null;
+            }
+            using var dock = live.CreateDock("ch-6", "show=favorites&view=on-now");
             var host = (Page)navigation.Frame!.Content;
             host.Content = new Border { Width = 900, Height = 600, Child = (FrameworkElement)dock.View, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
             var view = (FrameworkElement)dock.View;
             await Until(() => Items(view).Length > 0 && Shows(view, "Planet Docs") && Shows(view, "Rivers of the North"), "the dock shows the channels, and the one on the picture first");
-            Check(dock.Browse == "show=favorites", "at the address it was given: " + dock.Browse);
+            Check(dock.Browse == "show=favorites&view=on-now", "at the address it was given: " + dock.Browse);
             await Task.Delay(500);
             await CaptureAsync((FrameworkElement)host.Content, "live-dock-900.png");
             Check(dock.TryHandleKey(0x22), "Page Down is the dock's");
@@ -530,6 +644,7 @@ internal static partial class LivePageNativeFixture
     private static TvOnNowItem[] Items(FrameworkElement root) => Cells(root).Select(ItemOf).OfType<TvOnNowItem>().ToArray();
     private static FrameworkElement CellOf(FrameworkElement root, string channelId) => Cells(root).First(cell => ItemOf(cell)?.Channel.Id == channelId);
     private static int Pictures(FrameworkElement root) => Cells(root).SelectMany(Descendants).OfType<Image>().Count(image => image.Source != null && image.ActualWidth > 150 && image.Opacity > 0);
+    private static List<FrameworkElement> GuideCells(FrameworkElement root) => Descendants(root).OfType<FrameworkElement>().Where(node => node.GetType().Name == "GuideCellShape" && Visible(node)).ToList();
     private static ScrollViewer Scroller(FrameworkElement root) => Descendants(root).OfType<ScrollViewer>().First();
     private static bool InRail(DependencyObject? node)
     {
@@ -607,6 +722,7 @@ internal static partial class LivePageNativeFixture
             try { await CaptureAsync(s_root, "failed-" + name.Replace(' ', '-').Replace(',', '-') + ".png"); if (Overlay() is { } open) { await CaptureAsync(open, "failed-" + name.Replace(' ', '-') + "-dialog.png"); await CloseOverlayAsync(); } }
             catch (Exception second) { Program.Log("INFO: no capture: " + second.Message); }
             (Server.FailOnNow, Server.RefuseSearch, Server.NoChannels, Server.FailWrites) = (false, false, false, false);
+            Server.FailGuide = static (_, _) => false;
             Server.Hold?.TrySetResult();
             Server.Hold = null;
         }

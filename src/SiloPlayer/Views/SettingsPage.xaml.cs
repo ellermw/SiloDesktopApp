@@ -636,6 +636,8 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_settingsVisit;
+        if (App.Services.GetService<NavigationService>() is { IsRefreshingCurrentEntry: false } navigation)
+            ++navigation.SettingsProfileUseRevision;
         _deviceApproval = null;
         ViewModel.CancelLibraryCardRead();
         _watchProviderRead?.Cancel();
@@ -6628,11 +6630,19 @@ _webhookPlexAuthCts?.Cancel();
             _ => L("web.profiles.helpers.access.anyQuality", "Any quality"),
         };
         var age = profile.MaxAdvisoryAge.HasValue ? $"Advisory age {profile.MaxAdvisoryAge} and under{(profile.RequireAdvisoryAge ? "; rated titles only" : "")}" : null;
-        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests") }.Where(value => value != null));
+        var tagCount = profile.ExcludedTags?.Count ?? 0;
+        var hiddenTags = tagCount == 0 ? null : L("web.profiles.helpers.access.hiddenTags", tagCount == 1 ? "Hides 1 tag" : $"Hides {tagCount} tags",
+            Args(("count", tagCount), ("count_text", tagCount.ToString("N0", AppStrings.FormatCulture))));
+        return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests"), hiddenTags }.Where(value => value != null));
     }
 
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
     {
+        var navigation = App.Services.GetRequiredService<NavigationService>();
+        var chosen = ++navigation.SettingsProfileUseRevision;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var current = client.CaptureIdentityContext();
+        bool StillChosen() => chosen == navigation.SettingsProfileUseRevision;
         string? profileToken = null;
         if (profile.HasPin)
         {
@@ -6718,17 +6728,21 @@ _webhookPlexAuthCts?.Cancel();
             };
 
             await dialog.ShowAsync();
-            if (!verified) return;
+            if (!verified || !StillChosen() || !client.IsCurrentIdentityContext(current)) return;
         }
 
         var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-        auth.SelectProfile(profile.Id, profileToken, profile);
+        if (App.Services.GetService<PlayerService>() is { } player && !await player.CloseBeforeProfileSwitchAsync(profile.Id)) return;
+        if (!StillChosen() || !client.IsCurrentIdentityContext(current)) return;
+        auth.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
         App.Services.GetRequiredService<CatalogApi>().InvalidateLibraryCache();
         var settingsService = App.Services.GetRequiredService<SiloPlayer.Core.Services.SettingsService>();
         var settings = settingsService.Load();
         settings.LastProfileId = profile.Id;
         settingsService.Save(settings);
-        await LoadProfilesAsync();
+        var selected = client.CaptureIdentityContext();
+        if (navigation.Frame?.Content is SettingsPage settingsPage) await settingsPage.LoadProfilesAsync();
+        if (!StillChosen() || !client.IsCurrentIdentityContext(selected)) return;
         App.MainWindowInstance?.NavigateToHome();
     }
 
@@ -7096,46 +7110,14 @@ _webhookPlexAuthCts?.Cancel();
         try
         {
             var result = await Dialogs.ProfileEditorDialog.ShowWithContextAsync(XamlRoot, profile);
-            var saved = result.Profile;
-            if (saved == null) return;
-
-            var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-            if (string.Equals(saved.Id, auth.SelectedProfileId, StringComparison.Ordinal))
+            if (result.ProfileMissing)
             {
-                var profileToken = App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>().ProfileToken;
-                if (string.IsNullOrWhiteSpace(profileToken) &&
-                    !string.IsNullOrWhiteSpace(result.Pin) &&
-                    saved.HasPin)
-                {
-                    try
-                    {
-                        var verification = await App.Services.GetRequiredService<SiloPlayer.Core.Api.AuthApi>()
-                            .VerifyPinAsync(saved.Id, result.Pin);
-                        if (verification.Valid && !string.IsNullOrWhiteSpace(verification.ProfileToken))
-                        {
-                            profileToken = verification.ProfileToken;
-                        }
-                        else
-                        {
-                            App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
-                                .Error(L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
-                            await LoadProfilesAsync();
-                            return;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
-                            .Error(ProfilePinFeedback.Lockout(ex) is { } lockout
-                                ? L("web.settings.profiles.savedWithLockout", $"Profile saved. {lockout}", Args(("lockout", lockout))) : L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
-                        await LoadProfilesAsync();
-                        return;
-                    }
-                }
-
-                auth.SelectProfile(saved.Id, profileToken, saved);
+                App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                    .Warning(L("web.settings.profiles.unavailable", "This profile is no longer available."));
+                await LoadProfilesAsync();
+                return;
             }
-            await LoadProfilesAsync();
+            if (result.Profile is { } saved) await ApplyEditedProfileAsync(saved, result.Pin);
         }
         catch (Exception ex)
         {
@@ -7148,5 +7130,44 @@ _webhookPlexAuthCts?.Cancel();
             };
             await errDialog.ShowAsync();
         }
+    }
+
+    private async Task ApplyEditedProfileAsync(Profile saved, string? pin)
+    {
+        var auth = App.Services.GetRequiredService<AuthService>();
+        if (string.Equals(saved.Id, auth.SelectedProfileId, StringComparison.Ordinal))
+        {
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var owner = client.CaptureIdentityContext();
+            var profileToken = client.ProfileToken;
+            if (string.IsNullOrWhiteSpace(profileToken) && !string.IsNullOrWhiteSpace(pin) && saved.HasPin)
+            {
+                try
+                {
+                    var verification = await App.Services.GetRequiredService<AuthApi>().VerifyPinAsync(saved.Id, pin);
+                    if (verification.Valid && !string.IsNullOrWhiteSpace(verification.ProfileToken))
+                        profileToken = verification.ProfileToken;
+                    else
+                    {
+                        App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                            .Error(L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
+                        await LoadProfilesAsync();
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                        .Error(ProfilePinFeedback.Lockout(ex) is { } lockout
+                            ? L("web.settings.profiles.savedWithLockout", $"Profile saved. {lockout}", Args(("lockout", lockout))) : L("web.settings.profiles.savedPinFailed", "Profile saved, but PIN verification failed"));
+                    await LoadProfilesAsync();
+                    return;
+                }
+            }
+
+            if (!client.IsCurrentIdentityContext(owner)) return;
+            auth.SelectProfile(saved.Id, profileToken, saved, keepIdentity: true);
+        }
+        await LoadProfilesAsync();
     }
 }

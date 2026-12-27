@@ -28,6 +28,8 @@ internal sealed class AdminTvChannelTile : Grid
     private readonly Func<AdminTvLogos?> _logos;
     private string? _name, _color;
     private string _identity = "";
+    private AdminTvImageFile? _file;
+    private bool? _light;
     private int _version;
 
     /// <param name="logos">Reads the logos while the page is shown; null when it is not.</param>
@@ -37,6 +39,7 @@ internal sealed class AdminTvChannelTile : Grid
         _plate.CornerRadius = new(radius);
         _initials = AdminTvChannelsUi.Text("", textSize, wrap: false);
         _initials.TextTrimming = TextTrimming.None;
+        if (textSize > 20) _initials.LineHeight = textSize;
         _initials.FontWeight = FontWeights.Bold;
         _initials.HorizontalAlignment = HorizontalAlignment.Center;
         Children.Add(_plate);
@@ -56,27 +59,32 @@ internal sealed class AdminTvChannelTile : Grid
         _logo.Margin = new(width * .12);
     }
 
-    internal void Show(AdminTvListChannel channel)
+    internal void Show(AdminTvListChannel channel) => Show(channel.Name, channel.Color, channel.LogoUrl);
+
+    /// <param name="file">An image chosen from the computer and not sent yet. It is drawn in place of the address.</param>
+    internal void Show(string name, string? color, string? logoUrl, AdminTvImageFile? file = null)
     {
-        if (_name != channel.Name)
+        if (_name != name)
         {
-            _name = channel.Name;
-            _initials.Text = Presentation.Monogram(channel.Name);
+            _name = name;
+            _initials.Text = Presentation.Monogram(name);
         }
-        _color = channel.Color;
-        var url = string.IsNullOrWhiteSpace(channel.LogoUrl) ? null : App.Services.GetRequiredService<SiloApiClient>().ResolveServerUrl(channel.LogoUrl);
+        _color = color;
+        var url = file != null || string.IsNullOrWhiteSpace(logoUrl) ? null : App.Services.GetRequiredService<SiloApiClient>().ResolveServerUrl(logoUrl);
         var identity = url == null ? "" : Presentation.LogoIdentity(url);
-        if (identity != _identity)
+        if (identity != _identity || !ReferenceEquals(file, _file))
         {
-            _identity = identity;
+            // The image that was chosen here stays until the one it became is read.
+            var stays = _file != null && url != null;
+            (_identity, _file) = (identity, file);
             _version++;
-            _logo.OpacityTransition = null;
-            _logo.Opacity = 0;
-            _logo.Source = null;
-            if (url != null)
+            if (!stays) Clear();
+            if (file is { Bytes.Length: > 0 }) _ = LoadAsync(file, _version);
+            else if (url != null)
             {
-                if (AdminTvLogos.TryGet(identity, out var held)) Reveal(held!, fade: false);
+                if (AdminTvLogos.TryGet(identity, out var held)) Reveal(held!, AdminTvLogos.LightOf(identity), fade: false);
                 else if (_logos() is { } logos && !AdminTvLogos.IsBroken(identity)) _ = LoadAsync(logos, identity, url, _version);
+                else Clear();
             }
         }
         Paint();
@@ -89,15 +97,41 @@ internal sealed class AdminTvChannelTile : Grid
             await Task.Delay(40, logos.Token);
             if (version != _version) return;
             await ArtworkViewport.WaitAsync(this, logos.Token);
-            if (version != _version || await logos.GetAsync(identity, url) is not { } logo || version != _version) return;
-            Reveal(logo, SystemMotion.AnimationsEnabled);
+            if (version != _version) return;
+            var logo = await logos.GetAsync(identity, url);
+            if (version != _version) return;
+            if (logo == null) Clear();
+            else Reveal(logo, AdminTvLogos.LightOf(identity), SystemMotion.AnimationsEnabled && _logo.Source == null);
             Paint();
         }
         catch (OperationCanceledException) { }
     }
 
-    private void Reveal(AdminTvLogos.Logo logo, bool fade)
+    private async Task LoadAsync(AdminTvImageFile file, int version)
     {
+        try
+        {
+            var light = await Task.Run(() => AdminTvLogos.ReadToneAsync(file.Bytes));
+            var picture = new BitmapImage { DecodePixelWidth = 128, DecodePixelType = DecodePixelType.Physical };
+            using (var stream = new MemoryStream(file.Bytes)) await picture.SetSourceAsync(stream.AsRandomAccessStream());
+            if (version != _version) return;
+            Reveal(new(picture), light, SystemMotion.AnimationsEnabled);
+            Paint();
+        }
+        // A file that is no picture: the initials stand, and the server says so when it is sent.
+        catch (Exception) { }
+    }
+
+    private void Clear()
+    {
+        _logo.OpacityTransition = null;
+        _logo.Opacity = 0;
+        _logo.Source = null;
+    }
+
+    private void Reveal(AdminTvLogos.Logo logo, bool? light, bool fade)
+    {
+        _light = light;
         _logo.Source = logo.Picture;
         _logo.OpacityTransition = fade ? Fade : null;
         _logo.Opacity = 1;
@@ -114,7 +148,7 @@ internal sealed class AdminTvChannelTile : Grid
             _initials.Foreground = Solid(0xFFFFFF);
             return;
         }
-        _plate.Background = (shown ? AdminTvLogos.LightOf(_identity) : null) switch
+        _plate.Background = (shown ? _light : null) switch
         {
             true => Solid(0x27272A),
             false => Solid(0xF4F4F5),
@@ -128,7 +162,7 @@ internal sealed class AdminTvChannelTile : Grid
     /// The fill of a channel color under white text, with the edge of those that sit close to a dark page (WebUI <c>app.css</c>, "TV channel
     /// colors"). A color this app does not know reads as none.
     /// </summary>
-    private static (uint Tile, uint? Edge)? Fill(string? color) => color switch
+    internal static (uint Tile, uint? Edge)? Fill(string? color) => color switch
     {
         "red" => (0xDC2626, null),
         "orange" => (0xC2410C, null),
@@ -144,7 +178,7 @@ internal sealed class AdminTvChannelTile : Grid
         _ => null,
     };
 
-    private static Windows.UI.Color ColorOf(uint rgb) => Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+    internal static Windows.UI.Color ColorOf(uint rgb) => Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
     private static SolidColorBrush Solid(uint rgb) => new(ColorOf(rgb));
 }
 
@@ -201,27 +235,31 @@ internal sealed class AdminTvLogos : IDisposable
         return pending;
     }
 
+    /// <summary>A picture as it is stored, or null when it cannot be had. One its server is still fetching is waited for.</summary>
+    internal async Task<byte[]?> ReadAsync(string identity, string url)
+    {
+        var images = App.Services.GetRequiredService<ImageService>();
+        var http = App.Services.GetRequiredService<HttpClient>();
+        var source = Presentation.LogoSource(url);
+        for (var tries = 0; ; tries++)
+        {
+            var found = await images.GetImageDiskPathOrBytesAsync(Owner, Kind, source, http, Token);
+            if ((found.Bytes ?? (found.Path == null ? null : await File.ReadAllBytesAsync(found.Path, Token))) is { } bytes) return bytes;
+            var gone = images.IsKnownUnavailable(Owner, Kind, source);
+            if (gone || !Presentation.IsSourceLogo(url) || tries >= Presentation.LogoRetries.Count)
+            {
+                Forget(identity, gone ? BrokenFor : UnknownFor);
+                return null;
+            }
+            await Task.Delay(Presentation.LogoRetries[tries], Token);
+        }
+    }
+
     private async Task<Logo?> LoadAsync(string identity, string url)
     {
         try
         {
-            var images = App.Services.GetRequiredService<ImageService>();
-            var http = App.Services.GetRequiredService<HttpClient>();
-            var source = Presentation.LogoSource(url);
-            byte[]? bytes = null;
-            for (var tries = 0; bytes == null; tries++)
-            {
-                var found = await images.GetImageDiskPathOrBytesAsync(Owner, Kind, source, http, Token);
-                bytes = found.Bytes ?? (found.Path == null ? null : await File.ReadAllBytesAsync(found.Path, Token));
-                if (bytes != null) break;
-                var gone = images.IsKnownUnavailable(Owner, Kind, source);
-                if (gone || !Presentation.IsSourceLogo(url) || tries >= Presentation.LogoRetries.Count)
-                {
-                    Forget(identity, gone ? BrokenFor : UnknownFor);
-                    return null;
-                }
-                await Task.Delay(Presentation.LogoRetries[tries], Token);
-            }
+            if (await ReadAsync(identity, url) is not { } bytes) return null;
             var light = await Task.Run(() => ReadToneAsync(bytes), Token);
             var picture = new BitmapImage { DecodePixelWidth = 128, DecodePixelType = DecodePixelType.Physical };
             using (var stream = new MemoryStream(bytes)) await picture.SetSourceAsync(stream.AsRandomAccessStream());
@@ -259,7 +297,7 @@ internal sealed class AdminTvLogos : IDisposable
     }
 
     /// <summary>The tone of the art, judged from its opaque pixels in a 16 by 16 copy (WebUI <c>channelLogo.ts</c> <c>toneOf</c>).</summary>
-    private static async Task<bool?> ReadToneAsync(byte[] bytes)
+    internal static async Task<bool?> ReadToneAsync(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         var decoder = await BitmapDecoder.CreateAsync(stream.AsRandomAccessStream());

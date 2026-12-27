@@ -44,24 +44,28 @@ internal static class LiveLogos
     internal static TimeSpan RetryIn(string identity) => Broken.TryGetValue(identity, out var until) ? until - DateTime.UtcNow : TimeSpan.Zero;
 
     /// <summary>The logo, or null when it cannot be had. Tiles asking for one on its way share it.</summary>
-    internal static Task<Logo?> GetAsync(string identity, string url)
+    internal static Task<Logo?> GetAsync(string identity, string url, CancellationToken ct = default)
     {
         if (TryGet(identity, out var held)) return Task.FromResult(held);
         if (RetryIn(identity) > TimeSpan.Zero) return Task.FromResult<Logo?>(null);
         Broken.Remove(identity);
+        // Each monitor tile must own a waiter. ImageService shares the transfer and cancels
+        // the queue slot when the last waiter leaves, unlike the unowned Pending task.
+        if (ct.CanBeCanceled) return LoadAsync(identity, url, ct);
         if (Pending.TryGetValue(identity, out var pending)) return pending;
         pending = LoadAsync(identity, url);
         if (!pending.IsCompleted) Pending[identity] = pending;
         return pending;
     }
 
-    private static async Task<Logo?> LoadAsync(string identity, string url)
+    private static async Task<Logo?> LoadAsync(string identity, string url, CancellationToken ct = default)
     {
         byte[]? bytes = null;
         try
         {
             var images = App.Services.GetRequiredService<ImageService>();
-            bytes = await LiveImages.ReadAsync(images, "tv-logo", url, default);
+            bytes = await LiveImages.ReadAsync(images, "tv-logo", url, ct, waitForSharedDownload: !ct.CanBeCanceled);
+            ct.ThrowIfCancellationRequested();
             if (bytes == null)
             {
                 Broken[identity] = DateTime.UtcNow + (images.IsKnownUnavailable(LiveImages.Owner, "tv-logo", url) ? BrokenFor : UnknownFor);
@@ -71,17 +75,19 @@ internal static class LiveLogos
             // The server gives its own logos at this width. An administrator's upload can be far larger.
             var picture = new BitmapImage { DecodePixelWidth = TvImages.LogoWidth, DecodePixelType = DecodePixelType.Physical };
             using (var stream = new MemoryStream(bytes)) await picture.SetSourceAsync(stream.AsRandomAccessStream());
+            ct.ThrowIfCancellationRequested();
             var logo = new Logo(picture, palette);
             Keep(identity, logo);
             return logo;
         }
         // Only a decode failure is lasting. A download or cache read can fail temporarily.
+        catch (Exception) when (ct.IsCancellationRequested) { return null; }
         catch (Exception)
         {
             Broken[identity] = DateTime.UtcNow + (bytes == null ? UnknownFor : BrokenFor);
             return null;
         }
-        finally { Pending.Remove(identity); }
+        finally { if (!ct.CanBeCanceled) Pending.Remove(identity); }
     }
 
     private static void Keep(string identity, Logo logo)
@@ -122,13 +128,14 @@ internal static class LiveImages
     /// (503) or refuse for its rate limit (429): it is asked again after 3, 6 and 12 seconds, and then given up. One it has not
     /// got is not asked for again, nor is an image from anywhere else.
     /// </summary>
-    internal static async Task<(string? Path, byte[]? Bytes)> GetAsync(ImageService images, string type, string url, CancellationToken ct)
+    internal static async Task<(string? Path, byte[]? Bytes)> GetAsync(ImageService images, string type, string url, CancellationToken ct, bool waitForSharedDownload = true)
     {
         var http = App.Services.GetRequiredService<HttpClient>();
         for (var retries = 0; ; retries++)
         {
             (string? Path, byte[]? Bytes) found;
-            try { found = await images.GetImageDiskPathOrBytesAsync(Owner, type, url, http, ct, waitForSharedDownload: true); }
+            ct.ThrowIfCancellationRequested();
+            try { found = await images.GetImageDiskPathOrBytesAsync(Owner, type, url, http, ct, waitForSharedDownload); }
             catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or IOException or TimeoutException or OperationCanceledException)
             {
                 found = (null, null);
@@ -138,9 +145,9 @@ internal static class LiveImages
         }
     }
 
-    internal static async Task<byte[]?> ReadAsync(ImageService images, string type, string url, CancellationToken ct)
+    internal static async Task<byte[]?> ReadAsync(ImageService images, string type, string url, CancellationToken ct, bool waitForSharedDownload = true)
     {
-        var found = await GetAsync(images, type, url, ct);
+        var found = await GetAsync(images, type, url, ct, waitForSharedDownload);
         return found.Bytes ?? (found.Path == null ? null : await File.ReadAllBytesAsync(found.Path, ct));
     }
 }

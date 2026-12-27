@@ -16,6 +16,8 @@ public sealed class UserPolicyState
     public List<string>? LibraryIds { get; set; }
     public string? MaxPlaybackQuality { get; set; }
     public long? MaxStreams { get; set; }
+    /// <summary>Standard live streams: -1 unlimited, 0 none. Offered only where the server has live stream limits.</summary>
+    public long? ConditionalLiveStreams { get; set; }
     public long? MaxTranscodes { get; set; }
     public long? MaxRemoteStreamBitrateKbps { get; set; }
     public long? MaxLocalStreamBitrateKbps { get; set; }
@@ -32,6 +34,7 @@ public sealed class UserPolicyState
         if (LibraryIds != null) body["library_ids"] = new JsonArray(LibraryIds.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
         if (MaxPlaybackQuality != null) body["max_playback_quality"] = MaxPlaybackQuality;
         if (MaxStreams != null) body["max_streams"] = MaxStreams;
+        if (ConditionalLiveStreams != null) body["conditional_live_streams"] = ConditionalLiveStreams;
         if (MaxTranscodes != null) body["max_transcodes"] = MaxTranscodes;
         if (MaxRemoteStreamBitrateKbps != null) body["max_remote_stream_bitrate_kbps"] = MaxRemoteStreamBitrateKbps;
         if (MaxLocalStreamBitrateKbps != null) body["max_local_stream_bitrate_kbps"] = MaxLocalStreamBitrateKbps;
@@ -53,6 +56,7 @@ public sealed class UserPolicyHints
     public string? MaxPlaybackQuality { get; init; }
     public bool MaxPlaybackQualityKnown { get; init; }
     public long? MaxStreams { get; init; }
+    public long? ConditionalLiveStreams { get; init; }
     public long? MaxTranscodes { get; init; }
     public long? MaxRemoteStreamBitrateKbps { get; init; }
     public long? MaxLocalStreamBitrateKbps { get; init; }
@@ -69,7 +73,7 @@ public sealed class UserPolicyHints
         LibraryIds = group["library_ids"] is JsonArray ids ? ids.Select(node => node?.ToString() ?? "").ToList() : null,
         MaxPlaybackQualityKnown = group.ContainsKey("max_playback_quality"),
         MaxPlaybackQuality = group["max_playback_quality"]?.GetValue<string>(),
-        MaxStreams = Long(group, "max_streams"), MaxTranscodes = Long(group, "max_transcodes"),
+        MaxStreams = Long(group, "max_streams"), ConditionalLiveStreams = Long(group, "conditional_live_streams"), MaxTranscodes = Long(group, "max_transcodes"),
         MaxRemoteStreamBitrateKbps = Long(group, "max_remote_stream_bitrate_kbps"), MaxLocalStreamBitrateKbps = Long(group, "max_local_stream_bitrate_kbps"),
         MaxProfiles = Long(group, "max_profiles"),
         TranscodeAllowed = Flag(group, "transcode_allowed"), AudioTranscodeAllowed = Flag(group, "audio_transcode_allowed"),

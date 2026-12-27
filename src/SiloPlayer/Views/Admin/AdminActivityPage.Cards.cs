@@ -92,10 +92,7 @@ public sealed partial class AdminActivityPage
         detailsButton.Click += (_, _) => OpenCardDetails(session, detailsButton);
         card.Tapped += (_, args) =>
         {
-            for (var target = args.OriginalSource as DependencyObject; target != null && !ReferenceEquals(target, card);
-                target = VisualTreeHelper.GetParent(target))
-                if (target is ButtonBase or TextBox or MenuFlyoutPresenter || target is TextBlock { SelectedText.Length: > 0 }) return;
-            OpenCardDetails(session, detailsButton);
+            if (!TappedControl(args, card)) OpenCardDetails(session, detailsButton);
         };
         card.PointerEntered += (_, _) => card.BorderBrush = A.Solid(A.Mix(A.Border, A.Foreground, 0.25));
         card.PointerExited += (_, _) => card.BorderBrush = A.Solid(A.Border);
@@ -126,9 +123,18 @@ public sealed partial class AdminActivityPage
         return card;
     }
 
+    /// <summary>A tap on a card's own link or button, or one that ends a text selection, is not one that opens its details.</summary>
+    private static bool TappedControl(TappedRoutedEventArgs args, DependencyObject card)
+    {
+        for (var target = args.OriginalSource as DependencyObject; target != null && !ReferenceEquals(target, card); target = VisualTreeHelper.GetParent(target))
+            if (target is ButtonBase or TextBox or MenuFlyoutPresenter || target is TextBlock { SelectedText.Length: > 0 }) return true;
+        return false;
+    }
+
     private void OpenCardDetails(AdminActivitySession session, Button opener)
     {
         if (_detailsSheet == null || _lease?.IsCurrent != true) return;
+        _liveDetails = null;
         _detailsSessionId = session.SessionId;
         _detailsOpener = AutomationProperties.GetAutomationId(opener);
         _openingButton = opener;
@@ -177,5 +183,6 @@ public sealed partial class AdminActivityPage
         _detailsSessionId = null;
         _detailsOpener = null;
         _detailsFooter = null;
+        _liveDetails = null;
     }
 }
