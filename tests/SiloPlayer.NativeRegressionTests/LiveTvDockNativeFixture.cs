@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Core.Services.Tv;
 using SiloPlayer.Helpers;
@@ -44,7 +45,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         internal Task RunDockAsync() => StepsAsync(TheNKeyDocksThePlayingChannel, TheBarPausesAndTheAppIsBrowsed, TheBarFollowsTheWindow,
             EscapeAndAPressGoBackToThePlayer, TheBarSaysWhyThereIsNoPicture, OnNowStandsBesideThePicture, GoingElsewhereLeavesTheBar,
             ShellDestinationsRevealTheCurrentRoute, StopLeavesForWhereTheGuideWas, ReconnectAndStopOverRetainedLive, StopVisitsKeepTheirFilters,
-            StopRespectsNewerNavigation, RevokingLiveAccessClosesTheGuide, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+            StopRespectsNewerNavigation, LeavingBeforeCapabilitiesRetiresDockChoices, RevokingLiveAccessClosesTheGuide, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         // ---- the bar ---------------------------------------------------------------------------------------------------
 
@@ -448,7 +449,7 @@ internal static partial class LiveTvPlaybackNativeFixture
 
         private async Task StopVisitsKeepTheirFilters()
         {
-            async Task<LiveBrowse> StopAt(string channel, string search, string kind, bool favorites)
+            async Task<LiveBrowse> StopAt(string channel, string search, string? kind, bool favorites)
             {
                 await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new(channel, auth.SelectedProfileId));
                 await Watching(channel);
@@ -466,12 +467,17 @@ internal static partial class LiveTvPlaybackNativeFixture
             }
 
             var garden = await StopAt("a", "Garden", "series", favorites: false);
+            var all = await StopAt("a", "", null, favorites: false);
             var news = await StopAt("b", "News", "news", favorites: true);
             var navigation = provider.GetRequiredService<NavigationService>();
             navigation.GoBackImmediately();
+            Require(LivePageModel.Browse == all && LivePageModel.Choices.Favorites, "Back did not separate All from the saved Favorites choice.");
+            navigation.GoBackImmediately();
             Require(LivePageModel.Browse == garden, "Back did not restore the first Stop visit.");
             navigation.GoForwardImmediately();
-            Require(LivePageModel.Browse == news, "Forward did not restore the second Stop visit.");
+            Require(LivePageModel.Browse == all, "Forward did not restore All.");
+            navigation.GoForwardImmediately();
+            Require(LivePageModel.Browse == news, "Forward did not restore the Favorites visit.");
 
             var fresh = RemountLive();
             Require(fresh.Browse == news, "A refresh lost the dock's search or program type.");
@@ -479,6 +485,35 @@ internal static partial class LiveTvPlaybackNativeFixture
             fresh.PickKind("movie");
             var edited = fresh.Browse;
             Require(RemountLive().Browse == edited, "A refresh lost the edited search or program type.");
+
+            navigation.GoBackImmediately();
+            var retained = LivePageModel;
+            var retainedBrowser = Get(Pages.Content, "_browser")!;
+            Require(retained.Browse == all && retained.Choices.Favorites, "Back lost All after refresh.");
+            await OpenAnotherPageAsync("text scale");
+            var local = provider.GetRequiredService<SettingsService>();
+            var settings = local.Load();
+            var scale = settings.UiTextScale;
+            try
+            {
+                settings.UiTextScale = scale == "large" ? "default" : "large";
+                local.Save(settings);
+                navigation.GoBackImmediately();
+                Require(ReferenceEquals(retainedBrowser, Get(Pages.Content, "_browser")) && !ReferenceEquals(retained, LivePageModel),
+                    "The cached Live browser did not rebuild at the new text scale.");
+                Require(LivePageModel.Browse == all && LivePageModel.Choices.Favorites,
+                    "A text-scale rebuild replaced All or replayed the dock preferences.");
+            }
+            finally
+            {
+                settings = local.Load();
+                settings.UiTextScale = scale;
+                local.Save(settings);
+            }
+            var scaled = LivePageModel;
+            Call(retainedBrowser, "OnViewerChanged");
+            await Until(() => !ReferenceEquals(scaled, LivePageModel), "The same-profile browser did not rebuild.");
+            Require(LivePageModel.Browse == all && LivePageModel.Choices.Favorites, "A same-profile rebuild replaced All or replayed the dock preferences.");
         }
 
         private async Task ReconnectWithFailedGroups()
@@ -520,6 +555,31 @@ internal static partial class LiveTvPlaybackNativeFixture
                 Require(destination is Page and not LivePage && ReferenceEquals(destination, Pages.Content), "Stop replaced the newer destination with Live.");
             }
             finally { service.StateChanged -= DuringClose; }
+        }
+
+        private async Task LeavingBeforeCapabilitiesRetiresDockChoices()
+        {
+            var navigation = provider.GetRequiredService<NavigationService>();
+            navigation.InvalidateLocalizedPageCaches(); // A fresh Live page has no browser until access is known.
+            var capability = provider.GetRequiredService<LiveTvCapabilityStore>();
+            var address = new LiveBrowse { Search = "Garden", View = LiveView.OnNow };
+            using (Hold("/api/v2/tv/capabilities"))
+            {
+                provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
+                provider.GetRequiredService<ILivePage>().OpenFromDock(new(address.ToString(), new() { Layout = OnNowLayout.Cards }), auth.SelectedProfileId);
+                await Until(() => Pages.Content is LivePage, "The Stop visit did not open.");
+                Require(capability.Current == null && Get(Pages.Content, "_browser") == null, "The Stop visit already mounted a browser.");
+                await OpenAnotherPageAsync("before capabilities");
+            }
+            await capability.GetAsync();
+            Require(navigation.NavigateImmediately(typeof(LivePage)), "A plain Live visit did not open.");
+            LivePageModel.PickLayout(OnNowLayout.List);
+            LivePageModel.PickFavorites();
+            navigation.GoBackImmediately();
+            navigation.GoBackImmediately();
+            Require(LivePageModel.Browse == address && LivePageModel.Layout == OnNowLayout.List && LivePageModel.Choices.Favorites,
+                "Back replayed an unmounted Stop visit's preferences or lost its exact address.");
+            navigation.GoBackImmediately();
         }
 
         private async Task RevokingLiveAccessClosesTheGuide()

@@ -88,12 +88,14 @@ internal sealed class LiveDockEntry(LiveGuideChoices? choices)
 {
     internal LiveBrowse? CurrentBrowse { get; set; }
 
+    internal void DiscardChoices() => choices = null;
+
     // Only the first opening takes the dock's preferences. Later openings still have an exact
     // address (including All), but use the retained or newly loaded profile choices.
     internal LiveGuideChoices TakeChoices(LiveGuideChoices current)
     {
         var opening = choices ?? current;
-        choices = null;
+        DiscardChoices();
         return opening;
     }
 }
