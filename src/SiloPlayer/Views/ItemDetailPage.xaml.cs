@@ -2424,10 +2424,13 @@ public sealed partial class ItemDetailPage : Page
     private void BuildNarrationPicker(MediaItemDetail item)
     {
         NarrationPickerButton.Visibility = Visibility.Collapsed;
+        _narrationPickerLine = null;
         if (item.Audiobook?.OtherNarrations.Count > 0 && BookNarratorLine.Visibility == Visibility.Visible)
         {
             var narrators = PeopleNames(item.Audiobook.Narrators, item.Crew, "Narrator");
-            var line = new TextBlock { FontSize = BookNarratorLine.FontSize, Foreground = BookNarratorLine.Foreground, TextWrapping = TextWrapping.Wrap };
+            // LayoutAudiobook sizes both lines from the same design value, including after a resize.
+            var line = new TextBlock { Foreground = BookNarratorLine.Foreground, TextWrapping = TextWrapping.Wrap };
+            _narrationPickerLine = line;
             SetBookCreditLine(line, "web.detail.books.narratedBy", "narrator", "Narrated by", narrators);
             NarrationPickerButton.Content = new StackPanel
             {

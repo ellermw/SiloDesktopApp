@@ -180,6 +180,16 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         if (baseline == null && settings.UiTextWeight == "strong") text.FontWeight = StrongWeight(text.FontWeight);
     }
 
+    /// <summary>Keep a responsive control's design size for later typography walks, just as for a TextBlock.</summary>
+    public void SetLayoutTextSize(Control control, double fontSize)
+    {
+        var baseline = (Baseline?)control.GetValue(BaselineProperty);
+        var settings = settingsService.Load();
+        control.SetValue(BaselineProperty, new Baseline(fontSize, baseline?.FontWeight ?? control.FontWeight));
+        control.FontSize = fontSize * AccessibilityTypographyPolicy.ScaleFactor(settings.UiTextScale);
+        if (baseline == null && settings.UiTextWeight == "strong") control.FontWeight = StrongWeight(control.FontWeight);
+    }
+
     /// <summary>
     /// Text whose size and weight a control has just written again as its design values, such as a card bound to another item: the app's
     /// text size goes on top of them. The caller writes both for every element it passes, so nothing is enlarged twice.

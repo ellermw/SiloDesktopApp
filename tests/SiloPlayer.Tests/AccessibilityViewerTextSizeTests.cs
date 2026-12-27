@@ -28,6 +28,10 @@ public sealed class AccessibilityViewerTextSizeTests
     [InlineData("Controls/HeroCarousel.xaml.cs", "HeroOverview.FontSize =")]
     [InlineData("Controls/SectionRow.xaml.cs", "SectionTitle.FontSize =")]
     [InlineData("Views/ItemDetailPage.xaml.cs", "TitleText.FontSize =")]
+    [InlineData("Views/ItemDetailPage.BookLayout.cs", "AudiobookTitleText.FontSize =")]
+    [InlineData("Views/ItemDetailPage.BookLayout.cs", "BookAuthorLine.FontSize =")]
+    [InlineData("Views/ItemDetailPage.BookLayout.cs", "BookNarratorLine.FontSize =")]
+    [InlineData("Views/ItemDetailPage.xaml.cs", "FontSize = BookNarratorLine.FontSize")]
     public void A_resized_heading_keeps_the_text_size(string file, string rawAssignment)
         => Assert.DoesNotContain(rawAssignment, Source(file.Split('/')));
 

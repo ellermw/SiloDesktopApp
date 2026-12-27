@@ -28,14 +28,17 @@ public sealed partial class ItemDetailPage
 
     // The hero heading is chosen again on every resize: the profile's text size stays on top of it.
     private void SizeHeroTitle(double size, double lineHeight)
+        => SizeHeroText(TitleText, size, lineHeight);
+
+    private static void SizeHeroText(TextBlock text, double size, double lineHeight = 0)
     {
         if (App.Services.GetService<AccessibilityService>() is { } accessibility)
         {
-            accessibility.SetLayoutTextSize(TitleText, size, lineHeight);
+            accessibility.SetLayoutTextSize(text, size, lineHeight);
             return;
         }
-        TitleText.FontSize = size;
-        TitleText.LineHeight = lineHeight;
+        text.FontSize = size;
+        text.LineHeight = lineHeight;
     }
 
     private void SizeSeriesHero(double width)

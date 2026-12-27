@@ -102,7 +102,8 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
         Visits++;
         if (_visit == null || node is not FrameworkElement element) return;
         element.SetValue(SeenProperty, _visit);
-        if (element is Panel or Border or ContentPresenter or UserControl)
+        // A loading page can reveal a ScrollViewer's first template without resizing its parent.
+        if (element is Panel or Border or ContentPresenter or UserControl or ScrollViewer)
         {
             element.SizeChanged -= OnSizeChanged;
             element.SizeChanged += OnSizeChanged;

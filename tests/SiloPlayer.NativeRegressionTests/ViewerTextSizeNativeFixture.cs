@@ -5,9 +5,12 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
+using SiloPlayer.ViewModels;
+using SiloPlayer.Views;
 
 /// <summary>
 /// A viewer page is walked once after navigation. What it draws later, and what its controls write again (a card bound to another item,
@@ -27,10 +30,16 @@ internal static class ViewerTextSizeNativeFixture
         var theme = new ThemeService(settings, api);
         var accessibility = new AccessibilityService(settings, theme);
         theme.ApplySavedTheme();
+        var responses = new[] { "movie", "audiobook", "ebook" }.ToDictionary(type => type,
+            _ => new TaskCompletionSource<MediaItemDetail>(TaskCreationOptions.RunContinuationsAsynchronously));
+        var cache = new ItemDetailPrefetchCache((id, _) => responses.TryGetValue(id, out var response)
+            ? response.Task : Task.FromResult(new MediaItemDetail { ContentId = id, Type = "movie" }));
         using var images = new ImageService(Path.Combine(Program.ResultDirectory, "viewer-text-size-cache"));
         using var services = new ServiceCollection()
             .AddSingleton(images).AddSingleton(http).AddSingleton(client).AddSingleton(api).AddSingleton(settings).AddSingleton(theme).AddSingleton(accessibility)
             .AddSingleton(new CatalogApi(client)).AddSingleton(new CardOverlayService(api))
+            .AddSingleton(cache).AddSingleton(new EbooksApi(client))
+            .AddTransient(provider => new ItemDetailViewModel(provider.GetRequiredService<CatalogApi>(), cache))
             .AddSingleton(new UICustomizationService(api)).AddSingleton(new ToastService())
             .BuildServiceProvider();
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -51,6 +60,8 @@ internal static class ViewerTextSizeNativeFixture
                     }
                     catch (Exception ex) { failures.Add($"{scale} at {width:0}: {ex.Message}"); Program.Log($"FAIL: {scale} at {width:0}: {ex}"); }
                 }
+            await DeferredSlotsAsync(parent, accessibility);
+            foreach (var (type, response) in responses) await DetailAsync(parent, accessibility, type, response);
             accessibility.Apply("default", "default", false, parent);
             await DefaultIsIdleAsync(parent, accessibility);
             if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
@@ -154,6 +165,124 @@ internal static class ViewerTextSizeNativeFixture
             watch.Stop();
             parent.Children.Remove(page);
             await Task.Delay(100); // deliver Unloaded before the services go
+        }
+    }
+
+    private static async Task DeferredSlotsAsync(StackPanel parent, AccessibilityService accessibility)
+    {
+        var factor = accessibility.TextScaleFactor;
+        var ready = false;
+        var row = new SectionRow { Width = 480 };
+        typeof(SectionRow).GetMethod("SlicePosterCards", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(row, [new Func<bool>(() => ready), row.Width]);
+        row.Section = new() { Id = "sliced", Title = "For You", SectionType = "recently_added", LoadCompleted = true,
+            Items = [.. Enumerable.Range(0, 16).Select(i => new MediaItem { ContentId = $"poster-{i}", Type = "movie", Title = $"Poster {i}", Year = 2026 })] };
+        var repeater = (ItemsRepeater)row.FindName("CardsRepeater");
+        var slot = new SlicedContent { Width = 240, Height = 240 };
+        var page = new Page { Content = new StackPanel { Children = { row, slot } } };
+        var watch = new PageWatch(page.DispatcherQueue);
+        parent.Children.Add(page);
+        try
+        {
+            await UntilAsync(() => slot.IsLoaded && repeater.TryGetElement(0) is SlicedContent { IsLoaded: true } first
+                && first.Children.FirstOrDefault() is Border, "poster placeholder missing");
+            accessibility.ApplySaved(page);
+            watch.WatchViewerPage(accessibility, page);
+            await UntilAsync(() => watch.Watching, "slots were not watched");
+            ready = true;
+            typeof(SlicedContent).GetMethod("ResumePendingBuilds", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null);
+            await CheckPosterAsync(0);
+            var scroll = (ScrollViewer)row.FindName("CardsScrollViewer");
+            scroll.ChangeView(scroll.ScrollableWidth, null, null, true);
+            await UntilAsync(() => scroll.HorizontalOffset > 0, "poster row did not scroll");
+            await CheckPosterAsync(15);
+
+            Func<UIElement> build = () => new EpisodeCardCaption(new() { ContentId = "rail", Title = "Episode", EpisodeNumber = 1 },
+                null, hideOverview: false, compactTv: false, current: false, seriesRail: true);
+            typeof(SlicedContent).GetMethod("Prepare", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(slot, [build, new Func<bool>(() => true), null]);
+            await UntilAsync(() => slot.Children.FirstOrDefault() is EpisodeCardCaption caption && Math.Abs(caption.TitleText.FontSize - 14 * factor) < .01,
+                "deferred series episode title was not scaled");
+            Size(((EpisodeCardCaption)slot.Children[0]).MetadataText, 12 * factor, "deferred series metadata");
+        }
+        finally { watch.Stop(); parent.Children.Remove(page); await Task.Delay(100); }
+
+        async Task CheckPosterAsync(int index)
+        {
+            PosterCard? CardAtIndex() => (repeater.TryGetElement(index) as SlicedContent)?.Children.OfType<PosterCard>().FirstOrDefault();
+            await UntilAsync(() => CardAtIndex() != null, $"poster {index} did not build");
+            var poster = CardAtIndex()!;
+            await SizedAsync(poster, "TitleText", 14 * factor, $"deferred poster {index}");
+            Size(Text(poster, "EpisodeTitleText"), 12 * factor, $"deferred poster {index} episode title");
+            Size(Text(poster, "SubtitleText"), 11 * factor, $"deferred poster {index} metadata");
+        }
+    }
+
+    private static async Task DetailAsync(StackPanel parent, AccessibilityService accessibility, string type, TaskCompletionSource<MediaItemDetail> response)
+    {
+        var factor = accessibility.TextScaleFactor;
+        var frame = new Frame { Width = 1100, Height = 720 };
+        var watch = new PageWatch(frame.DispatcherQueue);
+        Require(frame.Navigate(typeof(ItemDetailPage), type), $"could not open {type}");
+        var page = (ItemDetailPage)frame.Content;
+        parent.Children.Add(frame);
+        try
+        {
+            await UntilAsync(() => page.IsLoaded && page.ActualWidth > 0, $"{type} page did not load");
+            accessibility.ApplySaved(page);
+            watch.WatchViewerPage(accessibility, page);
+            await UntilAsync(() => watch.Watching, $"{type} page was not watched");
+            Require(((ScrollViewer)page.FindName("ContentScroll")).Visibility == Visibility.Collapsed, "detail content was visible during the walk");
+            response.SetResult(new MediaItemDetail
+            {
+                ContentId = type, Type = type, Title = "Delayed detail", Year = 2026, Overview = "Late overview", UserState = new(), UserRating = 3,
+                Extras = type == "movie" ? [new() { ContentId = "extra", Kind = "featurette", Title = "Late featurette" }] : [],
+                Crew = [new() { Job = "Author", Name = "Author" }, new() { Job = "Narrator", Name = "Narrator" }],
+                Audiobook = type == "audiobook" ? new() { OtherNarrations = [new() { ContentId = "alternative" }] } : null,
+            });
+            if (type == "movie")
+            {
+                await SizedAsync(page, "YearText", 11 * factor, "late detail metadata");
+                var overview = (ExpandableDescription)page.FindName("OverviewText");
+                Size((TextBlock)overview.Children[0], 15 * factor, "late detail overview");
+                var extras = (StackPanel)page.FindName("ExtrasGroupsPanel");
+                await UntilAsync(() => Descendants<TextBlock>(extras).Any(t => t.Text == "Late featurette" && Math.Abs(t.FontSize - 13 * factor) < .01),
+                    "late detail extra caption was not scaled");
+                return;
+            }
+
+            await SizedAsync(page, "AudiobookTitleText", 48 * factor, $"{type} title");
+            foreach (var (width, title, credit) in new[] { (480d, 24d, 14d), (800d, 36d, 16d), (1100d, 48d, 16d) })
+            {
+                frame.Width = width;
+                frame.UpdateLayout();
+                await UntilAsync(() => Math.Abs(page.ActualWidth - width) < 1, $"{type} did not resize to {width}");
+                CheckSizes();
+                accessibility.ApplySaved(page);
+                CheckSizes();
+
+                void CheckSizes()
+                {
+                    var heading = Text(page, "AudiobookTitleText");
+                    Size(heading, title * factor, $"{type} title at {width}");
+                    Require(Math.Abs(heading.LineHeight - title * 1.08 * factor) < .01, $"{type} line height at {width}");
+                    Size(Text(page, "BookAuthorLine"), credit * factor, $"{type} author at {width}");
+                    if (type != "audiobook") return;
+                    Size(Text(page, "BookNarratorLine"), credit * factor, $"narrator at {width}");
+                    var picker = (HyperlinkButton)page.FindName("NarrationPickerButton");
+                    Require(Math.Abs(picker.FontSize - credit * factor) < .01, $"narration picker at {width}");
+                    Size((TextBlock)((StackPanel)picker.Content).Children[0], credit * factor, $"picker label at {width}");
+                }
+            }
+        }
+        finally
+        {
+            watch.Stop();
+            response.TrySetCanceled();
+            frame.Navigate(typeof(Page));
+            frame.BackStack.Clear();
+            parent.Children.Remove(frame);
+            await Task.Delay(100);
         }
     }
 
