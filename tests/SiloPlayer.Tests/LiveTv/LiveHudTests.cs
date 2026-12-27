@@ -245,6 +245,8 @@ public sealed class MpvPlayerLiveTvTests
         Assert.Contains("keep-open=%2%no", options);
         // A short way back is in what has played already.
         Assert.Contains("demuxer-max-back-bytes=%6%256MiB", options);
+        // The captions inside the picture are decoded, and not drawn by mpv.
+        Assert.Contains("sub-create-cc-track=%3%yes,sid=%1%1,sub-visibility=%2%no", options);
     }
 
     [Fact]

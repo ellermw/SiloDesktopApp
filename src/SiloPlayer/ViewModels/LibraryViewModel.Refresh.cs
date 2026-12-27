@@ -257,6 +257,7 @@ public partial class LibraryViewModel
             RetireUnconfirmedHeldRows();
             return CatalogRefreshResult.Deferred;
         }
+        var held = HeldItems();
         RebaseCatalogQuery(retainRows);
         _refreshViewportTarget = original;
         _refreshRequestedViewport = null;
@@ -387,6 +388,7 @@ public partial class LibraryViewModel
                             snapshotChanged = true;
                             break;
                         }
+                        MediaItemCollectionReconciler.KeepUnchanged(held, replacement.Items);
                         replacements.Add((start, count, replacement));
                         refreshed++;
                         // Publish each viewport chunk as it arrives, before the
@@ -499,6 +501,17 @@ public partial class LibraryViewModel
         _catalogRefreshRetainsRows = false;
         _catalogRefreshReleasedVersion = _queryVersion;
         ClearActiveWindow(notify: true);
+    }
+
+    /// <summary>Every held item by id, the one a card shows first where windows hold copies.</summary>
+    private Dictionary<string, MediaItem> HeldItems()
+    {
+        var held = new Dictionary<string, MediaItem>(StringComparer.Ordinal);
+        void Hold(IEnumerable<MediaItem> items) { foreach (var item in items) held.TryAdd(item.ContentId, item); }
+        if (_confirmedRefreshViewport is { } confirmed) Hold(confirmed.Response.Items);
+        Hold(_windowItems);
+        foreach (var window in _recentWindows) Hold(window.Response.Items);
+        return held;
     }
 
     /// <summary>The held index ranges as reads of at most 100 items, the viewport first, then nearest it.</summary>

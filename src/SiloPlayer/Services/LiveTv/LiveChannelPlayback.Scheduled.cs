@@ -35,8 +35,18 @@ public sealed partial class LiveChannelPlayback
             DropPicture();
             _controller.Leave();
             _switching.OnProgram(shown: false);
+            if (_switching.PictureOn == _channelId) CommitProgramBrowse();
         }
         _programs.Tuned(onAir);
+    }
+
+    // A scheduled channel can be the return target without a live session to commit its list.
+    private void CommitProgramBrowse()
+    {
+        if (_channelId == null) return;
+        if (_pendingBrowse != null) Browse = _pendingBrowse;
+        _heldBrowse = (_channelId, Browse);
+        _pendingBrowse = null;
     }
 
     private void StartProgram(IScheduledChannelPlayer player, ProgramStart start)
@@ -115,6 +125,7 @@ public sealed partial class LiveChannelPlayback
     {
         if (_stopped || _programs?.Shown(attempt) != true) return;
         _switching.OnProgram(shown: true);
+        CommitProgramBrowse();
         LookAtProgram();
         Publish();
     });

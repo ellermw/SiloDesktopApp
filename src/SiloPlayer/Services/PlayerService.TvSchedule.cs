@@ -35,7 +35,7 @@ public partial class PlayerService
     // What the on-screen controls or a key may still ask for, and a channel's program does not offer.
     private static readonly HashSet<string> NotOfAProgram =
     [
-        "silo-minimize", "silo-version-select", "silo-report-problem", "silo-subtitle-search", "silo-subtitle-ai",
+        "silo-version-select", "silo-report-problem", "silo-subtitle-search", "silo-subtitle-ai",
         "silo-subtitle-sync", "silo-subtitle-reset-timing", "silo-subtitle-sync-reload", "silo-subtitle-sync-refresh",
         "silo-next-episode", "silo-prev-episode",
     ];
@@ -170,7 +170,8 @@ public partial class PlayerService
             _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, manager)) _playbackProgressOwner = null;
             var stopping = manager.StopSessionAsync(at > 0 ? ToSessionPosition(at) : null, isPaused: true);
-            // An account may have one stream only: what comes next waits for this, and so does closing the app.
+            // The next program waits only briefly. An identity change must wait for the actual stop, including the DELETE.
+            TrackFinalProgressSave(stopping, _liveOwner, local: true);
             program.Channel.ProgramStopping(stopping);
             _ = FinishClosingSessionAsync(manager, stopping);
         }

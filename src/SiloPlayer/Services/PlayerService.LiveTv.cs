@@ -31,6 +31,8 @@ public partial class PlayerService
     private LatestSettingsWriter<(SettingsIdentityContext Owner, string ChannelId)>? _lastChannelWriter;
     private Task _liveOutput = Task.CompletedTask;
     private ApiIdentityContext _liveOwner;
+    // Where the channel was picked, as an address of the Live page.
+    private string? _liveBrowse;
     private TimeZoneInfo _liveZone = TimeZoneInfo.Local;
     private (string Zone, long HalfHour, string Language, string Label)? _liveZoneLabel;
     private bool _liveSnapshotSeen;
@@ -85,7 +87,9 @@ public partial class PlayerService
         }
         if (!_closing && _channel is { IsStopped: false } current && owner == _liveOwner)
         {
-            current.Pick(request.ChannelId);
+            var browse = request.ProfileId == owner.ProfileId ? request.Browse : null;
+            current.Pick(request.ChannelId, browse == null ? null : LiveBrowse.Parse(browse));
+            if (browse != null) _liveBrowse = browse;
             if (State == PlayerState.Minimized) SetState(PlayerState.Expanded);
             return true;
         }
@@ -159,8 +163,11 @@ public partial class PlayerService
         var owner = settingsOwner.Identity;
         var takesStalls = capabilities.LiveStallReports == true;
         // A page address made for another profile is not this one's way back.
-        var browse = request.ProfileId == owner.ProfileId ? request.Browse : null;
+        _liveBrowse = request.ProfileId == owner.ProfileId ? request.Browse : null;
+        var browse = _liveBrowse == null ? null : LiveBrowse.Parse(_liveBrowse);
         var page = App.Services.GetService<ILivePage>();
+        // Whether the source's own HEVC and HDR may come. The viewer's limit for it is read while the channel is tuned.
+        var forms = App.Services.GetService<ILiveCapabilityProvider>();
 
         PublishPlaybackHudPreferences(mpv);
         // The skips of a channel are the profile's own steps, which only a title has asked for so far.
@@ -178,11 +185,15 @@ public partial class PlayerService
         var surface = _liveSurface = new(this);
         var live = new LiveChannelPlayback(clock, surface, new()
         {
-            Tune = (id, ct) => api.TuneAsync(owner, id, ct),
+            Tune = (id, ct) =>
+            {
+                forms?.Prepare();
+                return api.TuneAsync(owner, id, ct);
+            },
             Channels = (query, ct) => api.ChannelsAsync(owner, query, ct),
             OnNow = (id, ct) => api.OnNowAsync(owner, id, ct),
             SetFavorite = (id, favorite) => api.SetFavoriteAsync(owner, id, favorite),
-            Session = hooks => LiveSessionDeps.For(api, owner, () => takesStalls, App.Services.GetService<ILiveCapabilityProvider>(),
+            Session = hooks => LiveSessionDeps.For(api, owner, () => takesStalls, forms,
                 hooks.MaxTimeshiftSeconds, hooks.Hidden, hooks.Offline, hooks.OnUnsupported, hooks.OnLineupChanged, hooks.OnStopping),
             Resolve = address => Uri.TryCreate(client.ResolveServerUrl(address), UriKind.Absolute, out var master) ? master : null,
             Relay = static (master, load) => new LiveHlsProxy(master, load),
@@ -192,9 +203,11 @@ public partial class PlayerService
             SkipSeconds = () => (SeekIntervals.VideoBack, SeekIntervals.VideoForward),
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
-            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, browse, owner.ProfileId),
+            // Reopen in the list of the latest tune, not at a one-shot program destination.
+            OpenGuide = page == null ? null : () => OpenLiveGuide(page, null),
+            // A search in the player is always of the whole lineup, not the list playback started in.
             ShowInGuide = page?.CanShowInGuide != true ? null
-                : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Parse(browse).ShowInGuide(id, at).ToString(), owner.ProfileId),
+                : (id, at) => OpenLiveGuide(page, LiveBrowse.Everything.ShowInGuide(id, at)),
             Tray = App.Services.GetService<ITvChannelTray>(),
             Scheduled = capabilities.PlaysScheduled ? App.Services.GetService<IScheduledChannelPlayer>() : null,
             ScreenLogos = () => ReadScreenLogosAsync(settings, settingsOwner),
@@ -204,15 +217,19 @@ public partial class PlayerService
         _channel = _live = live;
         _liveEvents = SubscribeLiveEvents(live, dispatcher);
         SetState(PlayerState.Expanded);
-        live.Start(request.ChannelId, restored);
+        live.Start(request.ChannelId, restored, browse);
         _ = ReadLiveZoneAsync(live, settings, settingsOwner);
         LogToFile("state_trace.txt", "Live channel opened");
     }
 
-    private async Task OpenGuideAsync(ILivePage page, string? browse, string? profileId)
+    private void OpenLiveGuide(ILivePage page, LiveBrowse? address)
     {
-        await CloseAsync();
-        page.Open(browse, profileId);
+        if (_channel is not { IsStopped: false } live || _closing) return;
+        var browse = (address ?? (page.CanShowInGuide ? live.GuideAddress : new LiveBrowse { View = LiveView.OnNow })).ToString();
+        // The registered guide can stand on the live stage. Other hosts and scheduled programs use the shell dock.
+        if (page is LivePageHost && ReferenceEquals(live, _live) && State == PlayerState.Expanded && LiveStage != null
+            && App.Services.GetService<ITvChannelTray>() is LiveChannelTray tray && tray.TryOpenGuide(live, page, browse)) return;
+        DockLiveChannel(browse);
     }
 
     /// <summary>

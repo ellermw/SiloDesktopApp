@@ -10,7 +10,7 @@ namespace SiloPlayer.Core.Services.LiveTv;
 /// </summary>
 /// <param name="offset">What the segment's run is moved by, when that is known.</param>
 /// <param name="learn">Told the first picture's time when it is not; answers the offset, or null to leave the segment as it is.</param>
-public sealed class LiveTsRetimer(long? offset, Func<long, long?> learn)
+public sealed class LiveTsRetimer(long? offset, Func<long, long?> learn) : ILiveRetimer
 {
     public const long TicksPerSecond = 90_000;
     private const int PacketSize = 188;

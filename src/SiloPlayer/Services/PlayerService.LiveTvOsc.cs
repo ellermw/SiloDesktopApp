@@ -106,6 +106,7 @@ public partial class PlayerService
         public double? RestartPosition => player._mpv is { } mpv && mpv.TryGetPropertyFlag("seeking", out var seeking) && !seeking
             ? mpv.GetPropertyDouble("time-pos") : null;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
+        public bool HasVideo => player._mpv?.GetPropertyText("vid") != "no";
         public bool IsCurrentInput(string url) => player._mpv?.IsCurrentInput(url) == true;
 
         public Task HoldPictureAsync()
@@ -155,7 +156,12 @@ public partial class PlayerService
             if (key != null) _ = LoadLogoAsync(url!, key, channel!);
         }
 
-        public void Send(string message, params string[] arguments) => player._mpv?.SendScriptMessage([message, .. arguments]);
+        public void Send(string message, params string[] arguments)
+        {
+            // The HUD establishes which surface may enable captions, even across a rapid close and reopen.
+            if (message == "osc-live-set") arguments = [.. arguments, _captionOwner];
+            player._mpv?.SendScriptMessage([message, .. arguments]);
+        }
 
         public void Toast(string message, bool isError, int milliseconds)
             => App.Services.GetRequiredService<ToastService>().Timed(message, isError, milliseconds);

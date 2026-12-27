@@ -27,6 +27,7 @@ public sealed partial class MainWindow
 
     private void ReleaseLive()
     {
+        CloseLiveDock();
         if (_liveTv != null) _liveTv.Changed -= OnLiveTvChanged;
         ReleaseLiveSubscription();
     }
@@ -46,6 +47,7 @@ public sealed partial class MainWindow
     private void UpdateLiveNavItem()
     {
         if (_liveTv == null) return;
+        if (_liveDockGuide != null && _liveTv.Current is { IsAvailable: false }) LeaveLiveDockGuide();
         var available = _liveTv.IsAvailable;
         LiveNavItem.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         MobileLiveButton.Visibility = available && ContentFrame.Content is not LivePage ? Visibility.Visible : Visibility.Collapsed;
@@ -55,6 +57,19 @@ public sealed partial class MainWindow
             _liveSubscription ??= _eventChannel.Subscribe("tv");
         if (available) _ = App.Services.GetService<LivePageHost>()?.PrepareAsync();
         SyncLiveActivity();
+        if (ContentFrame.Content is LivePage live)
+        {
+            live.RoomChanged -= OnLiveRoomChanged;
+            live.RoomChanged += OnLiveRoomChanged;
+        }
+    }
+
+    /// <summary>The page went to the Full Guide, or from it: the sidebar gives its room, or has it back.</summary>
+    private void OnLiveRoomChanged()
+    {
+        if (ContentFrame.Content is not LivePage live || _sidebarPresentation.IsDetail == live.WantsRoom) return;
+        _sidebarPresentation.Navigate(live.WantsRoom);
+        if (CanExposeAuthenticatedNavigation) ApplyResponsiveShellLayout();
     }
 
     private void ReleaseLiveSubscription()
@@ -67,10 +82,21 @@ public sealed partial class MainWindow
 
     private void MobileLive_Click(object sender, RoutedEventArgs e) => OpenLive();
 
+    private void CatchUpLiveDock()
+    {
+        if (_liveDockGuide is { } guide && _apiClient.IsCurrentIdentityContext(_liveDockOwner))
+        {
+            if (_liveTv is { Current: null } capability)
+                _ = RunShellWorkAsync("live_dock_capability", () => capability.GetAsync());
+            _ = RunShellWorkAsync("live_dock_catch_up", guide.CatchUpAfterReconnectAsync);
+        }
+    }
+
     /// <summary>Nothing is read for a window nobody sees, nor for the page while a picture covers it.</summary>
     private void SyncLiveActivity()
     {
         if (_liveReads != null) _liveReads.WindowShown = IsShellWindowVisible;
-        if (ContentFrame.Content is LivePage live) live.SetShown(IsHomeVisible || !IsShellWindowVisible);
+        // Nor while the guide beside a docked channel stands in its place.
+        if (ContentFrame.Content is LivePage live) live.SetShown(_liveDockGuide == null && !_stoppingLiveDockGuide && (IsHomeVisible || !IsShellWindowVisible));
     }
 }
