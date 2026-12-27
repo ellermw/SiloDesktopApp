@@ -144,6 +144,11 @@ public sealed class CustomTagTests
         var on = off with { ExcludedTagsEnabled = true };
         Assert.Equal(["gore", "war"], on.Tags);
         Assert.False(on.UpdateBody(fresh, Supported, false).ContainsKey("excluded_tags"));
+
+        var edited = on with { ExcludedTags = [.. on.Tags, "family"] };
+        var latest = Json("""{"name":"Kid","excluded_tags":["gore","war","horror"]}""");
+        var retry = edited.Rebase(AdminProfileDraft.From(fresh), AdminProfileDraft.From(latest));
+        Assert.Equal(["gore", "war", "horror", "family"], retry.UpdateBody(latest, Supported, false)["excluded_tags"]!.AsArray().Select(tag => tag!.GetValue<string>()));
     }
 
     [Fact]
@@ -195,15 +200,44 @@ public sealed class CustomTagTests
         Assert.Equal(["family"], retry.UpdateBody(cleared, Supported, false)["excluded_tags"]!.AsArray().Select(tag => tag!.GetValue<string>()));
     }
 
+    [Fact]
+    public void RemoteClearSatisfiesAReEnabledRemovalWithoutBlockingARename()
+    {
+        var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore","war"]}"""));
+        var draft = before with { Name = "Child", ExcludedTags = ["war"], ExcludedTagsEnabled = false };
+        var rated = AdminProfileDraft.From(Json("""{"name":"Kid","max_content_rating":"PG","excluded_tags":["gore","war"]}"""));
+        var off = draft.Rebase(before, rated);
+        Assert.False(off.ExcludedTagsEnabled);
+        Assert.Equal(["war"], off.Tags);
+
+        var cleared = Json("""{"name":"Kid","max_content_rating":"PG","excluded_tags":[]}""");
+        var retry = (off with { ExcludedTagsEnabled = true }).Rebase(rated, AdminProfileDraft.From(cleared));
+        Assert.False(retry.ExcludedTagsEnabled);
+        Assert.Empty(retry.Tags);
+        Assert.False(retry.TagsMissing(Supported));
+        Assert.Equal((false, false, false), retry.Problems(false));
+        var body = retry.UpdateBody(cleared, Supported, false);
+        Assert.Equal("Child", body["name"]!.GetValue<string>());
+        Assert.False(body.ContainsKey("excluded_tags"));
+        AdminUsersContract.Validate(AdminUsersContract.Schema("ProfileUpdate"), body);
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DormantChipsSurviveAnEmptyBaselineReloadAndMergeAfterReEnabling(bool remoteClear)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void DormantChipsSurviveAnEmptyBaselineReloadAndMergeAfterReEnabling(bool remoteClear, bool reloadBeforeClear)
     {
         var empty = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":[]}"""));
         var before = remoteClear ? AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}""")) : empty;
         var edited = before with { ExcludedTagsEnabled = true, ExcludedTags = [.. before.Tags, "family"] };
         var off = edited with { ExcludedTagsEnabled = false, Name = "Child" };
+        if (reloadBeforeClear)
+        {
+            var changed = before with { MaxContentRating = "G" };
+            off = off.Rebase(before, changed);
+            before = changed;
+        }
         if (remoteClear) off = off.Rebase(before, empty);
 
         var rated = Json("""{"name":"Kid","max_content_rating":"PG","excluded_tags":[]}""");

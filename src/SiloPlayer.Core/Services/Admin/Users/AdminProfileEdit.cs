@@ -47,14 +47,17 @@ public sealed partial record AdminProfileDraft(
     {
         static T Keep<T>(T before, T draft, T fresh) => EqualityComparer<T>.Default.Equals(before, draft) ? fresh : draft;
         var restrictionUnchanged = EffectiveTags.SequenceEqual(before.EffectiveTags, StringComparer.Ordinal);
+        var enabled = restrictionUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled;
         var chips = Tags;
         if (restrictionUnchanged && (ExcludedTagsEnabled || fresh.ExcludedTagsEnabled))
             chips = fresh.Tags;
-        else if (MergeTagEdits || (!ExcludedTagsEnabled && fresh.ExcludedTagsEnabled))
+        // A remote clear leaves dormant chips intact. Once re-enabled, apply only their edits.
+        else if (ExcludedTagsEnabled ? MergeTagEdits : fresh.ExcludedTagsEnabled)
         {
             var removed = before.Tags.Except(Tags, StringComparer.Ordinal);
             var added = Tags.Except(before.Tags, StringComparer.Ordinal);
             chips = fresh.Tags.Except(removed, StringComparer.Ordinal).Union(added, StringComparer.Ordinal).ToArray();
+            if (!fresh.ExcludedTagsEnabled && chips.Count == 0) enabled = false;
         }
         return this with
         {
@@ -65,10 +68,10 @@ public sealed partial record AdminProfileDraft(
             Quality = Keep(before.Quality, Quality, fresh.Quality), LibraryRestrictions = Keep(before.LibraryRestrictions, LibraryRestrictions, fresh.LibraryRestrictions),
             AllowedLibraries = AllowedLibraries.ToHashSet(StringComparer.Ordinal).SetEquals(before.AllowedLibraries) ? fresh.AllowedLibraries : AllowedLibraries,
             RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
-            ExcludedTagsEnabled = restrictionUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled,
+            ExcludedTagsEnabled = enabled,
             ExcludedTags = chips,
-            // Two empty effective lists can still hide staged chips. Track their delta until it disappears.
-            MergeTagEdits = (!ExcludedTagsEnabled || MergeTagEdits) && !chips.SequenceEqual(fresh.Tags, StringComparer.Ordinal),
+            // Edits may start after re-enabling, even when the dormant chips matched the fresh list.
+            MergeTagEdits = MergeTagEdits || (!enabled && (chips.Count > 0 || fresh.ExcludedTagsEnabled)),
         };
     }
 
