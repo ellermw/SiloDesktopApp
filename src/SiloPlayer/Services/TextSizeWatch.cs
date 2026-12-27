@@ -55,7 +55,7 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
     /// </summary>
     internal void WatchViewerPage(AccessibilityService? accessibility, object? content)
     {
-        if (content is not FrameworkElement page or Views.Admin.AdminShellPage or Views.SettingsPage) { Stop(); return; }
+        if (content is not FrameworkElement page || content is Views.Admin.AdminShellPage or Views.SettingsPage) { Stop(); return; }
         Start(accessibility, page, newOnly: true);
     }
 

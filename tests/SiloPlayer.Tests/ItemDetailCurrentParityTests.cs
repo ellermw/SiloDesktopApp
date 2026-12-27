@@ -138,10 +138,11 @@ public sealed class ItemDetailCurrentParityTests
         var similarScroller = NamedElement(xaml, "SimilarScroller");
         Assert.Equal("Enabled", similarScroller.Attribute("HorizontalScrollMode")?.Value);
         Assert.Equal("Disabled", similarScroller.Attribute("VerticalScrollMode")?.Value);
-        Assert.Contains("TitleText.FontSize = isSeason", code);
+        Assert.Contains("var titleSize = isSeason", code);
         Assert.Contains("TitleText.CharacterSpacing = isSeason ? -25 : -50", code);
         Assert.Contains("TitleText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight", code);
-        Assert.Contains("TitleText.LineHeight = TitleText.FontSize * (isSeason ? 1.1d : 0.98d)", code);
+        // The size goes through the helper that keeps the app's text size on top of it when the window is resized.
+        Assert.Contains("SizeHeroTitle(titleSize, titleSize * (isSeason ? 1.1d : 0.98d))", code);
         Assert.Contains("FontWeight=\"ExtraBold\"", xaml);
         Assert.Contains("new CarouselRail(SimilarScroller, webUiEdges: true)", code);
         Assert.Contains("_ => viewportWidth >= 1280 ? 8", customization);

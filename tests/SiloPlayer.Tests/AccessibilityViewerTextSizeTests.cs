@@ -13,15 +13,15 @@ public sealed class AccessibilityViewerTextSizeTests
     public void The_shell_watches_the_viewer_page_after_walking_it()
     {
         var window = Source("MainWindow.xaml.cs");
-        var walk = window.IndexOf("accessibility.ApplySaved(ContentFrame.Content as DependencyObject);", StringComparison.Ordinal);
-        var watch = window.IndexOf(".WatchViewerPage(accessibility, ContentFrame.Content);", StringComparison.Ordinal);
+        var walk = window.IndexOf(".ApplySaved(ContentFrame.Content as DependencyObject);", StringComparison.Ordinal);
+        var watch = window.IndexOf(".WatchViewerPage(App.Services.GetRequiredService<AccessibilityService>(), ContentFrame.Content);", StringComparison.Ordinal);
         Assert.True(walk >= 0 && watch > walk, "The page is walked first and watched from then on.");
         Assert.Contains("_viewerTextSize?.Stop();", window);
     }
 
     [Fact]
     public void Pages_that_watch_themselves_are_not_watched_twice()
-        => Assert.Contains("content is not FrameworkElement page or Views.Admin.AdminShellPage or Views.SettingsPage", Source("Services", "TextSizeWatch.cs"));
+        => Assert.Contains("content is not FrameworkElement page || content is Views.Admin.AdminShellPage or Views.SettingsPage", Source("Services", "TextSizeWatch.cs"));
 
     [Theory]
     [InlineData("Controls/HeroCarousel.xaml.cs", "HeroTitle.FontSize =")]

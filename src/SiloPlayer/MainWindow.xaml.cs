@@ -2887,9 +2887,9 @@ public sealed partial class MainWindow : Window
         _viewerTextSize?.Stop();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            var accessibility = App.Services.GetRequiredService<AccessibilityService>();
-            accessibility.ApplySaved(ContentFrame.Content as DependencyObject);
-            (_viewerTextSize ??= new TextSizeWatch(DispatcherQueue)).WatchViewerPage(accessibility, ContentFrame.Content);
+            App.Services.GetRequiredService<AccessibilityService>().ApplySaved(ContentFrame.Content as DependencyObject);
+            (_viewerTextSize ??= new TextSizeWatch(DispatcherQueue))
+                .WatchViewerPage(App.Services.GetRequiredService<AccessibilityService>(), ContentFrame.Content);
         });
     }
 
