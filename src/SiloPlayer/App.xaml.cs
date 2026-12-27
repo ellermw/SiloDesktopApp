@@ -427,6 +427,7 @@ public partial class App : Application
         services.AddAdminLibraries();
         services.AddAdminPlugins();
         services.AddAdminAutoscanSources();
+        services.AddAdminTvSchedule();
         services.AddAdminAutoscanSettings();
         services.AddAdminAutoscanActivity();
         services.AddAdminPreparedFiles();

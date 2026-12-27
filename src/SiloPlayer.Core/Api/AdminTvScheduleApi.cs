@@ -11,7 +11,7 @@ namespace SiloPlayer.Core.Api;
 /// draft rule, and the shows, seasons, library collections and libraries it is made from. Nothing here writes. What the WebUI keeps between two visits
 /// is kept here for as long; make one of these for the app.
 /// </summary>
-public sealed class AdminTvScheduleApi(SiloApiClient client, TimeProvider? time = null)
+public sealed partial class AdminTvScheduleApi(SiloApiClient client, TimeProvider? time = null)
 {
     private static readonly TimeSpan ListFresh = TimeSpan.FromSeconds(30), SearchFresh = TimeSpan.FromSeconds(60), TitleFresh = TimeSpan.FromMinutes(5);
     private const int KeptAnswers = 200;

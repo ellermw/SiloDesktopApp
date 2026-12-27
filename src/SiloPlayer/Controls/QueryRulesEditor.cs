@@ -106,6 +106,7 @@ public sealed partial class QueryRulesEditor : UserControl
     {
         _drawnLocale = SiloPlayer.Core.Localization.AppStrings.Current;
         Children.Clear(); _invalid.Clear(); _fieldChoices.Clear(); _operatorChoices.Clear();
+        if (ChannelPresentation) { BuildChannelPresentation(); return; }
         if (CollectionPresentation) { BuildCollectionPresentation(); return; }
         var match = Choice(["all", "any"], Query.Match, "Match groups");
         match.Width = 80; match.Height = 36; match.FontSize = 14;
