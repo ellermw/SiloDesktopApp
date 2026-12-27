@@ -371,6 +371,8 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     {
         var button = _tabs[Filters.Tab];
         if (!_active || !IsLoaded || !button.IsLoaded || _tabScroll.ViewportWidth <= 0) return;
+        // A tab the server has only just offered has no place in the strip until it is laid out.
+        if (button.ActualWidth <= 0) _tabScroll.UpdateLayout();
         var x = button.TransformToVisual((UIElement)_tabScroll.Content).TransformPoint(default).X;
         var offset = _tabScroll.HorizontalOffset;
         if (x < offset) _tabScroll.ChangeView(x, null, null, true);

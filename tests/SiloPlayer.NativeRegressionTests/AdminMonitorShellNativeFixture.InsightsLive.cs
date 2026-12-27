@@ -167,6 +167,9 @@ internal static partial class AdminMonitorShellNativeFixture
             var tab = Find<Button>(insights, "AdminInsightsTab_livetv")!;
             Check(AutomationProperties.GetName(tab) == "Live" && tab.Visibility == Visibility.Visible &&
                 Bounds(tab).X > Bounds(Find<Button>(insights, "AdminInsightsTab_ai")!).X, $"{width}: Live is the last tab");
+            var strip = (ScrollViewer)Field(insights, "_tabScroll")!;
+            var place = tab.TransformToVisual(strip).TransformPoint(default).X;
+            Check(place >= -1 && place + tab.ActualWidth <= strip.ActualWidth + 1, $"{width}: the strip shows the selected tab ({place:0} of {strip.ActualWidth:0})");
             Check(Part("AdminInsightsFilter_allLibraries") == null && Part("AdminInsightsFilter_allAccounts") != null &&
                 Part("AdminInsightsFilter_timezone") != null && Part("AdminInsightsRange_30d") != null, $"{width}: range, account and time zone filters; no library");
             var summary = ReadsOf("/tv/live/insights?").Last();
