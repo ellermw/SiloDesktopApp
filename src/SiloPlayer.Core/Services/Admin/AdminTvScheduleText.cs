@@ -127,6 +127,7 @@ public static partial class AdminTvScheduleText
         ["builder.what.noFilters"] = "No rules yet.",
         ["builder.what.title"] = "What plays",
         ["collections.loadFailed"] = "Could not load collections.",
+        ["libraries.loadFailed"] = "Could not load libraries.",
         ["rule.collection.label"] = "Library collection",
         ["rule.collection.unknown"] = "Collection {id}",
         ["rule.ordering.label"] = "Playback order",

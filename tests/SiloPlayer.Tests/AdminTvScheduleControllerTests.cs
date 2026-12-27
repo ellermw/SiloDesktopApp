@@ -279,8 +279,14 @@ public sealed class AdminTvScheduleControllerTests
             var section = await bench.OpenAsync(With("""{"sources":{"library_collection_ids":["lc_9"],"series_ids":["s1"],"match":"all"},"ordering":"collection_order","rotation":null}"""), settle: false);
             await Until(() => section.CollectionsFailed && server.CountOf(Server.Title) == 1, "the failures");
             Assert.Equal([("Series s1", "Show"), ("Collection lc_9", "Library collection")], section.Picked.Select(source => (source.Name, source.Note)));
-            // Nobody knows whether the order can be kept, so it is not called impossible.
+            // A show rules out collection order even when the collection type is unknown.
+            Assert.Equal((true, "Collection order needs one manual or synced collection as the only pick."), (section.OrderUnavailable, section.Order.Refusal));
+            section.Remove(section.Picked.Single(source => source.IsShow));
             Assert.Equal((false, null), (section.OrderUnavailable, section.Order.Refusal));
+            section.Remove(section.Picked.Single());
+            Assert.True(section.OrderUnavailable);
+            section.Discard();
+            section.Remove(section.Picked.Single(source => source.IsShow));
             server.Answers.Clear();
             await section.RetryCollectionsAsync();
             Assert.Equal((false, true), (section.CollectionsFailed, section.OrderUnavailable));
@@ -341,6 +347,32 @@ public sealed class AdminTvScheduleControllerTests
             Assert.Equal((false, 4), (section.SeasonsOf("a").HasFailed, section.SeasonsOf("a").Rows.Count));
         }, server);
     }
+
+    [Fact]
+    public void TheLibraryPresetCanRetryWithoutLosingSelectedIds() => Run(async bench =>
+    {
+        bench.Server.Answers[Server.Libraries] = _ => AdminTvServer.Problem(500, "internal", "Oops.");
+        var section = await bench.OpenAsync(preset: "library", settle: false);
+        await Until(() => section.LibrariesFailed, "the failed library read");
+        Assert.False(section.LibrariesLoading);
+        Assert.False(section.Touched);
+        var filter = section.CopyFilter();
+        filter.LibraryIds.AddRange([1, 99]);
+        section.SetFilter(filter);
+        Assert.Equal([1, 99], section.Libraries.Select(library => library.Id));
+
+        bench.Server.Answers.Clear();
+        var retry = section.RetryLibrariesAsync();
+        Assert.True(section.LibrariesLoading);
+        await retry;
+        Assert.False(section.LibrariesFailed || section.LibrariesLoading);
+        Assert.Equal(2, bench.Server.CountOf(Server.Libraries));
+        Assert.Equal(["Films", "Shows", ""], section.Libraries.Select(library => library.Name));
+        filter.LibraryIds.Remove(99);
+        section.SetFilter(filter);
+        Assert.True(section.PlaysMoviesOnly);
+        Assert.Equal([1, 2], section.Libraries.Select(library => library.Id));
+    });
 
     [Fact]
     public void LibrariesThatHoldNoVideoAreOfferedOnlyWhereTheRuleNamesThem() => Run(async bench =>

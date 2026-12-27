@@ -48,7 +48,15 @@ public sealed partial class AdminTvScheduleController
     public bool CollectionsFailed { get; private set; }
 
     /// <summary>The libraries to offer: those that hold video, and any the rule already names.</summary>
-    public IReadOnlyList<AdminTvScheduleLibrary> Libraries => [.. _allLibraries.Where(library => library.IsVideo || Rule.Filter.LibraryIds.Contains(library.Id))];
+    public IReadOnlyList<AdminTvScheduleLibrary> Libraries =>
+    [
+        .. _allLibraries.Where(library => library.IsVideo || Rule.Filter.LibraryIds.Contains(library.Id)),
+        .. Rule.Filter.LibraryIds.Except(_allLibraries.Select(library => library.Id)).Select(id => new AdminTvScheduleLibrary(id, "", "")),
+    ];
+    public bool LibrariesLoading { get; private set; }
+    public bool LibrariesFailed { get; private set; }
+
+    public Task RetryLibrariesAsync() => LibrariesFailed ? ReadLibrariesAsync() : Task.CompletedTask;
 
     public Task RetryCollectionsAsync() => ReadCollectionsAsync(again: true);
 
@@ -72,9 +80,13 @@ public sealed partial class AdminTvScheduleController
 
     private async Task ReadLibrariesAsync()
     {
-        // Without their names a rule still says how many it has.
+        if (IsOver || LibrariesLoading) return;
+        (LibrariesLoading, LibrariesFailed) = (true, false);
+        if (_started) Drawn?.Invoke();
         try { _allLibraries = await _api.LibrariesAsync(_owner, _life.Token); }
+        catch (Exception) when (!IsOver) { LibrariesFailed = true; }
         catch (Exception) { return; }
+        finally { LibrariesLoading = false; }
         if (!IsOver) Raise();
     }
 

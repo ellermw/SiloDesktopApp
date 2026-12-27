@@ -131,6 +131,7 @@ public sealed class AdminTvSchedulePreviewTests
     {
         var server = new Server();
         var waits = new Queue<int?>([5, null, 1]);
+        server.Answers[Server.Count] = _ => AdminTvServer.Problem(500, "internal", "No count.");
         server.Answers[Server.Preview] = _ => Server.Busy(waits.TryDequeue(out var after) ? after : null);
         Run(async (bench, preview) =>
         {
@@ -147,6 +148,7 @@ public sealed class AdminTvSchedulePreviewTests
                 await AdminTvPage.RestAsync();
             }
             Assert.Equal((AdminTvPreviewState.StillBusy, "Server is still busy; preview unavailable.", false), (preview.State, preview.Problem, preview.IsWorking));
+            Assert.Empty(preview.Status);
             bench.Time.Advance(TimeSpan.FromMinutes(1));
             await AdminTvPage.RestAsync();
             Assert.Equal(4, server.CountOf(Server.Preview));
@@ -161,22 +163,68 @@ public sealed class AdminTvSchedulePreviewTests
     public void ARefusalIsSaidInTheServersWordsAndIsNotAskedAgain()
     {
         var server = new Server();
-        server.Answers[Server.Preview] = _ => AdminTvServer.Problem(422, "validation", "That library does not exist.");
+        server.Answers[Server.Count] = server.Answers[Server.Preview] = _ => AdminTvServer.Problem(422, "validation", "That library does not exist.");
         Run(async (bench, preview) =>
         {
             Show(preview, "a", first: true);
             await Until(() => preview.State == AdminTvPreviewState.Failed, "the refusal");
             Assert.Contains("That library does not exist.", preview.Problem);
             Assert.False(preview.IsWorking);
+            Assert.Empty(preview.Status);
             // A connection that broke has no text worth showing.
             server.Answers[Server.Preview] = _ => throw new HttpRequestException("socket 10054");
             preview.TryAgain();
             await Until(() => preview.State == AdminTvPreviewState.Failed, "the failure");
             Assert.Equal("Could not preview this rule.", preview.Problem);
+            Assert.Empty(preview.Status);
             // The next edit takes it away.
             server.Answers.Clear();
             Show(preview, "b");
             Assert.Equal((AdminTvPreviewState.Loading, null), (preview.State, preview.Problem));
+        }, server);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("reversed")]
+    [InlineData("wide")]
+    [InlineData("empty")]
+    [InlineData("null slot")]
+    [InlineData("backwards slot")]
+    [InlineData("overlap")]
+    [InlineData("too many")]
+    public void MalformedSchedulesFailBeforeDrawingAndCanBeRetried(string defect)
+    {
+        var bad = Server.PreviewAnswer();
+        var slots = bad["slots"]!.AsArray();
+        switch (defect)
+        {
+            case "missing": bad.Remove("from"); break;
+            case "reversed": bad["to"] = "2026-01-01T19:00:00Z"; break;
+            case "wide": bad["from"] = "0002-01-01T00:00:00Z"; break;
+            case "empty": bad["slots"] = null; break;
+            case "null slot": slots[0] = null; break;
+            case "backwards slot": slots[0]!["end_at"] = "2026-01-02T18:00:00Z"; break;
+            case "overlap": slots[1]!["start_at"] = "2026-01-02T20:00:00Z"; break;
+            case "too many":
+                slots.Clear();
+                var start = bad["from"]!.GetValue<DateTimeOffset>();
+                for (var i = 0; i < 1501; i++) slots.Add(new JsonObject { ["start_at"] = start.AddSeconds(i), ["end_at"] = start.AddSeconds(i + 1) });
+                break;
+        }
+        var server = new Server();
+        server.Answers[Server.Preview] = _ => AdminTvServer.Json(bad);
+        Run(async (_, preview) =>
+        {
+            Show(preview, "a", first: true);
+            await Until(() => !preview.IsWorking, "the invalid answer");
+            Assert.Equal(AdminTvPreviewState.Failed, preview.State);
+            Assert.Null(preview.Lane);
+            Assert.Null(preview.Data);
+            server.Answers.Clear();
+            preview.TryAgain();
+            await Until(() => preview.State == AdminTvPreviewState.Shown, "the corrected schedule");
+            Assert.NotNull(preview.Lane);
         }, server);
     }
 

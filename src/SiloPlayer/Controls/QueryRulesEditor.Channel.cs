@@ -39,13 +39,21 @@ public sealed partial class QueryRulesEditor
     public bool FocusFirstValue() => Query.Groups.Count > 0 && Query.Groups[0].Rules.Count > 0 && FocusValueOf(Query.Groups[0].Rules[0]);
 
     private readonly Dictionary<QueryRule, FrameworkElement> _lines = [];
+    private readonly List<ComboBox> _channelJoins = [];
+    private string? _singleGroupMatch;
 
     private void BuildChannelPresentation()
     {
+        _channelJoins.Clear();
         _body.Spacing = 0;
         _lines.Clear();
         // A group goes with its last rule.
         Query.Groups.RemoveAll(group => group.Rules.Count == 0);
+        if (Query.Groups.Count < 2 && _singleGroupMatch != null)
+        {
+            Query.Match = _singleGroupMatch;
+            _singleGroupMatch = null;
+        }
         var list = new StackPanel { Spacing = 10 };
         if (Query.Groups.Count == 0)
         {
@@ -128,10 +136,15 @@ public sealed partial class QueryRulesEditor
         var options = new[] { new Option(CollectionText.Get("web.home.addRow.rules.joinAnd", "and"), "all"), new Option(CollectionText.Get("web.home.addRow.rules.joinOr", "or"), "any") };
         join.ItemsSource = options;
         join.SelectedItem = options.FirstOrDefault(option => option.Value == Query.Match) ?? options[0];
+        _channelJoins.Add(join);
+        AutomationProperties.SetAutomationId(join, "ChannelRuleJoin" + index);
         AutomationProperties.SetName(join, CollectionText.Get("web.home.addRow.rules.howGroupsCombine", "How the groups combine"));
         join.SelectionChanged += (_, _) =>
         {
+            if (join.SelectedIndex < 0 || Selected(join) == Query.Match) return;
             Query.Match = Selected(join);
+            foreach (var other in _channelJoins)
+                if (other != join) other.SelectedIndex = join.SelectedIndex;
             if (_addGroupLabel != null) _addGroupLabel.Text = AddGroupText;
             Changed?.Invoke();
         };
@@ -139,6 +152,7 @@ public sealed partial class QueryRulesEditor
         (match.Height, match.FontSize) = (36, 14);
         match.SelectionChanged += (_, _) => { group.Match = Selected(match); Changed?.Invoke(); };
         var remove = RemoveButton(CollectionText.Get("web.home.addRow.rules.removeGroup", $"Remove group {index + 1}", ("number", number)));
+        AutomationProperties.SetAutomationId(remove, "ChannelRuleRemoveGroup" + index);
         remove.Click += (_, _) => { Query.Groups.Remove(group); Rebuild(); Changed?.Invoke(); };
         remove.VerticalAlignment = VerticalAlignment.Top;
         remove.Margin = new(0, 4, 0, 0);
@@ -175,7 +189,11 @@ public sealed partial class QueryRulesEditor
         add.Click += (_, _) =>
         {
             // With one group, how groups join changes nothing yet, so the new one joins with "or".
-            if (Query.Groups.Count == 1) Query.Match = "any";
+            if (Query.Groups.Count == 1)
+            {
+                _singleGroupMatch = Query.Match;
+                Query.Match = "any";
+            }
             var group = new QueryGroup();
             Query.Groups.Add(group);
             AddTo(group);

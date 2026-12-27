@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Models.Collections;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using Draft = SiloPlayer.Core.Services.Admin.AdminTvScheduleDraft;
 
@@ -112,6 +113,20 @@ public sealed class AdminTvScheduleDraftTests
     }
 
     [Fact]
+    public void UnfinishedNumbersKeepTheirTextButNeverReachTheWire()
+    {
+        var invalid = QueryRuleValues.DraftNumber("1,2");
+        var draft = With(Group(Line("year", "gte", QueryRuleValues.DraftNumber("")),
+            Line("year", "between", new[] { QueryRuleValues.DraftNumber("1990"), invalid })));
+        Assert.Equal("1,2", QueryRuleValues.Format(invalid));
+        Assert.Equal(2, draft.UnfinishedRules);
+        Assert.True(draft.SelectsNothing);
+        Assert.Null(draft.CountBody()["filter"]!["groups"]);
+        Assert.Null(draft.PreviewBody(null, 1, 0, false, null)["filter"]!["groups"]);
+        Assert.Null(draft.WriteBody(null, 1)["filter"]!["groups"]);
+    }
+
+    [Fact]
     public void AnUnfinishedLineIsAnEditAndNothingToPlay()
     {
         var blank = With(Group(Line("genre", "is", "")));
@@ -167,6 +182,23 @@ public sealed class AdminTvScheduleDraftTests
         // One that is gone cannot; while they are still read nobody knows.
         Assert.False(Playing(["gone"]).AllowsCollectionOrder(known));
         Assert.Null(Playing(["manual"]).AllowsCollectionOrder(null));
+    }
+
+    [Fact]
+    public void OnlyFinishedGroupsCanChangeTheJoinOfAFixedShuffle()
+    {
+        var stored = Rule();
+        var draft = Draft.Of(stored);
+        draft.Filter.Match = "any";
+        var second = Group(Line("genre", "is", ""));
+        draft.Filter.Groups.Add(second);
+        Assert.False(draft.Changes(stored));
+        Assert.Null(draft.PreviewBody(stored, 1, 0, false, null)["rotation"]);
+        second.Rules[0].Value = "Drama";
+        Assert.True(draft.Changes(stored));
+        draft.Filter.Groups.Remove(second);
+        Assert.False(draft.Changes(stored));
+        Assert.Null(draft.PreviewBody(stored, 1, 0, false, null)["rotation"]);
     }
 
     [Fact]
@@ -289,7 +321,7 @@ public sealed class AdminTvScheduleDraftTests
         var after = Rule("""{"ordering":"added","seed":7,"filter":{"media_scope":"movie","library_ids":[],"match":"all","groups":[]},"episodes":{"skip_specials":true}}""");
         // Changed here: the picks alone. There: the rules, the order and the episodes.
         var carried = (Draft.Of(before) with { SeriesIds = ["series:a"] }).CarryOver(before, after);
-        Assert.Equal(["Rules", "Playback order", "Episodes", "How often shows play"], carried.Updated);
+        Assert.Equal(["Rules", "Playback order", "Shuffle order", "Episodes", "How often shows play"], carried.Updated);
         Assert.Equal(["Series"], carried.Kept);
         Assert.Empty(carried.Overwrites);
         Assert.Equal(["series:a"], carried.Draft.SeriesIds);
@@ -303,6 +335,44 @@ public sealed class AdminTvScheduleDraftTests
         var same = (Draft.Of(before) with { Ordering = Draft.RecentlyAdded }).CarryOver(before, after);
         Assert.DoesNotContain("Playback order", same.Updated.Concat(same.Kept));
         Assert.False(same.Draft.Changes(after));
+    }
+
+    [Fact]
+    public void AReloadComparesEffectiveShuffleOrdersButWritesOnlyAnOverride()
+    {
+        var before = Rule();
+        var after = Rule("""{"seed":90}""");
+        var draft = Draft.Of(before);
+        var remote = draft.CarryOver(before, after);
+        Assert.Equal(["Shuffle order"], remote.Updated);
+        Assert.Empty(remote.Overwrites);
+        Assert.Null(remote.Draft.WriteBody(after, 1)["seed"]);
+        Assert.Equal(90, remote.Draft.PreviewBody(after, 1, 0, false, null)["seed"]!.GetValue<long>());
+
+        var both = (draft with { Seed = 80 }).CarryOver(before, after);
+        Assert.Equal(["Shuffle order"], both.Kept);
+        Assert.Equal(["Shuffle order"], both.Overwrites);
+        Assert.Equal(80, both.Draft.WriteBody(after, 1)["seed"]!.GetValue<long>());
+
+        var same = (draft with { Seed = 90 }).CarryOver(before, after);
+        Assert.Empty(same.Updated.Concat(same.Kept).Concat(same.Overwrites));
+        Assert.False(same.Draft.Changes(after));
+        Assert.Null(same.Draft.WriteBody(after, 1)["seed"]);
+    }
+
+    [Fact]
+    public void AReloadDistinguishesOneStoredPhraseFromTwoTypedWords()
+    {
+        var before = Rule("""{"episodes":{"mentions":["winter"]}}""");
+        var after = Rule("""{"episodes":{"mentions":["Christmas, holiday"]}}""");
+        var typed = Draft.Of(before) with { Mentions = "Christmas, holiday" };
+        var carried = typed.CarryOver(before, after);
+        Assert.Equal(["Episodes"], carried.Overwrites);
+        Assert.True(carried.Draft.Changes(after));
+        Same("""["Christmas","holiday"]""", carried.Draft.WriteBody(after, 1)["episodes"]!["mentions"]);
+        var remote = Draft.Of(before).CarryOver(before, after);
+        Assert.Equal(["Episodes"], remote.Updated);
+        Assert.Equal(["Christmas, holiday"], remote.Draft.Words);
     }
 
     [Fact]

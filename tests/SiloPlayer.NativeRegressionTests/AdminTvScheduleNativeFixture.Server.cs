@@ -13,7 +13,7 @@ internal static partial class AdminTvScheduleNativeFixture
         /// <summary>Answers a preview in place of the usual day; null lets the usual one through.</summary>
         public Func<HttpResponseMessage?>? Preview;
         public TaskCompletionSource? HoldPreview;
-        public bool FailCollections, FailSeasons;
+        public bool FailCollections, FailSeasons, FailLibraries;
         public JsonObject Day = Schedule(48);
         public List<JsonObject> Collections = [];
 
@@ -21,6 +21,7 @@ internal static partial class AdminTvScheduleNativeFixture
 
         public void Reset()
         {
+            FailLibraries = false;
             (Preview, HoldPreview, FailCollections, FailSeasons, Day) = (null, null, false, false, Schedule(48));
             Collections =
             [
@@ -46,7 +47,8 @@ internal static partial class AdminTvScheduleNativeFixture
         public static JsonObject Schedule(int count, int? each = null, string overrides = "{}")
         {
             var from = new DateTimeOffset(2026, 1, 2, 19, 20, 0, TimeSpan.Zero);
-            var (at, slots) = (from.AddMinutes(-11), new JsonArray());
+            // Start partway through the first program, even for the one-minute clip stress case.
+            var (at, slots) = (each == null ? from.AddMinutes(-11) : from.AddSeconds(-11), new JsonArray());
             for (var index = 0; index < count && at < from.AddHours(24); index++)
             {
                 var title = Titles[index % Titles.Length];
@@ -96,6 +98,7 @@ internal static partial class AdminTvScheduleNativeFixture
                 return Preview?.Invoke() ?? Reply(Day.DeepClone());
             }
             if (path == "/api/v2/admin/collections") return FailCollections ? Problem(500, "No.") : Reply(new JsonObject { ["groups"] = new JsonArray(), ["items"] = new JsonArray([.. Collections.Select(row => row.DeepClone())]) });
+            if (path == "/api/v2/libraries" && FailLibraries) return Problem(500, "No.");
             if (path == "/api/v2/libraries")
                 return Reply(JsonNode.Parse("""{"items":[{"id":"1","name":"Films","type":"movies"},{"id":"2","name":"Shows","type":"series"},{"id":"3","name":"Audiobooks","type":"audiobooks"},{"id":"4","name":"Documentaries and short films from the archive","type":"mixed"}]}""")!);
             if (path == "/api/v2/catalog/query")

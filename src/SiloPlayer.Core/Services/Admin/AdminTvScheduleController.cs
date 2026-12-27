@@ -97,7 +97,7 @@ public sealed partial class AdminTvScheduleController : IDisposable
     /// <summary>For a channel not created yet: the draft differs from what its preset started with.</summary>
     public bool Touched => !Rule.SameAs(_start.Rule);
     public bool SelectsNothing => Rule.SelectsNothing;
-    /// <summary>"Collection order" is chosen and the picks no longer allow it. False while the collections are not known.</summary>
+    /// <summary>"Collection order" is chosen and the picks are known not to allow it.</summary>
     public bool OrderUnavailable => Rule.Ordering == Draft.CollectionOrder && Rule.AllowsCollectionOrder(Collections) == false;
     /// <summary>The channel plays nothing until its rule is stored again (<c>builder.plays.needsResave</c>).</summary>
     public bool NeedsResave => _stored?.PlaysNothingUntilSaved(Collections) == true;

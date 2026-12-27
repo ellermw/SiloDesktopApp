@@ -139,7 +139,7 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
     public string Status => _full.IsEmpty ? ""
         : IsWorking && State == AdminTvPreviewState.Shown ? Text.T("builder.preview.updating")
         : (_full.Answer ?? _count.Answer)?.TitleCount is { } titles ? Text.Counted("builder.preview.titles", titles)
-        : Text.T("rule.preview.loading");
+        : IsWorking ? Text.T("rule.preview.loading") : "";
 
     /// <summary>The status is only read out: what it says is in the figures, or under the heading, already.</summary>
     public bool StatusIsSpokenOnly => !IsWorking && (State == AdminTvPreviewState.Shown || Data?.CandidateCount == 0);
@@ -199,6 +199,26 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
         ? text : Text.T("rule.preview.failed");
 
     private static bool IsBusy(Exception? error) => error is ApiException { StatusCode: 503 };
+
+    // Validate before caching or publishing a row. The ruler steps just outside the interval to find local hours and midnights.
+    private static bool ValidSchedule(AdminTvSchedulePreview answer)
+    {
+        if (answer.CountOnly || answer.CandidateCount < 0 || answer.Airtime.Any(part => part == null)) return false;
+        if (answer.CandidateCount == 0) return answer.Slots.Count == 0;
+        var (from, to) = (answer.From, answer.To);
+        if (from < DateTimeOffset.MinValue.AddDays(1) || to > DateTimeOffset.MaxValue.AddDays(-1)
+            || to <= from || to - from > TimeSpan.FromHours(24) || answer.Slots.Count is 0 or > 1_500) return false;
+
+        var previousEnd = DateTimeOffset.MinValue;
+        foreach (var slot in answer.Slots)
+        {
+            // The first and last programs can extend past the ends of the visible day.
+            if (slot == null || slot.StartAt == default || slot.StartAt < previousEnd || slot.EndAt <= slot.StartAt
+                || slot.EndAt <= from || slot.StartAt >= to) return false;
+            previousEnd = slot.EndAt;
+        }
+        return true;
+    }
 
     private static TimeSpan WaitAfter(Exception? error) => error is ApiException { RetryAfterSeconds: { } seconds } && double.IsFinite(seconds) && seconds > RetryWait.TotalSeconds
         ? TimeSpan.FromSeconds(Math.Min(seconds, 3600)) : RetryWait;
@@ -279,6 +299,7 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
                     {
                         var answer = await owner._ask((JsonObject)JsonNode.Parse(body)!, run.Token);
                         if (run.IsCancellationRequested) return;
+                        if (ReferenceEquals(this, owner._full) && !ValidSchedule(answer)) throw new InvalidDataException("Invalid schedule preview.");
                         Keep(body, answer);
                         (Answer, Failure) = (answer, null);
                         break;

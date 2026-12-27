@@ -166,6 +166,13 @@ internal static partial class AdminTvScheduleNativeFixture
             Dictionary<string, Rect> Places(params string[] ids) => ids.ToDictionary(id => id, id => Bounds(Get<FrameworkElement>(id), body));
             string Body() => section!.Body ?? "";
             JsonObject? LastAsked() => server.Calls.LastOrDefault(call => call.Op.EndsWith("schedule-rule-preview") && call.Body?["count_only"] == null).Body;
+            JsonNode SavedFilter() => JsonNode.Parse(Body())!["filter"]!;
+            async Task CheckPreviewFilterAsync()
+            {
+                var filter = SavedFilter();
+                await Until(() => JsonNode.DeepEquals(LastAsked()?["filter"], filter), "the full preview uses the save filter: " + filter);
+                await SettledAsync();
+            }
             ScrollViewer Scroller() => (ScrollViewer)Property(Lane(), "Scroller")!;
             void ClosePopups() { foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) popup.IsOpen = false; }
             bool OffersCard(string choice) => IsShown(Find<FrameworkElement>(root, "TvScheduleOrder_" + choice));
@@ -354,6 +361,103 @@ internal static partial class AdminTvScheduleNativeFixture
                 await StayedAsync(before, "all of it");
             });
 
+            await Step("unfinished numbers and ranges are neither previewed nor saved", async () =>
+            {
+                var page = Open("""
+                    {"filter":{"media_scope":"video","library_ids":["2"],"match":"all","groups":[{"match":"all","rules":[
+                      {"field":"year","op":"gte","value":1990},{"field":"year","op":"between","value":[2000,2009]}]}]},"ordering":"added"}
+                    """);
+                await SettledAsync();
+                var original = SavedFilter();
+                TextBox Box(string value) => Tree(Get<FrameworkElement>("TvScheduleRules")).OfType<TextBox>().Single(box => box.Text == value);
+                bool Unfinished(int count) => IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished"))
+                    && Get<TextBlock>("TvScheduleUnfinished").Text.StartsWith(count + " incomplete rule");
+                Box("1990").Text = "";
+                await Until(() => Unfinished(1), "the cleared year is unfinished");
+                Check(!Body().Contains("1990") && Body().Contains("[2000,2009]"), "only the complete range remains");
+                await CheckPreviewFilterAsync();
+
+                var upper = Box("2009");
+                upper.Text = "";
+                await Until(() => Unfinished(2), "the cleared endpoint is unfinished");
+                Check(SavedFilter()["groups"] == null, "neither old number is saved");
+                await CheckPreviewFilterAsync();
+                upper.Text = "2010";
+                await Until(() => Unfinished(1) && Body().Contains("[2000,2010]"), "the range is complete again");
+                upper.Text = ",2011";
+                await Until(() => Unfinished(2) && SavedFilter()["groups"] == null, "a comma in one endpoint is not a separator");
+                await CheckPreviewFilterAsync();
+                await Click(Get<Button>("ChannelRuleAdd"));
+                await Until(() => Unfinished(3), "the unfinished lines survive a rebuild");
+                Check(Box(",2011").IsLoaded && Box("2000").IsLoaded, "the two endpoints keep their own text");
+                page.Call("Discard");
+                await Until(() => !page.Is("Dirty") && !IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished")), "discard restores both numbers");
+                Check(JsonNode.DeepEquals(original, SavedFilter()) && Box("1990").IsLoaded && Box("2009").IsLoaded, "the stored values are back on screen and in the body");
+            });
+
+            await Step("every group join displays the single previewed and saved match", async () =>
+            {
+                var page = Open("""
+                    {"filter":{"media_scope":"video","match":"any","groups":[
+                      {"match":"all","rules":[{"field":"year","op":"gte","value":1990}]},
+                      {"match":"all","rules":[{"field":"year","op":"lte","value":1999}]},
+                      {"match":"all","rules":[{"field":"genre","op":"is","value":"Drama"}]}]},"ordering":"added"}
+                    """);
+                await SettledAsync();
+                var first = Get<ComboBox>("ChannelRuleJoin1");
+                var second = Get<ComboBox>("ChannelRuleJoin2");
+                async Task Choose(ComboBox join, int index, string match)
+                {
+                    join.SelectedIndex = index;
+                    await Until(() => first.SelectedIndex == index && second.SelectedIndex == index, "both joins show " + match);
+                    Check(SavedFilter()["match"]!.GetValue<string>() == match, "the saved match is " + match);
+                    await CheckPreviewFilterAsync();
+                }
+                await Choose(first, 0, "all");
+                // Do not reuse the cached preview of the initial OR rule.
+                page.Call("ShowChannel", Channel(guideMin: 60));
+                await Choose(second, 1, "any");
+            });
+
+            await Step("abandoning a group preserves a fixed shuffle", async () =>
+            {
+                var page = Open("""{"filter":{"media_scope":"video","match":"all","groups":[{"match":"all","rules":[{"field":"year","op":"gte","value":1990}]}]},"ordering":"shuffle","seed":41}""");
+                await SettledAsync();
+                var original = SavedFilter();
+                await Click(Get<Button>("ChannelRuleAddGroup"));
+                await Until(() => IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished")), "the new group is unfinished");
+                await CheckPreviewFilterAsync();
+                Check(!page.Is("Dirty") && LastAsked()!["rotation"] == null, "an unfinished group does not change the shuffle");
+                await Click(Get<Button>("ChannelRuleRemoveGroup1"));
+                await Until(() => !IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished")), "the group is gone");
+                Check(!page.Is("Dirty") && JsonNode.DeepEquals(original, SavedFilter()), "the single group has its original join again");
+            });
+
+            await Step("clearing or replacing a suggestion drops the old selection", async () =>
+            {
+                foreach (var replacement in new[] { "", "New" })
+                {
+                    Open("""
+                        {"filter":{"media_scope":"video","library_ids":["2"],"match":"all","groups":[{"match":"all","rules":[
+                          {"field":"genre","op":"is","value":"Drama"},{"field":"actor","op":"is","value":"Ada Berg"}]}]},"ordering":"added"}
+                        """);
+                    await SettledAsync();
+                    foreach (var value in new[] { "Drama", "Ada Berg" })
+                    {
+                        var search = Tree(Get<FrameworkElement>("TvScheduleRules")).OfType<AutoSuggestBox>().Single(box => box.Text == value);
+                        // Edit the inner box as the user does, not the suggestion control's programmatic Text property.
+                        var input = Tree(search).OfType<TextBox>().First();
+                        input.Focus(FocusState.Keyboard);
+                        input.SelectAll();
+                        input.SelectedText = replacement;
+                        await Until(() => search.Text == replacement && !Body().Contains(value), "the old selection is removed: " + value);
+                        Check(!Body().Contains("New"), "typing alone does not select a suggestion");
+                    }
+                    await Until(() => SavedFilter()["groups"] == null && IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished")), "both selections are unfinished");
+                    await CheckPreviewFilterAsync();
+                }
+            });
+
             await Step("choosing how it plays", async () =>
             {
                 Open(Everything);
@@ -437,7 +541,10 @@ internal static partial class AdminTvScheduleNativeFixture
                 await Until(() => LastAsked()?["rotation"]?["episodes_per_turn"]?.GetValue<int>() == 5, "the edit is previewed");
                 await SettledAsync();
                 var asked = server.Calls.Count(call => call.Op.EndsWith("schedule-rule-preview"));
-                section.Call("Adopt", "7", JsonNode.Parse(Body())!.AsObject(), true);
+                // A write without a seed keeps the stored seed in the server's response.
+                var saved = JsonNode.Parse(Body())!.AsObject();
+                saved["seed"] = stored["seed"]!.DeepClone();
+                section.Call("Adopt", "7", saved, true);
                 Check(!section.Is("Dirty"), "a save leaves nothing unsaved");
                 await Until(() => server.Calls.Count(call => call.Op.EndsWith("schedule-rule-preview")) > asked, "a save changes what the channel goes on from: the preview is read again");
                 await SettledAsync();
@@ -463,6 +570,32 @@ internal static partial class AdminTvScheduleNativeFixture
                 Check(section.Is("Dirty") && Get<ComboBox>("TvScheduleStart").SelectedIndex == 0, "the edit of this page stays, unsaved");
                 await SettledAsync();
                 await CaptureAsync(body, "schedule-after-conflict-1440.png");
+            });
+
+            await Step("unavailable libraries can be removed and the library preset can retry", async () =>
+            {
+                await ReadAgainAsync();
+                server.FailLibraries = true;
+                try
+                {
+                    Open(Everything);
+                    await SettledAsync();
+                    await Click(Get<Button>("TvScheduleLibraries"));
+                    await Until(() => PopupTexts(root).Contains("Could not load libraries.") && PopupTexts(root).Contains("#1"), "the selected ids are listed");
+                    await ToggleAsync(root, "TvScheduleLibraries_1");
+                    Check(Body().Contains("\"library_ids\":[\"2\"]"), "an unnamed library can be removed");
+                    ClosePopups();
+                    Open(preset: "library");
+                    await SettledListsAsync();
+                    await Click(Get<Button>("TvScheduleLibraries"));
+                    await Until(() => PopupTexts(root).Contains("Retry"), "the preset offers a retry");
+                    server.FailLibraries = false;
+                    await Click(InPopup<Button>(root, "TvScheduleLibraries_retry"));
+                    await Until(() => PopupTexts(root).Contains("Shows"), "the open menu refreshes");
+                    await ToggleAsync(root, "TvScheduleLibraries_2");
+                    Check(Body().Contains("\"library_ids\":[\"2\"]"), "a library can be picked after retrying");
+                }
+                finally { server.FailLibraries = false; ClosePopups(); }
             });
 
             await Step("what cannot be read, and trying again", async () =>

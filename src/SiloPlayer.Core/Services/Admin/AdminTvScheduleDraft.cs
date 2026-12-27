@@ -102,8 +102,8 @@ public sealed record AdminTvScheduleDraft
     /// "The collection's own order" can be chosen: the only source is one manual or list-synced collection. Null while the collections are not known; a
     /// collection that is not among them is gone.
     /// </summary>
-    public bool? AllowsCollectionOrder(IReadOnlyList<AdminTvSourceCollection>? collections) => collections == null ? null
-        : CollectionIds.Count == 1 && SeriesIds.Count == 0 && collections.FirstOrDefault(collection => collection.Id == CollectionIds[0]) is { IsSmart: false };
+    public bool? AllowsCollectionOrder(IReadOnlyList<AdminTvSourceCollection>? collections) => CollectionIds.Count != 1 || SeriesIds.Count != 0 ? false
+        : collections == null ? null : collections.FirstOrDefault(collection => collection.Id == CollectionIds[0]) is { IsSmart: false };
 
     // --- To the wire ---------------------------------------------------------------------------------------------
 
@@ -209,7 +209,10 @@ public sealed record AdminTvScheduleDraft
             // Any is what a single source means too.
             if (sources["match"]?.GetValue<string>() == "any") sources.Remove("match");
         }
-        Sort((JsonObject)wire["filter"]!, "library_ids");
+        var filter = wire["filter"]!.AsObject();
+        Sort(filter, "library_ids");
+        // An unfinished second group does not change how the first one plays.
+        if (filter["groups"] is not JsonArray { Count: > 1 }) filter.Remove("match");
         if (wire["episodes"]?["seasons"] is JsonArray shows)
         {
             foreach (var show in shows) show!["seasons"] = List(show["seasons"]!.AsArray().Select(number => number!.GetValue<int>()).Order());
@@ -232,7 +235,8 @@ public sealed record AdminTvScheduleDraft
         stored == null ? !SameAs(new()) : Seed != null || Fingerprint() != Of(stored).Fingerprint();
 
     /// <summary>Whether two drafts hold the same in every field, whether a save would send it or not.</summary>
-    public bool SameAs(AdminTvScheduleDraft other) => Fields.All(field => field.Same(this, other));
+    public bool SameAs(AdminTvScheduleDraft other) => Mentions == other.Mentions && StoredMentions.SequenceEqual(other.StoredMentions)
+        && Fields.All(field => field.Same(this, other));
 
     public bool SameFilter(AdminTvScheduleDraft other) => Stable(Whole(Filter)) == Stable(Whole(other.Filter));
 
@@ -252,8 +256,7 @@ public sealed record AdminTvScheduleDraft
         new("rule.ordering.seedLabel", draft => draft.Seed, (to, from) => to with { Seed = from.Seed }),
         new("builder.episodes.title", draft => ByShow(draft.Seasons), (to, from) => to with { Seasons = from.Seasons }),
         new("builder.episodes.title", draft => draft.SkipsSpecials, (to, from) => to with { SkipsSpecials = from.SkipsSpecials }),
-        new("builder.episodes.title", draft => draft.Mentions, (to, from) => to with { Mentions = from.Mentions }),
-        new("builder.episodes.title", draft => List(draft.StoredMentions), (to, from) => to with { StoredMentions = from.StoredMentions }),
+        new("builder.episodes.title", draft => List(draft.Words), (to, from) => to with { Mentions = from.Mentions, StoredMentions = from.StoredMentions }),
         new("builder.how.balance", draft => draft.ByLength, (to, from) => to with { ByLength = from.ByLength }),
         new("builder.how.perTurn", draft => draft.EpisodesPerTurn, (to, from) => to with { EpisodesPerTurn = from.EpisodesPerTurn }),
         new("builder.how.start", draft => draft.StartsRandom, (to, from) => to with { StartsRandom = from.StartsRandom }),
@@ -266,22 +269,27 @@ public sealed record AdminTvScheduleDraft
     /// <param name="previous">The rule this draft was made from.</param>
     public AdminTvScheduleCarried CarryOver(AdminTvStoredRule? previous, AdminTvStoredRule? latest)
     {
-        var (before, after, next) = (Of(previous), Of(latest), this);
+        // Compare effective shuffle orders. Only a difference from the new baseline needs an override on the wire.
+        var before = Of(previous) with { Seed = previous?.Seed };
+        var after = Of(latest) with { Seed = latest?.Seed };
+        var local = this with { Seed = Seed ?? previous?.Seed };
+        var next = local;
         List<string> updated = [], kept = [], overwrites = [];
         foreach (var field in Fields)
         {
             var moved = !field.Same(before, after);
-            if (field.Same(this, before))
+            if (field.Same(local, before))
             {
                 next = field.Take(next, after);
                 if (moved) updated.Add(field.Label);
             }
-            else if (!field.Same(this, after))
+            else if (!field.Same(local, after))
             {
                 kept.Add(field.Label);
                 if (moved) overwrites.Add(field.Label);
             }
         }
+        if (next.Seed == latest?.Seed) next = next with { Seed = null };
         return new(next, Names(updated), Names(kept), Names(overwrites));
 
         static IReadOnlyList<string> Names(List<string> labels) => [.. labels.Distinct().Select(label => Text.T(label))];

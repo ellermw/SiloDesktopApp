@@ -19,7 +19,7 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 internal sealed class AdminTvScheduleRules
 {
-    private const string All = "all", Separator = "rule";
+    private const string All = "all", Separator = "rule", Retry = "retry";
     private static readonly (string Value, string Key, string English)[] Scopes =
         [("video", "scopeVideo", "movies and shows"), ("movie", "scopeMovie", "movies"), ("series", "scopeSeries", "shows")];
 
@@ -141,7 +141,8 @@ internal sealed class AdminTvScheduleRules
     private string Summary(IReadOnlyList<int> chosen)
     {
         if (chosen.Count == 0) return Text.T("builder.plays.allLibraries");
-        var names = chosen.Select(id => _section.Libraries.FirstOrDefault(library => library.Id == id)?.Name).Where(name => !string.IsNullOrEmpty(name)).ToArray();
+        var libraries = _section.Libraries;
+        var names = chosen.Select(id => libraries.FirstOrDefault(library => library.Id == id)?.Name).Where(name => !string.IsNullOrEmpty(name)).ToArray();
         static string Say(string key, string english, params (string Name, object? Value)[] values) => AppStrings.Get(key, values.ToDictionary(value => value.Name, value => value.Value), english);
         if (names.Length == 0)
             return Say("web.profiles.libraries.count", chosen.Count == 1 ? "1 library" : chosen.Count + " libraries", ("count", chosen.Count), ("count_text", Text.Plain(chosen.Count)));
@@ -157,12 +158,23 @@ internal sealed class AdminTvScheduleRules
         var chosen = _section.Rule.Filter.LibraryIds;
         var all = Text.T("builder.plays.allLibraries");
         List<AdminTvScheduleMenuRow> rows = [new(All, char.ToUpper(all[0], AppStrings.FormatCulture) + all[1..], IsEnabled: chosen.Count > 0), new(Separator, "")];
-        rows.AddRange(_section.Libraries.Select(library => new AdminTvScheduleMenuRow(library.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), library.Name, chosen.Contains(library.Id))));
+        if (_section.LibrariesLoading) rows.Add(new("loading", Text.T("common.loading"), IsEnabled: false));
+        else if (_section.LibrariesFailed)
+        {
+            rows.Add(new("failed", Text.T("libraries.loadFailed"), IsEnabled: false));
+            rows.Add(new(Retry, Text.T("common.retry")));
+        }
+        foreach (var library in _section.Libraries)
+        {
+            var id = library.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            rows.Add(new(id, string.IsNullOrWhiteSpace(library.Name) ? "#" + id : library.Name, chosen.Contains(library.Id)));
+        }
         _libraries.SetRows(rows);
     }
 
     private void PressLibrary(string key, bool ticked)
     {
+        if (key == Retry) { _ = _section.RetryLibrariesAsync(); return; }
         Change(query =>
         {
             if (key == All) { query.LibraryIds = []; return; }
