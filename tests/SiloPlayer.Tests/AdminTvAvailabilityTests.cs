@@ -36,6 +36,24 @@ public sealed class AdminTvAvailabilityTests
     }
 
     [Fact]
+    public async Task ShellAndGroupListShareAnOutstandingSettingsRead()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var availability = new AdminTvAvailability(kit.Client, authority);
+        var gate = new AdminTvAccessGate(availability, authority);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Http.Respond = (_, _) => response.Task;
+        var shell = availability.ProbeAsync(owner);
+        var list = gate.SettingsAsync(owner);
+        response.SetResult(AdminMonitorKit.Json("""{"enabled":true,"access_mode":"restricted"}"""));
+        await shell;
+        Assert.Equal("restricted", (await list)?.AccessMode);
+        Assert.Single(kit.Http.Requests);
+    }
+
+    [Fact]
     public void RecordPagesHighlightTheirListAndAreNotListed()
     {
         Assert.Equal(AdminRoute.TvChannels, AdminTvNavigation.SidebarRoute(AdminRoute.TvChannelEditor));

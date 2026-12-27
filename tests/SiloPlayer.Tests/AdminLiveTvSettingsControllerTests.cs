@@ -35,6 +35,34 @@ public sealed class AdminLiveTvSettingsControllerTests
         Assert.Equal(1, h.ViewerChanges);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SavingEitherSwitchUpdatesTheMonitorWithoutLeavingSettings(bool master)
+    {
+        using var h = new Harness();
+        await h.OpenAsync();
+        using var demand = h.Monitor.AcquireReads();
+        await h.Monitor.EnsureAsync();
+        Assert.True(h.Monitor.Current.On);
+        void Set(bool enabled)
+        {
+            if (master) h.Controller.SetEnabled(enabled);
+            else h.Controller.SetLiveEnabled(enabled);
+        }
+        Set(false);
+        await h.Controller.SaveAsync();
+        Assert.False(h.Monitor.Current.On);
+        Set(true);
+        await h.Controller.SaveAsync();
+        Assert.True(h.Monitor.Current.On);
+        h.Controller.SetMinutes("12");
+        h.Server.Change("live_enabled", false);
+        await h.Controller.SaveAsync();
+        Assert.True(h.State.Reloaded);
+        Assert.False(h.Monitor.Current.On);
+    }
+
     [Fact]
     public async Task AFieldSetBackToItsStoredValueIsNoEdit()
     {
@@ -675,6 +703,7 @@ public sealed class AdminLiveTvSettingsControllerTests
         public AdminTvAvailability Availability { get; }
         public AdminLiveTvSettingsCache Cache { get; }
         public AdminLiveTvSettingsController Controller { get; }
+        public AdminLiveViewersStore Monitor { get; }
         public List<string> Notices { get; } = [];
         public int ViewerChanges { get; private set; }
         public int LineupChanges { get; private set; }
@@ -691,8 +720,9 @@ public sealed class AdminLiveTvSettingsControllerTests
             Availability = shared?.Availability ?? new AdminTvAvailability(Kit.Client, Authority);
             Cache = shared?.Cache ?? new AdminLiveTvSettingsCache(Clock);
             Kit.Http.Respond = Server.RespondAsync;
+            Monitor = new(new AdminLiveViewersApi(Kit.Client, new AdminMonitorApi(Kit.Client)), Authority);
             Controller = new(new AdminLiveTvSettingsApi(Kit.Client), new AdminServerSettingsApi(Kit.Client), Cache, Authority,
-                () => ViewerChanges++, Clock, lineupChanged: () => LineupChanges++, availability: Availability);
+                () => ViewerChanges++, Clock, lineupChanged: () => LineupChanges++, availability: Availability, liveViewers: Monitor);
             Controller.Notice += notice => Notices.Add(notice.Text);
         }
 
@@ -701,6 +731,7 @@ public sealed class AdminLiveTvSettingsControllerTests
         public void Dispose()
         {
             Controller.Dispose();
+            Monitor.Dispose();
             if (!_owns) return;
             Authority.Dispose();
             Kit.Dispose();

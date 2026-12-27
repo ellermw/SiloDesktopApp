@@ -28,7 +28,7 @@
         <Border Grid.ColumnSpan="5" Height="1" VerticalAlignment="Top" Margin="116,-11,4,0" IsHitTestVisible="False" Background="{ThemeResource BorderBrush}" Opacity="0.75"
                 Visibility="{Binding SeparatorVisibility}"/>
         <Grid Width="28" VerticalAlignment="Center" HorizontalAlignment="Center">
-          <CheckBox x:Name="SelectBox" IsChecked="{Binding Selected, Mode=OneWay}" Visibility="{Binding SelectionVisibility}" MinWidth="0" Padding="0"
+          <CheckBox x:Name="SelectBox" IsEnabled="{Binding CanWrite}" IsChecked="{Binding Selected, Mode=OneWay}" Visibility="{Binding SelectionVisibility}" MinWidth="0" Padding="0"
                     AutomationProperties.Name="{Binding SelectLabel}" Checked="RowSelectionChanged" Unchecked="RowSelectionChanged"/>
           <!-- lucide grip-vertical -->
           <Viewbox Width="18" Height="18" Visibility="{Binding GripVisibility}" HorizontalAlignment="Center" IsHitTestVisible="False" Opacity="0.7">

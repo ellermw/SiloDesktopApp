@@ -35,7 +35,7 @@ public sealed partial class AdminUsersPage
     }
     private void RenderPreviewHeader()
     {
-        _body.Children.Clear(); _body.Children.Add(_notice);
+        DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice);
         _body.Children.Add(Text("VIEWING AS " + _previewName + " — separate, temporary session", 24));
         _body.Children.Add(Text("Return location: " + _previewReturn));
         _body.Children.Add(Action("Return to admin", EndViewAsAsync, nested: true));

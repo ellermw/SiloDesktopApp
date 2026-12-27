@@ -241,7 +241,13 @@ internal static class AdminUsersFormKit
                 AutomationProperties.SetItemStatus(button, pressed ? "selected" : "");
             }
             Style(_default, !_isCustom, false); Style(_custom, _isCustom, true);
-            if (_customControl is FrameworkElement control) control.Visibility = _isCustom ? Visibility.Visible : Visibility.Collapsed;
+            if (_customControl is FrameworkElement control)
+            {
+                control.Visibility = _isCustom ? Visibility.Visible : Visibility.Collapsed;
+                // The segment and the row around it are laid out again with the control in or out; without this a row can keep its old size.
+                Content.InvalidateMeasure();
+                (Content.Parent as UIElement)?.InvalidateMeasure();
+            }
         }
     }
 }

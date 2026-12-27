@@ -23,6 +23,8 @@ internal sealed class ChannelTile : Grid
     private string _identity = "";
     private string? _url;
     private readonly DispatcherTimer _retry = new();
+    private CancellationToken? _owner;
+    private CancellationTokenSource? _load;
     private int _version;
 
     internal ChannelTile(double size, double radius, double textSize)
@@ -36,7 +38,7 @@ internal sealed class ChannelTile : Grid
         Children.Add(_logo);
         _retry.Tick += (_, _) => TryLoad();
         Loaded += (_, _) => TryLoad();
-        Unloaded += (_, _) => { if (!IsLoaded) { _retry.Stop(); _version++; } };
+        Unloaded += (_, _) => { if (!IsLoaded) StopLoad(); };
         this.Decorative();
         Resize(size, radius, textSize);
     }
@@ -56,7 +58,19 @@ internal sealed class ChannelTile : Grid
         _logo.Margin = new(size * .12);
     }
 
-    internal void Show(TvChannel channel)
+    private void StopLoad()
+    {
+        _retry.Stop();
+        _version++;
+        _load?.Cancel();
+        _load?.Dispose();
+        _load = null;
+    }
+
+    internal void Show(TvChannel channel) => Show(channel, null);
+
+    // Monitor URLs are already resolved and checked under the stream read's lease.
+    internal void Show(TvChannel channel, CancellationToken? owner)
     {
         if (_name != channel.Name)
         {
@@ -64,13 +78,14 @@ internal sealed class ChannelTile : Grid
             _initials.Text = ChannelMonogram.Of(channel.Name);
         }
         (_color, _tone) = (channel.Color, channel.LogoTone);
-        var url = LiveImages.Resolve(channel.LogoUrl);
+        var url = owner == null ? LiveImages.Resolve(channel.LogoUrl) : owner.Value.CanBeCanceled ? channel.LogoUrl : null;
         _url = url == null ? null : TvImages.Logo(url);
         var identity = url == null ? "" : TvImages.Identity(url);
-        if (identity != _identity)
+        if (identity != _identity || owner != _owner)
         {
+            StopLoad();
+            _owner = owner;
             _identity = identity;
-            _version++;
             _logo.OpacityTransition = null;
             _logo.Opacity = 0;
             _logo.Source = null;
@@ -82,7 +97,7 @@ internal sealed class ChannelTile : Grid
     private void TryLoad()
     {
         _retry.Stop();
-        if (_url == null || _logo.Source != null) return;
+        if (_url == null || _logo.Source != null || _owner?.IsCancellationRequested == true) return;
         if (LiveLogos.TryGet(_identity, out var held))
         {
             Reveal(held!, fade: false);
@@ -91,7 +106,11 @@ internal sealed class ChannelTile : Grid
         }
         if (!IsLoaded) return;
         var wait = LiveLogos.RetryIn(_identity);
-        if (wait <= TimeSpan.Zero) _ = LoadAsync(_identity, _url, ++_version);
+        if (wait <= TimeSpan.Zero)
+        {
+            if (_owner is { } token) _load ??= CancellationTokenSource.CreateLinkedTokenSource(token);
+            _ = LoadAsync(_identity, _url, ++_version, _load?.Token ?? default);
+        }
         else
         {
             _retry.Interval = wait;
@@ -99,17 +118,17 @@ internal sealed class ChannelTile : Grid
         }
     }
 
-    private async Task LoadAsync(string identity, string url, int version)
+    private async Task LoadAsync(string identity, string url, int version, CancellationToken ct)
     {
         try
         {
             // A row that only passes by asks for nothing, and nothing is decoded while the page moves fast.
-            await Task.Delay(40);
+            await Task.Delay(40, ct);
             if (version != _version) return;
-            await ArtworkViewport.WaitAsync(this, default);
-            if (version != _version) return;
-            var logo = await LiveLogos.GetAsync(identity, url);
-            if (version != _version) return;
+            await ArtworkViewport.WaitAsync(this, ct);
+            if (version != _version || ct.IsCancellationRequested) return;
+            var logo = await LiveLogos.GetAsync(identity, url, ct);
+            if (version != _version || ct.IsCancellationRequested) return;
             if (logo == null) { TryLoad(); return; }
             Reveal(logo, fade: SystemMotion.AnimationsEnabled);
             Paint();

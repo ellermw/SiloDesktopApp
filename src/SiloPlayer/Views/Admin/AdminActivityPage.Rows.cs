@@ -62,6 +62,7 @@ public sealed partial class AdminActivityPage
 
     private void RenderTable()
     {
+        if (_liveHeld) return;
         _tableHost.Children.Clear();
         if (!_snapshot.SessionsLoaded) return;
         RenderCardDetails();
@@ -89,7 +90,9 @@ public sealed partial class AdminActivityPage
         RenderedSessionIds = filtered.Select(s => s.SessionId).ToArray();
         if (filtered.Count == 0)
         {
-            _tableHost.Children.Add(EmptyState(sessions.Count > 0));
+            // Nothing at all is said only when nobody watches a live channel either.
+            if (_liveSnapshot.Pending) _tableHost.Children.Add(A.Text(AdminText.T("web.admin.activity.page.loading"), 14, A.Muted));
+            else if (_liveSnapshot.Complete && _liveShown.Count == 0) _tableHost.Children.Add(EmptyState(sessions.Count + _liveSnapshot.Entries.Count > 0));
             return;
         }
         if (Layout == AdminActivityLayout.Cards)
@@ -229,9 +232,11 @@ public sealed partial class AdminActivityPage
         string.IsNullOrEmpty(s.Username) ? AdminText.T("web.admin.activity.userFallback", new { id = s.UserId }) : s.Username;
 
 
-    private static Border? ProfileChip(AdminActivitySession s)
+    private static Border? ProfileChip(AdminActivitySession s) =>
+        ProfileChip(string.IsNullOrWhiteSpace(s.ProfileName) ? s.ProfileId?.Trim() : s.ProfileName.Trim());
+
+    private static Border? ProfileChip(string? profile)
     {
-        var profile = string.IsNullOrWhiteSpace(s.ProfileName) ? s.ProfileId?.Trim() : s.ProfileName.Trim();
         if (string.IsNullOrEmpty(profile)) return null;
         var chip = A.Badge(profile, A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.30, foreground: A.PrimaryText);
         chip.MaxWidth = 112; // max-w-[7rem] truncate
@@ -268,12 +273,14 @@ public sealed partial class AdminActivityPage
     /// The viewer's name. The official row links it to /admin/users/{id} as a ROW_LINK (truncating, title = the name); here it is a link whenever the
     /// Users page is registered in the native shell and the same text otherwise.
     /// </summary>
-    private static FrameworkElement UserLink(AdminActivitySession s, double size, Windows.UI.Text.FontWeight weight, Color rest)
+    private static FrameworkElement UserLink(AdminActivitySession s, double size, Windows.UI.Text.FontWeight weight, Color rest) =>
+        UserLink(s.UserId, Username(s), size, weight, rest);
+
+    private static FrameworkElement UserLink(string userId, string name, double size, Windows.UI.Text.FontWeight weight, Color rest)
     {
-        var name = Username(s);
         var text = A.Text(name, size, rest, weight);
         ToolTipService.SetToolTip(text, name);
-        var href = "/admin/users/" + Uri.EscapeDataString(s.UserId);
+        var href = "/admin/users/" + Uri.EscapeDataString(userId);
         if (!AdminShellPage.CanOpenHref(href)) return text;
         var link = A.LinkButton(text, name, rest);
         link.Click += (_, _) => AdminShellPage.TryOpenHref(href);

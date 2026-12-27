@@ -68,6 +68,7 @@ public sealed class LocaleService
             if (SamePresentation(previous, next))
             {
                 // Keep the newer resolution (its stored tag) without a refresh.
+                next.PresentationGeneration = previous.PresentationGeneration;
                 Volatile.Write(ref _current, next);
                 return false;
             }

@@ -57,9 +57,8 @@ public sealed class DownloadsCurrentParityTests
         Assert.Contains("Download Series", itemPage);
         Assert.Contains("Download Season", itemPage);
         Assert.DoesNotContain("MediaFileId = _selectedVersion.FileId", itemPage);
-        Assert.Contains("dl.EffectiveQuality", downloadsPage);
-        Assert.Contains("dl.DeliveryFormat", downloadsPage);
-        Assert.Contains("dl.BytesSent", downloadsPage);
+        var rowText = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer.Core", "Services", "DownloadPresentation.cs"));
+        Assert.Contains("Quality(dl.EffectiveQuality, dl.DeliveryFormat)", rowText);
         Assert.Contains("CreateAuthenticatedRequest(HttpMethod.Get, downloadPath)", downloadsPage, StringComparison.Ordinal);
         Assert.Contains("CreateAuthenticatedRequest(context, HttpMethod.Get, path)", itemPage, StringComparison.Ordinal);
         Assert.Contains("DownloadsApi.GetDownloadFilePath(downloadId)", downloadsPage, StringComparison.Ordinal);

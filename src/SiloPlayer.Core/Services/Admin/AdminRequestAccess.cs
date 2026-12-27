@@ -138,6 +138,27 @@ public sealed record AdminRequestLimitDraft(string Approval, string Limit, strin
         return changes;
     }
 
+    /// <summary>Approval is independent. Merge custom counts separately only while both sides keep the same custom mode.</summary>
+    public AdminRequestLimitDraft Rebase(AdminRequestLimitDraft baseline, AdminRequestLimitDraft fresh, List<string> conflicts)
+    {
+        string Merge(string key, string original, string local, string server)
+        {
+            if (local == original) return server;
+            if (server != original && server != local) conflicts.Add(key);
+            return local;
+        }
+        var approval = Merge("approval_mode", baseline.Approval, Approval, fresh.Approval);
+        if (baseline.Limit == "custom" && Limit == "custom" && fresh.Limit == "custom")
+            return new(approval, Limit, Merge("max_requests", baseline.MaxRequests, MaxRequests, fresh.MaxRequests),
+                Merge("window_days", baseline.WindowDays, WindowDays, fresh.WindowDays));
+
+        static bool SameQuota(AdminRequestLimitDraft a, AdminRequestLimitDraft b) => a.Limit == b.Limit &&
+            (a.Limit != "custom" || (a.MaxRequests == b.MaxRequests && a.WindowDays == b.WindowDays));
+        if (SameQuota(this, baseline)) return fresh with { Approval = approval };
+        if (!SameQuota(fresh, baseline) && !SameQuota(fresh, this)) conflicts.Add("request_quota");
+        return this with { Approval = approval };
+    }
+
     public static int? WholeNumber(string text, int minimum)
     {
         var trimmed = text.Trim();

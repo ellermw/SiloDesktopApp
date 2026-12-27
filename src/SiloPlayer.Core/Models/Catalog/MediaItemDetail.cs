@@ -63,6 +63,8 @@ public class MediaItemDetail
     public List<string> Networks { get; set; } = [];
     public List<string> Countries { get; set; } = [];
     public List<int> LockedFields { get; set; } = [];
+    /// <summary>A movie or series only, and only for a viewer who curates metadata (official #5820): absent means there is nothing to edit.</summary>
+    public List<string>? CustomTags { get; set; }
     public List<ItemVideo> Videos { get; set; } = [];
     public List<ItemExtra> Extras { get; set; } = [];
     public string? ReleaseDate { get; set; }
@@ -92,6 +94,8 @@ public class MediaItemDetail
     public int? EpisodeNumber { get; set; }
     public bool? IsSpecials { get; set; }
     public OverlaySummary? OverlaySummary { get; set; }
+    /// <summary>Server-defined badges this title carries. Null from an older server.</summary>
+    public List<SiloPlayer.Core.Models.Settings.CustomOverlayCardEntry>? CustomOverlays { get; set; }
     public AudiobookDetailExtension? Audiobook { get; set; }
     public EbookDetailExtension? Ebook { get; set; }
     public MangaDetailExtension? Manga { get; set; }

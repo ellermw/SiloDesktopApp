@@ -19,6 +19,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
     private bool? _spoilerArtworkHidden;
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _overlayLoadCts;
+    private Services.CardOverlayService? _observedOverlays;
     private CancellationTokenSource? _playbackPrefetchCts;
     private bool _isPointerOver;
     private bool _isKeyboardFocusWithin;
@@ -94,6 +95,11 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             if (_spoilerPreferences != null) { _spoilerPreferences.Changed -= SpoilersChanged; _spoilerPreferences.Changed += SpoilersChanged; }
 
             ObserveArtwork(MediaItem);
+            if (_observedOverlays is null)
+            {
+                _observedOverlays = App.Services.GetRequiredService<Services.CardOverlayService>();
+                _observedOverlays.Changed += OverlayPreferencesChanged;
+            }
             if (MediaItem is { } overlayItem)
                 RefreshOverlayPreferences(overlayItem);
             // HomePage is navigation-cached. Unloaded releases decoded artwork,
@@ -111,6 +117,11 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             // been reattached and received Loaded (detail-section reordering).
             // That stale event must not cancel the current artwork load.
             if (IsLoaded) return;
+            if (_observedOverlays is not null)
+            {
+                _observedOverlays.Changed -= OverlayPreferencesChanged;
+                _observedOverlays = null;
+            }
             CancelOverlayLoad();
             _artworkActivity?.Dispose(); _artworkActivity = null;
             SetArtworkActive(false);
@@ -459,6 +470,13 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         _overlayLoadCts?.Dispose();
         _overlayLoadCts = null;
     }
+
+    private void OverlayPreferencesChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!IsLoaded || _artworkOwner?.IsCurrent == false || MediaItem is not { } item) return;
+        UpdateWatchStatus(item, refit: false);
+        RefreshOverlayPreferences(item);
+    });
 
     private void RefreshOverlayPreferences(MediaItem item)
     {
