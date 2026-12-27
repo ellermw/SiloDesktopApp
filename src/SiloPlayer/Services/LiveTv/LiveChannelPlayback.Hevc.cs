@@ -38,10 +38,13 @@ public sealed partial class LiveChannelPlayback
         var segment = window?.Segment ?? 2;
         // As in LiveFollow, hold-back beyond three segments allows for a whole burst.
         var burst = Math.Max(0, (window?.HoldBack ?? 0) - 3 * segment);
-        var gapMs = Math.Clamp(segment * 1_500 + burst * 1_000 + SampleMs, 3_000, GiveUpMs / 2);
-        // Allow half of the last delivered segment for jitter, not half a burst or the longest segment in the playlist.
+        // A buffered burst cannot buy a longer gap. Use the last actual segment for cadence and jitter,
+        // allowing a slower burst cadence only when the playlist's hold-back calls for it.
+        var last = _arriving.Delivery.LastDuration;
+        var jitterMs = last * 500 + SampleMs;
+        var gapMs = Math.Clamp(Math.Max(last, burst) * 1_000 + jitterMs, 3_000, GiveUpMs / 2);
         if (_arriving.NewestMs == 0 || now - _arriving.NewestMs > gapMs ||
-            now - _arriving.SinceMs > _arriving.MediaMs + _arriving.Delivery.LastDuration * 500 + SampleMs)
+            now - _arriving.SinceMs > _arriving.MediaMs + jitterMs)
             _arriving = _arriving with { SinceMs = now, MediaMs = 0 };
         _arriving.MediaMs += freshMs;
         _arriving.Delivery = delivery;

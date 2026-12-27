@@ -28,6 +28,7 @@ public sealed class LiveHevcRelayTests
         public volatile int Listed = 6;
         public volatile int SoundListed = 6;
         public int SoundFirst { get; init; }
+        public int TargetDuration { get; init; } = 2;
 
         public Upstream() => _segments = [.. Enumerable.Range(0, 6).Select(number => _runs[number / 3].Segment(50))];
 
@@ -56,9 +57,9 @@ public sealed class LiveHevcRelayTests
             _ => Picture(int.Parse(name[4..10])),
         };
 
-        private static byte[] Playlist(string prefix, int count, int first = 0)
+        private byte[] Playlist(string prefix, int count, int first = 0)
         {
-            var text = new StringBuilder($"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-START:TIME-OFFSET=-6.0\n#EXT-X-MEDIA-SEQUENCE:{first}\n");
+            var text = new StringBuilder($"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{TargetDuration}\n#EXT-X-START:TIME-OFFSET=-6.0\n#EXT-X-MEDIA-SEQUENCE:{first}\n");
             for (var i = first; i < count; i++)
             {
                 if (i == 3) text.Append("#EXT-X-DISCONTINUITY\n");
@@ -183,6 +184,21 @@ public sealed class LiveHevcRelayTests
         await Get(0);
         channel.Clock.Advance(500);
         Assert.Equal(10, relay.PictureSecondsSent);
+        Assert.Single(channel.Starts);
+    }
+
+    [Fact]
+    public async Task EightBufferedSecondsCannotCoverAGapBeforeTheNextShortSegment()
+    {
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new() { TargetDuration = 6 }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        for (var i = 0; i < 4; i++) await kit.BytesAsync($"seg/{i}.m4s");
+        Assert.Equal(8, kit.Proxy.PictureDelivery.Seconds);
+        channel.Clock.Advance(8_500);
+        await kit.BytesAsync("seg/4.m4s");
+        channel.Clock.Advance(500);
+        Assert.Equal(10, kit.Proxy.PictureDelivery.Seconds);
         Assert.Single(channel.Starts);
     }
 
@@ -336,6 +352,100 @@ public sealed class LiveHevcRelayTests
             channel.Player.OnFileLoaded();
         }
         else channel.Player.OnInputFailed(kit.Proxy.Load, PlaybackRouteFailure.NothingToPlay);
+        channel.Clock.Advance(2_000);
+        Assert.Equal(["s1"], channel.Reads);
+        Assert.NotEmpty(Assert.Single(channel.Starts).Body.ClientCapabilities);
+    }
+
+    [Fact]
+    public async Task UnreadablePictureInitRestartsTheObservationEvenWhenServedSuccessfully()
+    {
+        const string playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init_000001.mp4\"\n"
+            + "#EXTINF:4,\nseg_000000.m4s\n#EXTINF:4,\nseg_000001.m4s\n#EXTINF:4,\nseg_000002.m4s\n"
+            + "#EXT-X-MAP:URI=\"init_000002.mp4\"\n#EXTINF:4,\nseg_000003.m4s\n";
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new()
+        {
+            Instead = name => name == "index.m3u8" ? new(HttpStatusCode.OK) { Content = new StringContent(playlist) }
+                : name == "init_000002.mp4" ? new(HttpStatusCode.OK) { Content = new ByteArrayContent([]) } : null,
+        }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("seg/0.m4s");
+        channel.Clock.Advance(4_000);
+        await kit.BytesAsync("seg/1.m4s");
+        channel.Clock.Advance(4_000);
+        var before = kit.Proxy.PictureDelivery;
+        using var head = new HttpRequestMessage(HttpMethod.Head, new Uri(kit.Address, "init/3.mp4" + kit.Address.Query));
+        using var probe = await kit.Player.SendAsync(head);
+        Assert.Equal(before, kit.Proxy.PictureDelivery);
+        Assert.Empty(await kit.BytesAsync("init/3.mp4"));
+        await kit.BytesAsync("seg/2.m4s");
+        channel.Clock.Advance(500);
+        Assert.Equal(new LivePictureDelivery(before.Generation + 1, 4, 4, true), kit.Proxy.PictureDelivery);
+        Assert.Single(channel.Starts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AudioAloneWithoutAPictureSegmentRetriesHevc(bool wrongTrack)
+    {
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new()
+        {
+            Instead = name => wrongTrack && name == "init_000001.mp4" ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(LiveTvHevcStream.SoundInit()) } : null,
+        }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("init/1.mp4");
+        Assert.Equal(wrongTrack, kit.Proxy.PictureDeliveryFailed);
+        Assert.Equal(0, kit.Proxy.PicturesSent);
+        channel.Screen.HasVideo = false;
+        channel.Player.OnFileLoaded();
+        channel.Clock.Advance(2_000);
+        Assert.Equal(["s1"], channel.Reads);
+        Assert.NotEmpty(Assert.Single(channel.Starts).Body.ClientCapabilities);
+    }
+
+    [Theory]
+    [InlineData("sound_init_000001.mp4")]
+    [InlineData("sound_seg_000000.m4s")]
+    public async Task UnreliableSoundDoesNotHideADecoderThatGaveUpOnDeliveredPictures(string broken)
+    {
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new()
+        {
+            // Without a Content-Length the client waits for EOF, after the retimer reports failure.
+            Instead = name => name == broken ? new(HttpStatusCode.OK) { Content = new StreamContent(new StreamingPicture([1, 2, 3], false)) } : null,
+        }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("sound/0.m4s");
+        await kit.BytesAsync("seg/0.m4s");
+        Assert.False(kit.Proxy.Window!.ReliableSeeks);
+        Assert.False(kit.Proxy.PictureDeliveryFailed);
+        Assert.Equal(1, kit.Proxy.PicturesSent);
+        channel.Screen.HasVideo = false;
+        channel.Player.OnFileLoaded();
+        channel.Clock.Advance(500);
+        Assert.Equal(2, channel.Starts.Count);
+        Assert.Empty(channel.Starts[1].Body.ClientCapabilities);
+    }
+
+    [Fact]
+    public async Task MissingPictureInitFoundThroughSoundPreventsNothingToPlayExclusion()
+    {
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new() { Instead = name => name == "init_000002.mp4" ? Problem(404, "not_found") : null }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("seg/0.m4s");
+        Assert.Equal(1, kit.Proxy.PicturesSent);
+        using var head = new HttpRequestMessage(HttpMethod.Head, new Uri(kit.Address, "sound/3.m4s" + kit.Address.Query));
+        using var probe = await kit.Player.SendAsync(head);
+        Assert.Equal(HttpStatusCode.NotFound, probe.StatusCode);
+        Assert.False(kit.Proxy.PictureDeliveryFailed);
+        using var sound = await kit.GetAsync("sound/3.m4s");
+        Assert.Equal(HttpStatusCode.NotFound, sound.StatusCode);
+        Assert.True(kit.Proxy.PictureDeliveryFailed);
+        channel.Player.OnInputFailed(kit.Proxy.Load, PlaybackRouteFailure.NothingToPlay);
         channel.Clock.Advance(2_000);
         Assert.Equal(["s1"], channel.Reads);
         Assert.NotEmpty(Assert.Single(channel.Starts).Body.ClientCapabilities);

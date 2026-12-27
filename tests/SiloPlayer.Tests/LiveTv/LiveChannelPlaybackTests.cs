@@ -181,6 +181,8 @@ internal sealed class ChannelKit
     public ChannelKit Show()
     {
         Clock.Flush();
+        if (Screen.HasVideo && Relays.LastOrDefault() is { PicturesSent: 0 } relay && relay.Url == Screen.Current)
+            relay.PicturesSent = 1;
         Player.OnFileLoaded();
         Player.OnPictureShown();
         Clock.Flush();

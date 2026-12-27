@@ -33,7 +33,7 @@ public interface ILiveRelay
     double PictureSecondsSent => 0;
     /// <summary>Only consecutive deliveries since the last failed or skipped picture.</summary>
     LivePictureDelivery PictureDelivery => default;
-    /// <summary>A picture transfer failed on this load, independently of whether its timestamps were usable.</summary>
+    /// <summary>A picture init, transfer or retiming failed on this load. Sound alone only affects seek reliability.</summary>
     bool PictureDeliveryFailed => PictureDelivery.Failed;
     /// <summary>Raised on a worker thread.</summary>
     event Action<ILiveRelay, LiveRelayEvent>? Raised;
@@ -520,11 +520,12 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
         long? length = null;
         var started = false;
         var delivered = false;
+        var reading = part;
         // An error header ends the response immediately. A started response ends in finally below.
         Task AbandonAsync(int status = 404, string reason = "Not Found")
         {
             if (started) return Task.CompletedTask;
-            NoteFailedDelivery(client, part, headOnly, ct);
+            NoteFailedDelivery(client, reading, headOnly, ct);
             return HeaderAsync(stream, status, reason, null, 0, ct);
         }
         async Task ForwardAsync()
@@ -539,10 +540,23 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
             {
                 var file = await InitOfAsync(source, part, patience.Token).ConfigureAwait(false);
                 track = file?.Track;
-                if (file == null || (part == Part.Sound && track != null && !await LearnFromPictureAsync(sequence, source, patience.Token).ConfigureAwait(false)))
+                if (file == null)
                 {
                     await AbandonAsync().ConfigureAwait(false);
                     return;
+                }
+                if (part == Part.Sound && track != null)
+                {
+                    // A missing or timed-out picture here is not just a failed sound request.
+                    reading = Part.Picture;
+                    var timing = await LearnFromPictureAsync(sequence, source, patience.Token).ConfigureAwait(false);
+                    if (timing == PictureTiming.Missing)
+                    {
+                        await AbandonAsync().ConfigureAwait(false);
+                        return;
+                    }
+                    if (timing == PictureTiming.Unreadable) NoteFailedDelivery(client, reading, headOnly, ct);
+                    reading = part;
                 }
             }
             for (var failures = 0; ; failures++)

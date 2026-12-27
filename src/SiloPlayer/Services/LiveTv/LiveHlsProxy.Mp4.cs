@@ -183,13 +183,14 @@ public sealed partial class LiveHlsProxy
                         await response.Content.LoadIntoBufferAsync(MaxInitBytes, deadline.Token).ConfigureAwait(false);
                         var bytes = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
                         var track = LiveMp4Track.Read(bytes);
-                        if (track == null)
+                        if (track == null || track.IsPicture == init.IsSound)
                         {
                             Log($"load {Load} init {init.Number} cannot be read");
                             _map.MarkUnreliable();
+                            return new(bytes, null);
                         }
                         // FFmpeg keeps the clock and the sound's setup of the first: another needs a new player.
-                        else if (!Fits(init, track)) throw new RelayOver(LiveRelayEvent.EpochRetired);
+                        if (!Fits(init, track)) throw new RelayOver(LiveRelayEvent.EpochRetired);
                         return new(bytes, track);
                     }
                     await ThrowIfOverAsync(response, isMaster: false, deadline.Token).ConfigureAwait(false);
@@ -225,9 +226,10 @@ public sealed partial class LiveHlsProxy
             catch (RelayOver over) { End(over.Reason); }
             catch (TimeoutException) { status = (504, "Gateway Timeout"); }
         }
+        if (init is { IsSound: false } && file?.Track is not { IsPicture: true })
+            NoteFailedDelivery(client, Part.Picture, headOnly, ct);
         if (file == null)
         {
-            if (init is { IsSound: false }) NoteFailedDelivery(client, Part.Picture, headOnly, ct);
             await HeaderAsync(stream, status.Code, status.Reason, null, 0, ct).ConfigureAwait(false);
             return;
         }
@@ -247,15 +249,17 @@ public sealed partial class LiveHlsProxy
         // The picture alone says where its run is: the sound may begin before it.
         : new LiveMp4Retimer(track, _map.OffsetOf(sequence), begins => part == Part.Picture ? _map.Learn(sequence, begins) : null, DecodeDelay);
 
+    private enum PictureTiming { Ready, Missing, Unreadable }
+
     /// <summary>
     /// The sound of a run was asked for before any of its pictures: the head of the picture it goes with
-    /// is read, for where the run is on the timeline. False when that is gone.
+    /// is read, for where the run is on the timeline. Unreadable times still allow pass-through sound.
     /// </summary>
-    private async Task<bool> LearnFromPictureAsync(long sequence, Source source, CancellationToken ct)
+    private async Task<PictureTiming> LearnFromPictureAsync(long sequence, Source source, CancellationToken ct)
     {
-        if (_map.OffsetOf(sequence) != null) return true;
-        if (await InitOfAsync(source, Part.Picture, ct).ConfigureAwait(false) is not { } file) return false;
-        if (file.Track is not { } track) return true;
+        if (_map.OffsetOf(sequence) != null) return PictureTiming.Ready;
+        if (await InitOfAsync(source, Part.Picture, ct).ConfigureAwait(false) is not { } file) return PictureTiming.Missing;
+        if (file.Track is not { } track) return PictureTiming.Unreadable;
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         try
         {
@@ -265,7 +269,7 @@ public sealed partial class LiveHlsProxy
                 try
                 {
                     using var response = await SendAsync(source.Address, ct).ConfigureAwait(false);
-                    if (response.StatusCode == HttpStatusCode.NotFound) return false;
+                    if (response.StatusCode == HttpStatusCode.NotFound) return PictureTiming.Missing;
                     if (response.IsSuccessStatusCode)
                     {
                         var retimer = RetimerOf(sequence, Part.Picture, track);
@@ -275,11 +279,12 @@ public sealed partial class LiveHlsProxy
                         {
                             var read = await body.ReadAsync(buffer.AsMemory(0, CopyBufferSize), ct).ConfigureAwait(false);
                             // Its times cannot be read: both go out with their own.
-                            if (read == 0 || retimer.Failed) return true;
+                            if (read == 0) return PictureTiming.Unreadable;
                             retimer.Write(buffer.AsSpan(0, read), unused);
+                            if (retimer.Failed) return PictureTiming.Unreadable;
                             unused.ResetWrittenCount();
                         }
-                        return true;
+                        return PictureTiming.Ready;
                     }
                     await ThrowIfOverAsync(response, isMaster: false, ct).ConfigureAwait(false);
                     asked = RetryAfter(response);
@@ -287,7 +292,7 @@ public sealed partial class LiveHlsProxy
                 catch (Exception error) when (error is HttpRequestException or IOException) { }
                 await Task.Delay(asked ?? Backoff(failures), ct).ConfigureAwait(false);
             }
-            return true;
+            return PictureTiming.Ready;
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }

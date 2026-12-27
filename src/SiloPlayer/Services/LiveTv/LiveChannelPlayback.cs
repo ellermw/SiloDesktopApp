@@ -161,6 +161,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         public long Number { get; } = number;
         public ILiveRelay Relay { get; } = relay;
+        /// <summary>mpv received a whole picture segment and no picture failure explains its loss.</summary>
+        public bool PictureDelivered => Relay.PicturesSent > 0 && !Relay.PictureDeliveryFailed;
         public string Url { get; } = url;
         /// <summary>It is the source's own HEVC.</summary>
         public bool Hevc { get; set; }
@@ -670,9 +672,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         if (_load is { } load && load.Number == number)
             Fail(load, noPicture: load.Hevc && (failure == PlaybackRouteFailure.Decoder ||
-                // A previous good segment cannot rule out a broken fragment on this load.
-                failure == PlaybackRouteFailure.NothingToPlay && !load.Started && load.Relay.PicturesSent > 0 &&
-                !load.Relay.PictureDeliveryFailed && load.Relay.Window is { ReliableSeeks: true }));
+                failure == PlaybackRouteFailure.NothingToPlay && !load.Started && load.PictureDelivered));
     });
 
     /// <summary>mpv came to the end of a file: a live stream has none. Called from its thread.</summary>
@@ -835,8 +835,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         }
         if (load.Hevc && load.FileLoaded && !_surface.HasVideo)
         {
-            // Sound alone after a missing picture file calls for a retry, not a decoder exclusion.
-            Fail(load, noPicture: !load.Relay.PictureDeliveryFailed && load.Relay.Window is not { ReliableSeeks: false });
+            Fail(load, noPicture: load.PictureDelivered);
             return;
         }
         if (PictureMissing(load, now))
