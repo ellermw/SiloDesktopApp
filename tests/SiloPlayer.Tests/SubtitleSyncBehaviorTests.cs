@@ -96,6 +96,95 @@ public class SubtitleSyncBehaviorTests
     }
 
     [Fact]
+    public void DelayedProgressPushCannotRewindANewerPollOrSuppressPolling()
+    {
+        var entry = new SubtitleSyncObservation();
+        var poll = RunningState("matching", .9);
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(poll, readRevision: entry.Revision));
+        var revision = entry.Revision;
+        Assert.Equal(SubtitleSyncUpdate.Confirm, entry.Observe(RunningState("analyzing", .4), realtime: true));
+        Assert.True(entry.TryBeginRead());
+        Assert.Equal(SubtitleSyncUpdate.Confirm, entry.Observe(RunningState("matching", .3), realtime: true));
+        Assert.False(entry.TryBeginRead());
+        Assert.True(entry.ReadAgain);
+        Assert.Same(poll, entry.State);
+        Assert.Null(entry.LastPush);
+        Assert.Equal(revision, entry.Revision);
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(RunningState("matching", .95), readRevision: revision));
+        Assert.Equal(.95, entry.State.Sync!.Progress);
+    }
+
+    [Fact]
+    public void NewerPushInvalidatesAnInFlightRetryConfirmation()
+    {
+        var entry = new SubtitleSyncObservation();
+        entry.Observe(RunningState("matching", .9));
+        var retry = RunningState("analyzing", 0);
+        Assert.Equal(SubtitleSyncUpdate.Confirm, entry.Observe(retry, realtime: true));
+        Assert.True(entry.TryBeginRead());
+        var sent = entry.Revision;
+        var newer = RunningState("matching", .98);
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(newer, realtime: true));
+        Assert.NotNull(entry.LastPush);
+        Assert.Equal(SubtitleSyncUpdate.Ignored, entry.Observe(retry, readRevision: sent));
+        Assert.Same(newer, entry.State);
+        Assert.True(entry.ReadAgain);
+    }
+
+    [Fact]
+    public void UnknownRunningProgressIsNotAZeroPercentRestart()
+    {
+        var entry = new SubtitleSyncObservation { WatchedJobId = "4" };
+        var feedback = new SubtitleSyncFeedback();
+        entry.Observe(RunningState("matching", .9));
+        var unknown = RunningState(null, null);
+        Assert.Equal(SubtitleSyncUpdate.Confirm, entry.Observe(unknown, realtime: true));
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(unknown, readRevision: entry.Revision));
+        var notice = feedback.Progress(entry)!.Value;
+        Assert.Equal("Syncing subtitles…", notice.Detail);
+        Assert.Equal(notice.Detail, SubtitleSyncPolicy.Status(entry.State));
+        Assert.Null(notice.Percent);
+        entry.Observe(RunningState("analyzing", 0), readRevision: entry.Revision);
+        notice = feedback.Progress(entry)!.Value;
+        Assert.Equal("Listening to the audio…", notice.Detail);
+        Assert.Equal(0, notice.Percent);
+        Assert.Equal("Waiting to start…", SubtitleSyncPolicy.Phase(new() { Status = "pending" }));
+    }
+
+    [Fact]
+    public void ConfirmedRetryOnAnotherWatchedTrackPreservesCueReloadFeedback()
+    {
+        var feedback = new SubtitleSyncFeedback();
+        var b = new SubtitleSyncObservation();
+        Assert.True(b.TryBeginRead(watch: true));
+        b.Observe(RunningState("matching", .9), readRevision: b.Revision);
+        b.Reading = false;
+        Assert.Equal(90, feedback.Progress(b)!.Value.Percent);
+
+        var timing = new SubtitleTiming { OffsetMs = 1200 };
+        var a = new SubtitleSyncObservation { WatchedJobId = "5", AnnouncedJobId = "5" };
+        a.Observe(new() { Key = "stored-5", Timing = timing, Sync = new() { Id = "5", Status = "synced", Result = timing } });
+        feedback.Applying = (a.State.Key, a.WatchedJob!.Id);
+
+        var retry = RunningState("analyzing", 0);
+        Assert.Equal(SubtitleSyncUpdate.Confirm, b.Observe(retry, realtime: true));
+        Assert.True(b.TryBeginRead());
+        Assert.Equal(SubtitleSyncUpdate.Applied, b.Observe(retry, readRevision: b.Revision));
+        Assert.Same(retry, b.State);
+        Assert.Null(feedback.Progress(b));
+        Assert.False(feedback.Finish(b.State));
+        Assert.True(feedback.IsApplyingOwnedTiming(a, timing));
+        Assert.True(feedback.Finish(a.State));
+        Assert.False(feedback.IsApplyingOwnedTiming(a, timing));
+        Assert.Equal(0, feedback.Progress(b)!.Value.Percent);
+    }
+
+    private static SubtitleSyncState RunningState(string? phase, double? progress) => new()
+    {
+        Key = "stored-4", Sync = new() { Id = "4", Status = "running", Phase = phase, Progress = progress }
+    };
+
+    [Fact]
     public void InventoryKeysAreOpaqueAndLiveEmbeddedOrExternalPathsCannotInventKeys()
     {
         var external = "external-" + new string('a', 64);

@@ -24,8 +24,8 @@ public static class SubtitleSyncPolicy
         if (current.Id != incoming.Id) return incoming.CreatedAt > current.CreatedAt ||
             (incoming.CreatedAt == current.CreatedAt && long.TryParse(incoming.Id, out var nextId) && long.TryParse(current.Id, out var oldId) && nextId > oldId);
         static int Stage(SubtitleSyncJob job) => job.Status switch { "pending" => 0, "running" => 1, _ => 2 };
-        // A running job may go back to analyzing from 0: it then listens to
-        // another audio track. Only an earlier stage is an older answer.
+        // A fresh snapshot can go back to analyzing from 0 on another track.
+        // Unordered progress events need confirmation before such a change.
         return Stage(incoming) >= Stage(current);
     }
     public static string? Key(SubtitleTrackInfo track)
@@ -45,7 +45,8 @@ public static class SubtitleSyncPolicy
     };
     public static string Phase(SubtitleSyncJob job) => job.Phase switch
     {
-        "analyzing" => "Listening to the audio…", "matching" => "Matching lines to speech…", _ => "Waiting to start…"
+        "analyzing" => "Listening to the audio…", "matching" => "Matching lines to speech…",
+        _ when job.Status == "running" => "Syncing subtitles…", _ => "Waiting to start…"
     };
     public static string Describe(SubtitleTiming timing)
     {
@@ -69,4 +70,29 @@ public static class SubtitleSyncPolicy
         "failed" => "Sync failed", "synced" when !state.Timing.IsIdentity => "Synced " + Describe(state.Timing),
         _ => state.Timing.IsIdentity ? "Original timing" : "Timing adjusted " + Describe(state.Timing)
     };
+}
+
+// The overlay is shared by all watched tracks. Keep observing each one while
+// a cue reload owns the notice; the next push or poll resumes live progress.
+internal sealed class SubtitleSyncFeedback
+{
+    public (string Key, string Job)? Applying { get; set; }
+
+    public (string Detail, int? Percent)? Progress(SubtitleSyncObservation entry)
+    {
+        if (Applying != null || entry.WatchedJob is not { } job || !SubtitleSyncPolicy.InProgress(job)) return null;
+        int? percent = job.Progress is double value ? (int)Math.Round(Math.Clamp(value, 0, 1) * 100) : null;
+        return (SubtitleSyncPolicy.Phase(job), percent);
+    }
+
+    public bool IsApplyingOwnedTiming(SubtitleSyncObservation entry, SubtitleTiming? loadedTiming)
+        => Applying == (entry.State.Key, entry.State.Sync?.Id) &&
+            SubtitleSyncPolicy.ShouldAnnounceAppliedTiming(entry.State, entry.WatchedJobId, entry.AnnouncedJobId, loadedTiming);
+
+    public bool Finish(SubtitleSyncState state)
+    {
+        if (Applying != (state.Key, state.Sync?.Id)) return false;
+        Applying = null;
+        return true;
+    }
 }

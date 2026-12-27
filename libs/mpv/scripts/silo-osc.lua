@@ -4633,7 +4633,8 @@ local function render_subtitle_sync_notice()
     local width, pad, line_h = math.min(math.floor(360 * sc), W - 24), math.floor(16 * sc), math.floor(22 * sc)
     local x, y = W - width - math.floor(16 * sc), math.floor(24 * sc)
     local lines = wrap_display_text(data.detail or "", math.max(18, math.floor((width - pad * 2) / (7 * sc))), 3)
-    local height = pad * 2 + line_h * (1 + #lines) + (data.tone == "progress" and math.floor(12 * sc) or 0)
+    local percent = data.tone == "progress" and tonumber(data.percent)
+    local height = pad * 2 + line_h * (1 + #lines) + (percent and math.floor(12 * sc) or 0)
     local ass = assdraw.ass_new()
     draw_rounded_rect(ass, x, y, x + width, y + height, 12 * sc, "141414", "18", 1.0)
     draw_text(ass, x + pad, y + pad + line_h / 2, ass_escape_text(data.title), math.floor(14 * sc),
@@ -4642,10 +4643,10 @@ local function render_subtitle_sync_notice()
         draw_text(ass, x + pad, y + pad + line_h * (n + 0.5), ass_escape_text(line), math.floor(12 * sc),
             config.dim_text_color, "18", 1.0, 4, nil, false, bolder_weight.secondary)
     end
-    if data.tone == "progress" then
+    if percent then
         local bar_y = y + height - pad / 2
         draw_rounded_rect(ass, x + pad, bar_y, x + width - pad, bar_y + 3 * sc, sc, "555555", "00", 1.0)
-        draw_rounded_rect(ass, x + pad, bar_y, x + pad + (width - pad * 2) * clamp(tonumber(data.percent) or 0, 0, 100) / 100,
+        draw_rounded_rect(ass, x + pad, bar_y, x + pad + (width - pad * 2) * clamp(percent, 0, 100) / 100,
             bar_y + 3 * sc, sc, config.text_color, "00", 1.0)
     end
     if not state.subtitle_sync_overlay then state.subtitle_sync_overlay = mp.create_osd_overlay("ass-events") end
@@ -7683,12 +7684,22 @@ local function observe_properties()
     mp.register_script_message("osc-subtitle-sync-notice", function(json_str)
         local ok, data = pcall(require("mp.utils").parse_json, json_str)
         if not ok then return end
+        -- Keep a cue reload's outcome readable while another watched track is busy.
+        local current = state.subtitle_sync_notice
+        if current and current.after_applying and data and data.tone == "progress" and not data.applying then
+            state.subtitle_sync_pending = data
+            return
+        end
+        state.subtitle_sync_pending = nil
         if state.subtitle_sync_timer then state.subtitle_sync_timer:kill(); state.subtitle_sync_timer = nil end
         state.subtitle_sync_notice = data
         render_subtitle_sync_notice()
         if data and data.title and data.tone ~= "progress" then
+            data.after_applying = current and current.applying
             state.subtitle_sync_timer = mp.add_timeout(data.tone == "warning" and 9 or 6, function()
-                state.subtitle_sync_notice = nil; render_subtitle_sync_notice()
+                state.subtitle_sync_timer = nil
+                state.subtitle_sync_notice, state.subtitle_sync_pending = state.subtitle_sync_pending, nil
+                render_subtitle_sync_notice()
             end)
         end
     end)
