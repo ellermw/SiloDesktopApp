@@ -8,7 +8,7 @@ using SiloPlayer.Views.Admin;
 
 internal static partial class AdminUsersNativeFixture
 {
-    private sealed partial class Server
+    internal sealed partial class Server
     {
         /// <summary>A server with live stream limits: its accounts and groups carry the three members. Off is an older server.</summary>
         internal bool LiveLimits;

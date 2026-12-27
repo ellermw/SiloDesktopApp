@@ -83,7 +83,11 @@ public sealed partial class AdminAccessGroupsPage
     {
         var label = L("conditional");
         var count = new AdminLiveStreamCountBox(label, "GroupLiveStreams", DraftCount(AdminAccessGroupBody.LiveStreams));
-        count.Changed += () => Edit(AdminAccessGroupBody.LiveStreams, count.Value);
+        count.Changed += () =>
+        {
+            Edit(AdminAccessGroupBody.LiveStreams, count.Value);
+            UpdateLiveStreamsNote();
+        };
         var control = count.Content; control.VerticalAlignment = VerticalAlignment.Center;
         var row = Bordered(new AdminUsersUi.SplitRow(RowCopy(label, Text(L("conditionalMemberHelp"), 12, true)), control) { MinStart = 240, Gap = 16, RowGap = 8, CenterVertically = true });
         var title = Text(L("headingLive"), 12); title.FontWeight = FontWeights.SemiBold;
