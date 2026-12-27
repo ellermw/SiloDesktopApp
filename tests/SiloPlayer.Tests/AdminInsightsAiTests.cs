@@ -187,7 +187,7 @@ public sealed class AdminInsightsAiTests
     {
         var series = P.Chart(Data(), P.Direction.Total, P.Split.Feature)!;
         var band = Assert.Single(series.Bands);
-        Assert.Equal<(string, string, int?)>(("subtitle_translation", "Subtitle translation", 0), (band.Key, band.Label, band.SeriesSlot));
+        Assert.Equal<(string, string, int?)>(("subtitle_translation", "Subtitle Translation", 0), (band.Key, band.Label, band.SeriesSlot));
         Assert.Equal(2_920_000d, band.Points[^1].Value);
     }
 
@@ -245,8 +245,8 @@ public sealed class AdminInsightsAiTests
         var band = Assert.Single(P.Chart(data, P.Direction.Total, P.Split.Feature)!.Bands);
         Assert.Equal(("vision", "Other"), (band.Key, band.Label));
         Assert.Equal("Other", P.FeatureRows(data)[0].Feature);
-        Assert.Equal(["Subtitle translation", "Metadata translation", "Subtitle transcription", "Recommendations & search", "Other"],
-            new[] { "subtitle_translation", "metadata_translation", "transcription", "embeddings", "other" }.Select(P.FeatureLabel));
+        Assert.Equal(["Subtitle Translation", "Metadata Translation", "Subtitle Transcription", "Recommendations & Search", "Watch Companion Recaps", "Watch Companion Ask", "Other"],
+            new[] { "subtitle_translation", "metadata_translation", "transcription", "embeddings", "dialogue_recap", "dialogue_ask", "other" }.Select(P.FeatureLabel));
     }
 
     [Fact]
@@ -297,10 +297,10 @@ public sealed class AdminInsightsAiTests
     {
         var rows = P.FeatureRows(Data());
         var translation = rows[0];
-        Assert.Equal(("subtitle_translation", "Subtitle translation", "gpt-5-mini", "812", "2.9M tokens", "100%", 1d),
+        Assert.Equal(("subtitle_translation", "Subtitle Translation", "gpt-5-mini", "812", "2.9M tokens", "100%", 1d),
             (translation.Key, translation.Feature, translation.Models, translation.Requests, translation.Usage, translation.SharePercent, translation.ShareFill));
         var transcription = rows[1];
-        Assert.Equal(("Subtitle transcription", "whisper-large-v3-turbo", DashboardFormat.WatchTime(14_400) + " of audio"),
+        Assert.Equal(("Subtitle Transcription", "whisper-large-v3-turbo", DashboardFormat.WatchTime(14_400) + " of audio"),
             (transcription.Feature, transcription.Models, transcription.Usage));
         Assert.Null(transcription.SharePercent);
         var data = Data();
@@ -337,8 +337,8 @@ public sealed class AdminInsightsAiTests
         Assert.Equal("4h of audio", T("web.admin.insights.ai.models.audio", ("duration", "4h")));
         Assert.Equal("4h of audio", T("web.admin.insights.ai.features.audio", ("duration", "4h")));
         Assert.Equal("2.9M tokens", T("web.admin.insights.ai.tokens", ("value", "2.9M")));
-        Assert.Equal("Recommendations & search", T("web.admin.insights.ai.feature.embeddings"));
-        Assert.Equal("Subtitle transcription", T("web.admin.insights.ai.feature.transcription"));
+        Assert.Equal("Recommendations & Search", T("web.admin.insights.ai.feature.embeddings"));
+        Assert.Equal("Subtitle Transcription", T("web.admin.insights.ai.feature.transcription"));
         Assert.Equal(["Feature", "Models", "Requests", "Usage", "Share"],
             new[] { "feature", "models", "requests", "usage", "share" }.Select(name => T("web.admin.insights.ai.column." + name)));
         Assert.Equal(["Model", "Requests", "Input", "Cached", "Output", "Total", "Share"],

@@ -35,7 +35,7 @@ public partial class PlayerService
     /// UI thread, so a pause, a copy of the picture and the next file keep their order and nobody waits
     /// for mpv. Bitmaps go to the controls as files, as the library's loading cover does.
     /// </summary>
-    private sealed class LiveSurface(PlayerService player) : ILivePlayerSurface
+    private sealed partial class LiveSurface(PlayerService player) : ILivePlayerSurface
     {
         // Wide enough for a picture that is blurred.
         private const int PictureWidth = 480;
@@ -106,6 +106,7 @@ public partial class PlayerService
         public double? RestartPosition => player._mpv is { } mpv && mpv.TryGetPropertyFlag("seeking", out var seeking) && !seeking
             ? mpv.GetPropertyDouble("time-pos") : null;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
+        public bool HasVideo => player._mpv?.GetPropertyText("vid") != "no";
         public bool IsCurrentInput(string url) => player._mpv?.IsCurrentInput(url) == true;
 
         public Task HoldPictureAsync()
@@ -155,7 +156,12 @@ public partial class PlayerService
             if (key != null) _ = LoadLogoAsync(url!, key, channel!);
         }
 
-        public void Send(string message, params string[] arguments) => player._mpv?.SendScriptMessage([message, .. arguments]);
+        public void Send(string message, params string[] arguments)
+        {
+            // The HUD establishes which surface may enable captions, even across a rapid close and reopen.
+            if (message == "osc-live-set") arguments = [.. arguments, _captionOwner];
+            player._mpv?.SendScriptMessage([message, .. arguments]);
+        }
 
         public void Toast(string message, bool isError, int milliseconds)
             => App.Services.GetRequiredService<ToastService>().Timed(message, isError, milliseconds);

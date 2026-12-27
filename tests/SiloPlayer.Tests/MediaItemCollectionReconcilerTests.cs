@@ -56,6 +56,45 @@ public sealed class MediaItemCollectionReconcilerTests
         Assert.Same(second, current[1]);
     }
 
+    [Fact]
+    public void KeepUnchangedPutsHeldItemsBackByIdAndLeavesChangedAndNewRows()
+    {
+        var first = Item("movie-1", "Movie 1"); first.PosterUrl = "https://fixture.invalid/one.jpg?st=old";
+        var second = Item("movie-2", "Movie 2");
+        var held = new Dictionary<string, MediaItem> { ["movie-1"] = first, ["movie-2"] = second };
+        var resigned = 0;
+        first.ArtworkUrlsChanged += (_, _) => resigned++;
+        var moved = Item("movie-1", "Movie 1"); moved.PosterUrl = "https://fixture.invalid/one.jpg?st=new";
+        var renamed = Item("movie-2", "Movie 2, renamed"); var added = Item("movie-3", "Movie 3");
+        List<MediaItem> fetched = [added, renamed, moved];
+        MediaItemCollectionReconciler.KeepUnchanged(held, fetched);
+        Assert.Same(added, fetched[0]);
+        Assert.Same(renamed, fetched[1]);
+        Assert.Same(first, fetched[2]);
+        Assert.Equal("https://fixture.invalid/one.jpg?st=new", first.PosterUrl);
+        Assert.Equal(1, resigned);
+    }
+
+    [Theory]
+    [InlineData("authors")]
+    [InlineData("episode-labels")]
+    [InlineData("air-date")]
+    [InlineData("advisory-age")]
+    public void AFieldTheCardDrawsIsAChange(string field)
+    {
+        var mounted = Item("item", "Title"); mounted.Authors = ["Author"];
+        var same = Item("item", "Title"); same.Authors = ["Author"];
+        var changed = Item("item", "Title"); changed.Authors = field == "authors" ? ["Author", "Second author"] : ["Author"];
+        if (field == "episode-labels") changed.EpisodeLabels = "air_date";
+        if (field == "air-date") changed.AirDate = "2026-12-25";
+        if (field == "advisory-age") changed.AdvisoryAge = 13;
+        var current = new ObservableCollection<MediaItem>([mounted]);
+        Assert.False(MediaItemCollectionReconciler.Apply(current, [same]));
+        Assert.Same(mounted, current[0]);
+        Assert.True(MediaItemCollectionReconciler.Apply(current, [changed]));
+        Assert.Same(changed, current[0]);
+    }
+
     [Theory]
     [InlineData("pending-language")]
     [InlineData("translation-fields")]

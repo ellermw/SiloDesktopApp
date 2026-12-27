@@ -112,6 +112,17 @@ public static class TvTimeZones
         return found;
     }
 
+    /// <summary>
+    /// The first instant after <paramref name="at"/> that is on the hour in the zone. It is looked for over two hours: a clock
+    /// change can skip an hour's start (a zone that moves by half an hour skips from 2:00 to 2:30).
+    /// </summary>
+    public static DateTimeOffset NextHour(DateTimeOffset at, TimeZoneInfo zone)
+    {
+        var next = new DateTimeOffset((at.UtcTicks / QuarterHour.Ticks + 1) * QuarterHour.Ticks, TimeSpan.Zero);
+        for (var step = 0; step < 8 && TimeZoneInfo.ConvertTime(next, zone).Minute != 0; step++) next += QuarterHour;
+        return next;
+    }
+
     /// <summary>The calendar day an instant falls on in the zone.</summary>
     public static DateOnly Day(DateTimeOffset at, TimeZoneInfo zone) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, zone).DateTime);
 

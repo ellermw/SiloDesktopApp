@@ -705,7 +705,9 @@ internal sealed class DashboardAddSheet : Grid
 /// <summary>Setup the server still owes. Only not-yet-set-up items can be hidden; links to settings are out of scope.</summary>
 internal static class DashboardAttentionNotice
 {
-    public static FrameworkElement? Create(IReadOnlyList<DashboardHealthItem> items, bool saving, Action<DashboardHealthItem> dismiss, DashboardGridMode mode, double viewportWidth)
+    /// <param name="opener">What opens an item's own page, or null when there is no such page: the item then only says what is wrong.</param>
+    public static FrameworkElement? Create(IReadOnlyList<DashboardHealthItem> items, bool saving, Action<DashboardHealthItem> dismiss, DashboardGridMode mode, double viewportWidth,
+        Func<string, Action?>? opener = null)
     {
         if (items.Count == 0) return null;
         var title = Row(8, Icon("triangle-alert", 16, DashboardUi.Warning), Text(DashboardText.T("web.admin.settings.attention.title"), 14, Semibold, DashboardUi.Warning));
@@ -721,7 +723,8 @@ internal static class DashboardAttentionNotice
                 Text(DashboardText.T("web.admin.settings.attention.itemHeading", ("label", item.Label), ("state", item.StateText)), 14, Medium, wrap: true),
                 Text(item.Detail, 12, color: MutedForeground, wrap: true));
             var cell = new Grid();
-            cell.Children.Add(new Border
+            if (item.Href is { } href && opener?.Invoke(href) is { } open) cell.Children.Add(LinkedItem(item, body, open));
+            else cell.Children.Add(new Border
             {
                 BorderBrush = B(DashboardUi.Warning, 0.2), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16),
                 Padding = new Thickness(12, 10, dismissible ? 40 : 12, 10), Child = body,
@@ -748,6 +751,35 @@ internal static class DashboardAttentionNotice
         };
         AutomationProperties.SetName(section, DashboardText.T("web.admin.settings.attention.title"));
         return section;
+    }
+
+    /// <summary>An item that is one button to the page that sets it right: its action and an arrow at the end.</summary>
+    private static Button LinkedItem(DashboardHealthItem item, StackPanel body, Action open)
+    {
+        var action = Row(4, Text(item.ActionLabel ?? "", 12, Medium), Icon("arrow-right", 12, DashboardUi.Foreground));
+        action.VerticalAlignment = VerticalAlignment.Top;
+        var content = new Grid { ColumnSpacing = 12 };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.Children.Add(body);
+        Grid.SetColumn(action, 1);
+        content.Children.Add(action);
+        var button = new Button
+        {
+            Style = (Style)Application.Current.Resources["GhostButtonStyle"], Content = content,
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Top,
+        };
+        button.MinHeight = 0;
+        button.Padding = new Thickness(12, 10, 12, 10);
+        button.BorderThickness = new Thickness(1);
+        button.BorderBrush = B(DashboardUi.Warning, 0.2);
+        button.CornerRadius = new CornerRadius(16);
+        button.Click += (_, _) => open();
+        AutomationProperties.SetAutomationId(button, "DashboardAttention_" + item.Id);
+        AutomationProperties.SetName(button, DashboardText.T("web.admin.settings.attention.itemHeading", ("label", item.Label), ("state", item.StateText)));
+        AutomationProperties.SetHelpText(button, string.Join(' ', new[] { item.Detail, item.ActionLabel }.Where(part => !string.IsNullOrEmpty(part))));
+        return button;
     }
 }
 
