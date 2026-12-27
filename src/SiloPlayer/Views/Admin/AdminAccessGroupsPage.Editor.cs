@@ -73,12 +73,18 @@ public sealed partial class AdminAccessGroupsPage
     private bool Flag(string key) => _draft?[key]?.GetValue<bool>() == true;
     private string Raw(string key) => _draft?[key]?.ToJsonString() ?? "";
 
-    private void RenderEditor()
+    private void RenderEditor(IReadOnlyList<string>? conflicts = null)
     {
         if (_editor == null || _draft == null) return;
         _libraryBox = Stack(8); _downloadsBox = Stack(10); _requestsBox = Stack(12); _permissionsBox = Stack(10); _members = Stack(10); _memberRows = null;
         var group = _editor.Value; var isDefault = group.Flag("is_default"); _writes.Clear();
         var elements = new List<UIElement> { Button(G("allGroups"), "GroupBack", () => AdminShellPage.Open(new(AdminRoute.AccessGroups))) };
+        if (conflicts is { Count: > 0 })
+        {
+            var fields = conflicts.Select(key => key == AdminAccessGroupBody.LiveStreams
+                ? $"{L("conditional")} (server: {AdminLiveStreamCountBox.Format(group.Number(key))})" : key.Replace('_', ' '));
+            elements.Add(Text("Changed on the server and in your draft: " + string.Join(", ", fields) + ". Review your changes before saving."));
+        }
 
         var name = Input(G("field.name"), "GroupName", _draft["name"]?.GetValue<string>() ?? ""); name.TextChanged += (_, _) => Edit("name", name.Text);
         var description = Input(G("field.description"), "GroupDescription", _draft["description"]?.GetValue<string>() ?? ""); description.PlaceholderText = G("field.descriptionPlaceholder");
@@ -104,12 +110,7 @@ public sealed partial class AdminAccessGroupsPage
         var requests = Stack(12); requests.Children.Add(_requestsBox); RenderRequests();
         elements.Add(Panel(requests));
 
-        var streams = Stack(12); streams.Children.Add(Text(G("streams.heading"), 16));
-        streams.Children.Add(Columns(LimitField("GroupStreams", G("streams.max"), "max_streams"), LimitField("GroupTranscodes", G("streams.maxTranscodes"), "max_transcodes")));
-        streams.Children.Add(Text(G("streams.zeroUnlimited"), 12, true));
-        streams.Children.Add(ToggleRow(G("streams.videoTranscode"), G("streams.videoTranscodeDescription"), Flag("transcode_allowed"), value => Edit("transcode_allowed", value), true, "GroupVideoTranscode"));
-        streams.Children.Add(ToggleRow(G("streams.audioTranscode"), G("streams.audioTranscodeDescription"), Flag("audio_transcode_allowed"), value => Edit("audio_transcode_allowed", value), true, "GroupAudioTranscode"));
-        elements.Add(Panel(streams));
+        elements.Add(Panel(StreamsSection()));
 
         var profiles = Stack(8); profiles.Children.Add(Text(G("profiles.heading"), 16));
         var profileBox = Input(G("profiles.max"), "max_profiles", _maxProfilesText); var profileHint = Text(G("profiles.atLeastOne"), 12, true);
@@ -154,21 +155,6 @@ public sealed partial class AdminAccessGroupsPage
         ];
         var select = Select(G("playback.quality"), options, AdminAccessGroupBody.QualityPreset(_draft!["max_playback_quality"]?.GetValue<string>()), preset => Edit("max_playback_quality", AdminAccessGroupBody.QualityValue(preset)));
         select.MaxWidth = 460; select.HorizontalAlignment = HorizontalAlignment.Left; Id(select, "GroupQuality"); return select;
-    }
-
-    /// <summary>A whole-number limit (0 is unlimited). Typing that is not a number is not accepted; clearing the box reads as 0. A stored value stays as stored until edited.</summary>
-    private FrameworkElement LimitField(string id, string label, string key)
-    {
-        var box = Input(label, id, Raw(key)); var last = box.Text; var syncing = false;
-        box.TextChanged += (_, _) =>
-        {
-            if (syncing) return;
-            var raw = box.Text;
-            if (raw.Length == 0) { syncing = true; box.Text = "0"; box.SelectAll(); syncing = false; last = "0"; Edit(key, 0); return; }
-            if (raw.Any(c => c is < '0' or > '9') || !int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var number)) { syncing = true; box.Text = last; box.SelectionStart = last.Length; syncing = false; return; }
-            last = raw; Edit(key, number);
-        };
-        return box;
     }
 
     /// <summary>Unlimited, a preset, or a custom Mbps value stored in kbps. A half-typed custom value is an unsaved edit that blocks Save, never a new cap.</summary>
@@ -325,7 +311,7 @@ public sealed partial class AdminAccessGroupsPage
     private void UpdateActions()
     {
         _host.Reload.IsEnabled = !Session.Busy && _liveCard?.Model.Saving != true;
-        var canWrite = Session.Owner is { IsCurrent: true } && !Session.Busy && !Session.NeedsReview;
+        var canWrite = Session.Owner is { IsCurrent: true } && !_movePending && !Session.Busy && !Session.NeedsReview;
         var limitBlocks = _limitDraft is { HasErrors: true } && LimitChanges > 0;
         foreach (var button in _writes.Concat(_memberWrites)) button.IsEnabled = canWrite && (button.Tag is not Func<bool> extra || extra());
         if (_save != null) _save.IsEnabled = canWrite && _editor?.CanWrite == true && Dirty && _invalid.Count == 0 && !limitBlocks && (_limitDraft == null || _limit?.CanWrite == true || LimitChanges == 0);
@@ -380,7 +366,7 @@ public sealed partial class AdminAccessGroupsPage
         else if (Session.IsCurrent(owner)) UpdateActions();
     }
 
-    /// <summary>The official "Reload current group": the typed draft is kept and compared with the newest stored group; only the validators are refreshed.</summary>
+    /// <summary>Reload current group without saving old, untouched values under a fresh validator.</summary>
     private async Task ReloadKeepingDraftAsync()
     {
         if (_editor == null || Session.Busy) return; var id = _editor.Value.Text("id");
@@ -389,10 +375,19 @@ public sealed partial class AdminAccessGroupsPage
         var editor = await Session.ReadAsync("editor", lease => _api.GetGroupAsync(lease, id));
         if (!Session.IsCurrent(owner)) return;
         if (editor == null) { _host.RaiseChanged(); return; }
-        _editor = editor; _baseline = AdminAccessGroupBody.Stored(editor.Value);
         var limit = await Session.ReadAsync("limit", lease => _api.GetGroupLimitAsync(lease, id));
-        if (!Session.IsCurrent(owner)) return;
-        if (limit != null) { _limit = limit; _limitFailed = false; _limitBase = AdminRequestLimitDraft.From(limit.Value); }
-        RenderEditor(); await LoadMembersAsync(owner); _host.RaiseChanged();
+        if (!Session.IsCurrent(owner) || _draft == null || _baseline == null) return;
+        var fresh = AdminAccessGroupBody.Stored(editor.Value);
+        _draft = AdminAccessGroupBody.Rebase(_baseline, _draft, fresh, out var conflicts);
+        _editor = editor; _baseline = fresh;
+        if (!_invalid.Contains("max_profiles")) _maxProfilesText = Raw("max_profiles");
+        foreach (var key in _bitrateText.Keys.Where(key => !_invalid.Contains(key)).ToArray()) _bitrateText.Remove(key);
+        if (limit != null)
+        {
+            var freshLimit = AdminRequestLimitDraft.From(limit.Value);
+            _limitDraft = _limitDraft != null && _limitBase != null ? _limitDraft.Rebase(_limitBase, freshLimit, conflicts) : freshLimit;
+            _limit = limit; _limitFailed = false; _limitBase = freshLimit;
+        }
+        RenderEditor(conflicts); await LoadMembersAsync(owner); _host.RaiseChanged();
     }
 }

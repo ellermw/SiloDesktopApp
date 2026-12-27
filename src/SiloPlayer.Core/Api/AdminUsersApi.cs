@@ -211,7 +211,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             case AdminUsersOperation.UpdateAccount:
             case AdminUsersOperation.UpdatePolicy:
                 method = HttpMethod.Put; Validate("AdminAccountUpdateBody");
-                var policyFields = new[] { "access_group_id", "permissions", "library_ids", "max_profiles", "max_streams", "max_transcodes", "max_playback_quality", "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps", "transcode_allowed", "audio_transcode_allowed", "download_allowed", "download_transcode_allowed", "requests_allowed" };
+                var policyFields = new[] { "access_group_id", "permissions", "library_ids", "max_profiles", "max_streams", "conditional_live_streams", "reserved_live_streams", "live_stream_priority", "max_transcodes", "max_playback_quality", "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps", "transcode_allowed", "audio_transcode_allowed", "download_allowed", "download_transcode_allowed", "requests_allowed" };
                 if (operation == AdminUsersOperation.UpdatePolicy || policyFields.Any(key => body!.ContainsKey(key))) Require(policy);
                 if (body!.ContainsKey("role")) Require(owner && !target.Flag("is_owner"));
                 if ((target.Flag("is_owner") || target.Text("id") == lease.AccountId) && body.ContainsKey("enabled")) Require(body.Flag("enabled"));

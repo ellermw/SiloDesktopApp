@@ -88,7 +88,7 @@ public sealed class AdminUserResourceRulesTests
         var changes = AdminAccessGroupBody.PolicyChanges(AdminAccessGroupBody.NoGroupPolicy, target, new Dictionary<string, string> { ["3"] = "Movies" });
         var byLabel = changes.ToDictionary(x => x.Label);
         Assert.Equal("All libraries", byLabel["Libraries"].From); Assert.Equal("Movies", byLabel["Libraries"].To);
-        Assert.Equal("Unlimited", byLabel["Concurrent streams"].From); Assert.Equal("2", byLabel["Concurrent streams"].To);
+        Assert.Equal("Unlimited", byLabel["Total streams"].From); Assert.Equal("2", byLabel["Total streams"].To);
         Assert.Equal("8 Mbps", byLabel["Remote stream bitrate"].To);
         Assert.DoesNotContain("Requests", byLabel.Keys); Assert.DoesNotContain("Local stream bitrate", byLabel.Keys);
         Assert.Empty(AdminAccessGroupBody.PolicyChanges(target, target, new Dictionary<string, string>()));
@@ -135,6 +135,66 @@ public sealed class AdminUserResourceRulesTests
         Assert.Equal(["Request limit", "Request approval"], changes.Select(x => x.Label).ToArray());
         Assert.Empty(AdminRequestAccess.TermsChanges(strict, strict, Server));
         Assert.Equal("Admin approves · 1 per day", AdminRequestAccess.GroupSummary(strict));
+    }
+
+    [Fact]
+    public void ReloadMergesIndependentRequestTermsAndReportsOverlaps()
+    {
+        var baseline = new AdminRequestLimitDraft("manual", "custom", "3", "7");
+        var approval = baseline with { Approval = "auto" };
+        var reduced = baseline with { MaxRequests = "0" };
+        var conflicts = new List<string>();
+        var merged = approval.Rebase(baseline, reduced, conflicts);
+        Assert.Equal(reduced with { Approval = "auto" }, merged);
+        Assert.Equal(merged, reduced.Rebase(baseline, approval, conflicts));
+        Assert.Equal(reduced with { WindowDays = "14" }, (baseline with { WindowDays = "14" }).Rebase(baseline, reduced, conflicts));
+        Assert.Empty(conflicts);
+
+        var local = approval with { MaxRequests = "1" };
+        Assert.Equal(local, local.Rebase(baseline, reduced with { Approval = "inherit" }, conflicts));
+        Assert.Equal(["approval_mode", "max_requests"], conflicts.ToArray());
+        conflicts.Clear();
+        var unlimited = new AdminRequestLimitDraft("manual", "unlimited", "", "");
+        Assert.Equal(reduced, reduced.Rebase(baseline, unlimited, conflicts));
+        Assert.Equal("request_quota", Assert.Single(conflicts));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ReloadKeepsCompatibleServerDownloadChanges(bool originallyEnabled, bool serverEnabled)
+    {
+        var baseline = AdminAccessGroupBody.Stored(J(Stored));
+        baseline["download_allowed"] = originallyEnabled;
+        baseline["download_transcode_allowed"] = originallyEnabled;
+        var local = (JsonObject)baseline.DeepClone();
+        local["download_allowed"] = true;
+        local["download_transcode_allowed"] = false;
+        var server = (JsonObject)baseline.DeepClone();
+        server["download_allowed"] = serverEnabled;
+        server["download_transcode_allowed"] = serverEnabled;
+
+        var merged = AdminAccessGroupBody.Rebase(baseline, local, server, out var conflicts);
+        Assert.Empty(conflicts);
+        Assert.True(AdminAccessGroupBody.Same(server, merged));
+        Assert.True(AdminAccessGroupBody.Same(server, AdminAccessGroupBody.ForSave(merged)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReloadKeepsTheLocalDownloadPolicyWhenTheOtherSwitchChanged(bool enableConversion)
+    {
+        var baseline = AdminAccessGroupBody.Stored(J(Stored));
+        baseline["download_allowed"] = true;
+        var converted = (JsonObject)baseline.DeepClone(); converted["download_transcode_allowed"] = true;
+        var disabled = (JsonObject)baseline.DeepClone(); disabled["download_allowed"] = false;
+        var local = enableConversion ? converted : disabled;
+        var server = enableConversion ? disabled : converted;
+        var merged = AdminAccessGroupBody.Rebase(baseline, local, server, out var conflicts);
+        Assert.Single(conflicts);
+        Assert.True(AdminAccessGroupBody.Same(local, merged));
+        Assert.False(AdminAccessGroupBody.Same(server, AdminAccessGroupBody.ForSave(merged)));
     }
 
     [Fact]

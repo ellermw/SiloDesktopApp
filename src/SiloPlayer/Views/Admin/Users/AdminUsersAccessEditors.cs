@@ -480,11 +480,12 @@ internal sealed class PolicyRowsEditor : AdminUsersCardEditor
     private readonly Func<PolicyRowsEditor, AccessEditorContext, JsonObject, IReadOnlyList<AccessRow>> _build;
     private readonly string? _description;
     private IReadOnlyList<AccessRow> _rows = [];
+    private readonly Action<StackPanel, IReadOnlyList<AccessRow>>? _arrange;
 
     internal PolicyRowsEditor(JsonObject saved, AccessEditorContext context, string? description, IReadOnlyDictionary<string, string> labels,
-        Func<PolicyRowsEditor, AccessEditorContext, JsonObject, IReadOnlyList<AccessRow>> build) : base(saved, context)
+        Func<PolicyRowsEditor, AccessEditorContext, JsonObject, IReadOnlyList<AccessRow>> build, Action<StackPanel, IReadOnlyList<AccessRow>>? arrange = null) : base(saved, context)
     {
-        _build = build; _description = description;
+        _build = build; _description = description; _arrange = arrange;
         foreach (var pair in labels) Labels[pair.Key] = pair.Value;
         Start();
     }
@@ -493,13 +494,14 @@ internal sealed class PolicyRowsEditor : AdminUsersCardEditor
     {
         if (_description != null) { var note = Text(_description, 13, true); note.Margin = new(0, 0, 0, 8); Root.Children.Add(note); }
         _rows = _build(this, Context, start);
+        foreach (var row in _rows) Track(row.Row, row.Fields);
+        // A grouped card places its rows under headings, where every row keeps its top rule.
+        if (_arrange != null) { _arrange(Root, _rows); return; }
         var first = true;
         foreach (var row in _rows)
         {
             if (first) row.Row.BorderThickness = new(0);
             first = false;
-            var fields = row.Fields;
-            Track(row.Row, fields);
             Root.Children.Add(row.Row);
         }
     }

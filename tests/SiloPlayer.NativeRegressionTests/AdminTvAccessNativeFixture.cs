@@ -336,7 +336,8 @@ internal static class AdminTvAccessNativeFixture
 
     private static async Task GroupsAsync(Window window, FieldInfo field)
     {
-        using var session = Session.Open(new AdminUserResourcesFakeServer(), "https://fixture.invalid");
+        var groups = new AdminUserResourcesFakeServer();
+        using var session = Session.Open(groups, "https://fixture.invalid");
         var server = session.Server;
         var settingsApi = new SettingsApi(session.Client);
         var settings = new SettingsService(Program.ResultDirectory);
@@ -479,11 +480,29 @@ internal static class AdminTvAccessNativeFixture
             await Until(() => !Shown(TryFind<TextBlock>(card, "LiveAccess_group_Error")) && !Shown(TryFind<Button>(card, "LiveAccess_group_Discard")), "Discard takes the draft back");
 
             server.Mode = "everyone";
+            groups.Group("2")[AdminAccessGroupBody.LiveStreams] = 2;
             await OpenAsync(AdminRouteRequest.AccessGroup("2"));
             await Until(() => TryFind<FrameworkElement>(Page(), "LiveAccess_group") is { } open && HasText(open, "Live is open to everyone."), "the open-access notice");
             card = Find<FrameworkElement>(Page(), "LiveAccess_group");
             await RevealAsync(card);
             await CaptureAsync(card, "live-group-everyone-1440.png");
+
+            TextBlock StreamNote() => Find<TextBlock>(Page(), "LiveAccess_group_NoStreams");
+            var mode = Find<ComboBox>(Page(), "GroupLiveStreams");
+            Check(StreamNote().Visibility == Visibility.Collapsed, "a positive stream limit needs no warning");
+            mode.SelectedIndex = 0;
+            await Until(() => Shown(StreamNote()), "Not allowed shows the warning before saving");
+
+            groups.Group("2")[AdminAccessGroupBody.LiveStreams] = 3;
+            groups.TouchGroup("2");
+            await Click(Find<Button>(Page(), "GroupSave"));
+            await Until(() => Page().Session.NeedsReview, "the group save conflicted");
+            await Click(Find<Button>(Page(), "GroupReloadKeepDraft"));
+            await Until(() => Find<ComboBox>(Page(), "GroupLiveStreams") is { SelectedIndex: 0 } current && current != mode && Shown(StreamNote()),
+                "reload keeps the Not allowed draft and its warning over the server's positive limit");
+            Find<ComboBox>(Page(), "GroupLiveStreams").SelectedIndex = 2;
+            await Until(() => StreamNote().Visibility == Visibility.Collapsed, "Up to hides the warning before saving");
+            await Click(Find<Button>(Page(), "GroupDiscard"));
         }
         finally { await LeaveAsync(frame); }
     }

@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -9,6 +7,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Core.Services.Admin.Users;
 using SiloPlayer.Views.Admin.Tv;
 using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 
@@ -68,13 +67,13 @@ public sealed partial class AdminAccessGroupsPage
             _liveCard.Changed += UpdateActions;
         }
         Detach(_liveCard.Root);
-        // A stream limit of the group, where the server has one: with none allowed, channels from tuners and playlists stay hidden.
-        var streams = _draft?["conditional_live_streams"] is JsonValue typed && typed.TryGetValue<int>(out var drafted) ? drafted
-            : _editor?.Value.Member("conditional_live_streams") is { ValueKind: JsonValueKind.Number } stored && stored.TryGetInt32(out var saved) ? saved : (int?)null;
-        _liveCard.SetNoLiveStreams(streams == 0);
+        UpdateLiveStreamsNote();
         _liveCard.Show();
         return _liveCard.Root;
     }
+
+    private void UpdateLiveStreamsNote() => _liveCard?.SetNoLiveStreams(
+        UserJson.TryInteger(_draft?[AdminAccessGroupBody.LiveStreams], out var streams) && streams == 0);
 
     private void RetireLiveCard()
     {
