@@ -1747,13 +1747,11 @@ public partial class PlaybackManager : IDisposable
         return ended;
     }
 
-    public async Task StopSessionAsync(
+    public Task<bool> StopSessionAsync(
         double? finalPosition = null,
         bool? isPaused = null,
         CancellationToken ct = default)
-    {
-        await StopSessionCoreAsync(finalPosition, isPaused, ct, preserveOnFailure: false).ConfigureAwait(false);
-    }
+        => StopSessionCoreAsync(finalPosition, isPaused, ct, preserveOnFailure: false);
 
     /// <summary>
     /// Returns true only after the server acknowledges retirement. An uncertain

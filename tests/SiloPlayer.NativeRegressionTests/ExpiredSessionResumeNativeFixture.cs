@@ -1777,6 +1777,7 @@ internal static class ExpiredSessionResumeNativeFixture
             service.SetState(PlayerState.Minimized);
             await service.PendingProgressSave.WaitAsync(TimeSpan.FromSeconds(3));
             var overwrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var acknowledgement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.BeforeSync = ct => overwrite.Task.WaitAsync(ct);
             sent = wire.Writes.Count;
             try
@@ -1797,12 +1798,17 @@ internal static class ExpiredSessionResumeNativeFixture
                 await Task.Delay(5500);
                 Check(auth.SelectedProfileId == "fixture" && !saving.IsCompleted,
                     "Sign-out retired a listener with the final overwrite still queued.");
+                wire.BeforeSync = ct => acknowledgement.Task.WaitAsync(ct);
                 overwrite.SetResult();
+                await Until(() => wire.Writes.Skip(sent).Count(write => write == ("book", "fixture")) == 2, 3, "Final overwrite did not dispatch.");
+                await Task.Delay(500);
+                Check(auth.SelectedProfileId == "fixture", "Sign-out treated dispatch as acknowledgement.");
+                acknowledgement.SetResult();
                 await Until(() => auth.SelectedProfileId == null, 8, "Sign-out did not finish after the overwrite was released.");
                 Check(wire.Writes.Skip(sent).Count(write => write == ("book", "fixture")) == 2 && wire.BookPositions.Last() != 201000,
                     "Sign-out lost the final whole-book position.");
             }
-            finally { wire.BeforeSync = null; overwrite.TrySetResult(); }
+            finally { wire.BeforeSync = null; overwrite.TrySetResult(); acknowledgement.TrySetResult(); }
         }
 
         private async Task CheckBookSeekOrderingAsync()
@@ -1853,6 +1859,34 @@ internal static class ExpiredSessionResumeNativeFixture
             finally { wire.BeforeProgress = null; reply.TrySetResult(); }
             await seek;
             Check(wire.BookPositions.Last() == 1500000, "A delayed reanchor overwrote the completed book.");
+
+            // Leave the completed book and start a playing final part, without a retained EOF.
+            await service.CloseAsync();
+            wire.NextPlan = new(Direct, origin, SourceStart: 1);
+            await service.PlayAsync("fixture-book", startPositionOverride: 301);
+            await Until(() => service.ActiveMediaFileId == 42 && !service.IsPaused && !service.IsSwitchingContent &&
+                (bool)Field(service, "_transportHasFirstOutput")!, 10, "Part two did not restart.");
+            await service.PendingProgressSave.WaitAsync(TimeSpan.FromSeconds(3));
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => held.Task.WaitAsync(ct);
+            try
+            {
+                Set(service, "_lastAudiobookProgressReportTicks", 0L);
+                var periodic = (Task)Call(service, "ReportAudiobookProgressAsync", 1498d, false)!;
+                Check(!periodic.IsCompleted, "The final part's periodic save was not held.");
+                var writes = wire.BookPositions.Count;
+                wire.NextPlan = new(Direct, origin, SourceStart: 8, FileId: 41);
+                service.SeekTo(8);
+                await Until(() => Field(service, "_playRequestCts") != null, 3, "The backward seek did not reach the save barrier.");
+                Call(service, "HandleMpvEndSignal", "eof-reached");
+                held.SetResult();
+                await periodic;
+                await Until(() => service.ActiveMediaFileId == 41 && !service.IsSwitchingContent &&
+                    (bool)Field(service, "_transportHasFirstOutput")!, 10, "Outgoing EOF displaced the backward seek.");
+                Check(StartPosition() == 8 && !wire.BookPositions.Skip(writes).Contains(1500000),
+                    "The outgoing file completed the book instead of honoring the listener's position.");
+            }
+            finally { wire.BeforeSync = null; held.TrySetResult(); }
         }
 
         private async Task EndAsync(Case run)

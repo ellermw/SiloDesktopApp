@@ -78,7 +78,9 @@ public sealed partial class LiveChannelPlayback
         : Task.WhenAny(stopping, Task.Delay(ReleaseWaitMs));
 
     /// <summary>A program's stream is being given back: the next one is not started before.</summary>
-    public void ProgramStopping(Task stopping)
+    public void ProgramStopping(Task stopping) => ProgramStopping(new LiveSessionStop(() => stopping));
+
+    internal void ProgramStopping(LiveSessionStop stopping)
     {
         Track(stopping);
         _programStop = Task.WhenAll(_stops);

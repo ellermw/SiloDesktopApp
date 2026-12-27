@@ -286,11 +286,11 @@ public partial class PlayerService
             // claim it before we return to the busy lock for delivery.
             end = _suppressedEpisodeEnd;
         }
-        if (end != null && !_postRollVideoEnded && IsCurrentPlaybackSeriesEpisode() &&
+        if (end != null && !_postRollVideoEnded && (IsAudiobook || IsCurrentPlaybackSeriesEpisode()) &&
             _nativeOutputOwner is { FileLoaded: true, EpisodeEndConsumed: false } output &&
             _mpv is { } mpv && output.SessionCurrent() && ReferenceEquals(output, _nativeOutputOwner) &&
             output.FileGeneration == Volatile.Read(ref _playbackFileGeneration) && mpv.IsCurrentInput(output.Url) &&
-            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration))
+            mpv.GetPropertyFlag("eof-reached") && (IsAudiobook || IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration)))
             ProcessMpvEndSignal(end.Trigger, end);
     }
 

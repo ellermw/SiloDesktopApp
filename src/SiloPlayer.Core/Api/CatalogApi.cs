@@ -409,8 +409,19 @@ public partial class CatalogApi(SiloApiClient client)
     // ===== Sync =====
 
     /// <summary>Saves positions for the profile that was listening; refused once another identity is current.</summary>
-    public Task SyncProgressAsync(ApiIdentityContext owner, IDictionary<string, object?> request, CancellationToken ct = default)
-        => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Post, "/api/v2/sync/progress", request, ct);
+    public async Task SyncProgressAsync(ApiIdentityContext owner, IDictionary<string, object?> request, CancellationToken ct = default)
+    {
+        // A completed batch returns HTTP 200 even when the individual overwrite failed.
+        var result = await client.SendIdentityBoundRequestAsync<System.Text.Json.JsonElement>(owner, HttpMethod.Post,
+            "/api/v2/sync/progress", request, ct).ConfigureAwait(false);
+        var items = result.GetProperty("items");
+        if (request["items"] is not IDictionary<string, object?>[] writes || items.GetArrayLength() != writes.Length)
+            throw new InvalidOperationException("Missing progress sync result.");
+        for (var i = 0; i < writes.Length; i++)
+            if (items[i].GetProperty("status").GetString() != "success" ||
+                items[i].GetProperty("media_item_id").GetString() != (string?)writes[i]["media_item_id"])
+                throw new InvalidOperationException("Progress sync was not confirmed.");
+    }
 
     // ===== Calendar =====
 

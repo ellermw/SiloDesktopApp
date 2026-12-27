@@ -166,6 +166,19 @@ public sealed class TvPlaybackApiTests
         Assert.Equal(("DELETE", "/api/v2/tv/sessions/s-1"), (server.Requests[^1].Method, server.Requests[^1].Path));
     }
 
+    [Fact]
+    public async Task ALongServerDelayDefersCleanupWithoutAWaitingTimerOrEarlyRetry()
+    {
+        var server = new Server { Answer = _ => throw Problems.Of(503, "dependency_unavailable", retryAfter: 120) };
+        LiveSessionStop? cleanup = null;
+        var deps = LiveSessionDeps.For(server.Api, server.Owner, () => false, onStopping: stop => cleanup = stop);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => deps.Stop("s-1").WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.NotNull(cleanup);
+        cleanup.RetryFailed();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => cleanup.Completion.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Single(server.Requests);
+    }
+
     // --- whether channels can be played here
 
     [Theory]

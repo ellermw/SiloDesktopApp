@@ -2371,11 +2371,13 @@ public partial class PlayerService : IDisposable
         public bool Matches(string? content, ApiIdentityContext listener) =>
             (content == null || Sample.Content == content) && Identity.AuthenticationGeneration == listener.AuthenticationGeneration &&
             Identity.BaseUrl == listener.BaseUrl && Identity.ProfileId == listener.ProfileId;
-        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Sent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Started { get; set; }
     }
     private readonly List<BookWrite> _bookWrites = [];
+    // Keep the final outcome even if a fast failure preceded the end of local teardown.
+    private readonly Dictionary<(ApiIdentityContext Owner, string Content), Task<bool>> _finalBookSaves = [];
     private Task _pendingProgressSave = Task.CompletedTask;
     /// <summary>Outstanding final writes belonging to the current local playback identity.</summary>
     public Task PendingProgressSave
@@ -2832,12 +2834,18 @@ public partial class PlayerService : IDisposable
             // Only the latest unsent overwrite matters. Close replaces that sample with
             // its final position and shares its completion barrier with replay.
             preceding = _bookWrites.LastOrDefault(entry => entry.Matches(book.Content, book.Owner.Identity));
+            write = preceding is { Started: false } ? preceding : new(book) { Started = preceding == null };
+            if (final && !HasRemoteAuthority)
+            {
+                foreach (var key in _finalBookSaves.Keys.Where(key => key.Owner != book.Owner.Identity).ToArray())
+                    _finalBookSaves.Remove(key);
+                _finalBookSaves[(book.Owner.Identity, book.Content)] = write.Done.Task;
+            }
             if (preceding is { Started: false })
             {
                 preceding.Sample = book;
                 return preceding.Done.Task;
             }
-            write = new(book) { Started = preceding == null };
             _bookWrites.Add(write);
             TrackFinalProgressSave(write.Done.Task, book.Owner.Identity, local: !HasRemoteAuthority);
         }
@@ -2847,6 +2855,7 @@ public partial class PlayerService : IDisposable
 
     private async Task SendBookWriteAsync(BookWrite write, Task preceding)
     {
+        var accepted = false;
         try
         {
             await preceding.ConfigureAwait(false);
@@ -2860,6 +2869,7 @@ public partial class PlayerService : IDisposable
                 book.Content, book.Position, book.Duration));
             write.Sent.TrySetResult();
             await sending.ConfigureAwait(false);
+            accepted = true;
         }
         catch (Exception ex)
         {
@@ -2867,9 +2877,14 @@ public partial class PlayerService : IDisposable
         }
         finally
         {
-            lock (_progressSaveGate) _bookWrites.Remove(write);
-            write.Sent.TrySetResult();
-            write.Done.TrySetResult();
+            lock (_progressSaveGate)
+            {
+                _bookWrites.Remove(write);
+                write.Sent.TrySetResult();
+                write.Done.TrySetResult(accepted);
+                var key = (write.Identity, write.Sample.Content);
+                if (accepted && _finalBookSaves.GetValueOrDefault(key) == write.Done.Task) _finalBookSaves.Remove(key);
+            }
         }
     }
 
@@ -4047,7 +4062,7 @@ public partial class PlayerService : IDisposable
             loadingWindow?.HideLoadingOverlay(loadingOwner);
             if (requestManager != null)
             {
-                try { await requestManager.StopSessionAsync(); }
+                try { await StopPreparationAsync(requestManager, tvProgram); }
                 catch (Exception stopEx) { LogToFile("state_trace.txt", $"Canceled start cleanup error: {stopEx.Message}"); }
                 requestManager.ProgressReportingFailed -= OnProgressReportingFailed;
                 requestManager.SessionEnded -= OnPlaybackSessionEnded;
@@ -4076,7 +4091,7 @@ public partial class PlayerService : IDisposable
             if (tvProgram == null) _videoWindow?.Hide();
             if (_playbackManager != null)
             {
-                try { await _playbackManager.StopSessionAsync(); } catch (Exception stopEx) { LogToFile("state_trace.txt", $"StopSession error: {stopEx.Message}"); }
+                try { await StopPreparationAsync(_playbackManager, tvProgram); } catch (Exception stopEx) { LogToFile("state_trace.txt", $"StopSession error: {stopEx.Message}"); }
                 _playbackManager.ProgressReportingFailed -= OnProgressReportingFailed;
                 _playbackManager.SessionEnded -= OnPlaybackSessionEnded;
                 _playbackManager.Dispose();
@@ -6580,9 +6595,25 @@ public partial class PlayerService : IDisposable
     {
         var trigger = end.Trigger;
         var premature = IsPrematureEnd(pos, dur);
+        long? bookBoundary = null;
         lock (_playbackBusyLock)
         {
             if (end.Load != Volatile.Read(ref _fileLoadGeneration) || end.Seek != Volatile.Read(ref _episodeSeek)) return;
+            if (IsAudiobook)
+            {
+                lock (_playIntentGate)
+                {
+                    // The listener already owns the replacement, even while its catalog
+                    // barrier is pending. An abandoned reservation restores this file's EOF.
+                    if (_viewerPlayReservation is PlayIntent { AudiobookSeekRevision: not null } && PendingReplacement() != null)
+                    {
+                        _suppressedEpisodeEnd = end;
+                        return;
+                    }
+                    // Retire delayed seek samples only when the boundary itself wins.
+                    bookBoundary = Interlocked.Increment(ref _audiobookSeekRevision);
+                }
+            }
             if (ReferenceEquals(end, _suppressedEpisodeEnd))
             {
                 _suppressedEpisodeEnd = null;
@@ -6590,7 +6621,7 @@ public partial class PlayerService : IDisposable
                     lock (_nextUpPromptGate) _interruptedEpisodeEnd = end;
             }
         }
-        if (IsAudiobook)
+        if (bookBoundary is long seek)
         {
             FlushEndedBufferingSummary();
             var activeFileId = _playbackManager?.CurrentSession?.MediaFileId;
@@ -6609,14 +6640,12 @@ public partial class PlayerService : IDisposable
             {
                 var next = parts[activeIndex + 1];
                 LogToFile("state_trace.txt", $"  -> Audiobook part {activeIndex + 1} complete; continuing file {next.Version.FileId}");
-                _ = ContinueAudiobookPartAsync(ContentId, next.Version.FileId, next.Start);
+                _ = ContinueAudiobookPartAsync(ContentId, next.Version.FileId, next.Start, seek);
                 return;
             }
 
             // Accepting the final part as complete also commits its pause,
-            // even when the catalog duration exceeds the decoded audio. Retire
-            // delayed seek samples before publishing the forced end position.
-            Interlocked.Increment(ref _audiobookSeekRevision);
+            // even when the catalog duration exceeds the decoded audio.
             _pausedBeforeEof = true;
             var completion = _completedAudiobook ??= new(dur > 0 ? dur : pos, Math.Max(_audiobookPartOffsetSeconds, pos - 2));
             Position = completion.Position;
@@ -6754,12 +6783,10 @@ public partial class PlayerService : IDisposable
         InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
     }
 
-    private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart)
+    private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart, long seek)
     {
         var claim = BeginPlaybackBusy(loading: false) with { FollowFile = true };
         var identity = claim.Authority.ApiClient.CaptureIdentityContext();
-        // The boundary supersedes earlier seeks and is itself superseded by a later one.
-        var seek = Interlocked.Increment(ref _audiobookSeekRevision);
         var libraryId = ActiveLibraryId;
         var ownerToken = _authorityLifetimeCts.Token;
         async Task AdvanceAsync(object preceding)

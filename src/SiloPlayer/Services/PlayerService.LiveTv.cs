@@ -28,8 +28,7 @@ public partial class PlayerService
     private LiveSurface? _liveSurface;
     private IDisposable? _liveEvents;
     private Task _liveStopping = Task.CompletedTask;
-    private sealed record LiveRetirement(ApiIdentityContext Owner, Task Drain);
-    private volatile LiveRetirement? _liveRetirement;
+    private readonly List<(ApiIdentityContext Owner, LiveChannelPlayback.Retirement Cleanup)> _liveRetirements = [];
     private LatestSettingsWriter<(SettingsIdentityContext Owner, string ChannelId)>? _lastChannelWriter;
     private Task _liveOutput = Task.CompletedTask;
     private ApiIdentityContext _liveOwner;
@@ -245,10 +244,9 @@ public partial class PlayerService
         _liveEvents = null;
         var stopping = live.StopAsync();
         _liveStopping = Task.WhenAll(_liveStopping, stopping);
-        var retirement = live.DrainRetirementAsync();
-        if (_liveRetirement is { Drain.IsCompletedSuccessfully: false } previous && previous.Owner == _liveOwner)
-            retirement = Task.WhenAll(previous.Drain, retirement);
-        _liveRetirement = new(_liveOwner, retirement);
+        _ = live.DrainRetirementAsync();
+        _liveRetirements.RemoveAll(entry => entry.Owner != _liveOwner || entry.Cleanup.Confirmed);
+        if (!live.Cleanup.Confirmed) _liveRetirements.Add((_liveOwner, live.Cleanup));
         _liveSurface?.Retire();
         _liveSurface = null;
         // The outgoing file's end is still the channel's to ignore; the next title is not.

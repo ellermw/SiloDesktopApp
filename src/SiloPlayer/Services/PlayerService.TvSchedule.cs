@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
 
@@ -22,6 +23,7 @@ public partial class PlayerService
         /// <summary>mpv has been given its file: from here on it is taken down, not only called off.</summary>
         public volatile bool Submitted;
         public Task Preparation { get; set; } = Task.CompletedTask;
+        public LiveSessionStop? PreparationStop { get; set; }
         /// <summary>Seconds into the file where the channel is now.</summary>
         public double LivePosition => Channel.ProgramLivePosition ?? Tune.LivePositionSeconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
@@ -138,9 +140,44 @@ public partial class PlayerService
         }
         program.Over.Cancel();
         if (program.Submitted) return RetireTvProgram(program);
-        // Preparation may already have a session. Its cancellation handler returns that stream.
-        program.Channel.ProgramStopping(program.Preparation);
+        // The preparation handler logs cleanup failures. Keep its actual DELETE
+        // outcome as well, even if the session was adopted during cancellation.
+        async Task DrainPreparationAsync()
+        {
+            await program.Preparation;
+            if (program.PreparationStop is { } stop) await stop.Completion;
+        }
+        program.Channel.ProgramStopping(new LiveSessionStop(DrainPreparationAsync(), () =>
+        {
+            program.PreparationStop?.RetryFailed();
+            return DrainPreparationAsync();
+        }));
         return static () => { };
+    }
+
+    private Task StopPreparationAsync(PlaybackManager manager, TvProgram? program)
+    {
+        if (program == null) return manager.StopSessionAsync();
+        program.PreparationStop = StopProgramSession(manager);
+        return program.PreparationStop.Completion;
+    }
+
+    private LiveSessionStop StopProgramSession(PlaybackManager manager, double? position = null)
+    {
+        var sessionId = manager.SessionId;
+        var api = _localAuthority.PlaybackApi;
+        static async Task ConfirmAsync(Task<bool> result, string? id)
+        {
+            if (!await result.ConfigureAwait(false) && id != null)
+                throw new InvalidOperationException("The scheduled program stop was not confirmed.");
+        }
+        return new(ConfirmAsync(manager.StopSessionAsync(position, isPaused: true), sessionId), async () =>
+        {
+            // The manager is disposed. Replay only the original owner-bound DELETE and stop id.
+            if (sessionId == null) return;
+            using var budget = new CancellationTokenSource(ProfileSwitchDrain);
+            await api.StopPlaybackAsync(sessionId, budget.Token).ConfigureAwait(false);
+        });
     }
 
     private Action RetireTvProgram(TvProgram program)
@@ -165,10 +202,10 @@ public partial class PlayerService
             WatchDirectTransport(null);
             _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, manager)) _playbackProgressOwner = null;
-            var stopping = manager.StopSessionAsync(at > 0 ? ToSessionPosition(at) : null, isPaused: true);
+            var stopping = StopProgramSession(manager, at > 0 ? ToSessionPosition(at) : null);
             // An account may have one stream only: what comes next waits for this, and so does closing the app.
             program.Channel.ProgramStopping(stopping);
-            _ = FinishClosingSessionAsync(manager, stopping);
+            _ = FinishClosingSessionAsync(manager, stopping.Completion);
         }
         ClearNextEpisodeHint();
         ClearPlaybackTerminalState();

@@ -21,9 +21,19 @@ public partial class PlayerService
 
     private async Task DrainOutgoingPlaybackAsync(bool signingOut = false)
     {
-        var live = _liveRetirement is { } retirement && _localAuthority.ApiClient.IsCurrentIdentityContext(retirement.Owner)
-            ? retirement.Drain : Task.CompletedTask;
-        try { await Task.WhenAll(PendingProgressSave, live).WaitAsync(ProfileSwitchDrain); }
+        var owner = _localAuthority.ApiClient.CaptureIdentityContext();
+        _liveRetirements.RemoveAll(entry => entry.Owner != owner || entry.Cleanup.Confirmed);
+        var retrying = _liveRetirements.Any(entry => entry.Cleanup.Checked);
+        var live = Task.WhenAll(_liveRetirements.Select(entry => entry.Cleanup.ForSwitch()));
+        async Task ConfirmBookSavesAsync()
+        {
+            Task<bool[]> books;
+            lock (_progressSaveGate)
+                books = Task.WhenAll(_finalBookSaves.Where(entry => entry.Key.Owner == owner).Select(entry => entry.Value));
+            if ((await books).Contains(false)) throw new InvalidOperationException("The last audiobook position was not confirmed.");
+        }
+        var confirmation = signingOut ? ConfirmBookSavesAsync() : Task.CompletedTask;
+        try { await Task.WhenAll(PendingProgressSave, live, confirmation).WaitAsync(ProfileSwitchDrain); }
         catch (Exception ex)
         {
             // An already-issued write may outlive the switch. A late live start or a
@@ -34,13 +44,38 @@ public partial class PlayerService
                     .Select(write => write.Sent.Task));
             if (signingOut)
             {
-                // Allow the live start deadline plus time for its DELETE. Do not wait
-                // another full request timeout for already dispatched catalog writes.
-                await Task.WhenAll(live, dispatch).WaitAsync(TimeSpan.FromSeconds(40));
+                // Dispatch alone does not cover a 401 refresh and replay. Keep the
+                // outgoing credentials until the final result or explicit consent.
+                await Task.WhenAll(live, confirmation, dispatch).WaitAsync(TimeSpan.FromSeconds(40));
             }
-            else if (!live.IsCompletedSuccessfully || !dispatch.IsCompletedSuccessfully) throw;
+            else if (!dispatch.IsCompletedSuccessfully || !live.IsCompleted) throw;
+            else if (!live.IsCompletedSuccessfully)
+            {
+                // No start or stop is still in flight. An unanswered start may have
+                // left no session id at all; only the viewer can accept that uncertainty.
+                if (!retrying || (!HasRemoteAuthority && (_closing || State != PlayerState.Idle || IsLiveTv || _playbackManager != null || _playbackCts != null)) ||
+                    !_localAuthority.ApiClient.IsCurrentIdentityContext(owner) || !await ConfirmUncertainCleanupAsync(false) ||
+                    !_localAuthority.ApiClient.IsCurrentIdentityContext(owner)) throw;
+            }
             LogToFile("state_trace.txt", $"Final playback writes did not finish before the profile switch: {ex.GetType().Name}");
         }
+    }
+
+    private static async Task<bool> ConfirmUncertainCleanupAsync(bool signingOut)
+    {
+        if (App.MainWindowInstance?.Content?.XamlRoot is not { } root) return false;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = "Playback cleanup couldn't be confirmed",
+            Content = signingOut ? "A stream may still be active on the server or your last position may not be saved."
+                : "A Live TV stream may still be active on the server. Stay on this profile to retry cleanup later.",
+            PrimaryButtonText = signingOut ? "Sign out anyway" : "Switch anyway",
+            CloseButtonText = signingOut ? "Stay signed in" : "Stay on this profile",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        catch (Exception) { return false; } // Another dialog or a closing shell cannot grant consent.
     }
 
     internal async Task LogoutAfterPlaybackAsync()
@@ -64,18 +99,7 @@ public partial class PlayerService
         catch (Exception ex)
         {
             LogToFile("state_trace.txt", $"Playback cleanup before logout: {ex.GetType().Name}");
-            if (session != auth.SessionGeneration || App.MainWindowInstance?.Content?.XamlRoot is not { } root) return;
-            var dialog = new ContentDialog
-            {
-                XamlRoot = root,
-                Title = "Playback cleanup couldn't be confirmed",
-                Content = "A stream may still be active on the server or your last position may not be saved.",
-                PrimaryButtonText = "Sign out anyway",
-                CloseButtonText = "Stay signed in",
-                DefaultButton = ContentDialogButton.Close,
-            };
-            try { if (await dialog.ShowAsync() != ContentDialogResult.Primary) return; }
-            catch (Exception) { return; } // Another dialog or a closing shell cannot grant consent.
+            if (session != auth.SessionGeneration || !await ConfirmUncertainCleanupAsync(true)) return;
         }
         if (session == auth.SessionGeneration) await auth.LogoutAsync();
     }

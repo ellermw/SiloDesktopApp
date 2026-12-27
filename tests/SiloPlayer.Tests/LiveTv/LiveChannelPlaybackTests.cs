@@ -135,10 +135,9 @@ internal sealed class ChannelKit
             Heartbeat = (id, paused, stalls, _) => { Beats.Add((id, paused, stalls)); return OnBeat(id); },
             Stop = id =>
             {
-                Stops.Add(id);
-                var stop = OnStop();
+                var stop = new LiveSessionStop(() => { Stops.Add(id); return OnStop(); });
                 hooks.OnStopping(stop);
-                return stop;
+                return stop.Completion;
             },
             InstallationId = () => Task.FromResult("install-1"),
             Random = () => 0.5,
@@ -216,6 +215,12 @@ public sealed class LiveChannelPlaybackTests
         await kit.Player.StopAsync();
         Assert.Single(kit.Stops);
         await Assert.ThrowsAsync<HttpRequestException>(() => kit.Player.DrainRetirementAsync());
+        await Assert.ThrowsAsync<HttpRequestException>(() => kit.Player.Cleanup.ForSwitch());
+        kit.OnStop = () => Task.CompletedTask;
+        await kit.Player.Cleanup.ForSwitch();
+        Assert.True(kit.Player.Cleanup.Confirmed);
+        await kit.Player.Cleanup.ForSwitch();
+        Assert.Equal(["s1", "s1"], kit.Stops);
     }
 
     [Fact]

@@ -89,6 +89,50 @@ public sealed class H264LiveCapabilities : ILiveCapabilityProvider
     public LiveRefusal AfterRefusal(string channelId, LiveRefusal refusal, bool hevc) => refusal;
 }
 
+/// <summary>A stop and the owner-bound operation that can repeat it after an uncertain result.</summary>
+public sealed class LiveSessionStop(Task initial, Func<Task> retry)
+{
+    public LiveSessionStop(Func<Task> send) : this(send(), send) { }
+
+    public Task Completion { get; private set; } = initial;
+
+    public void RetryFailed()
+    {
+        if (Completion.IsCompleted && !Completion.IsCompletedSuccessfully) Completion = retry();
+    }
+
+    internal static LiveSessionStop For(TvPlaybackApi api, ApiIdentityContext owner, string id)
+    {
+        // Keep Retry-After across viewer retries, without keeping a long timer alive.
+        double notBeforeMs = 0;
+        async Task SendAsync()
+        {
+            const int budgetMs = 5_000;
+            var deadline = Environment.TickCount64 + budgetMs;
+            using var budget = new CancellationTokenSource(budgetMs);
+            for (var attempt = 0; ; attempt++)
+            {
+                if (notBeforeMs >= deadline)
+                    throw new InvalidOperationException("The server deferred the Live TV stop. Try switching profiles later.");
+                var wait = notBeforeMs - Environment.TickCount64;
+                if (wait > 0) await Task.Delay((int)Math.Ceiling(wait), budget.Token).ConfigureAwait(false);
+                try
+                {
+                    await api.StopSessionAsync(owner, id, budget.Token).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception error) when (!budget.IsCancellationRequested && LiveSessionRules.IsTransient(error))
+                {
+                    var seconds = LiveSessionRules.RetryAfterSeconds(error);
+                    notBeforeMs = Environment.TickCount64 + 1000 * (attempt == 0 ? Math.Max(1, seconds) : seconds);
+                    if (attempt != 0) throw;
+                }
+            }
+        }
+        return new(SendAsync);
+    }
+}
+
 /// <summary>What the session controller needs from outside.</summary>
 public sealed class LiveSessionDeps
 {
@@ -122,19 +166,9 @@ public sealed class LiveSessionDeps
     public static LiveSessionDeps For(TvPlaybackApi api, ApiIdentityContext owner, Func<bool> takesStalls,
         ILiveCapabilityProvider? capabilities = null, int? maxTimeshiftSeconds = null,
         Func<bool>? hidden = null, Func<bool>? offline = null, Action<string>? onUnsupported = null, Action? onLineupChanged = null,
-        Action<Task>? onStopping = null)
+        Action<LiveSessionStop>? onStopping = null)
     {
         Task<string>? installation = null;
-        async Task StopAsync(string id)
-        {
-            try { await api.StopSessionAsync(owner, id).ConfigureAwait(false); }
-            catch (Exception error) when (LiveSessionRules.IsTransient(error))
-            {
-                // A lost reply is safe to retry: stopping an already gone session succeeds.
-                await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, LiveSessionRules.RetryAfterSeconds(error)))).ConfigureAwait(false);
-                await api.StopSessionAsync(owner, id).ConfigureAwait(false);
-            }
-        }
         return new()
         {
             Start = (channelId, start, ct) => api.StartSessionAsync(owner, channelId, start, ct),
@@ -142,9 +176,9 @@ public sealed class LiveSessionDeps
             Heartbeat = (id, paused, stalls, ct) => api.HeartbeatAsync(owner, id, paused, takesStalls() ? stalls : null, ct),
             Stop = id =>
             {
-                var stopping = StopAsync(id);
+                var stopping = LiveSessionStop.For(api, owner, id);
                 onStopping?.Invoke(stopping);
-                return stopping;
+                return stopping.Completion;
             },
             // Read once for the player's life; one that failed is read again by the next request.
             InstallationId = () => installation is { IsFaulted: false, IsCanceled: false } known ? known : (installation = api.InstallationIdAsync(owner)),

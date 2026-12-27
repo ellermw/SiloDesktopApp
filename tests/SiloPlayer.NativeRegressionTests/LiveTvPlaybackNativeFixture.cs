@@ -467,6 +467,23 @@ internal static partial class LiveTvPlaybackNativeFixture
                     "A different profile did not retire the channel exactly once.");
 
             var player = provider.GetRequiredService<ILiveChannelPlayer>();
+            await player.OpenAsync(new("c", auth.SelectedProfileId));
+            await Watching("c");
+            var disconnected = server.Latest;
+            var path = "/api/v2/tv/sessions/" + disconnected.Id;
+            server.RejectLiveStops = true;
+            try
+            {
+                await page.ViewModel.SelectProfileCommand.ExecuteAsync(new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })
+                    .WaitAsync(TimeSpan.FromSeconds(8));
+                Require(auth.SelectedProfileId == "fixture" && service.State == PlayerState.Idle && disconnected.EndReason == null &&
+                    server.Count("DELETE", path) == 2, "Failed Live stops were treated as confirmed.");
+            }
+            finally { server.RejectLiveStops = false; }
+            using (await choose("second"))
+                Require(disconnected.EndReason == "stopped" && server.Count("DELETE", path) == 3,
+                    "Retrying the profile choice did not stop the original session after connectivity returned.");
+
             Task<IDisposable?>? switching = null;
             await WithHeldReply("POST", "/api/v2/tv/channels/d/session", () => player.OpenAsync(new("d", auth.SelectedProfileId)), async _ =>
             {
