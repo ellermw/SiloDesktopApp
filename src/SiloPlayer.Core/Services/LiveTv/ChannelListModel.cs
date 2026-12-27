@@ -715,6 +715,17 @@ public sealed partial class ChannelListModel : IDisposable
 
     // --- picking
 
+    /// <summary>The guide list for a picked row. Searches span the lineup, and number entry already chose All.</summary>
+    public LiveBrowse PickBrowse
+    {
+        get
+        {
+            if (Searching || Group.Kind == ChannelGroupKind.All) return LiveBrowse.Everything;
+            var filter = Group.Filter;
+            return new() { CollectionId = filter.CollectionId, Favorites = filter.FavoritesOnly, Group = filter.Group };
+        }
+    }
+
     /// <summary>The channel, or the guide at the later program it was found by.</summary>
     public void Pick(TvOnNowItem row)
     {

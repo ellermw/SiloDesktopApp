@@ -419,12 +419,14 @@ public partial class App : Application
         services.AddSingleton<AdminMonitorAuthority>();
         AdminConfigureServices.Add(services);
         services.AddAdminSignInSecurity();
+        services.AddAdminTvAccess();
         services.AddAdminPlaybackAudit();
         services.AddAdminInsights();
         services.AddSingleton(new SiloPlayer.Core.Services.Admin.AdminInsightsProblemsPreferences(Path.Combine(appDataDir, "monitor-ui")));
         services.AddAdminSubtitleFiles();
         services.AddAdminUsers();
         services.AddAdminLibraries();
+        services.AddAdminTvChannelPage();
         services.AddAdminPlugins();
         services.AddAdminTvSourceChannels();
         services.AddAdminTvSources();
@@ -432,11 +434,13 @@ public partial class App : Application
         services.AddAdminAutoscanSettings();
         services.AddAdminAutoscanActivity();
         services.AddAdminPreparedFiles();
+        services.AddAdminTvGenreChannels();
         services.AddAdminCollections();
         services.AddAdminTvChannels();
         services.AddAdminHomeSections();
         services.AddAdminUserResources();
         services.AddAdminRequests();
+        services.AddAdminTvSources();
         services.AddAdminIssues();
         services.AddAdminLiveTvSettings();
 
@@ -491,6 +495,10 @@ public partial class App : Application
         services.AddSingleton<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer, LiveChannelPlayer>();
         services.AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>();
         services.AddSingleton<SiloPlayer.Services.LiveTv.ITvChannelTray, SiloPlayer.Services.LiveTv.LiveChannelTray>();
+        // One for the app's life: a channel whose HEVC failed here is not asked for it again.
+        services.AddSingleton<SiloPlayer.Core.Services.LiveTv.ILiveCapabilityProvider>(sp => SiloPlayer.Core.Services.LiveTv.LiveHevcCapabilities.For(
+            sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<SiloPlayer.Core.Services.LiveTv.TvPlaybackGate>(),
+            static () => PlaybackConnectionNetwork.CaptureForQuality().Metered));
         services.AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         services.AddSingleton<AccessibilityService>();
 

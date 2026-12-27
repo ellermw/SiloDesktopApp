@@ -126,6 +126,8 @@ public sealed class LiveGuidePreferencesTests
         var left = new LiveGuideChoices { Favorites = true, Group = "g" };
         Assert.Equal("q=x&show=favorites&group=g", LiveBrowse.Parse("q=x").Restore(left).ToString());
         Assert.Equal("collection=c", LiveBrowse.Parse("collection=c").Restore(left).ToString());
+        var target = LiveBrowse.Everything.ShowInGuide("nonfavorite", TvTestClock.Start);
+        Assert.Equal(target, LiveBrowse.Parse(target.ToString()).Restore(left));
         var kept = LiveBrowse.Parse("q=x&collection=c&type=news").Keep(left with { CompactRows = true });
         Assert.Equal(new LiveGuideChoices { CollectionId = "c", CompactRows = true }, kept);
     }

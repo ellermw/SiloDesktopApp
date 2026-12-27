@@ -31,7 +31,8 @@ public sealed partial class AdminTvChannelsPage
     private string? _emptyKey;
     private bool _emptyWide = true;
 
-    private bool CanBuild => CanOpen(NewChannel);
+    /// <summary>The templates say what a channel starts with. A new channel's page takes that only with the section for what it plays: until it is there, the genre question makes the channel.</summary>
+    private bool CanBuild => CanOpen(NewChannel) && App.Services.GetService<IAdminTvScheduleSectionFactory>() != null;
     private bool CanImport => _controller?.HasLivePart == true && CanOpen("/admin/tv/sources") && CanOpen(ImportSource);
     private static IAdminTvGenreChannels? Genres => App.Services.GetService<IAdminTvGenreChannels>();
 
@@ -157,7 +158,8 @@ public sealed partial class AdminTvChannelsPage
         // Two dialogs cannot be open at once: the one before has to be gone.
         await _dialogGone;
         if (!_active || _controller is not { Owner: { IsCurrent: true } owner } controller || Genres is not { } genres) return;
-        if (await genres.ShowAsync(this, owner) is { } warnings && _active && ReferenceEquals(controller, _controller)) controller.ChannelsMade(warnings);
+        if (await genres.ShowAsync(this, owner) is { } warnings && _active && ReferenceEquals(controller, _controller)
+            && owner.IsCurrent && ReferenceEquals(owner, controller.Owner)) controller.ChannelsMade(warnings);
     }
 
     // --- How would you like to add channels? ---------------------------------------------------
@@ -190,16 +192,24 @@ public sealed partial class AdminTvChannelsPage
         var problem = Problem("TvChannelsCreateError");
         var cancel = CancelButton("TvChannelsCreateCancel", () => AskSetup(SetupStep.None));
         var submit = AdminTvChannelsUi.Action(Text.T("setup.create"), "TvChannelsCreateSubmit", style: "AccentButtonStyle", height: 36);
+        Button? blank = null;
+        if (CanOpen(NewChannel))
+        {
+            blank = AdminTvChannelsUi.Action(Text.T("builder.preset.blank"), "TvChannelsCreateBlank", style: "GhostButtonStyle", height: 36);
+            blank.HorizontalAlignment = HorizontalAlignment.Left;
+            blank.Click += (_, _) => LeaveFor(NewChannel);
+        }
         var content = new StackPanel { Spacing = 12, Children =
         {
             AdminTvChannelsUi.Text(Text.T("setup.genreHelp"), muted: true),
-            Field(Text.T("collections.field.name"), name), Field(Text.T("builder.preset.genre"), genre), problem, Footer(null, cancel, submit),
+            Field(Text.T("collections.field.name"), name), Field(Text.T("builder.preset.genre"), genre), problem, Footer(blank, cancel, submit),
         } };
         var dialog = NewDialog(Text.T("builder.preset.title"), content, 512, "TvChannelsCreateDialog");
         dialog.Opened += (_, _) => name.Focus(FocusState.Programmatic);
         void Follow()
         {
             cancel.IsEnabled = name.IsEnabled = genre.IsEnabled = !controller.Working;
+            if (blank != null) blank.IsEnabled = !controller.Working;
             submit.IsEnabled = !controller.Working && !string.IsNullOrWhiteSpace(name.Text) && !string.IsNullOrWhiteSpace(genre.Text);
         }
         name.TextChanged += (_, _) => Follow();
