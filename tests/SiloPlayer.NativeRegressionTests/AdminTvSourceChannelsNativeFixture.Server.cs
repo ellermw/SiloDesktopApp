@@ -1,12 +1,33 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.WebSockets;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using SiloPlayer.Core.Services.Admin;
 
 /// <summary>The made-up source whose channels the section is driven against. It filters, pages by cursor, counts, switches and matches as the server does.</summary>
 internal static partial class AdminTvSourceChannelsNativeFixture
 {
+    private sealed class Realtime : IAdminRealtimeChannel
+    {
+        public WebSocketState CurrentState => WebSocketState.Open;
+        public event Action<string, JsonElement>? SnapshotReceived { add { } remove { } }
+        public event Action<string, string, JsonElement>? EventReceived;
+        public event Action<WebSocketState>? StateChanged { add { } remove { } }
+        public int Handlers => EventReceived?.GetInvocationList().Length ?? 0;
+        public int Active { get; private set; }
+        public IDisposable Subscribe(params string[] channels)
+        {
+            Check(channels is ["tv_admin", "tv"], "the source section subscribes to both TV channels");
+            Active++;
+            return new Release(this);
+        }
+        public bool TryGetLatestSnapshot(string channel, out JsonElement snapshot) { snapshot = default; return false; }
+        private sealed class Release(Realtime owner) : IDisposable { public void Dispose() => owner.Active--; }
+    }
+
     private sealed class Channel
     {
         public required int Place { get; init; }
@@ -53,7 +74,7 @@ internal static partial class AdminTvSourceChannelsNativeFixture
         /// <summary>The state a guide refresh ends with; null while it runs.</summary>
         public string? RefreshEnds = "succeeded";
         // Each of these answers waits for its own hold.
-        public TaskCompletionSource? HoldChannels, HoldStreams, HoldSuggestions, HoldSearch;
+        public TaskCompletionSource? HoldChannels, HoldStreams, HoldSuggestions, HoldSearch, HoldEdit;
 
         public static TaskCompletionSource Hold() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -101,6 +122,8 @@ internal static partial class AdminTvSourceChannelsNativeFixture
         public JsonObject Source() => new()
         {
             ["id"] = "s1", ["etag"] = "\"s1\"", ["kind"] = "playlist", ["name"] = "Harbour playlist", ["enabled"] = SourceEnabled, ["number_mode"] = "source", ["status"] = "ok",
+            ["config_present"] = true, ["refresh_interval_seconds"] = 21600, ["remove_unlisted_after_days"] = 7,
+            ["present_count"] = List.Count(row => row.Present), ["present_enabled_count"] = List.Count(row => row.Present && row.Enabled),
             ["channel_count"] = List.Count, ["enabled_count"] = List.Count(row => row.Enabled), ["mapped_count"] = List.Count(row => row.HasGuide),
             ["unmapped_count"] = List.Count(row => !row.HasGuide), ["last_refresh_at"] = "2026-12-24T08:00:00.000Z", ["last_success_at"] = "2026-12-24T08:00:00.000Z",
         };
@@ -121,11 +144,17 @@ internal static partial class AdminTvSourceChannelsNativeFixture
             if (request.Method != HttpMethod.Get) Writes.Enqueue((op, body, match));
             var query = Query(request.RequestUri.Query);
             var hold = op == $"GET {Src}/channels" ? HoldChannels : op == $"GET {Tv}/streams" ? HoldStreams : op.EndsWith("/guide-suggestions") ? HoldSuggestions
-                : op.StartsWith($"GET {Tv}/guide-sources/") ? HoldSearch : null;
+                : op.StartsWith($"GET {Tv}/guide-sources/") ? HoldSearch : op == $"PATCH {Tv}/channels/bulk" ? HoldEdit : null;
             if (hold != null) await hold.Task.WaitAsync(ct);
             return op switch
             {
                 $"GET {Tv}/sources" => Items([Source()]),
+                $"GET {Src}" => Reply(Source()),
+                $"GET {Tv}/access/reach" => Reply(new()
+                {
+                    ["mode"] = "everyone", ["channels"] = List.Count(row => row.Enabled), ["target"] = new JsonObject { ["kind"] = "source", ["source_id"] = "s1" },
+                    ["items"] = new JsonArray(), ["page"] = new JsonObject { ["has_more"] = false },
+                }),
                 $"GET {Tv}/guide-sources" => Items(Guides.Select(guide => guide.DeepClone().AsObject())),
                 $"GET {Src}/channels" => FailChannels ? Problem(503, "unavailable", "The source is being read.")
                     : Paged([.. Keeps(query.GetValueOrDefault).Select(row => Json(row))], query, counts: true),

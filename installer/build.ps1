@@ -364,7 +364,6 @@ $ApprovedMonitorPublishedResources = @(
     'Views/Admin/AdminAutoscanActivityPage.xbf',
     'Views/Admin/AdminCollectionsPage.xbf',
     'Views/Admin/Tv/AdminTvChannelsPage.xbf',
-    'Views/Admin/Tv/AdminTvSourcesPage.xbf',
     'Views/Admin/AdminAccessGroupsPage.xbf',
     'Views/Admin/AdminDevicesPage.xbf',
     'Views/Admin/AdminHistoryImportPage.xbf',

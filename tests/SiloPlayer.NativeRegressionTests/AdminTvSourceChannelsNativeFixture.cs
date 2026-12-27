@@ -110,11 +110,13 @@ internal static partial class AdminTvSourceChannelsNativeFixture
         using var images = new ImageService(Path.Combine(Program.ResultDirectory, "tv-image-cache"));
         var navigation = new NavigationService();
         var toasts = new ToastService();
-        await using var services = new ServiceCollection().AddSingleton(client).AddSingleton(http).AddSingleton(auth).AddSingleton(authority)
+        var realtime = new Realtime();
+        var registrations = new ServiceCollection().AddSingleton(client).AddAdminTvSourceChannels();
+        // The standalone checks inspect the section itself; the shell uses its realtime decorator.
+        await using var standalone = registrations.BuildServiceProvider();
+        await using var services = registrations.AddSingleton(http).AddSingleton(auth).AddSingleton(authority)
             .AddSingleton(navigation).AddSingleton(toasts).AddSingleton(images).AddSingleton(new SettingsService(Program.ResultDirectory))
-            // The page of a guide source belongs to another part of the app: here it is blank.
-            .AddSingleton(new AdminPageRegistration(AdminRoute.TvGuideSource, typeof(Page)))
-            .AddAdminTvSourceChannels().AddAdminTvSources().BuildServiceProvider();
+            .AddSingleton(new AdminTvChannelsRealtime(realtime)).AddAdminTvSources().BuildServiceProvider();
 
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var previousServices = field.GetValue(null);
@@ -165,7 +167,7 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 page = (Page)outer.Content;
                 var gutter = root.ActualWidth < 640 ? 16 : 32;
                 lease = authority.Capture();
-                section = new(services, lease, page, () => window.DispatcherQueue.TryEnqueue(Tell));
+                section = new(standalone, lease, page, () => window.DispatcherQueue.TryEnqueue(Tell));
                 scroll = new ScrollViewer
                 {
                     HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -775,12 +777,17 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 Leave();
                 Reset();
                 await SizeAsync(1440);
-                Check(!AdminShellPage.CanOpenHref("/admin/tv/sources?add=tuner"), "the list is not a tuner import dialog");
+                Check(AdminShellPage.CanOpenHref("/admin/tv/sources?add=tuner"), "Sources supports adding a tuner");
                 Check(AdminShellPage.TryOpenHref("/admin/tv/sources") is { OpensRoute: true }, "Sources opens in Admin");
-                await Until(() => outer.Content is AdminShellPage && IsShown(Find<Button>(outer, "TvSource_s1")), "the source list");
+                await Until(() => outer.Content is AdminShellPage && IsShown(Find<Button>(outer, "TvSourcesOpen_s1")), "the source list");
                 var shell = (AdminShellPage)outer.Content;
-                await Click(Find<Button>(shell, "TvSource_s1"));
-                await Until(() => IsShown(Find<Button>(shell, "TvSourceChannelsSelectWhole")), "the source's channels");
+                async Task OpenSourceAsync()
+                {
+                    await Click(Find<Button>(shell, "TvSourcesOpen_s1"));
+                    await Until(() => IsShown(Find<Button>(shell, "TvSourceChannelsSelectWhole")), "the source's channels");
+                    Check(realtime is { Active: 1, Handlers: 1 }, "one subscription and handler for the open source");
+                }
+                await OpenSourceAsync();
                 Check(shell.CurrentRequest is { Route: AdminRoute.TvSources, Segments: ["s1"] }, "the route names the selected source");
                 await Click(Find<Button>(shell, "TvSourceChannelsSelectWhole"));
                 await Click(Find<Button>(shell, "TvSourceChannelsEnable"));
@@ -790,14 +797,36 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 await Click(PopupFind<Button>(root, "TvGuideOffer_g1_lakeside.weather"), reveal: false);
                 await PopupsGoneAsync("the guide match was saved");
                 await Until(() => server.Row(4) is { Match: "override", Key: "lakeside.weather" } && Texts(shell).Contains("130 channels · 130 enabled · 102 with guide"), "the guide count");
+
+                // The editor's write has its own lease. Fail it only after the source page has gone.
+                await Click(Find<Button>(shell, "TvSourceChannelEdit_ch-3"));
+                var dialog = await DialogAsync(root, "TvSourceChannelDialog");
+                Find<TextBox>(dialog, "TvSourceChannelNameInput")!.Text = "Late rename";
+                server.ChangedElsewhere = row => row.Number = "33";
+                var hold = server.HoldEdit = Server.Hold();
+                try
+                {
+                    var writes = server.Writes.Count;
+                    await Click(Find<Button>(dialog, "TvSourceChannelSave"), reveal: false);
+                    await Until(() => server.Writes.Skip(writes).Any(write => write.Op == "PATCH /api/v2/admin/tv/channels/bulk"), "the pending edit");
+                    Check(AdminShellPage.TryOpenHref("/admin/tv/sources") is { OpensRoute: true }, "return to the list inside Admin");
+                    await Until(() => IsShown(Find<Button>(shell, "TvSourcesOpen_s1")), "back at the source list");
+                    await PopupsGoneAsync("navigation closes the source's editor");
+                    Check(realtime is { Active: 0, Handlers: 0 }, "navigation releases the subscription and handler");
+                }
+                finally { hold.TrySetResult(); server.HoldEdit = null; }
+                await Until(() => Texts(toastHost).Contains("It changed."), "the late edit failure is reported after navigation");
+
+                await OpenSourceAsync();
                 await Click(Find<Button>(shell, "TvSourceChannelGuide_ch-3"));
                 await Until(() => IsShown(PopupFind<TextBlock>(root, "TvGuidePickerTitle")), "another guide picker");
                 outer.Navigate(typeof(Page));
                 await PopupsGoneAsync("leaving Admin closes the source's guide picker");
+                Check(realtime is { Active: 0, Handlers: 0 }, "suspending Admin releases the subscription and handler");
             });
 
             var log = Path.Combine(Program.ResultDirectory, "admin_monitor.txt");
-            var errors = File.Exists(log) ? File.ReadAllLines(log).Where(line => line.Contains("tv source channel") || line.Contains("tv guide picker")).ToArray() : [];
+            var errors = File.Exists(log) ? File.ReadAllLines(log).Where(line => line.Contains("tv sources ") || line.Contains("tv source channel") || line.Contains("tv guide picker")).ToArray() : [];
             Check(errors.Length == 0, "nothing went wrong unseen while the section was drawn" + (errors.Length > 0 ? ": " + errors[0] : ""));
         }
         finally

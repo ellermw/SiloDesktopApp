@@ -204,7 +204,7 @@ internal sealed class AdminTvSourceChannelsDialogs(Page page, AdminTvSourceChann
         catch (Exception error)
         {
             // Another dialog of the app is open, or this one could not be drawn: its question is not asked.
-            LocalLog.AppendException("admin_monitor.txt", error, "tv source channels dialog");
+            LocalLog.AppendException("admin_monitor.txt", error, "tv sources dialog");
             if (!open.Leaving) open.Refuse();
         }
         open.Leave();

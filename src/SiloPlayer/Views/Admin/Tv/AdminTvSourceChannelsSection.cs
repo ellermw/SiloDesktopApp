@@ -163,7 +163,7 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
             _queued = false;
             try { Draw(); }
             // A dispatcher callback must not throw into WinUI's message loop.
-            catch (Exception error) { LocalLog.AppendException("admin_monitor.txt", error, "tv source channels draw"); }
+            catch (Exception error) { LocalLog.AppendException("admin_monitor.txt", error, "tv sources draw"); }
         });
     }
 
