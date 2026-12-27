@@ -42,6 +42,8 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         internal List<Showing>? Schedule { get; init; }
         internal string? Group { get; init; }
         internal bool HasLogo { get; init; }
+        /// <summary>The on_screen_logo the channel is set to show over its picture, as the server writes it.</summary>
+        internal object? ScreenLogo { get; set; }
         /// <summary>Makes the captions inside its pictures, and the services the server has found in them.</summary>
         internal Func<LiveTvCaptions>? Captions { get; init; }
         internal string[] CaptionServices { get; set; } = [];
@@ -209,6 +211,8 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
     internal string Origin { get; }
     internal IReadOnlyList<Channel> Channels { get; }
     internal byte[]? Logo { get; }
+    /// <summary>The image of every channel's on-screen logo.</summary>
+    internal byte[]? ScreenArt { get; init; }
     internal ConcurrentQueue<Call> Calls { get; } = new();
     internal volatile Func<Call, Task>? BeforeReply;
     internal volatile bool SingleStream;
@@ -248,6 +252,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
             Calls.Enqueue(call);
             if (path.StartsWith("/api/v2/tv/live/s/", StringComparison.Ordinal)) await StreamAsync(context, path[18..].Split('/'));
             else if (path.StartsWith("/api/v2/tv/channel-logos/", StringComparison.Ordinal)) await LogoAsync(context);
+            else if (path.StartsWith("/api/v2/artwork/", StringComparison.Ordinal) && ScreenArt != null) await SendAsync(context, 200, "image/png", ScreenArt);
             else if (path.StartsWith("/api/v2/stream/", StringComparison.Ordinal)) await FilmAsync(context, path[15..]);
             else await JsonAsync(context, call);
         }
@@ -333,6 +338,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
                         "playback.max_bitrate_kbps" => MaxBitrateKbps,
                         "tv.last_channel" => LastChannel ?? Channels[0].Id,
                         "tv.timezone" => "Etc/UTC",
+                        "tv.on_screen_logos" => true,
                         _ => null,
                     },
                     source = key == "tv.last_channel" ? "profile_device" : "profile",
@@ -402,6 +408,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
     {
         id = channel.Id, name = channel.Name, number = channel.Number, mode = channel.Schedule == null ? "live" : "scheduled", color = channel.Color, favorite = channel.Favorite, listed = true,
         group = channel.Group, unplayable = channel.Unplayable,
+        on_screen_logo = channel.ScreenLogo, on_screen_logo_url = channel.ScreenLogo == null ? null : "/api/v2/artwork/screen-logo.png?sig=" + Guid.NewGuid().ToString("N"),
         logo_url = Logo != null && (channel.HasLogo || channel == Channels[0]) ? "/api/v2/tv/channel-logos/one.png?sig=" + Guid.NewGuid().ToString("N") : null,
     };
 
