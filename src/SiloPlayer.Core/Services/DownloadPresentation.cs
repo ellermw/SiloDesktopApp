@@ -35,9 +35,10 @@ public static class DownloadPresentation
         var title = episode
             ? First(series?.Title, card?.SeriesTitle) ?? unknown
             : First(card?.Title) ?? unknown;
+        // The download card cannot establish whether an episode still is safe to reveal.
         var poster = episode
             ? Picture((card?.SeriesPosterUrl, card?.SeriesPosterThumbhash), (series?.PosterUrl, series?.PosterThumbhash),
-                (card?.SeasonPosterUrl, card?.SeasonPosterThumbhash), (card?.PosterUrl, card?.PosterThumbhash))
+                (card?.SeasonPosterUrl, card?.SeasonPosterThumbhash))
             : Picture((card?.PosterUrl, card?.PosterThumbhash));
         var meta = new List<string>();
         if (dl.FileSize > 0) meta.Add(Size(dl.FileSize));
@@ -46,7 +47,9 @@ public static class DownloadPresentation
         return new DownloadRowText(title, episode ? EpisodeLine(card, formatDate) : card is { Year: > 0 } ? card.Year.ToString(CultureInfo.InvariantCulture) : "",
             Status(dl.Status, saving), string.Join(" · ", meta), Detail(dl, saving),
             !saving && dl.Status == "preparing" && dl.Preparation is { State: "running", Progress: { } progress }
-                ? Math.Clamp(progress, 0, 1) : null,
+                ? Math.Clamp(progress, 0, 1)
+                : dl.Status is not ("preparing" or "completed") && dl.BytesSent > 0 && dl.BytesSent < dl.FileSize
+                    ? (double)dl.BytesSent / dl.FileSize : null,
             CanSave(dl.Status), dl.Status == "revoked" ? "Remove" : "Delete", poster.Url, poster.Thumbhash);
     }
 
@@ -54,12 +57,12 @@ public static class DownloadPresentation
     {
         if (card == null) return "";
         // A sports league's numbers are synthetic: its air date stands where the numbers would.
-        var code = card.EpisodeLabels == "air_date" && !string.IsNullOrEmpty(card.AirDate) ? formatDate(card.AirDate)
-            : card is { SeasonNumber: { } season, EpisodeNumber: { } number } ? $"S{season} E{number}" : "";
+        var code = EpisodeLabels.AirDate(card.EpisodeLabels, card.AirDate, _ => formatDate(card.AirDate!))
+            ?? (card is { SeasonNumber: { } season, EpisodeNumber: { } number } ? $"S{season} E{number}" : "");
         return string.Join(" · ", new[] { code, card.Title }.Where(part => !string.IsNullOrWhiteSpace(part)));
     }
 
-    public static string Status(string status, bool saving) => saving ? "Downloading" : status switch
+    public static string Status(string? status, bool saving) => saving ? "Downloading" : status switch
     {
         "preparing" => "Preparing",
         "ready" => "Ready",
@@ -68,7 +71,7 @@ public static class DownloadPresentation
         "completed" => "Downloaded",
         "failed" => "Failed",
         "revoked" => "Revoked",
-        "" => "Unknown",
+        null or "" => "Unknown",
         _ => char.ToUpperInvariant(status[0]) + status[1..]
     };
 

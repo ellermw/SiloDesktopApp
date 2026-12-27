@@ -26,7 +26,7 @@ public class Download
     public bool UpdateFrom(Download other)
     {
         var changed = ContentId != other.ContentId || EpisodeId != other.EpisodeId || MediaFileId != other.MediaFileId
-            || FileSize != other.FileSize || Status != other.Status || EffectiveQuality != other.EffectiveQuality
+            || FileSize != other.FileSize || BytesSent != other.BytesSent || Status != other.Status || EffectiveQuality != other.EffectiveQuality
             || DeliveryFormat != other.DeliveryFormat || Revision != other.Revision || CreatedAt != other.CreatedAt
             || DeviceId != other.DeviceId || Preparation != other.Preparation;
         ContentId = other.ContentId; EpisodeId = other.EpisodeId; BatchId = other.BatchId; DeviceId = other.DeviceId;

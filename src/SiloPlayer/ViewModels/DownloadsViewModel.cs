@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Downloads;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.ViewModels;
 
@@ -20,16 +21,18 @@ public partial class DownloadsViewModel : ObservableObject
     private bool _again;
     private bool _againPage;
     private bool _loaded;
-    private ApiIdentityContext? _viewer;
+    private SettingsIdentityContext? _owner;
     private DownloadCapability? _capability;
     private bool? _itemsBatch;
     private readonly Dictionary<string, DownloadCard> _cards = new(StringComparer.Ordinal);
-    // Ids whose title was asked for, answered or not.
+    // Only a card or an explicit missing answer settles a title.
     private readonly HashSet<string> _asked = new(StringComparer.Ordinal);
     // Rows removed while a read that still lists them may be in flight.
     private readonly HashSet<string> _removed = new(StringComparer.Ordinal);
-    // Completions the server has not heard: the file is here whether or not the report arrived.
-    private readonly Dictionary<string, (DateTimeOffset At, int Revision)> _unsent = new(StringComparer.Ordinal);
+    private readonly HashSet<DownloadsApi.StatusReport> _sending = new(ReferenceEqualityComparer.Instance);
+    // A revision identifies the file, not its status. Order reads by dispatch and writes by acknowledgement.
+    private long _sequence;
+    private readonly Dictionary<string, long> _changed = new(StringComparer.Ordinal);
 
     public DownloadsViewModel(DownloadsApi downloadsApi)
     {
@@ -42,6 +45,7 @@ public partial class DownloadsViewModel : ObservableObject
     public event Action<Download>? EntryChanged;
 
     public bool HasLoaded => _loaded;
+    public bool NeedsTitleRetry { get; private set; }
     public bool HasPreparing => Downloads.Any(entry => entry.Status == "preparing");
 
     [ObservableProperty]
@@ -53,13 +57,13 @@ public partial class DownloadsViewModel : ObservableObject
     [ObservableProperty]
     private string? _errorMessage;
 
-    /// <summary>The entry's own card (an episode's, or a movie's), its series' card, and whether both were asked for.</summary>
+    /// <summary>The entry's own card (an episode's, or a movie's), its series' card, and whether both were answered.</summary>
     public (DownloadCard? Card, DownloadCard? Series, bool Read) TitlesFor(Download entry)
     {
         var episode = !string.IsNullOrWhiteSpace(entry.EpisodeId);
-        _cards.TryGetValue(episode ? entry.EpisodeId! : entry.ContentId, out var card);
-        DownloadCard? series = null;
-        if (episode) _cards.TryGetValue(entry.ContentId, out series);
+        var content = entry.ContentId == null ? null : _cards.GetValueOrDefault(entry.ContentId);
+        var card = episode ? _cards.GetValueOrDefault(entry.EpisodeId!) : content;
+        var series = episode ? content : null;
         return (card, series, IdsOf(entry).All(_asked.Contains));
     }
 
@@ -99,9 +103,11 @@ public partial class DownloadsViewModel : ObservableObject
 
     private async Task LoadOnceAsync(bool page, CancellationToken ct)
     {
-        var viewer = _downloadsApi.CaptureViewer();
-        if (_viewer is { } previous && previous != viewer) Reset();
-        _viewer = viewer;
+        var owner = _downloadsApi.CaptureOwner();
+        if (_owner is { } previous && previous != owner) Reset();
+        _owner = owner;
+        var retryingTitles = !page && NeedsTitleRetry;
+        NeedsTitleRetry = false;
         // Keep populated rows visible during a background refresh. Replacing
         // the entire page with a spinner on every visit creates a visible
         // reload even when the cached data is already usable.
@@ -111,29 +117,42 @@ public partial class DownloadsViewModel : ObservableObject
 
         try
         {
-            await SendUnsentReportsAsync(viewer, ct);
+            foreach (var report in _downloadsApi.PendingCompletions(owner))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!_sending.Contains(report)) await SendReportAsync(owner, report, ct);
+            }
+            ct.ThrowIfCancellationRequested();
+            if (!_downloadsApi.IsCurrentOwner(owner)) return;
             var capability = page || _capability == null ? ReadCapabilityAsync(ct) : Task.CompletedTask;
             var batch = page || _itemsBatch == null ? ReadBatchSupportAsync(ct) : Task.CompletedTask;
+            var read = ++_sequence;
             var response = await _downloadsApi.GetDownloadsAsync(ct);
             await capability;
             await batch;
             ct.ThrowIfCancellationRequested();
-            if (!_downloadsApi.IsCurrentViewer(viewer)) return;
+            if (!_downloadsApi.IsCurrentOwner(owner)) return;
 
             var wanted = response.Downloads.SelectMany(IdsOf).Distinct(StringComparer.Ordinal)
                 .Where(id => page || !_asked.Contains(id)).ToList();
             // One request fetches a page of titles, so rows first appear with them. Without it each title
             // is its own read: show the rows and fill their fixed lines as the titles arrive.
-            if (_itemsBatch == true) await ReadCardBatchesAsync(wanted, viewer, ct);
-            Apply(response.Downloads, wanted.ToHashSet(StringComparer.Ordinal));
+            var cards = _itemsBatch == true ? await ReadCardBatchesAsync(wanted, owner, ct) : null;
+            ct.ThrowIfCancellationRequested();
+            if (!_downloadsApi.IsCurrentOwner(owner)) return;
+            _asked.ExceptWith(wanted);
+            if (cards != null) AcceptCards(cards);
+            Apply(response.Downloads, wanted.ToHashSet(StringComparer.Ordinal), read);
             _loaded = true;
             IsLoading = false;
             IsEmpty = Downloads.Count == 0;
-            if (_itemsBatch != true) await ReadCardsOneByOneAsync(wanted, viewer, ct);
+            if (_itemsBatch != true) await ReadCardsOneByOneAsync(wanted, owner, ct);
+            // Give an otherwise idle page one timer retry. Normal events and polls still retry unanswered ids.
+            NeedsTitleRetry = !retryingTitles && _downloadsApi.IsCurrentOwner(owner) && wanted.Any(id => !_asked.Contains(id));
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || !_downloadsApi.IsCurrentOwner(owner))
         {
-            // The page was left.
+            // The page or its owner was left.
         }
         catch (Exception ex)
         {
@@ -158,7 +177,7 @@ public partial class DownloadsViewModel : ObservableObject
         Downloads.Clear();
         _cards.Clear();
         _asked.Clear();
-        _unsent.Clear();
+        _changed.Clear();
         _capability = null;
         _itemsBatch = null;
         _loaded = false;
@@ -177,39 +196,50 @@ public partial class DownloadsViewModel : ObservableObject
         catch (Exception) when (!ct.IsCancellationRequested) { _itemsBatch = null; }
     }
 
-    private async Task ReadCardBatchesAsync(List<string> ids, ApiIdentityContext viewer, CancellationToken ct)
+    private void AcceptCards(Dictionary<string, DownloadCard?> answers)
     {
-        foreach (var chunk in ids.Chunk(CardBatch))
+        foreach (var (id, card) in answers)
         {
-            try
-            {
-                var read = await _downloadsApi.GetCardsAsync(chunk, ct);
-                if (!_downloadsApi.IsCurrentViewer(viewer)) return;
-                foreach (var card in read.Items) _cards[card.ContentId] = card;
-                foreach (var id in read.MissingIds) _cards.Remove(id);
-            }
-            catch (Exception) when (!ct.IsCancellationRequested) { /* The rows stand without these titles. */ }
-            _asked.UnionWith(chunk);
+            if (card == null) _cards.Remove(id);
+            else _cards[id] = card;
+            _asked.Add(id);
         }
     }
 
-    private async Task ReadCardsOneByOneAsync(List<string> ids, ApiIdentityContext viewer, CancellationToken ct)
+    private async Task<Dictionary<string, DownloadCard?>> ReadCardBatchesAsync(List<string> ids, SettingsIdentityContext owner, CancellationToken ct)
+    {
+        var answers = new Dictionary<string, DownloadCard?>(StringComparer.Ordinal);
+        foreach (var chunk in ids.Chunk(CardBatch))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!_downloadsApi.IsCurrentOwner(owner)) break;
+            try
+            {
+                var read = await _downloadsApi.GetCardsAsync(owner, chunk, ct);
+                foreach (var card in read.Items) answers[card.ContentId] = card;
+                foreach (var id in read.MissingIds) answers[id] = null;
+            }
+            catch (Exception) when (!ct.IsCancellationRequested) { /* Retry unanswered ids on the next read. */ }
+        }
+        return answers;
+    }
+
+    private async Task ReadCardsOneByOneAsync(List<string> ids, SettingsIdentityContext owner, CancellationToken ct)
     {
         foreach (var chunk in ids.Chunk(6))
         {
+            ct.ThrowIfCancellationRequested();
+            if (!_downloadsApi.IsCurrentOwner(owner)) return;
+            var answers = new Dictionary<string, DownloadCard?>(StringComparer.Ordinal);
             await Task.WhenAll(chunk.Select(async id =>
             {
-                try
-                {
-                    var card = await _downloadsApi.GetCardAsync(id, ct);
-                    if (_downloadsApi.IsCurrentViewer(viewer)) _cards[id] = card;
-                }
-                catch (ApiException ex) when (ex.StatusCode == 404) { _cards.Remove(id); }
-                catch (Exception) when (!ct.IsCancellationRequested) { /* The row stands without this title. */ }
+                try { answers[id] = await _downloadsApi.GetCardAsync(owner, id, ct); }
+                catch (ApiException ex) when (ex.StatusCode == 404) { answers[id] = null; }
+                catch (Exception) when (!ct.IsCancellationRequested) { /* Retry on the next read. */ }
             }));
             ct.ThrowIfCancellationRequested();
-            if (!_downloadsApi.IsCurrentViewer(viewer)) return;
-            _asked.UnionWith(chunk);
+            if (!_downloadsApi.IsCurrentOwner(owner)) return;
+            AcceptCards(answers);
             var read = chunk.ToHashSet(StringComparer.Ordinal);
             foreach (var entry in Downloads.Where(entry => IdsOf(entry).Any(read.Contains)).ToList())
                 EntryChanged?.Invoke(entry);
@@ -217,12 +247,18 @@ public partial class DownloadsViewModel : ObservableObject
     }
 
     // Rows are matched by id and keep their object, so the list moves nothing that did not move.
-    private void Apply(List<Download> entries, HashSet<string> reread)
+    private void Apply(List<Download> entries, HashSet<string> reread, long read)
     {
         var incoming = entries.Where(entry => !_removed.Contains(entry.Id)).DistinctBy(entry => entry.Id).ToList();
         var ids = incoming.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
         for (var index = Downloads.Count - 1; index >= 0; index--)
-            if (!ids.Contains(Downloads[index].Id)) Downloads.RemoveAt(index);
+        {
+            var id = Downloads[index].Id;
+            if (ids.Contains(id)) continue;
+            if (_changed.GetValueOrDefault(id) > read) { _again = true; continue; }
+            _changed.Remove(id);
+            Downloads.RemoveAt(index);
+        }
         for (var index = 0; index < incoming.Count; index++)
         {
             var found = -1;
@@ -230,6 +266,7 @@ public partial class DownloadsViewModel : ObservableObject
                 if (Downloads[at].Id == incoming[index].Id) found = at;
             if (found < 0)
             {
+                _changed[incoming[index].Id] = read;
                 Downloads.Insert(index, incoming[index]);
                 continue;
             }
@@ -240,55 +277,78 @@ public partial class DownloadsViewModel : ObservableObject
                 Downloads.RemoveAt(found);
                 Downloads.Insert(index, row);
             }
-            if (row.UpdateFrom(incoming[index]) | IdsOf(row).Any(reread.Contains)) EntryChanged?.Invoke(row);
+            var next = incoming[index];
+            var overlap = next.Revision == row.Revision && _changed.GetValueOrDefault(row.Id) > read;
+            // Either answer could be newer on the server. Reconcile even when the write replied first.
+            if (overlap && (next.Status != row.Status || next.Preparation != row.Preparation || next.BytesSent != row.BytesSent))
+                _again = true;
+            var changed = next.Revision >= row.Revision && !overlap && row.UpdateFrom(next);
+            if (changed) _changed[row.Id] = read;
+            if (changed || IdsOf(row).Any(reread.Contains)) EntryChanged?.Invoke(row);
         }
     }
 
-    private void Take(Download updated)
+    private Task ReconcileAsync()
+    {
+        if (!_loadInProgress) return RefreshAsync(page: false, _token);
+        // A retry can be part of the current load; never await that load from itself.
+        _again = true;
+        return Task.CompletedTask;
+    }
+
+    private async Task TakeAsync(Download updated, long sent)
     {
         var row = Downloads.FirstOrDefault(entry => entry.Id == updated.Id);
-        if (row != null && row.UpdateFrom(updated)) EntryChanged?.Invoke(row);
+        if (row == null || updated.Revision < row.Revision) return;
+        if (updated.Revision == row.Revision && _changed.GetValueOrDefault(row.Id) > sent)
+        {
+            if (row.Status != updated.Status) await ReconcileAsync();
+            return;
+        }
+        _changed[row.Id] = ++_sequence;
+        if (row.UpdateFrom(updated)) EntryChanged?.Invoke(row);
     }
 
     /// <summary>
     /// Tells the server this device started or finished saving the bytes of <paramref name="revision"/>.
     /// Sent only to a server with ordered status, for this device's own entry, by the viewer who saved.
     /// </summary>
-    public Task ReportStatusAsync(Download entry, string status, int revision, ApiIdentityContext viewer)
-        => _capability?.OrderedStatus != true || string.IsNullOrEmpty(entry.DeviceId) || revision < 1
-            || !_downloadsApi.IsCurrentViewer(viewer)
-            ? Task.CompletedTask
-            : SendReportAsync(entry.Id, status, DateTimeOffset.UtcNow, revision, viewer, CancellationToken.None);
-
-    private async Task SendReportAsync(string id, string status, DateTimeOffset at, int revision, ApiIdentityContext viewer, CancellationToken ct)
+    public Task ReportStatusAsync(Download entry, string status, int revision, ApiIdentityContext viewer, Task? after = null)
     {
+        if (_capability?.OrderedStatus != true || string.IsNullOrEmpty(entry.DeviceId) || revision < 1
+            || _owner is not { } owner || owner.Identity != viewer || !_downloadsApi.IsCurrentOwner(owner))
+            return Task.CompletedTask;
+        var report = new DownloadsApi.StatusReport(entry.Id, status, DateTimeOffset.UtcNow, revision);
+        // Queue at commit, not after a potentially slow downloading acknowledgement.
+        if (status == "completed" && !_downloadsApi.QueueCompletion(owner, report)) return Task.CompletedTask;
+        return SendReportAsync(owner, report, CancellationToken.None, after);
+    }
+
+    private async Task SendReportAsync(SettingsIdentityContext owner, DownloadsApi.StatusReport report, CancellationToken ct, Task? after = null)
+    {
+        _sending.Add(report);
         try
         {
-            var updated = await _downloadsApi.ReportStatusAsync(id, status, at, revision, ct);
-            if (status == "completed") _unsent.Remove(id);
-            if (_downloadsApi.IsCurrentViewer(viewer)) Take(updated);
+            if (after != null) await after;
+            var sent = ++_sequence;
+            var updated = await _downloadsApi.ReportStatusAsync(owner, report, ct);
+            if (_downloadsApi.IsCurrentOwner(owner)) await TakeAsync(updated, sent);
         }
         catch (ApiException ex) when (ex.StatusCode == 409)
         {
-            // The entry was replaced: these bytes are no longer the ones it names.
-            _unsent.Remove(id);
-            if (!_loadInProgress) await RefreshAsync(page: false, _token);
+            if (_downloadsApi.IsCurrentOwner(owner)) await ReconcileAsync();
         }
-        catch (ApiException ex) when (ex.StatusCode is >= 400 and < 500 and not (401 or 408 or 429))
-        {
-            _unsent.Remove(id);
-        }
-        catch (Exception)
-        {
-            // Sent again with the same time and revision before the next read.
-            if (status == "completed" && _downloadsApi.IsCurrentViewer(viewer)) _unsent[id] = (at, revision);
-        }
+        catch (Exception) { /* Retryable completions stay in the shared API until the next read. */ }
+        finally { _sending.Remove(report); }
     }
 
-    private async Task SendUnsentReportsAsync(ApiIdentityContext viewer, CancellationToken ct)
+    public ApiRequestContext SaveAuthority => _downloadsApi.CaptureSaveAuthority();
+    public bool IsCurrentOwner => _owner is { } owner && _downloadsApi.IsCurrentOwner(owner);
+
+    public Task ReportStartedAsync(Download entry, int revision, ApiIdentityContext viewer, HttpResponseMessage response)
     {
-        foreach (var (id, report) in _unsent.ToList())
-            await SendReportAsync(id, "completed", report.At, report.Revision, viewer, ct);
+        DownloadFileTransfer.EnsureSuccessfulResponse(response);
+        return entry.Status == "completed" ? Task.CompletedTask : ReportStatusAsync(entry, "downloading", revision, viewer);
     }
 
     public bool CanPrepareAgain => _capability?.PrepareAgain == true;
@@ -296,25 +356,69 @@ public partial class DownloadsViewModel : ObservableObject
     /// <summary>Asks the server to prepare a cleaned-up file again; answers the entry as it now stands.</summary>
     public async Task<Download> PrepareAgainAsync(string id, CancellationToken cancellationToken)
     {
-        var updated = await _downloadsApi.PrepareAgainAsync(id, cancellationToken);
-        Take(updated);
-        return updated;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_owner is not { } owner) throw new OperationCanceledException();
+        var context = _downloadsApi.RequestFor(owner);
+        var sent = ++_sequence;
+        var updated = await _downloadsApi.PrepareAgainAsync(context, id, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_downloadsApi.RequestFor(owner) != context) throw new OperationCanceledException();
+        await TakeAsync(updated, sent);
+        return Downloads.FirstOrDefault(entry => entry.Id == id) ?? updated;
+    }
+
+    public async Task<(bool Error, string Message)> ResolveConflictAsync(string id, CancellationToken ct)
+    {
+        const string unavailable = "This download can no longer be saved. It was revoked or is no longer available.";
+        if (!CanPrepareAgain)
+        {
+            await ReconcileAsync();
+            return (true, "This file is no longer ready. Refresh Downloads or request it again.");
+        }
+        try
+        {
+            var entry = await PrepareAgainAsync(id, ct);
+            if (entry.Status == "preparing")
+            {
+                await ReconcileAsync();
+                return (false, "The server removed its prepared copy and is preparing the file again. Save it when it is ready.");
+            }
+            if (DownloadPresentation.CanSave(entry.Status)) return (false, "The file is ready. Try saving it again.");
+            if (entry.Status == "revoked") return (true, unavailable);
+            if (entry.Status == "failed") return (true, "Preparation failed. Remove it and download it again.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return (false, ""); }
+        catch (ApiException ex) when (ex.StatusCode == 429) { return (true, DownloadFileTransfer.LimitMessage); }
+        catch (ApiException ex) when (ex.StatusCode == 501)
+        {
+            return (true, "The server can no longer prepare this quality. Remove the download and request it again.");
+        }
+        catch (ApiException ex) when (ex.StatusCode is 403 or 404)
+        {
+            await ReconcileAsync();
+            return (true, unavailable);
+        }
+        catch (Exception) { /* The server may have accepted the request before the connection failed. */ }
+        if (!ct.IsCancellationRequested && IsCurrentOwner) await ReconcileAsync();
+        return (true, "Could not confirm file preparation. Check Downloads and try again.");
     }
 
     [RelayCommand]
-    private async Task DeleteDownloadAsync(string id, CancellationToken cancellationToken)
+    public async Task DeleteDownloadAsync(string id, CancellationToken cancellationToken)
     {
+        var owner = _owner ?? _downloadsApi.CaptureOwner();
+        if (!_downloadsApi.IsCurrentOwner(owner)) return;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         try
         {
             await _downloadsApi.DeleteDownloadAsync(id, cancellationToken);
-            Remove(id);
+            Remove(id, owner);
         }
         catch (ApiException ex) when (ex.StatusCode == 404)
         {
             // Hidden titles and missing records both return 404. Retire only
             // this viewer's stale row; this does not confirm server deletion.
-            Remove(id);
+            Remove(id, owner);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -329,10 +433,12 @@ public partial class DownloadsViewModel : ObservableObject
         }
     }
 
-    private void Remove(string id)
+    private void Remove(string id, SettingsIdentityContext owner)
     {
+        if (!_downloadsApi.IsCurrentOwner(owner)) return;
         _removed.Add(id);
-        _unsent.Remove(id);
+        _changed.Remove(id);
+        _downloadsApi.ForgetCompletion(owner, id);
         var item = Downloads.FirstOrDefault(d => d.Id == id);
         if (item != null)
             Downloads.Remove(item);

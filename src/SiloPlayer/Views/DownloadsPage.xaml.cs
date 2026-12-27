@@ -15,7 +15,14 @@ public sealed partial class DownloadsPage : Page
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
     public DownloadsViewModel ViewModel { get; }
     private bool _viewUpdateQueued;
-    private readonly Dictionary<string, CancellationTokenSource> _activeSaves = [];
+    private sealed class ActiveSave(DownloadsPage page, CancellationTokenSource cancellation, ApiRequestContext authority)
+    {
+        public DownloadsPage Page { get; set; } = page;
+        public CancellationTokenSource Cancellation { get; } = cancellation;
+        public ApiRequestContext Authority { get; } = authority;
+    }
+    private readonly Dictionary<string, ActiveSave> _activeSaves = [];
+    private Frame? _host;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _poll;
     private CancellationTokenSource? _shown;
     private EventChannelClient? _events;
@@ -43,7 +50,19 @@ public sealed partial class DownloadsPage : Page
     {
         // Content that is moved gets Unloaded after Loaded; it has not left.
         if (IsLoaded) return;
-        foreach (var cancellation in _activeSaves.Values) cancellation.Cancel();
+        // Reconnect catch-up remounts this page. Keep the transfer and its Cancel button together.
+        foreach (var (id, save) in _activeSaves.ToArray())
+        {
+            if (_host?.Content is DownloadsPage next && next != this && next.ViewModel.SaveAuthority == save.Authority
+                && next._activeSaves.TryAdd(id, save))
+            {
+                _activeSaves.Remove(id);
+                save.Page = next;
+                next.ShowRows();
+            }
+            else save.Cancellation.Cancel();
+        }
+        _host = null;
         _poll.Stop();
         _shown?.Cancel();
         _shown = null;
@@ -56,6 +75,7 @@ public sealed partial class DownloadsPage : Page
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
         if (_shown != null) return;
+        _host = Frame;
         _shown = new CancellationTokenSource();
         _events = App.Services.GetService<EventChannelClient>();
         if (_events != null)
@@ -115,8 +135,8 @@ public sealed partial class DownloadsPage : Page
             ItemCountLabel.Text = count == 1 ? "file" : "files";
         }
 
-        // Only a preparing entry changes on its own, and only a page on screen needs to know.
-        if (_shown != null && ViewModel.HasPreparing)
+        // Idle pages get one retry for a failed catalog read, not a permanent poll.
+        if (_shown != null && (ViewModel.HasPreparing || ViewModel.NeedsTitleRetry))
         {
             if (!_poll.IsRunning) _poll.Start();
         }
@@ -163,26 +183,26 @@ public sealed partial class DownloadsPage : Page
     {
         if (_activeSaves.TryGetValue(downloadId, out var activeSave))
         {
-            activeSave.Cancel();
+            activeSave.Cancellation.Cancel();
             return;
         }
 
         var dl = ViewModel.Downloads.FirstOrDefault(d => d.Id == downloadId);
-        if (dl == null) return;
+        if (dl == null || !ViewModel.IsCurrentOwner) return;
 
         using var cancellation = new CancellationTokenSource();
-        _activeSaves.Add(downloadId, cancellation);
+        var save = new ActiveSave(this, cancellation, ViewModel.SaveAuthority);
+        _activeSaves.Add(downloadId, save);
         ShowRow(dl);
         ViewModel.ErrorMessage = null;
         var toast = App.Services.GetRequiredService<Services.ToastService>();
         var apiClient = App.Services.GetRequiredService<SiloApiClient>();
-        var context = apiClient.CaptureContext();
         var viewer = apiClient.CaptureIdentityContext();
-        var reporting = Task.CompletedTask;
+        Task? completion = null;
         string? selectedPath = null;
         void EnsureCurrentContext()
         {
-            if (!apiClient.IsCurrentContext(context)) cancellation.Cancel();
+            if (ViewModel.SaveAuthority != save.Authority) cancellation.Cancel();
             cancellation.Token.ThrowIfCancellationRequested();
         }
 
@@ -193,10 +213,12 @@ public sealed partial class DownloadsPage : Page
             string suggestedName;
             long? contentLength;
             // Probe the delivered file without holding a GET open during the picker.
-            using (var metadataRequest = apiClient.CreateAuthenticatedRequest(HttpMethod.Head, downloadPath))
+            using var metadataRequest = apiClient.CreateAuthenticatedRequest(HttpMethod.Head, downloadPath);
+            EnsureCurrentContext();
             using (var metadata = await httpClient.SendAsync(metadataRequest,
                 HttpCompletionOption.ResponseHeadersRead, cancellation.Token))
             {
+                EnsureCurrentContext();
                 DownloadFileTransfer.EnsureSuccessfulResponse(metadata);
                 suggestedName = DownloadFileTransfer.GetSuggestedFileName(metadata.Content.Headers);
                 contentLength = metadata.Content.Headers.ContentLength;
@@ -215,18 +237,18 @@ public sealed partial class DownloadsPage : Page
 
             // The bytes about to be read are this revision's; a finished entry already has its file.
             var revision = dl.Revision;
-            if (dl.Status != "completed") reporting = ViewModel.ReportStatusAsync(dl, "downloading", revision, viewer);
 
             // Download the file from the server
             using var request = apiClient.CreateAuthenticatedRequest(HttpMethod.Get, downloadPath);
+            EnsureCurrentContext();
             using var response = await httpClient.SendAsync(
                 request,
                 HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
             EnsureCurrentContext();
+            var reporting = ViewModel.ReportStartedAsync(dl, revision, viewer, response);
             await DownloadFileTransfer.SaveAsync(response, file.Path, cancellation.Token, EnsureCurrentContext, contentLength);
+            completion = ViewModel.ReportStatusAsync(dl, "completed", revision, viewer, after: reporting);
             toast.Success("Download saved to disk.");
-            await reporting;
-            await ViewModel.ReportStatusAsync(dl, "completed", revision, viewer);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -240,7 +262,8 @@ public sealed partial class DownloadsPage : Page
         }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
         {
-            await ResolveConflictAsync(downloadId, DownloadFileTransfer.GetEmptyDestinationNotice(selectedPath), viewer, cancellation.Token);
+            if (!cancellation.IsCancellationRequested && ViewModel.SaveAuthority == save.Authority)
+                await save.Page.ResolveConflictAsync(downloadId, DownloadFileTransfer.GetEmptyDestinationNotice(selectedPath), save.Authority, cancellation.Token);
         }
         catch (Exception ex)
         {
@@ -250,45 +273,27 @@ public sealed partial class DownloadsPage : Page
         }
         finally
         {
-            _activeSaves.Remove(downloadId);
-            ShowRow(dl);
-            QueueViewUpdate();
+            save.Page._activeSaves.Remove(downloadId);
+            if (save.Page == this) ShowRow(dl);
+            else save.Page.ShowRows();
+            save.Page.QueueViewUpdate();
         }
+
+        // Status delivery is not part of the cancellable file transfer.
+        if (completion != null) await completion;
+        if (save.Page != this && save.Page.ViewModel.SaveAuthority == save.Authority)
+            await save.Page.RefreshAsync(page: false);
     }
 
     // The file route refuses with 409 when the server cleaned up its prepared copy, and when the entry
     // can no longer be served. A HEAD answer has no body, so asking to prepare tells them apart.
-    private async Task ResolveConflictAsync(string downloadId, string notice, ApiIdentityContext viewer, CancellationToken ct)
+    private async Task ResolveConflictAsync(string downloadId, string notice, ApiRequestContext authority, CancellationToken ct)
     {
+        var result = await ViewModel.ResolveConflictAsync(downloadId, ct);
+        if (ct.IsCancellationRequested || ViewModel.SaveAuthority != authority) return;
         var toast = App.Services.GetRequiredService<Services.ToastService>();
-        if (ViewModel.CanPrepareAgain)
-        {
-            try
-            {
-                var entry = await ViewModel.PrepareAgainAsync(downloadId, ct);
-                if (entry.Status == "preparing")
-                {
-                    toast.Info("The server removed its prepared copy and is preparing the file again. Save it when it is ready." + notice);
-                    await RefreshAsync(page: false);
-                    return;
-                }
-            }
-            catch (OperationCanceledException) { return; }
-            catch (ApiException ex) when (ex.StatusCode == 429)
-            {
-                toast.Error(DownloadFileTransfer.LimitMessage + notice);
-                return;
-            }
-            catch (ApiException ex) when (ex.StatusCode == 501)
-            {
-                toast.Error("The server can no longer prepare this quality. Remove the download and request it again." + notice);
-                return;
-            }
-            catch (Exception) { /* Refused like the file itself. */ }
-        }
-        if (!App.Services.GetRequiredService<SiloApiClient>().IsCurrentIdentityContext(viewer)) return;
-        toast.Error("This download can no longer be saved. It was revoked or is no longer available." + notice);
-        await RefreshAsync(page: false);
+        if (result.Error) toast.Error(result.Message + notice);
+        else toast.Info(result.Message + notice);
     }
 
     private static Windows.Storage.Pickers.FileSavePicker CreateDownloadPicker(string suggestedName)
@@ -301,7 +306,7 @@ public sealed partial class DownloadsPage : Page
 
     private async void RemoveRequested(string downloadId)
     {
-        await ViewModel.DeleteDownloadCommand.ExecuteAsync(downloadId);
+        await ViewModel.DeleteDownloadAsync(downloadId, CancellationToken.None);
         if (ViewModel.ErrorMessage is { } error)
             App.Services.GetRequiredService<Services.ToastService>().Error(error);
     }
@@ -309,8 +314,7 @@ public sealed partial class DownloadsPage : Page
     private static string FormatDate(string value)
     {
         // A calendar date (an episode's air date) has no time zone to move it.
-        if (value.Length == 10 && DateOnly.TryParseExact(value, "yyyy-MM-dd", out var day))
-            return DateTimeDisplay.FormatDate(new DateTimeOffset(day.ToDateTime(new TimeOnly(12, 0))), medium: true);
+        if (value.Length == 10) return DateTimeDisplay.EpisodeAirDate("air_date", value) ?? value;
         return DateTimeOffset.TryParse(value, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AssumeUniversal, out var instant)
             ? DateTimeDisplay.FormatDate(instant.ToLocalTime(), medium: true) : value;
