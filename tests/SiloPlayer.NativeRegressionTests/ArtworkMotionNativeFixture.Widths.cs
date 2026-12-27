@@ -128,6 +128,18 @@ internal static partial class ArtworkMotionNativeFixture
             Renew("fresh");
             await Until(() => wire.Requests[path] >= 2 && !ReferenceEquals(Active().Source, shown) && Settled());
             Check(Same(bounds, Bounds(hero, row)), "hero retries the same width with a renewed link");
+
+            var previous = Active().Source;
+            var first = Item("hero-first", "w100");
+            first.BackdropUrl += "?sig=expired";
+            var single = new ObservableCollection<MediaItem>([first]);
+            hero.ItemsSource = single;
+            await Until(() => wire.Requests.ContainsKey(new Uri(Address("hero-first", "w100")).AbsolutePath) &&
+                typeof(HeroCarousel).GetField("_requestedBackdropUrl", hidden)!.GetValue(hero) == null);
+            MediaItemCollectionReconciler.Apply(single, [Item("hero-first", "w500")]);
+            await Until(() => wire.Requests.ContainsKey(new Uri(Address("hero-first", "w500")).AbsolutePath) &&
+                !ReferenceEquals(Active().Source, previous) && Settled());
+            Check(ReferenceEquals(first, single[0]), "a wider link recovers the same slide after its first backdrop failed");
         }
 
         static string Address(string kind, string size) => $"https://artwork-motion.invalid/art/large-poster-wider-{kind}/{size}.r1.webp";

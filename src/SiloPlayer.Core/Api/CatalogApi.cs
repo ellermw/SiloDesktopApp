@@ -107,6 +107,9 @@ public partial class CatalogApi(SiloApiClient client)
     public Task<HomeLayoutResponse> GetLibraryLayoutAsync(int libraryId, CancellationToken ct = default)
         => ReadLibraryPinMetadataAsync<HomeLayoutResponse>(libraryId, false, ct);
 
+    public bool NeedsWiderGridPosters(string? snapshot, double? gridPosterWidth)
+        => client.Artwork.NeedsWiderGridPosters(snapshot, gridPosterWidth);
+
     public Task<CatalogResponse> GetCatalogAsync(
         int? libraryId,
         string? sort = null, string? order = null,

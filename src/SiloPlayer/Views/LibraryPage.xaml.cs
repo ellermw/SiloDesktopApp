@@ -3386,12 +3386,17 @@ public sealed partial class LibraryPage : Page,
 
     private void ApplyPosterWidth(double? width)
     {
+        var previousWidth = GetGridLayout().ItemWidth;
         _posterWidthOverride = width;
         ViewModel.GridPosterWidth = width;
         ResizeAudiobookSeriesCards();
         UpdateVirtualGridMetrics();
         QueueRenderVirtualGrid(force: true);
         ScheduleVisibleRangeLoad(force: true);
+        // A cursor fixes the artwork width for every page. Only an explicit enlargement
+        // past the current size needs a fresh snapshot; keep the mounted cards and scroll.
+        if (GetGridLayout().ItemWidth > previousWidth && ViewModel.NeedsWiderGridPosters)
+            QueueCatalogContentRefresh(_stateSettings.CaptureContext(), ViewModel.Library?.Id);
         var settings = App.Services.GetRequiredService<SettingsService>();
         var saved = settings.Load();
         saved.LibraryPosterWidth = width;

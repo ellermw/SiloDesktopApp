@@ -193,6 +193,19 @@ public sealed class ArtworkWidthReadTests
         Assert.Equal("poster_width=172", Widths(wire.Requests[2]));
     }
 
+    [Theory]
+    [InlineData("{\"error\":\"invalid_cursor\"}", 1)]
+    [InlineData("{\"error\":\"bad_request\",\"errors\":[{\"location\":\"query.sort\"}]}", 1)]
+    [InlineData("{\"error\":\"bad_request\"}", 2)]
+    public async Task ValidationAndFailedPlainRetriesKeepWidths(string problem, int expectedReads)
+    {
+        using var wire = new Wire { CatalogProblem = problem }; var client = wire.Client(widths: true);
+        var error = await Assert.ThrowsAsync<ApiException>(() => new CatalogApi(client).GetCatalogAsync(1));
+        Assert.Equal(400, error.StatusCode);
+        Assert.Equal(expectedReads, wire.Requests.Count);
+        Assert.Equal("poster_width=115", client.Artwork.Query(ArtworkSurface.Grid));
+    }
+
     [Fact]
     public async Task LaterPagesRepeatTheWidthsTheirCursorWasIssuedFor()
     {
@@ -292,6 +305,7 @@ public sealed class ArtworkWidthReadTests
         public HttpStatusCode CapabilityStatus { get; init; } = HttpStatusCode.OK;
         public bool FailFirstCapability { get; init; }
         public bool RejectWidths { get; init; }
+        public string? CatalogProblem { get; init; }
 
         public SiloApiClient Client(bool widths)
         {
@@ -320,6 +334,11 @@ public sealed class ArtworkWidthReadTests
                 body = status == HttpStatusCode.OK
                     ? """{"state":"available","allowed":true,"slot_width_params":{"poster":"poster_width","backdrop":"backdrop_width"},"widths":{"poster":{"small":300,"medium":500,"large":1000}},"revision":"1"}"""
                     : """{"error":"unavailable","message":"no"}""";
+            }
+            else if (uri.AbsolutePath == "/api/v2/catalog" && CatalogProblem is { } problem)
+            {
+                status = HttpStatusCode.BadRequest;
+                body = problem;
             }
             else if (RejectWidths && Widths(uri).Length != 0)
             {

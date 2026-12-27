@@ -12,6 +12,62 @@ namespace SiloPlayer.Tests;
 public sealed class LibraryCursorScopeTests
 {
     [Fact]
+    public async Task RetiredSizedCursorRecoversWithoutReplayingOrClearingSavedWidths()
+    {
+        using var wire = new SignedCatalog(); var model = Create(wire, "movie");
+        var artwork = wire.Client.Artwork;
+        artwork.Window = new(1440, 900, 1.5);
+        artwork.SetCapabilities(wire.Client.BaseUrl, ArtworkWidthSelectorTests.Capabilities());
+        var changes = 0;
+        artwork.CapabilitiesChanged += (_, _) => changes++;
+        await model.LoadInitialWindowAsync();
+        wire.ScopeVersion++;
+        await model.LoadWindowAsync(623, 60, force: true);
+
+        Assert.Null(model.ErrorMessage);
+        Assert.NotNull(model.GetWindowItem(623));
+        Assert.Equal(1, wire.InvalidCursors);
+        Assert.Equal(0, changes);
+        Assert.False(artwork.IsRefused);
+        Assert.DoesNotContain(wire.Requests, uri => uri.AbsolutePath == "/api/v2/images/capabilities");
+        var windows = wire.Requests.Where(uri => uri.Query.Contains("skip_total=true")).ToArray();
+        Assert.Equal(3, windows.Length);
+        Assert.Contains("cursor=", windows[1].Query);
+        Assert.DoesNotContain("cursor=", windows[2].Query);
+        Assert.All(windows, uri => Assert.Contains("poster_width=172", uri.Query));
+    }
+
+    [Fact]
+    public async Task EnlargingGridPostersRefreshesTheVisibleWindowAndSizesLaterPages()
+    {
+        using var wire = new SignedCatalog(); var model = Create(wire, "movie");
+        wire.Client.Artwork.Window = new(1440, 900, 1.5);
+        wire.Client.Artwork.SetCapabilities(wire.Client.BaseUrl, ArtworkWidthSelectorTests.Capabilities());
+        await model.LoadInitialWindowAsync();
+        var original = model.GetWindowItem(0);
+        Assert.NotNull(original);
+        Assert.Contains(wire.Requests, uri => uri.Query.Contains("poster_width=172"));
+        model.GridPosterWidth = 180;
+        Assert.False(model.NeedsWiderGridPosters); // still covered by the 300px file
+        model.GridPosterWidth = 300;
+        Assert.True(model.NeedsWiderGridPosters);
+        var start = wire.Requests.Count;
+        Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed,
+            await model.RefreshInPlaceAsync(0, 40, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged));
+        Assert.NotSame(original, model.GetRenderableWindowItem(0));
+        Assert.False(model.NeedsWiderGridPosters);
+        model.GridPosterWidth = 150;
+        Assert.False(model.NeedsWiderGridPosters);
+        await model.EnsureRangeLoadedAsync(623, 682);
+        Assert.NotNull(model.GetWindowItem(623));
+        Assert.Equal(0, wire.InvalidCursors);
+        var reads = wire.Requests.Skip(start).Where(uri => uri.AbsolutePath == "/api/v2/catalog").ToArray();
+        Assert.DoesNotContain("cursor=", reads[0].Query);
+        Assert.Contains("cursor=", reads[^1].Query);
+        Assert.All(reads, uri => Assert.Contains("poster_width=428", uri.Query));
+    }
+
+    [Fact]
     public async Task RejectedWindowCursorIsRetiredAndViewportReloadsUnderFreshScope()
     {
         using var wire = new SignedCatalog(); var model = Create(wire, "series");
@@ -298,6 +354,7 @@ public sealed class LibraryCursorScopeTests
     {
         private static readonly byte[] Key = Encoding.UTF8.GetBytes("isolated-catalog-fixture-key");
         public SiloApiClient Client { get; }
+        public List<Uri> Requests { get; } = [];
         public int InvalidCursors;
         public bool PartialFirst;
         public int ScopeVersion;
@@ -314,6 +371,7 @@ public sealed class LibraryCursorScopeTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Reads++;
+            Requests.Add(request.RequestUri!);
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/search/capabilities")) return await Reply(new { letter_index = LetterSupport });
             if (path.EndsWith("/catalog/letters"))

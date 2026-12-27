@@ -1033,7 +1033,7 @@ public partial class SiloApiClient
             var refusedRefreshesSeen = Volatile.Read(ref _refusedRefreshes);
             try
             {
-                await BufferUnauthorizedBodyAsync(response, transport.Timeout, ct).ConfigureAwait(false);
+                await BufferProblemBodyAsync(response, transport.Timeout, ct).ConfigureAwait(false);
                 await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
             }
             catch
@@ -1133,11 +1133,24 @@ public partial class SiloApiClient
             if (owner.AuthenticationGeneration != sentAuthenticationGeneration || owner.RequestContextGeneration != sentRequestContextGeneration ||
                 !uri.OriginalString.StartsWith(owner.BaseUrl + "/api/v2/", StringComparison.Ordinal)) return response;
             var path = uri.OriginalString[owner.BaseUrl.Length..];
+            // TV's logo_width belongs to the lineup API, not the images capability.
+            if (path.StartsWith("/api/v2/tv/", StringComparison.Ordinal)) return response;
             if (request.Method != HttpMethod.Get &&
                 !(request.Method == HttpMethod.Post && path.StartsWith("/api/v2/catalog/query?", StringComparison.Ordinal))) return response;
             var plain = Services.ArtworkWidths.WithoutWidths(path);
             if (plain == path) return response;
 
+            try
+            {
+                await BufferProblemBodyAsync(response, transport.Timeout, ct).ConfigureAwait(false);
+                if (!MayBeWidthRejection(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), uri.Query))
+                    return response;
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
             response.Dispose();
             using var retry = CreateContextBoundRequest(owner, request.Method, plain, null);
             if (contentBytes != null)
@@ -1145,15 +1158,48 @@ public partial class SiloApiClient
                 retry.Content = new ByteArrayContent(contentBytes);
                 retry.Content.Headers.ContentType = contentType;
             }
-            if (Artwork.Reject(owner.BaseUrl)) _ = new ImagesApi(this).RefreshAfterRejectionAsync(owner);
             response = await SendWithRetryAsync(retry, ct, allowTokenRefresh, transport).ConfigureAwait(false);
             response.RequestMessage = retry;
+            // Only a successful read without widths establishes that the capability was stale.
+            if (response.IsSuccessStatusCode && IsCurrentContext(owner) && Artwork.Reject(owner.BaseUrl))
+                _ = new ImagesApi(this).RefreshAfterRejectionAsync(owner);
         }
 
         return response;
     }
 
-    private static async Task BufferUnauthorizedBodyAsync(HttpResponseMessage response, TimeSpan transportTimeout, CancellationToken ct)
+    private static bool MayBeWidthRejection(byte[] body, string query)
+    {
+        try
+        {
+            using var problem = JsonDocument.Parse(body);
+            var root = problem.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            string? Text(string key) => root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            var type = Text("type")?.Split(['?', '#'])[0].TrimEnd('/').Split('/')[^1];
+            var code = Text("error") ?? Text("code") ?? type;
+            if (code == "invalid_cursor" || type == "invalid_cursor") return false;
+
+            // Older servers may give only a generic bad request. When a field is named,
+            // only retry if it is one of the widths actually sent on this read.
+            var generic = code is null or "bad_request";
+            if (!root.TryGetProperty("errors", out var errors) || errors.ValueKind != JsonValueKind.Array) return generic;
+            foreach (var error in errors.EnumerateArray())
+            {
+                if (error.ValueKind != JsonValueKind.Object || !error.TryGetProperty("location", out var location) ||
+                    location.ValueKind != JsonValueKind.String || location.GetString() is not { Length: > 0 } field) continue;
+                generic = false;
+                var parameter = field[(field.LastIndexOfAny(['.', '/']) + 1)..];
+                if (parameter.EndsWith("_width", StringComparison.Ordinal) &&
+                    query.TrimStart('?').Split('&').Any(pair => pair.StartsWith(parameter + "=", StringComparison.Ordinal))) return true;
+            }
+            return generic;
+        }
+        catch (JsonException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static async Task BufferProblemBodyAsync(HttpResponseMessage response, TimeSpan transportTimeout, CancellationToken ct)
     {
         // Leave the HTTP/1.1 connection available for refresh, but don't let an optional problem
         // body consume an entire request timeout (or wait forever on an infinite-timeout transport).

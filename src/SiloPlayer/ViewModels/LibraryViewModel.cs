@@ -1119,6 +1119,8 @@ public partial class LibraryViewModel : ObservableObject
     });
 
     internal double? GridPosterWidth { get; set; }
+    internal bool NeedsWiderGridPosters => (HasRetainableCatalog || IsLoading) &&
+        _catalogApi.NeedsWiderGridPosters(_snapshot, GridPosterWidth);
 
     private async Task<CatalogResponse> FetchWindowPageAsync(int startIndex, bool includeTotal, string? snapshot, CancellationToken ct, bool publishState = true)
     {

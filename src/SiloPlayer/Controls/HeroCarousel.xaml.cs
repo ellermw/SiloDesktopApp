@@ -516,8 +516,10 @@ public sealed partial class HeroCarousel : UserControl
     // size before: its backdrop then arrives in a wider size, which fades in over the one on screen.
     private void OnSlideArtworkChanged(object? sender, EventArgs e)
     {
-        if (IsLoaded && ReferenceEquals(sender, _observedSlide) && _observedSlide is { } item
-            && ArtworkRungs.IsWider(_requestedBackdropUrl ?? _lastDisplayedBackdropUrl, item.BackdropUrl)) BeginBackdropLoad(item);
+        if (!IsLoaded || !ReferenceEquals(sender, _observedSlide) || _observedSlide is not { } item) return;
+        // After a failed first load the visible layer may still belong to the previous slide.
+        if (_requestedBackdropUrl is { } pending ? ArtworkRungs.IsWider(pending, item.BackdropUrl) : !IsBackdropShown(item.BackdropUrl))
+            BeginBackdropLoad(item);
     }
 
     // The same picture in a size no wider than the one on screen is not loaded again.

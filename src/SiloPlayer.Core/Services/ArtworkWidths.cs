@@ -70,6 +70,25 @@ public sealed class ArtworkWidths(Func<string> currentServer)
             ? ArtworkWidthSelector.Query(ArtworkWidthSelector.Drawn(surface, window, gridPosterWidth), ladders, window.Scale)
             : "";
 
+    // Grid queries carry just poster_width. Compare with the snapshot, not the previous slider
+    // position: shrinking a card does not discard the larger artwork already held.
+    internal bool NeedsWiderGridPosters(string? snapshot, double? gridPosterWidth)
+    {
+        static int Width(string query) => query.StartsWith("poster_width=", StringComparison.Ordinal) &&
+            int.TryParse(query.AsSpan("poster_width=".Length), out var width) ? width : 0;
+
+        var wanted = Width(Query(ArtworkSurface.Grid, gridPosterWidth));
+        if (wanted == 0) return false;
+        var previous = string.IsNullOrWhiteSpace(snapshot) ? 0 : Width(QueryFor(snapshot, ArtworkSurface.Grid));
+        if (wanted <= previous) return false;
+        if (previous == 0 || !_servers.TryGetValue(Server, out var ladders) || ladders is null ||
+            !ladders.Widths.TryGetValue("poster", out var sizes) || sizes is not { Small: > 0, Medium: > 0, Large: > 0 }) return true;
+
+        // The server returns the first size at least as wide as requested, then the original.
+        bool Crossed(int size) => previous <= size && size < wanted;
+        return Crossed(sizes.Small) || Crossed(sizes.Medium) || Crossed(sizes.Large);
+    }
+
     public string Append(string path, ArtworkSurface surface) => Append(path, Query(surface));
 
     public static string Append(string path, string query)
