@@ -42,8 +42,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
-                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ProfileSwitchWaitsForScheduledStop,
-                    ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
+                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
         }
@@ -338,15 +337,10 @@ internal static partial class LiveTvPlaybackNativeFixture
                 service.LiveChannelForTests()!.Pick("x");
                 await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 Require(service.ContentId == "film-43" && Mpv.Position > 0, "The new title did not have an old picture's sample.");
-                // The client cannot see the refusal after its dispatched POST is cancelled.
-                // This unresolved retirement must block the first switch despite a null session id.
-                await service.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                var closing = service.CloseAsync();
                 release.SetResult();
+                await closing;
                 await answered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                var blocked = false;
-                try { using var lease = await service.CloseBeforeProfileSwitchAsync("second"); }
-                catch (InvalidOperationException) { blocked = true; }
-                Require(blocked, "A cancelled scheduled POST was treated as an unsent start.");
                 Require(_progress.Count == 0, "Exit during preparation published another picture's progress.");
             }
             finally
@@ -355,32 +349,6 @@ internal static partial class LiveTvPlaybackNativeFixture
                 server.BeforeReply = null;
                 server.RefusePlay = null;
             }
-            await provider.GetRequiredService<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer>().OpenAsync(new("m", auth.SelectedProfileId));
-            await ProgramPlays("The Long Crossing");
-        }
-
-        private async Task ProfileSwitchWaitsForScheduledStop()
-        {
-            await ProgramPlays("The Long Crossing");
-            var guard = (SemaphoreSlim)Get(service.Manager!, "_progressGuard")!;
-            await guard.WaitAsync();
-            var posted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            server.BeforeReply = call => call.Method == "POST" && call.Path.EndsWith("/progress", StringComparison.Ordinal) && posted.TrySetResult()
-                ? release.Task : Task.CompletedTask;
-            try
-            {
-                var choosing = service.CloseBeforeProfileSwitchAsync("second");
-                await Task.Delay(750);
-                guard.Release();
-                await posted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-                await Task.Delay(2600); // Past the channel-change timeout, still inside the final POST's budget.
-                Require(!choosing.IsCompleted && server.Playing == 1, "The channel-change timeout released the outgoing profile before DELETE.");
-                release.SetResult();
-                using (await choosing)
-                    Require(server.Playing == 0, "The scheduled program did not stop before the profile switch.");
-            }
-            finally { release.TrySetResult(); server.BeforeReply = null; }
             await provider.GetRequiredService<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer>().OpenAsync(new("m", auth.SelectedProfileId));
             await ProgramPlays("The Long Crossing");
         }

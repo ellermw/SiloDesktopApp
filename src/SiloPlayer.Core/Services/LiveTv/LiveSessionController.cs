@@ -62,8 +62,6 @@ public sealed class LiveSessionController
         public bool Hevc { get; set; }
         /// <summary>How many requests went out: only one that did can have made a session.</summary>
         public int Requests { get; set; }
-        public bool Answered { get; set; }
-        public bool Ambiguous { get; set; }
         /// <summary>Requests in a row with no answer, for the wait before the next.</summary>
         public int Lost { get; set; }
         public long? LostSinceMs { get; set; }
@@ -83,17 +81,6 @@ public sealed class LiveSessionController
     private string? _unfinishedId;
     /// <summary>The start on its way, for the channel the viewer is on.</summary>
     private Flight? _flight;
-    // Includes abandoned requests and earlier attempts still capable of returning a session.
-    private readonly HashSet<Task> _sentStarts = [];
-    private int _ambiguousStarts;
-    public Task PendingStarts => WaitForStartsAsync();
-
-    private async Task WaitForStartsAsync()
-    {
-        await Task.WhenAll(_sentStarts);
-        if (Volatile.Read(ref _ambiguousStarts) != 0)
-            throw new InvalidOperationException("A Live TV start may have reached the server without returning a session to stop.");
-    }
     /// <summary>The channel the viewer is on; null after <see cref="Leave"/>.</summary>
     private string? _target;
     /// <summary>Bumped by every change of target, so a poll or a retry of an earlier one is dropped.</summary>
@@ -401,37 +388,12 @@ public sealed class LiveSessionController
             flight.Hevc = ready.Capabilities.ContainsKey("video_codecs");
             var start = new TvPlaySessionStart(ready.Installation, _playerInstanceId, flight.AttemptId, ready.Capabilities,
                 flight.ReplaceSessionId, _deps.MaxTimeshiftSeconds);
-            var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _sentStarts.Add(settled.Task);
-            void Finish()
-            {
-                _sentStarts.Remove(settled.Task);
-                settled.TrySetResult();
-            }
             _clock.Observe(() => _deps.Start(flight.ChannelId, start, cancel.Token), session =>
             {
                 deadline.Dispose();
-                // A reply to any repeat resolves the entire attempt, even if another
-                // request for that same session times out later.
-                flight.Answered = true;
-                if (flight.Ambiguous)
-                {
-                    flight.Ambiguous = false;
-                    _ambiguousStarts--;
-                }
-                // Let Answered register any unheld-session DELETE before releasing the drain.
-                try { Answered(flight, session); }
-                finally { Finish(); }
-            }, error =>
-            {
-                if (!flight.Answered && !flight.Ambiguous && IsUnanswered(error))
-                {
-                    flight.Ambiguous = true;
-                    _ambiguousStarts++;
-                }
-                try { Failure(error); }
-                finally { Finish(); }
-            });
+                // Also one that comes after its deadline: every request of a start gets the same session.
+                Answered(flight, session);
+            }, Failure);
         }, Failure);
     }
 

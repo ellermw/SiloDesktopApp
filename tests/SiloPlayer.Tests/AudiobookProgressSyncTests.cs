@@ -48,21 +48,8 @@ public sealed class AudiobookProgressSyncTests
         Assert.Equal(2, wire.Saves.Count);
     }
 
-    [Fact]
-    public async Task FailedItemInSuccessfulBatchIsNotAnAcknowledgement()
-    {
-        using var http = new HttpClient(new SyncWire { Status = "failure" });
-        var client = new SiloApiClient(http);
-        client.SetBaseUrl("https://book-owner.invalid");
-        client.BeginAuthenticationSession("synthetic-access");
-        client.SetProfile("first", "first-proof");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new CatalogApi(client).SyncProgressAsync(
-            client.CaptureIdentityContext(), AudiobookProgressSync.Create("book-1", 12, 100)));
-    }
-
     private sealed class SyncWire : HttpMessageHandler
     {
-        internal string Status { get; init; } = "success";
         internal List<(string Profile, string Proof, long Position)> Saves { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -73,8 +60,7 @@ public sealed class AudiobookProgressSyncTests
             Assert.Equal("book-1", item.GetProperty("media_item_id").GetString());
             Saves.Add((request.Headers.GetValues("X-Profile-Id").Single(), request.Headers.GetValues("X-Profile-Token").Single(),
                 item.GetProperty("position_ms").GetInt64()));
-            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
-                { items = new[] { new { index = 0, media_item_id = "book-1", status = Status } } })) };
+            return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
         }
     }
 }

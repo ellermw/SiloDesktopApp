@@ -2211,7 +2211,7 @@ public sealed partial class MainWindow : Window
 
     public void ShowMainNavigation()
     {
-        if (!CanExposeAuthenticatedNavigation || ContentFrame.Content is ProfileSelectPage)
+        if (!CanExposeAuthenticatedNavigation)
         {
             HideMainNavigation();
             return;
@@ -2895,14 +2895,6 @@ public sealed partial class MainWindow : Window
         _lastShellParameter = e.Parameter;
         UpdateLiveNavItem();
 
-        if (e.SourcePageType == typeof(ProfileSelectPage))
-        {
-            // The old profile can still be authenticated. Keep its pane hidden without
-            // rebuilding the sidebar inside the frame's navigation callback.
-            ApplyMainNavigationHidden();
-            NavView.SelectedItem = null;
-            return;
-        }
         if (e.SourcePageType == typeof(PasswordRecoveryPage))
         {
             HideMainNavigation();
@@ -3469,7 +3461,7 @@ public sealed partial class MainWindow : Window
 
     public void RestoreMainPane()
     {
-        if (!CanExposeAuthenticatedNavigation || ContentFrame.Content is ProfileSelectPage)
+        if (!CanExposeAuthenticatedNavigation)
         {
             HideMainNavigation();
             return;
@@ -4632,6 +4624,8 @@ public sealed partial class MainWindow : Window
     {
         // Navigate to profile select, keeping existing auth
         DismissProfileFlyout();
+        // A live session is stopped by the profile that started it: its stop goes out before another one is chosen.
+        if (_playerService.IsLiveTv) _ = _playerService.CloseAsync();
         HideMainNavigation();
         _navigationService.Navigate<ProfileSelectPage>("switch");
     }
@@ -4639,7 +4633,16 @@ public sealed partial class MainWindow : Window
     private async void Logout_Click(object sender, RoutedEventArgs e)
     {
         DismissProfileFlyout();
-        await _playerService.LogoutAfterPlaybackAsync();
+        try
+        {
+            await _playerService.CloseAsync();
+        }
+        catch
+        {
+            // Signing out must not be blocked by a failed final playback report.
+        }
+
+        await _authService.LogoutAsync();
     }
 
     private void OnAuthLoggedOut()

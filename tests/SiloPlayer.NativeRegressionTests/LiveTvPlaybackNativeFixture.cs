@@ -77,7 +77,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             .AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "live-images")))
-            .AddSingleton<ItemDetailPrefetchCache>().AddTransient<ProfileSelectViewModel>().AddTransient<ServerSelectViewModel>();
+            .AddSingleton<ItemDetailPrefetchCache>();
         more?.Invoke(services);
         await using var provider = services.BuildServiceProvider();
         servicesField.SetValue(null, provider);
@@ -123,7 +123,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         internal Task RunAsync() => StepsAsync(
             TheSidebarRowOpensTheLastChannel, ChannelUpShowsNoBlack, QuickPressesLandOnTheLast, ARefusedChannelGoesBack, ADropoutPlaysOn, AnOutageIsSaid,
             AChangeOfShapeLoadsOnce, APauseGoesOn, AnEndIsSaidAndTriedAgain, BeingOutrankedLeavesThePlayer, ExitStopsTheSession, DelayedLiveRequestsKeepTheirOrder, ARefusalStandsOnTheCover,
-            AHangingSourceHoldsNothingUp, ProfileChoiceOwnsLiveStop, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+            AHangingSourceHoldsNothingUp, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         private async Task StepsAsync(params Func<Task>[] steps)
         {
@@ -447,110 +447,6 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Until(() => Mpv.GetPropertyText("idle-active") == "yes", "mpv still waits for the source.", 2);
             Require(server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1, "The app would have closed before the session was stopped.");
             Program.Log($"PASS: with a source that hangs, the next channel plays after {changed} ms and closing the app takes {closed} ms, with the session stopped.");
-        }
-
-        private async Task ProfileChoiceOwnsLiveStop()
-        {
-            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("c", auth.SelectedProfileId));
-            await Watching("c");
-            var session = server.Latest;
-            service.SetState(PlayerState.Minimized);
-            Call(window, "SwitchProfile_Click", window, new RoutedEventArgs());
-            var page = (SiloPlayer.Views.ProfileSelectPage)provider.GetRequiredService<NavigationService>().Frame!.Content;
-            var choose = page.ViewModel.BeforeProfileSwitch!;
-            using (await choose("fixture"))
-                auth.SelectProfile("fixture", keepIdentity: true);
-            Require(service.IsLiveTv && service.State == PlayerState.Minimized && server.Latest == session &&
-                server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 0, "Opening the picker or reselecting the profile stopped Live.");
-            using (await choose("second"))
-                Require(!service.IsLiveTv && service.State == PlayerState.Idle && server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1,
-                    "A different profile did not retire the channel exactly once.");
-
-            var player = provider.GetRequiredService<ILiveChannelPlayer>();
-            await player.OpenAsync(new("c", auth.SelectedProfileId));
-            await Watching("c");
-            var disconnected = server.Latest;
-            var path = "/api/v2/tv/sessions/" + disconnected.Id;
-            server.RejectLiveStops = true;
-            try
-            {
-                await page.ViewModel.SelectProfileCommand.ExecuteAsync(new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })
-                    .WaitAsync(TimeSpan.FromSeconds(8));
-                Require(auth.SelectedProfileId == "fixture" && service.State == PlayerState.Idle && disconnected.EndReason == null &&
-                    server.Count("DELETE", path) == 2, "Failed Live stops were treated as confirmed.");
-            }
-            finally { server.RejectLiveStops = false; }
-            using (await choose("second"))
-                Require(disconnected.EndReason == "stopped" && server.Count("DELETE", path) == 3,
-                    "Retrying the profile choice did not stop the original session after connectivity returned.");
-
-            await player.OpenAsync(new("c", auth.SelectedProfileId));
-            await Watching("c");
-            var attempts = 0;
-            var slowStop = new LiveSessionStop(Task.FromException(new InvalidOperationException("Offline")), async () =>
-            {
-                if (++attempts > 1) return;
-                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                try { await Task.Delay(Timeout.Infinite, budget.Token); }
-                finally { await Task.Delay(200); } // The transport has to unwind after cancellation.
-            });
-            Call(service.LiveChannelForTests()!, "ProgramStopping", slowStop);
-            var destination = new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" };
-            await page.ViewModel.SelectProfileCommand.ExecuteAsync(destination);
-            Require(auth.SelectedProfileId == "fixture" && attempts == 0, "The first failed stop bypassed retry.");
-            var retry = page.ViewModel.SelectProfileCommand.ExecuteAsync(destination);
-            Button? stay = null;
-            await Until(() => (stay = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
-                .SelectMany(popup => Descendants(popup.Child)).OfType<Button>()
-                .FirstOrDefault(button => button.Content as string == "Stay on this profile")) != null,
-                "A slow DELETE never offered cleanup recovery.", 9);
-            Require(slowStop.Completion.IsCanceled && !retry.IsCompleted && auth.SelectedProfileId == "fixture",
-                "Cleanup recovery was offered before cancellation settled.");
-            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(stay!)
-                .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
-            await retry.WaitAsync(TimeSpan.FromSeconds(3));
-            using (await choose("second"))
-                Require(attempts == 2 && auth.SelectedProfileId == "fixture", "Staying did not preserve the failed DELETE for retry.");
-
-            Task<IDisposable?>? switching = null;
-            await WithHeldReply("POST", "/api/v2/tv/channels/d/session", () => player.OpenAsync(new("d", auth.SelectedProfileId)), async _ =>
-            {
-                await page.ViewModel.SelectProfileCommand.ExecuteAsync(new SiloPlayer.Core.Models.Auth.Profile { Id = "second", Name = "Second" })
-                    .WaitAsync(TimeSpan.FromSeconds(8));
-                Require(auth.SelectedProfileId == "fixture" && page.ViewModel.CanUseProfileCards && page.ViewModel.ErrorMessage != null,
-                    "A timed-out start transferred the identity or prevented retry.");
-                switching = choose("second");
-                Require(!switching.IsCompleted && service.State == PlayerState.Idle && !service.IsLiveTv,
-                    "Retry forgot the pending start after Live detached.");
-            });
-            using (await switching!)
-                Require(server.Latest.ChannelId == "d" && server.Count("DELETE", "/api/v2/tv/sessions/" + server.Latest.Id) == 1,
-                    "The abandoned start was not stopped before the switch.");
-
-            await player.OpenAsync(new("c", auth.SelectedProfileId));
-            await Watching("c");
-            service.SetState(PlayerState.Minimized);
-            var stop = "/api/v2/tv/sessions/" + server.Latest.Id;
-            await WithHeldReply("POST", "/api/v2/tv/channels/d/session", () => player.OpenAsync(new("d", auth.SelectedProfileId)), async pending =>
-            {
-                await pending;
-                service.SetState(PlayerState.Minimized);
-                await WithHeldReply("DELETE", stop, () =>
-                {
-                    Call(page, "SignOutButton_Click", page, new RoutedEventArgs());
-                    return Task.CompletedTask;
-                }, async _ =>
-                {
-                    await player.OpenAsync(new("d", auth.SelectedProfileId));
-                    Require(!service.IsLiveTv && auth.SelectedProfileId == "fixture", "Sign-out retired the owner or admitted another start during DELETE.");
-                });
-                await Task.Delay(5500);
-                Require(auth.SelectedProfileId == "fixture", "Sign-out abandoned the pending live start at the profile-switch deadline.");
-            });
-            await Until(() => auth.SelectedProfileId == null, "The picker did not finish signing out.");
-            Require(server.Count("DELETE", stop) == 1, "Picker sign-out did not send exactly one live stop.");
-            Require(server.Latest.ChannelId == "d" && server.Count("DELETE", "/api/v2/tv/sessions/" + server.Latest.Id) == 1,
-                "Sign-out did not stop the session returned by the late start.");
         }
 
         private Task NothingOfTheLibraryWasAsked()

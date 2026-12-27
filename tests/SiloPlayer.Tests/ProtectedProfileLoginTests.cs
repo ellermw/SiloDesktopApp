@@ -10,61 +10,6 @@ namespace SiloPlayer.Tests;
 public sealed class ProtectedProfileLoginTests
 {
     [Fact]
-    public async Task RepeatedProtectedChoiceCanConfirmAnUnansweredLiveStartOnlyAfterPinCloses()
-    {
-        using var fixture = new Fixture();
-        fixture.Auth.SelectProfile("first");
-        var cleanup = new SiloPlayer.Services.LiveTv.LiveChannelPlayback.Retirement();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => cleanup.Begin(Task.FromException(new InvalidOperationException())));
-        var prompts = 0;
-        var pinOpen = false;
-        fixture.Vm.BeforeProfileSwitch = async _ =>
-        {
-            var retry = cleanup.Checked;
-            try { await cleanup.ForSwitch(); }
-            catch (InvalidOperationException) when (retry && !pinOpen) { prompts++; }
-            return null;
-        };
-        for (var attempt = 0; attempt < 2; attempt++)
-        {
-            await fixture.Vm.SelectProfileCommand.ExecuteAsync(fixture.Protected);
-            Func<Task>? choice = null;
-            pinOpen = true;
-            fixture.Vm.AfterPinDialog = verified => choice = verified;
-            fixture.Vm.Pin = "2468";
-            await fixture.Vm.VerifyPinCommand.ExecuteAsync(null);
-            Assert.NotNull(choice);
-            Assert.False(fixture.Vm.IsPinRequired);
-            Assert.Equal("first", fixture.Auth.SelectedProfileId);
-            pinOpen = false;
-            fixture.Vm.AfterPinDialog = null;
-            await choice();
-            if (attempt == 0) Assert.Equal("first", fixture.Auth.SelectedProfileId);
-        }
-        Assert.Equal(1, prompts);
-        Assert.Equal("locked", fixture.Auth.SelectedProfileId);
-        Assert.Equal("fixture-profile-proof", fixture.Client.ProfileToken);
-    }
-
-    [Fact]
-    public async Task DepartingDuringPinDismissalRetiresTheVerifiedChoice()
-    {
-        using var fixture = new Fixture();
-        Func<Task>? choice = null;
-        fixture.Vm.AfterPinDialog = verified => choice = verified;
-        var stops = 0;
-        fixture.Vm.BeforeProfileSwitch = _ => { stops++; return Task.FromResult<IDisposable?>(null); };
-        await fixture.Vm.SelectProfileCommand.ExecuteAsync(fixture.Protected);
-        fixture.Vm.Pin = "2468";
-        await fixture.Vm.VerifyPinCommand.ExecuteAsync(null);
-        Assert.NotNull(choice);
-        fixture.Vm.CancelProfileLoad();
-        await choice();
-        Assert.Equal(0, stops);
-        Assert.Null(fixture.Auth.SelectedProfileId);
-    }
-
-    [Fact]
     public async Task ValidNativePinSelectsProtectedProfileAndSendsProofOnNextRead()
     {
         using var fixture = new Fixture();

@@ -33,9 +33,7 @@ public partial class ProfileSelectViewModel : ObservableObject
     private bool _isEndingPlayback;
     public bool CanUseProfileCards => !IsManagementBusy && !IsEndingPlayback;
     /// <summary>Ends playback when another profile than the active one is about to be selected.</summary>
-    public Func<string, Task<IDisposable?>>? BeforeProfileSwitch { get; set; }
-    // A verified choice may need another ContentDialog. The picker runs it only after ShowAsync returns.
-    public Action<Func<Task>>? AfterPinDialog { get; set; }
+    public Func<string, Task>? BeforeProfileSwitch { get; set; }
     public event Action? ManageProfilesSelected;
 
     public async Task BeginManagementAsync(bool adding)
@@ -69,7 +67,9 @@ public partial class ProfileSelectViewModel : ObservableObject
                 // Management deliberately changes the browsing identity and uses a
                 // dedicated destination: no Home/favorites-onboarding transition.
                 IsPinRequired = false; Pin = "";
-                if (!await SelectAfterPlaybackAsync(primary, proof, Current)) return;
+                await EndPlaybackBeforeSwitchAsync(primary.Id);
+                if (!Current()) return;
+                _authService.SelectProfile(primary.Id, proof, primary, keepIdentity: true);
                 _catalogApi.InvalidateLibraryCache();
                 PersistProfile(primary);
                 CancelManagement();
@@ -255,9 +255,7 @@ public partial class ProfileSelectViewModel : ObservableObject
             {
                 IsPinRequired = false;
                 Pin = "";
-                Task ActivateIfCurrent() => IsCurrent() ? ActivateProfileAsync(profile, response.ProfileToken) : Task.CompletedTask;
-                if (AfterPinDialog is { } defer) defer(ActivateIfCurrent);
-                else await ActivateIfCurrent();
+                await ActivateProfileAsync(profile, response.ProfileToken);
             }
             else
             {
@@ -418,35 +416,22 @@ public partial class ProfileSelectViewModel : ObservableObject
     {
         var revision = _pinRevision;
         var session = _authService.SessionGeneration;
-        var outgoing = _authService.SelectedProfileId;
-        if (!await SelectAfterPlaybackAsync(profile, profileToken, () => revision == _pinRevision &&
-            session == _authService.SessionGeneration && outgoing == _authService.SelectedProfileId)) return;
+        await EndPlaybackBeforeSwitchAsync(profile.Id);
+        // The viewer left, signed out or chose another profile meanwhile.
+        if (revision != _pinRevision || session != _authService.SessionGeneration) return;
+        _authService.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
         _catalogApi.InvalidateLibraryCache();
 
         PersistProfile(profile);
         ProfileSelected?.Invoke();
     }
 
-    private async Task<bool> SelectAfterPlaybackAsync(Profile profile, string? proof, Func<bool> current)
+    private async Task EndPlaybackBeforeSwitchAsync(string profileId)
     {
-        IDisposable? lease = null;
+        if (BeforeProfileSwitch is not { } end) return;
         IsEndingPlayback = true;
-        try
-        {
-            if (BeforeProfileSwitch is { } end)
-            {
-                try { lease = await end(profile.Id); }
-                catch (Exception)
-                {
-                    if (current()) ErrorMessage = "Couldn't stop playback. Try switching profiles again.";
-                    return false;
-                }
-            }
-            if (!current()) return false;
-            _authService.SelectProfile(profile.Id, proof, profile, keepIdentity: true);
-            return true;
-        }
-        finally { lease?.Dispose(); IsEndingPlayback = false; }
+        try { await end(profileId); }
+        finally { IsEndingPlayback = false; }
     }
 
     public void CancelProfileLoad()
@@ -482,9 +467,7 @@ public partial class ProfileSelectViewModel : ObservableObject
             if (!result.Valid || string.IsNullOrWhiteSpace(result.ProfileToken))
             { PinErrorMessage = ShellText(nameof(PinErrorMessage), () => AppStrings.Get("web.profiles.pin.incorrect", fallback: "Incorrect PIN")); return; }
             IsPinRequired = false;
-            Task ContinueIfCurrent() => Current() ? ContinueManagementAsync(result.ProfileToken) : Task.CompletedTask;
-            if (AfterPinDialog is { } defer) defer(ContinueIfCurrent);
-            else await ContinueIfCurrent();
+            await ContinueManagementAsync(result.ProfileToken);
         }
         catch (OperationCanceledException) when (!Current()) { }
         catch (Exception ex)

@@ -96,21 +96,8 @@ public sealed class PlayerServiceLiveTvSourceTests
     public void AProfileSwitchLeavesTheChannelFirst()
     {
         var window = Read("MainWindow.xaml.cs");
-        var handler = window[window.IndexOf("private void SwitchProfile_Click(", StringComparison.Ordinal)..window.IndexOf("private async void Logout_Click(", StringComparison.Ordinal)];
-        Assert.Contains("Navigate<ProfileSelectPage>", handler);
-        Assert.DoesNotContain("CloseAsync()", handler);
-        var picker = Read("Views", "ProfileSelectPage.xaml.cs");
-        Assert.Contains("ViewModel.BeforeProfileSwitch = player.CloseBeforeProfileSwitchAsync;", picker);
-        Assert.Contains("await player.LogoutAfterPlaybackAsync();", picker);
-        var model = Read("ViewModels", "ProfileSelectViewModel.cs");
-        var select = model[model.IndexOf("private async Task<bool> SelectAfterPlaybackAsync(", StringComparison.Ordinal)..];
-        Assert.InRange(select.IndexOf("await end(profile.Id)", StringComparison.Ordinal), 0, select.IndexOf("_authService.SelectProfile(", StringComparison.Ordinal));
-        var service = Read("Services", "PlayerService.ProfileSwitch.cs");
-        var change = service[service.IndexOf("public async Task<IDisposable?> CloseBeforeProfileSwitchAsync(", StringComparison.Ordinal)..];
-        var close = change.IndexOf("await CloseLocalAsync()", StringComparison.Ordinal);
-        Assert.InRange(change.IndexOf("IsLiveTv", StringComparison.Ordinal), 0, close);
-        Assert.InRange(close, 0, change.IndexOf("await DrainOutgoingPlaybackAsync()", StringComparison.Ordinal));
-        Assert.Contains("live.DrainRetirementAsync()", Read("Services", "PlayerService.LiveTv.cs"));
+        var handler = window[window.IndexOf("private void SwitchProfile_Click(", StringComparison.Ordinal)..];
+        Assert.InRange(handler.IndexOf("_playerService.CloseAsync()", StringComparison.Ordinal), 0, handler.IndexOf("Navigate<ProfileSelectPage>", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -85,29 +85,13 @@ public partial class PlaybackApi
             if (!request.ClientFeatures.Contains("buffering_quality_v1"))
             { request.BandwidthEstimateSource = null; request.ObservedThroughputKbps = null; request.LearnedLimit = null; }
             var body = StartBody(request);
-            async Task<PlaybackDecisionResponseV3> DeliverAsync(CancellationToken token)
-            {
-                token.ThrowIfCancellationRequested();
-                try
-                {
-                    return await SendOwnedAsync<PlaybackDecisionResponseV3>(HttpMethod.Post, "/api/v2/playback/start", body, token)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not ApiException && ex.InnerException is not ApiException)
-                {
-                    // A cancelled read or retry delay alone cannot allocate a session. A lost
-                    // POST can, until a decision for that same attempt resolves it.
-                    request.UnansweredStart = true;
-                    throw;
-                }
-            }
             try
             {
-                var decision = await RetryStartAsync(DeliverAsync,
+                var decision = await RetryStartAsync(
+                    token => SendOwnedAsync<PlaybackDecisionResponseV3>(HttpMethod.Post, "/api/v2/playback/start", body, token),
                     authority, retry, ct, summaryWaitToken, isStart: true).ConfigureAwait(false);
                 EnsureAuthority(authority);
-                var session = !string.IsNullOrWhiteSpace(decision.SessionId) ? decision.SessionId : decision.PlaybackPlan?.SessionId;
-                request.UnansweredStart = decision.Outcome == "playable" && string.IsNullOrWhiteSpace(session);
+                var session = decision.PlaybackPlan?.SessionId ?? decision.SessionId;
                 if (decision.Outcome == "playable" && !string.IsNullOrEmpty(session))
                 {
                     // A replacement or installation_changed retry may have fetched a new snapshot.
@@ -272,26 +256,9 @@ public partial class PlaybackApi
         return receipt;
     }
 
-    internal async Task<PlaybackMutationReceipt> StopV2Async(string sessionId, CancellationToken ct,
-        double? finalPosition = null, bool isPaused = false)
-        => await StopSessionV2Async(sessionId, Session(sessionId), ct, finalPosition, isPaused).ConfigureAwait(false);
-
-    // Retain this session's owner and write-once StopBody independently of the bounded
-    // history. Capture before the first DELETE, which can itself outlive cache eviction.
-    internal Func<Task> CaptureStopRetry(string sessionId)
+    private async Task<PlaybackMutationReceipt> StopV2Async(string sessionId, CancellationToken ct)
     {
-        _sessions.TryGetValue(sessionId, out var state);
-        return async () =>
-        {
-            if (state == null) throw new InvalidOperationException("Scheduled session installation is unavailable.");
-            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await StopSessionV2Async(sessionId, state, budget.Token).ConfigureAwait(false);
-        };
-    }
-
-    private async Task<PlaybackMutationReceipt> StopSessionV2Async(string sessionId, SessionState state, CancellationToken ct,
-        double? finalPosition = null, bool isPaused = false)
-    {
+        var state = Session(sessionId);
         Dictionary<string, object?> body;
         var newlyStopping = false;
         lock (state.Gate)
@@ -304,18 +271,11 @@ public partial class PlaybackApi
                     ["installation_id"] = state.InstallationId,
                     ["stop_id"] = Guid.NewGuid().ToString(),
                 };
-                // A blocked progress request need not delay retirement. Sequence the final
-                // sample on DELETE itself, after any already-issued POST, even on retry.
-                if (finalPosition == null && state.LastSample is { } sample)
-                {
-                    finalPosition = sample.Position;
-                    isPaused = sample.IsPaused;
-                }
-                if (finalPosition is double position)
+                if (state.LastSample is { } sample)
                 {
                     state.StopBody["sequence"] = checked(++state.Sequence);
-                    state.StopBody["position"] = position;
-                    state.StopBody["is_paused"] = isPaused;
+                    state.StopBody["position"] = sample.Position;
+                    state.StopBody["is_paused"] = sample.IsPaused;
                 }
             }
             body = state.StopBody;

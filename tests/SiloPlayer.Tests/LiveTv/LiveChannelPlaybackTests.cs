@@ -88,7 +88,6 @@ internal sealed class ChannelKit
     public Func<string, TvPlaySessionStart, Task<TvPlaySession>> OnStart { get; set; }
     public Func<string, Task<TvPlaySession>> OnRead { get; set; }
     public Func<string, Task<TvPlaySession>> OnBeat { get; set; }
-    public Func<Task> OnStop { get; set; } = () => Task.CompletedTask;
     public Func<string, Task<TvPlayOnNow>> OnNow { get; set; } = _ => Task.FromResult(new TvPlayOnNow { Items = [] });
     public Func<string, bool, Task> OnStar { get; set; } = (_, _) => Task.CompletedTask;
     public Action? OnDisabled { get; set; }
@@ -135,9 +134,9 @@ internal sealed class ChannelKit
             Heartbeat = (id, paused, stalls, _) => { Beats.Add((id, paused, stalls)); return OnBeat(id); },
             Stop = id =>
             {
-                var stop = new LiveSessionStop(() => { Stops.Add(id); return OnStop(); });
-                hooks.OnStopping(stop);
-                return stop.Completion;
+                Stops.Add(id);
+                hooks.OnStopping(Task.CompletedTask);
+                return Task.CompletedTask;
             },
             InstallationId = () => Task.FromResult("install-1"),
             Random = () => 0.5,
@@ -207,21 +206,6 @@ internal sealed class ChannelKit
 public sealed class LiveChannelPlaybackTests
 {
     private static JsonElement[] Buttons(ChannelKit kit) => [.. kit.Hud.GetProperty("buttons").EnumerateArray()];
-
-    [Fact]
-    public async Task FailedDeleteReleasesThePlayerButDoesNotConfirmRetirement()
-    {
-        var kit = new ChannelKit { OnStop = () => Task.FromException(Problems.Dropped()) }.On("a");
-        await kit.Player.StopAsync();
-        Assert.Single(kit.Stops);
-        await Assert.ThrowsAsync<HttpRequestException>(() => kit.Player.DrainRetirementAsync());
-        await Assert.ThrowsAsync<HttpRequestException>(() => kit.Player.Cleanup.ForSwitch());
-        kit.OnStop = () => Task.CompletedTask;
-        await kit.Player.Cleanup.ForSwitch();
-        Assert.True(kit.Player.Cleanup.Confirmed);
-        await kit.Player.Cleanup.ForSwitch();
-        Assert.Equal(["s1", "s1"], kit.Stops);
-    }
 
     [Fact]
     public void AChannelIsCoveredFromThePressToItsFirstPicture()

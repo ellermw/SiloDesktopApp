@@ -1,6 +1,5 @@
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
-using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
 
@@ -23,7 +22,6 @@ public partial class PlayerService
         /// <summary>mpv has been given its file: from here on it is taken down, not only called off.</summary>
         public volatile bool Submitted;
         public Task Preparation { get; set; } = Task.CompletedTask;
-        public LiveSessionStop? PreparationStop { get; set; }
         /// <summary>Seconds into the file where the channel is now.</summary>
         public double LivePosition => Channel.ProgramLivePosition ?? Tune.LivePositionSeconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
@@ -140,26 +138,9 @@ public partial class PlayerService
         }
         program.Over.Cancel();
         if (program.Submitted) return RetireTvProgram(program);
-        // The preparation handler logs cleanup failures. Keep its actual DELETE
-        // outcome as well, even if the session was adopted during cancellation.
-        async Task DrainPreparationAsync()
-        {
-            await program.Preparation;
-            if (program.PreparationStop is { } stop) await stop.Completion;
-        }
-        program.Channel.ProgramStopping(new LiveSessionStop(DrainPreparationAsync(), () =>
-        {
-            program.PreparationStop?.RetryFailed();
-            return DrainPreparationAsync();
-        }));
+        // Preparation may already have a session. Its cancellation handler returns that stream.
+        program.Channel.ProgramStopping(program.Preparation);
         return static () => { };
-    }
-
-    private Task StopPreparationAsync(PlaybackManager manager, TvProgram? program)
-    {
-        if (program == null) return manager.StopSessionAsync();
-        program.PreparationStop = manager.StopChannelSession();
-        return program.PreparationStop.Completion;
     }
 
     private Action RetireTvProgram(TvProgram program)
@@ -184,10 +165,10 @@ public partial class PlayerService
             WatchDirectTransport(null);
             _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, manager)) _playbackProgressOwner = null;
-            var stopping = manager.StopChannelSession(at > 0 ? ToSessionPosition(at) : null);
+            var stopping = manager.StopSessionAsync(at > 0 ? ToSessionPosition(at) : null, isPaused: true);
             // An account may have one stream only: what comes next waits for this, and so does closing the app.
             program.Channel.ProgramStopping(stopping);
-            _ = FinishClosingSessionAsync(manager, stopping.Completion);
+            _ = FinishClosingSessionAsync(manager, stopping);
         }
         ClearNextEpisodeHint();
         ClearPlaybackTerminalState();

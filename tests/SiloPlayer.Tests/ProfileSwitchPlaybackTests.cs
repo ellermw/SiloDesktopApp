@@ -13,7 +13,7 @@ public sealed class ProfileSwitchPlaybackTests
     public async Task AnotherProfileIsSelectedOnlyAfterPlaybackEnded()
     {
         using var kit = new Kit();
-        var ended = new TaskCompletionSource<IDisposable?>();
+        var ended = new TaskCompletionSource();
         var asked = new List<string>();
         kit.Model.BeforeProfileSwitch = id => { asked.Add(id); return ended.Task; };
         var selected = 0;
@@ -28,13 +28,8 @@ public sealed class ProfileSwitchPlaybackTests
         Assert.False(kit.Model.CanUseProfileCards);
         Assert.False(kit.Model.IsLoading); // The cards stay where they are: no skeleton takes their place.
 
-        using var lease = new MemoryStream();
-        var heldAtCommit = false;
-        kit.Auth.ProfileChanged += () => heldAtCommit = lease.CanRead;
-        ended.SetResult(lease);
+        ended.SetResult();
         await choosing;
-        Assert.True(heldAtCommit);
-        Assert.False(lease.CanRead);
         Assert.Equal("second", kit.Auth.SelectedProfileId);
         Assert.False(kit.Client.IsCurrentIdentityContext(before));
         Assert.True(kit.Model.CanUseProfileCards);
@@ -45,30 +40,16 @@ public sealed class ProfileSwitchPlaybackTests
     public async Task AChoiceTheViewerLeftWhilePlaybackEndedIsDropped(bool signedOut)
     {
         using var kit = new Kit();
-        var ended = new TaskCompletionSource<IDisposable?>();
+        var ended = new TaskCompletionSource();
         kit.Model.BeforeProfileSwitch = _ => ended.Task;
         kit.Model.ProfileSelected += () => Assert.Fail("A departed picker entered the app.");
         var choosing = kit.Model.SelectProfileCommand.ExecuteAsync(new Profile { Id = "second", Name = "Second" });
         if (signedOut) kit.Auth.SetTokens("another-access", "another-refresh", 86400);
         else kit.Model.CancelProfileLoad();
-        using var lease = new MemoryStream();
-        ended.SetResult(lease);
+        ended.SetResult();
         await choosing;
-        Assert.False(lease.CanRead);
         Assert.NotEqual("second", kit.Auth.SelectedProfileId);
         Assert.True(kit.Model.CanUseProfileCards);
-    }
-
-    [Fact]
-    public async Task FailedLocalCloseDoesNotTransferThePlayer()
-    {
-        using var kit = new Kit();
-        kit.Model.BeforeProfileSwitch = _ => Task.FromException<IDisposable?>(new TimeoutException());
-        kit.Model.ProfileSelected += () => Assert.Fail("The profile was selected before local close completed.");
-        await kit.Model.SelectProfileCommand.ExecuteAsync(new Profile { Id = "second", Name = "Second" });
-        Assert.Equal("first", kit.Auth.SelectedProfileId);
-        Assert.True(kit.Model.CanUseProfileCards);
-        Assert.NotNull(kit.Model.ErrorMessage);
     }
 
     [Fact]
@@ -81,7 +62,7 @@ public sealed class ProfileSwitchPlaybackTests
         await kit.Model.SelectProfileCommand.ExecuteAsync(new Profile { Id = "first", Name = "First" });
         Assert.True(kit.Client.IsCurrentIdentityContext(before));
         Assert.Equal(1, selected);
-        // An explicit identity reset, unlike a metadata refresh, still retires playback.
+        // Saving the profile's own settings still starts a new identity.
         kit.Auth.SelectProfile("first");
         Assert.False(kit.Client.IsCurrentIdentityContext(before));
     }

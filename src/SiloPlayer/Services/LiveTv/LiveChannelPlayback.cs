@@ -114,7 +114,7 @@ public sealed class LiveChannelDeps
 }
 
 /// <summary>What the player of channels hears of its session.</summary>
-public sealed record LiveSessionHooks(Func<bool> Offline, Func<bool> Hidden, Action<string> OnUnsupported, Action OnLineupChanged, Action<LiveSessionStop> OnStopping, int? MaxTimeshiftSeconds);
+public sealed record LiveSessionHooks(Func<bool> Offline, Func<bool> Hidden, Action<string> OnUnsupported, Action OnLineupChanged, Action<Task> OnStopping, int? MaxTimeshiftSeconds);
 
 /// <summary>
 /// The viewer's time with live channels, from opening one to leaving: which channel they are on, its
@@ -198,7 +198,6 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private readonly LiveSessionController _controller;
     private readonly LiveRefill _refill = new();
     private readonly List<Task> _stops = [];
-    internal Retirement Cleanup { get; } = new();
     private readonly List<long> _reloads = [];
 
     private string? _channelId;
@@ -530,13 +529,10 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         else if (_tuner.State is TunerError or TunerUnavailable) _tuner.Verify();
     }
 
-    private void Track(LiveSessionStop stop)
+    private void Track(Task stopping)
     {
-        // Channel changes only wait for timing. Retirement also needs the outcome,
-        // including failures that completed before another stop was registered.
-        Cleanup.Track(stop);
-        var stopping = stop.Completion;
         _stops.RemoveAll(stop => stop.IsCompleted);
+        // Whether it worked makes no difference to the wait.
         _stops.Add(stopping.ContinueWith(static _ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default));
     }
 
@@ -1330,52 +1326,6 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _surface.SetRunning(false);
         _surface.Send("osc-live-clear");
         return _stopping = WaitForRelease(Task.WhenAll(_stops));
-    }
-
-    // Called after StopAsync. The short channel-change wait is not a retirement barrier:
-    // a late start adds its own stop, and a scheduled program may still be posting progress.
-    internal Task DrainRetirementAsync() => Cleanup.Begin(_controller.PendingStarts);
-
-    // Retain only the cleanup operations, not the retired player and surface. A late
-    // start registers its DELETE before PendingStarts settles. Never replay a start
-    // to discover its id: that could create a stream after the viewer left.
-    internal sealed class Retirement
-    {
-        private readonly List<LiveSessionStop> _stops = [];
-        private Task _starts = Task.CompletedTask;
-        private Task _drain = Task.CompletedTask;
-        internal bool Checked { get; private set; }
-        internal bool Settled => _drain.IsCompleted;
-        internal bool Confirmed => _drain.IsCompletedSuccessfully;
-
-        internal void Track(LiveSessionStop stop)
-        {
-            _stops.RemoveAll(entry => entry.Completion.IsCompletedSuccessfully);
-            _stops.Add(stop);
-        }
-
-        internal Task Begin(Task starts)
-        {
-            _starts = starts;
-            return _drain = DrainAsync();
-        }
-
-        internal Task ForSwitch()
-        {
-            if (Checked && _drain.IsCompleted && !Confirmed)
-            {
-                foreach (var stop in _stops) stop.RetryFailed();
-                _drain = DrainAsync();
-            }
-            Checked = true;
-            return _drain;
-        }
-
-        private async Task DrainAsync()
-        {
-            try { await _starts; }
-            finally { await Task.WhenAll(_stops.Select(stop => stop.Completion)); }
-        }
     }
 
     // --- what is said

@@ -18,8 +18,7 @@ public sealed partial class ProfileSelectPage : Page
     public ProfileSelectPage()
     {
         ViewModel = App.Services.GetRequiredService<ProfileSelectViewModel>();
-        if (App.Services.GetService<PlayerService>() is { } player)
-            ViewModel.BeforeProfileSwitch = player.CloseBeforeProfileSwitchAsync;
+        ViewModel.BeforeProfileSwitch = id => App.Services.GetService<PlayerService>()?.CloseBeforeProfileSwitchAsync(id) ?? Task.CompletedTask;
         this.InitializeComponent();
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); ViewModel.RefreshLocalizedText(); });
         SizeChanged += (_, args) =>
@@ -224,21 +223,10 @@ public sealed partial class ProfileSelectPage : Page
         };
 
         _activePinDialog = dialog;
-        Func<Task>? verified = null;
-        ViewModel.AfterPinDialog = continuation => verified = continuation;
-        ContentDialogResult result;
-        try { result = await dialog.ShowAsync(); }
-        finally
-        {
-            if (ReferenceEquals(_activePinDialog, dialog))
-            {
-                _activePinDialog = null;
-                ViewModel.AfterPinDialog = null;
-            }
-        }
+        var result = await dialog.ShowAsync();
+        if (ReferenceEquals(_activePinDialog, dialog)) _activePinDialog = null;
         if (ViewModel.IsPinRequired && result != ContentDialogResult.Primary)
             ViewModel.CancelPinCommand.Execute(null);
-        else if (verified != null) await verified();
     }
 
     private void ProfileCard_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -286,17 +274,9 @@ public sealed partial class ProfileSelectPage : Page
 
     private async void SignOutButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!IsEnabled) return;
-        IsEnabled = false;
         ViewModel.CancelProfileLoad(); _activePinDialog?.Hide();
-        try
-        {
-            if (App.Services.GetService<PlayerService>() is { } player)
-                await player.LogoutAfterPlaybackAsync();
-            else
-                await App.Services.GetRequiredService<AuthService>().LogoutAsync();
-        }
-        finally { IsEnabled = true; }
+        var authService = App.Services.GetRequiredService<AuthService>();
+        await authService.LogoutAsync();
     }
 
     private ContentDialog? _activePinDialog;

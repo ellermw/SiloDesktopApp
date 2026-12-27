@@ -271,8 +271,6 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         else await SendAsync(context, 200, "image/png", Logo);
     }
 
-    internal volatile bool RejectLiveStops;
-
     private async Task JsonAsync(HttpListenerContext context, Call call)
     {
         if (BeforeReply is { } before) await before(call);
@@ -337,7 +335,6 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         {
             if (call.Method == "DELETE")
             {
-                if (RejectLiveStops) { await ProblemAsync(context, 503, "dependency_unavailable"); return; }
                 held.End("stopped");
                 await SendAsync(context, 204, null, []);
             }
