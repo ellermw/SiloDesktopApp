@@ -13,7 +13,6 @@ using SiloPlayer.Player;
 using SiloPlayer.Services;
 using Windows.Graphics;
 using Windows.Graphics.Imaging;
-using Windows.Storage;
 
 /// <summary>
 /// A converted stream's styled subtitle is drawn with the fonts of the media file (the plan's font bundle), through the
@@ -198,13 +197,16 @@ internal static class SubtitleFontsNativeFixture
         internal async Task<Frame> CaptureAsync(string name)
         {
             // The new subtitle is drawn with the next picture: take it once two captures agree.
-            var path = Path.Combine(Program.ResultDirectory, name);
-            var last = await ShootAsync(path);
+            var last = await ShootAsync();
             for (var attempt = 0; attempt < 40; attempt++)
             {
                 await Task.Delay(100);
-                var next = await ShootAsync(path);
-                if (next.Pixels.Any(value => value > 128) && Difference(last, next) == 0) return next;
+                var next = await ShootAsync();
+                if (next.Pixels.Any(value => value > 128) && Difference(last, next) == 0)
+                {
+                    await File.WriteAllBytesAsync(Path.Combine(Program.ResultDirectory, name), next.Png);
+                    return next;
+                }
                 last = next;
             }
             throw new TimeoutException("The subtitle did not settle on the picture.");
@@ -212,28 +214,29 @@ internal static class SubtitleFontsNativeFixture
 
         internal async Task UntilFrameAsync(Frame expected, string failure)
         {
-            var path = Path.Combine(Program.ResultDirectory, "subtitle-fonts-compare.png");
             var clock = Stopwatch.StartNew();
-            while (Difference(await ShootAsync(path), expected) > .0002)
+            while (Difference(await ShootAsync(), expected) > .0002)
             {
                 if (clock.Elapsed > TimeSpan.FromSeconds(6)) throw new InvalidOperationException(failure);
                 await Task.Delay(100);
             }
-            File.Delete(path);
         }
 
-        private async Task<Frame> ShootAsync(string path)
+        private async Task<Frame> ShootAsync()
         {
+            // A new file each time: Windows refuses to write over one that was just decoded.
+            var path = Path.Combine(Program.ResultDirectory, "shot-" + Guid.NewGuid().ToString("N") + ".png");
             Require(typeof(MpvPlayer).GetMethod("Command", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(Player, [(object)new[] { "screenshot-to-file", path, "subtitles" }]) is true, "libmpv took no picture.");
-            var file = await StorageFile.GetFileFromPathAsync(path);
-            using var stream = await file.OpenReadAsync();
+            var png = await File.ReadAllBytesAsync(path);
+            File.Delete(path);
+            using var stream = new MemoryStream(png).AsRandomAccessStream();
             var decoder = await BitmapDecoder.CreateAsync(stream);
             var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, new BitmapTransform(),
                 ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
             var bytes = pixels.DetachPixelData();
             for (var i = 3; i < bytes.Length; i += 4) bytes[i] = 0;
-            return new((int)decoder.PixelWidth, (int)decoder.PixelHeight, bytes);
+            return new((int)decoder.PixelWidth, (int)decoder.PixelHeight, bytes, png);
         }
 
         public async ValueTask DisposeAsync()
@@ -248,7 +251,7 @@ internal static class SubtitleFontsNativeFixture
         }
     }
 
-    private sealed record Frame(int Width, int Height, byte[] Pixels);
+    private sealed record Frame(int Width, int Height, byte[] Pixels, byte[] Png);
 
     /// <summary>The share of pixels that clearly differ.</summary>
     private static double Difference(Frame one, Frame other)
