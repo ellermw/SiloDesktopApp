@@ -140,6 +140,25 @@ public sealed class LiveInfoSectionsTests
     }
 
     [Fact]
+    public void RefreshesSkipOversizedTokensBeforeDecodingThem()
+    {
+        var large = new string('z', 2_000_000);
+        var facts = JsonSerializer.SerializeToElement(new
+        {
+            method = large, source = new { video_codec = large, audio_codec = "aac" },
+            reasons = new[] { new { code = large }, new { code = "interlaced" } },
+        });
+        var sections = LiveInfoSections.Build("s", facts, new(), default);
+        Assert.Contains("Play method|—", Lines(sections[0]));
+        Assert.Contains("Video codec|—", Lines(sections[1]));
+        Assert.Contains("Audio codec|AAC", Lines(sections[1]));
+        Assert.Contains("Why|The video is interlaced, so it is deinterlaced", Lines(sections[0]));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 3; i++) LiveInfoSections.Build("s", facts, new(DroppedFrames: i), default);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < large.Length);
+    }
+
+    [Fact]
     public void TheCountersThatMoveEverySecondAreSpokenNowAndThenOnly()
     {
         var rows = LiveInfoSections.Build("s", Json(Transcoded), new(1440, 900, 1280, 720, 3, 5, 7), default).SelectMany(section => section.Rows);
@@ -162,6 +181,30 @@ public sealed class LiveInfoSectionsTests
             announcements.AddRange(changes.Select(change => change.Value));
         }
         Assert.Equal(["1 time (15 s)", "1 time (30 s)", "1 time (34 s)"], announcements);
+    }
+
+    [Fact]
+    public void TheLastStallUpdateIsSpokenWithoutAnotherSnapshotUnlessThePanelCloses()
+    {
+        var clock = new FakeLiveClock();
+        var spoken = new List<string>();
+        static IReadOnlyList<PlaybackStatsRow> Rows(int seconds) => PlaybackStatsSnapshot.Parse(JsonSerializer.Serialize(
+            LiveInfoSections.Build("s", null, new(), seconds == 0 ? default : new TvPlayStalls(1, seconds * 1000))))!;
+        using var panel = new PlaybackStatsAnnouncements(clock, Rows(0), changes => spoken.Add(Assert.Single(changes).Value));
+        for (var second = 1; second <= 3; second++)
+        {
+            clock.Advance(1000);
+            panel.Update(Rows(second));
+        }
+        // Playback recovered: the OSC sends no further snapshot.
+        clock.Advance(11_999);
+        Assert.Empty(spoken);
+        clock.Advance(1);
+        Assert.Equal(["1 time (3 s)"], spoken);
+        panel.Update(Rows(4));
+        panel.Dispose();
+        clock.Advance(30_000);
+        Assert.Single(spoken);
     }
 
     [Fact]
@@ -298,6 +341,47 @@ public sealed class LiveInfoPlaybackTests
         kit.Player.SetInfoShown(true);
         kit.Clock.Flush();
         Assert.Equal(said + 1, Said(kit));
+    }
+
+    [Fact]
+    public void AnExpiredSessionLosesItsPanelBeforeAnOfflineRestartCanRun()
+    {
+        var kit = new ChannelKit().On("a");
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal("s1", Value(kit, "live.support.session"));
+        kit.Player.SetOnline(false);
+        kit.Player.SessionEnded("s1", "expired");
+        Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Advance(10_000);
+        Assert.Single(kit.Starts);
+        Assert.Equal(1, kit.Screen.Measured);
+        Assert.Equal(1, Said(kit));
+
+        kit.Player.SetOnline(true);
+        kit.Show();
+        Assert.StartsWith("s2", kit.Hud.GetProperty("info").GetString());
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal("s2", Value(kit, "live.support.session"));
+    }
+
+    [Theory]
+    [InlineData("""{"\uD800abcde":1}""")]
+    [InlineData("""{"reasons":[{"\uD800abc":1}]}""")]
+    public void InvalidEscapedPropertyNamesDoNotInterruptPublication(string json)
+    {
+        var kit = new ChannelKit();
+        using var document = JsonDocument.Parse(json);
+        kit.OnStart = (_, _) => Task.FromResult(kit.Session("s1", "a") with { Playback = document.RootElement });
+        kit.On("a");
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal("—", Value(kit, "live.source.video"));
+        Assert.Equal("—", Value(kit, "live.stream.why.0"));
+        kit.Clock.Advance(1000);
+        Assert.Equal(2, kit.Screen.Measured);
     }
 
     [Fact]

@@ -1,8 +1,59 @@
 using System.Text.Json;
+using SiloPlayer.Core.Services.LiveTv;
 
 namespace SiloPlayer.Services.PlaybackMenus;
 
 internal sealed record PlaybackStatsRow(string Id, string Section, string Label, string Value);
+
+/// <summary>One open panel. The OSC sends changes only, so the final counter sample needs its own deadline.</summary>
+internal sealed class PlaybackStatsAnnouncements(ILiveClock clock, IReadOnlyList<PlaybackStatsRow> opening,
+    Action<IReadOnlyList<PlaybackStatsRow>> announce) : IDisposable
+{
+    private const long IntervalMs = 15_000;
+    private readonly Dictionary<string, string> _spoken = opening.ToDictionary(row => row.Id, row => row.Value, StringComparer.Ordinal);
+    private long _lastCounter = clock.NowMs;
+    private IReadOnlyList<PlaybackStatsRow>? _pending;
+    private IDisposable? _timer;
+
+    internal void Update(IReadOnlyList<PlaybackStatsRow> rows)
+    {
+        var now = clock.NowMs;
+        var due = now - _lastCounter >= IntervalMs;
+        var changed = PlaybackStatsSnapshot.ChangedRows(rows, _spoken, due);
+        if (changed.Any(row => PlaybackStatsSnapshot.IsLiveCounter(row.Id)))
+        {
+            _lastCounter = now;
+            Cancel();
+        }
+        // ChangedRows records everything except counters deferred by the throttle.
+        if (rows.Any(row => _spoken[row.Id] != row.Value))
+        {
+            _pending = rows;
+            _timer ??= clock.After(Math.Min(IntervalMs, IntervalMs - (now - _lastCounter)), Flush);
+        }
+        else Cancel();
+        if (changed.Count > 0) announce(changed);
+    }
+
+    private void Flush()
+    {
+        if (_pending is not { } rows) return;
+        Cancel();
+        var changed = PlaybackStatsSnapshot.ChangedRows(rows, _spoken, liveDue: true);
+        if (changed.Count == 0) return;
+        _lastCounter = clock.NowMs;
+        announce(changed);
+    }
+
+    private void Cancel()
+    {
+        _timer?.Dispose();
+        _timer = null;
+        _pending = null;
+    }
+
+    public void Dispose() => Cancel();
+}
 
 /// <summary>Bounded display data from the active OSC's existing visible-only diagnostic collector.</summary>
 internal static class PlaybackStatsSnapshot

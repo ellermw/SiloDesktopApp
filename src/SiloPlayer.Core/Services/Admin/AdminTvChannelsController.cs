@@ -399,6 +399,12 @@ public sealed partial class AdminTvChannelsController : IDisposable
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in Collections ?? []) names[row.Id] = row.Name;
         _collectionNames = Collections == null ? null : names;
+        if (_choice.Collection.Id is { } id && _collectionNames != null && !names.ContainsKey(id))
+        {
+            // The selected collection vanished. Don't show a pre-write page as the new list.
+            _choice = _choice with { Collection = AdminTvChannelCollection.All };
+            _pages.Remove(new(AdminTvChannelFilter.From(_choice), Sort, null));
+        }
         Sync(AdminTvListChange.Filters | AdminTvListChange.Dialogs);
     }
 

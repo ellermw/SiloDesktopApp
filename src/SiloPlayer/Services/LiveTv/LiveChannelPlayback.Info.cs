@@ -12,6 +12,7 @@ public sealed partial class LiveChannelPlayback
     private const long InfoMs = 1_000;
 
     private string _infoKey = "";
+    internal string? InfoKey => _infoShown && !_stopped ? _infoKey : null;
     private bool _infoShown;
     // Counts the readings: one that was asked for before the panel closed is dropped.
     private long _infoReads;

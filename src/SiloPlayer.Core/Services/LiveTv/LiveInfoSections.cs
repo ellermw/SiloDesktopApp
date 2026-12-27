@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SiloPlayer.Core.Localization;
@@ -31,6 +32,8 @@ public static class LiveInfoSections
 {
     private const string Dash = "—";
     private const int MaxReasons = 64;
+    // Allow up to 4K fully escaped code units plus the quotes, before decoding any display string.
+    private const int MaxTokenBytes = 4096 * 6 + 2;
     // Leave room in the 64 KiB snapshot for 28 other rows (64 label + 128 value,
     // even at six JSON characters per code unit), headers, stable ids and framing.
     private const int ReasonBudget = 24_000;
@@ -249,11 +252,15 @@ public static class LiveInfoSections
     }
 
     private static JsonElement Member(JsonElement parent, string name)
-        => parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) ? value : default;
+    {
+        try { return parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) ? value : default; }
+        catch (InvalidOperationException) { return default; } // Lookup can unescape malformed property names too.
+    }
 
     private static string? Text(JsonElement parent, string name)
     {
         if (Member(parent, name) is not { ValueKind: JsonValueKind.String } value) return null;
+        if (JsonMarshal.GetRawUtf8Value(value).Length > MaxTokenBytes) return null;
         try
         {
             var text = value.GetString();
