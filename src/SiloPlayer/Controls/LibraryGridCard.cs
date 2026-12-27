@@ -557,15 +557,16 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             await ArtworkViewport.WaitAsync(this, ct, ArtworkMotion);
             if (!DecodedArtworkCache.IsCurrent(identity)) return;
             if (artwork is { Path: null, Bytes: null }) { if (!replacing) await _artworkFallback.ShowThumbhashAsync(); return; }
-            // Keep the file revision even when decoding a replacement from bytes.
-            var bytes = replacing && artwork.Path is { } cachedFile ? await File.ReadAllBytesAsync(cachedFile, ct) : artwork.Bytes;
 
             await ArtworkViewport.EnterDecodeAsync(this, s_bitmapCreateLock, ct, ArtworkMotion);
             try
             {
+                // Bound the lifetime and number of encoded snapshots by the decode slots.
+                artwork = await imageService.ReadForDecodeAsync(artwork, ct);
                 if (!IsCurrentPosterLoad(item, version, ct) || !DecodedArtworkCache.IsCurrent(identity))
                     return;
-
+                if (artwork.Bytes is not { } bytes) { retryCacheHit = canRetry; return; }
+                var openInPlace = !replacing && artwork.Path != null;
                 var decode = LibraryPosterBinding.DecodeSize(Width, _posterHeight, imageType == "backdrop");
                 var bitmapImage = new BitmapImage
                 {
@@ -573,7 +574,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                     DecodePixelHeight = decode.Height,
                     DecodePixelType = DecodePixelType.Logical,
                 };
-                if (bytes != null)
+                if (!openInPlace)
                 {
                     try { await EpisodeSpoilerArtwork.SetSourceAsync(bitmapImage, bytes, ct); }
                     catch (Exception ex) when (ex is not OperationCanceledException)
@@ -590,24 +591,24 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                 if (!IsCurrentPosterLoad(item, version, ct) || !DecodedArtworkCache.IsCurrent(identity))
                     return;
 
-                // A file URI waits for ImageOpened; the stream-backed image is already decoded.
+                // Replacements are decoded before assignment so the old picture never blanks.
                 if (!replacing) HidePoster();
                 _decodedPoster = identity is null ? null : identity with
                 {
                     DecodeWidth = decode.Width, DecodeHeight = decode.Height, Scale = XamlRoot?.RasterizationScale ?? 0
                 };
-                if (bytes == null)
+                if (openInPlace)
                 {
-                    // UriSource starts a native decode that outlives this request. Observe this
-                    // bitmap, not the Image control that may have been recycled by then.
+                    // Observe this bitmap, not the Image control that may have been recycled.
                     _openingPoster = (bitmapImage, version, imageUrl, imageService, artwork, canRetry && artwork.FromCache);
                     bitmapImage.ImageOpened += PosterOpened;
                     bitmapImage.ImageFailed += PosterFailed;
                 }
                 _posterImage.Source = bitmapImage;
-                if (bytes == null && artwork.Path is { } path)
+                if (openInPlace)
                 {
-                    try { bitmapImage.UriSource = new Uri(path); }
+                    try { await EpisodeSpoilerArtwork.SetSourceAsync(bitmapImage, bytes, ct); }
+                    catch (OperationCanceledException) { throw; }
                     catch { PosterFailed(bitmapImage, null!); }
                 }
                 else if (replacing && _posterImage.Opacity >= 1) DecodedArtworkCache.Remember(_decodedPoster, bitmapImage, this);
@@ -668,7 +669,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         DetachOpeningPoster();
         if (opening.Version != _posterLoadVersion || !ReferenceEquals(sender, _posterImage.Source) || MediaItem == null) return;
         opening.Images.RejectImageDecode(opening.Source);
-        // UriSource can also fail synchronously, before LoadPosterAsync releases its slot.
+        // A decode can fail before LoadPosterAsync releases its slot.
         CancelPosterLoad(clearImage: true);
         _artworkFallback.Visibility = Visibility.Visible;
         _ = _artworkFallback.ShowThumbhashAsync();

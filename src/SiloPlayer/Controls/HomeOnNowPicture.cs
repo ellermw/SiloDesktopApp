@@ -71,6 +71,7 @@ internal sealed class HomeOnNowPicture(Image image, ArtworkReveal reveal, int de
         {
             var images = App.Services.GetRequiredService<ImageService>();
             var http = App.Services.GetRequiredService<HttpClient>();
+            var server = App.Services.GetRequiredService<SiloApiClient>().CaptureContext().BaseUrl;
             var retries = url.Contains("/api/v2/tv/", StringComparison.Ordinal);
             var content = "tv-" + identity[(identity.LastIndexOf('/') + 1)..];
             for (var attempt = 0; attempt < (retries ? RetryAfter.Length : 1); attempt++)
@@ -78,11 +79,11 @@ internal sealed class HomeOnNowPicture(Image image, ArtworkReveal reveal, int de
                 if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(RetryAfter[attempt]), ct);
                 // A failure is remembered by its exact address, so each try asks under its own.
                 var address = attempt == 0 ? url : url + (url.Contains('?') ? "&" : "?") + "retry=" + attempt;
-                var artwork = await images.GetImageDiskPathOrBytesAsync(content, imageType, address, http, ct);
+                var artwork = await images.GetImageDiskPathOrBytesAsync(content, imageType, address, http, ct, serverBaseUrl: server);
                 if (ct.IsCancellationRequested) return;
                 if (artwork is (null, null))
                 {
-                    if (images.IsKnownUnavailable(content, imageType, address)) break;
+                    if (images.IsKnownUnavailable(content, imageType, address, server)) break;
                     continue;
                 }
                 var bytes = artwork.Bytes ?? await File.ReadAllBytesAsync(artwork.Path!, ct);

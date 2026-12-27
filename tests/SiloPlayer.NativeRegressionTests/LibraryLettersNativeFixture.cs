@@ -47,7 +47,7 @@ internal static class LibraryLettersNativeFixture
         try
         {
             var runs = verifyScanRefresh
-                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "terminal"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
+                ? new[] { ("movie", 1280, 1000, "land"), ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "access"), ("movie", 1280, 1000, "visit"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "refresh-error"), ("movie", 1280, 1000, "refresh-retry-error"), ("movie", 1280, 1000, "interrupt"), ("movie", 1280, 1000, "extent"), ("movie", 1280, 1000, "empty"), ("movie", 1280, 1000, "empty-refresh-error"), ("movie", 1280, 1000, "empty-refresh-timeout"), ("movie", 1280, 1000, "reconnect-handback"), ("movie", 1280, 1000, "blocked-letter"), ("mixed", 1280, 1000, "boundary"), ("movie", 1280, 1000, "terminal"), ("movie", 1280, 1000, "terminal-overflow"), ("movie", 1280, 1000, "unchanged"), ("movie", 720, 900, "unchanged") }
                 : verifySecondBoundary
                 ? new[] { ("movie", 1280, 1000, "newer"), ("movie", 1280, 1000, "query"), ("movie", 1280, 1000, "manual"), ("movie", 1280, 1000, "visit") }
                 : verifyCursorRecovery ? new[] { ("movie", 1280, 1000, "success"), ("movie", 1280, 1000, "failure"), ("movie", 1280, 1000, "manual") }
@@ -547,35 +547,40 @@ internal static class LibraryLettersNativeFixture
                 : "PASS: a later content event populates an empty catalog after a failed reload and its bounded retry.");
             return;
         }
-        if (scenario == "terminal")
+        if (scenario is "terminal" or "terminal-overflow")
         {
+            var size = scenario == "terminal" ? 3 : 99;
+            var inserted = size == 3 ? 1 : 2;
             var canvas = (Canvas)page.FindName("VirtualGridCanvas");
             LibraryGridCard? LastCard() => canvas.Children.OfType<LibraryGridCard>().FirstOrDefault(c =>
-                c.Visibility == Visibility.Visible && c.MediaItem?.ContentId == "item-2");
-            wire.CatalogSize = 3;
+                c.Visibility == Visibility.Visible && c.MediaItem?.ContentId == "item-" + (size - 1));
+            wire.CatalogSize = size;
             page.ViewModel.SelectedSort = "added_at";
             await page.ViewModel.LoadCommand.ExecuteAsync(null);
-            await Until(() => page.ViewModel.TotalCount == 3 && !page.ViewModel.IsExactCountLoading && Equals(LastCard()?.Tag, 2)
-                && ReferenceEquals(LastCard()?.MediaItem, page.ViewModel.GetRenderableWindowItem(2)));
+            await Until(() => page.ViewModel.TotalCount == size && !page.ViewModel.IsExactCountLoading);
+            page.UpdateLayout();
+            if (size == 99) ManualScroll(page, scroll, scroll.ScrollableHeight);
+            await Until(() => Equals(LastCard()?.Tag, size - 1)
+                && ReferenceEquals(LastCard()?.MediaItem, page.ViewModel.GetRenderableWindowItem(size - 1)));
             var last = LastCard()!;
             var original = last.MediaItem;
             var action = (Button)typeof(LibraryGridCard).GetField("_moreButton", Private)!.GetValue(last)!;
             Check(action.Focus(FocusState.Keyboard), "the final card could not take focus");
             wire.CountGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            wire.CatalogSize = 4;
-            wire.CatalogIndexShift--;
+            wire.CatalogSize = size + inserted;
+            wire.CatalogIndexShift -= inserted;
             try
             {
-                Check(await page.ViewModel.RefreshInPlaceAsync(0, 3, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged)
+                Check(await page.ViewModel.RefreshInPlaceAsync(0, size, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged)
                     == LibraryViewModel.CatalogRefreshResult.Completed, "terminal insertion failed");
                 Call("RenderVirtualGrid", true);
-                await Until(() => Equals(LastCard()?.Tag, 3));
+                await Until(() => Equals(LastCard()?.Tag, size + inserted - 1));
                 Check(page.ViewModel.IsExactCountLoading && ReferenceEquals(last, LastCard()) && ReferenceEquals(original, last.MediaItem)
                     && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), action), "terminal insertion recycled the focused action");
             }
             finally
             {
-                wire.CatalogIndexShift++;
+                wire.CatalogIndexShift += inserted;
                 wire.CountGate.TrySetResult();
                 wire.CountGate = null;
             }
@@ -1596,7 +1601,7 @@ internal static class LibraryLettersNativeFixture
         const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
         var poster = (Image)typeof(LibraryGridCard).GetField("_posterImage", fields)!.GetValue(card)!;
         var title = (TextBlock)typeof(LibraryGridCard).GetField("_titleText", fields)!.GetValue(card)!;
-        var url = $"https://library-letters.invalid/scan-poster/{Guid.NewGuid():N}.png";
+        var url = $"https://fixture.s3.amazonaws.com/scan-poster/{Guid.NewGuid():N}.png";
         var old = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
         wire.PosterRead = query =>

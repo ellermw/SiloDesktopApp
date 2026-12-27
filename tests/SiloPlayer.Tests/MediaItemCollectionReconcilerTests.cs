@@ -85,6 +85,8 @@ public sealed class MediaItemCollectionReconcilerTests
     [InlineData("sv")]
     [InlineData("Signature")]
     [InlineData("Expires")]
+    [InlineData("X-Amz-Signature")]
+    [InlineData("X-Goog-Signature")]
     public void UnknownArtworkQueryFieldsCanSelectDifferentPictures(string field)
     {
         var url = "https://cdn.example.test/poster.jpg?" + field + "=";
@@ -98,7 +100,8 @@ public sealed class MediaItemCollectionReconcilerTests
     [InlineData("/api/v2/artwork/a?exp=1", "/api/v2/artwork/a?exp=2", false)]
     [InlineData("https://cdn.example.test/movie.jpg?v=1", "https://cdn.example.test/movie.jpg?v=2", false)]
     [InlineData("https://cdn.example.test/movie.jpg?sig=a&width=300", "https://cdn.example.test/movie.jpg?width=600&sig=b", false)]
-    [InlineData("https://cdn.example.test/movie.jpg?v=1&X-Amz-Signature=a", "https://cdn.example.test/movie.jpg?X-Amz-Signature=b&v=1", true)]
+    [InlineData("https://cdn.example.test/movie.jpg?v=1&X-Amz-Signature=a", "https://cdn.example.test/movie.jpg?X-Amz-Signature=b&v=1", false)]
+    [InlineData("https://fixture.s3.amazonaws.com/movie.jpg?v=1&X-Amz-Signature=a", "https://fixture.s3.amazonaws.com/movie.jpg?X-Amz-Signature=b&v=1", true)]
     [InlineData("/api/v2/artwork/movie.jpg?exp=1&sig=a", "/api/v2/artwork/movie.jpg?exp=2&sig=b", true)]
     public void LibraryArtworkUsesTheSameIdentityAsTheBitmap(string previous, string next, bool retained)
     {

@@ -261,6 +261,20 @@ internal sealed class ArtworkDiskCache : IDisposable
         }
     }
 
+    // Snapshot the bytes under the same per-file gate as the rename. The decoder can
+    // then wait arbitrarily long without reopening a different revision by path.
+    internal byte[]? ReadBytes(WindowsCacheDirectory directory, string name, out object? revision)
+    {
+        lock (FileGate(name))
+        {
+            revision = UseFile(directory, name);
+            return revision == null ? null : File.ReadAllBytes(Path.Combine(directory.Path, name));
+        }
+    }
+
+    internal bool IsCurrent(string name, object revision) => _entries.TryGetValue(name, out var entry)
+        && entry.Revision == revision && !entry.DecodeFailed;
+
     private object? UseFile(WindowsCacheDirectory directory, string name)
     {
         var file = ReadFile(name);

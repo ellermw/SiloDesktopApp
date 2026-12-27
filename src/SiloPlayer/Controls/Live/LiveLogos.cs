@@ -64,7 +64,7 @@ internal static class LiveLogos
             bytes = await LiveImages.ReadAsync(images, "tv-logo", url, default);
             if (bytes == null)
             {
-                Broken[identity] = DateTime.UtcNow + (images.IsKnownUnavailable(LiveImages.Owner, "tv-logo", url) ? BrokenFor : UnknownFor);
+                Broken[identity] = DateTime.UtcNow + (images.IsKnownUnavailable(LiveImages.Owner, "tv-logo", url, LiveImages.ServerBaseUrl) ? BrokenFor : UnknownFor);
                 return null;
             }
             var palette = await Task.Run(() => ReadPaletteAsync(bytes));
@@ -113,6 +113,7 @@ internal static class LiveImages
 {
     /// <summary>The cache's owner for pictures that belong to no library title. The address says which picture.</summary>
     internal const string Owner = "live-tv";
+    internal static string ServerBaseUrl => App.Services.GetRequiredService<SiloApiClient>().CaptureContext().BaseUrl;
 
     /// <summary>An address of the server's answer as one to read, or null.</summary>
     internal static string? Resolve(string? url) => string.IsNullOrWhiteSpace(url) ? null : App.Services.GetRequiredService<SiloApiClient>().ResolveServerUrl(url);
@@ -125,15 +126,16 @@ internal static class LiveImages
     internal static async Task<(string? Path, byte[]? Bytes)> GetAsync(ImageService images, string type, string url, CancellationToken ct)
     {
         var http = App.Services.GetRequiredService<HttpClient>();
+        var server = ServerBaseUrl;
         for (var retries = 0; ; retries++)
         {
             (string? Path, byte[]? Bytes) found;
-            try { found = await images.GetImageDiskPathOrBytesAsync(Owner, type, url, http, ct, waitForSharedDownload: true); }
+            try { found = await images.GetImageDiskPathOrBytesAsync(Owner, type, url, http, ct, waitForSharedDownload: true, serverBaseUrl: server); }
             catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or IOException or TimeoutException or OperationCanceledException)
             {
                 found = (null, null);
             }
-            if (found is not (null, null) || !TvImages.IsServed(url) || retries >= TvImages.RetryAfter.Count || images.IsKnownUnavailable(Owner, type, url)) return found;
+            if (found is not (null, null) || !TvImages.IsServed(url) || retries >= TvImages.RetryAfter.Count || images.IsKnownUnavailable(Owner, type, url, server)) return found;
             await Task.Delay(TvImages.RetryAfter[retries], ct);
         }
     }

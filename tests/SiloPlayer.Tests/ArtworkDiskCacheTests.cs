@@ -866,7 +866,7 @@ public sealed class ArtworkDiskCacheTests : IDisposable
         return path;
     }
 
-    private static string Url(string id) => $"https://fixture.invalid/{id}.png";
+    private static string Url(string id) => $"https://fixture.s3.amazonaws.com/{id}.png";
 
     public void Dispose()
     {

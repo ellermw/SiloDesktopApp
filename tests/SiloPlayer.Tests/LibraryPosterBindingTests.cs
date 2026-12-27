@@ -6,8 +6,12 @@ namespace SiloPlayer.Tests;
 public class LibraryPosterBindingTests
 {
     [Theory]
-    [InlineData("https://example.test/poster?width=300&X-Amz-Signature=old", "https://example.test/poster?X-Amz-Signature=new&width=300", true)]
-    [InlineData("https://example.test/backdrop?X-Goog-Signature=old", "https://example.test/backdrop?X-Goog-Signature=new", true)]
+    [InlineData("https://example.test/poster?width=300&X-Amz-Signature=old", "https://example.test/poster?X-Amz-Signature=new&width=300", false)]
+    [InlineData("https://example.test/backdrop?X-Goog-Signature=old", "https://example.test/backdrop?X-Goog-Signature=new", false)]
+    [InlineData("https://fixture.s3.amazonaws.com/poster?width=300&X-Amz-Signature=old", "https://fixture.s3.amazonaws.com/poster?X-Amz-Signature=new&width=300", true)]
+    [InlineData("https://storage.googleapis.com/fixture/backdrop?X-Goog-Signature=old", "https://storage.googleapis.com/fixture/backdrop?X-Goog-Signature=new", true)]
+    [InlineData("https://fixture.s3.us-west-2.amazonaws.com/p?X-Amz-Signature=a", "https://fixture.s3.us-west-2.amazonaws.com/p?X-Amz-Signature=b", true)]
+    [InlineData("https://s3.amazonaws.com.example.test/p?X-Amz-Signature=a", "https://s3.amazonaws.com.example.test/p?X-Amz-Signature=b", false)]
     [InlineData("https://example.test/poster?width=300", "https://example.test/poster?width=600", false)]
     [InlineData("https://example.test/poster", "https://example.test/other-poster", false)]
     [InlineData("https://example.test/poster", null, false)]
@@ -18,10 +22,10 @@ public class LibraryPosterBindingTests
     [Fact]
     public void RenewedSignatureDoesNotClearTheSamePoster()
     {
-        var old = new MediaItem { ContentId = "movie", PosterUrl = "https://example.test/poster?width=300&X-Amz-Signature=old" };
-        var updated = new MediaItem { ContentId = "movie", PosterUrl = "https://example.test/poster?X-Amz-Signature=new&width=300" };
+        var old = new MediaItem { ContentId = "movie", PosterUrl = "https://fixture.s3.amazonaws.com/poster?width=300&X-Amz-Signature=old" };
+        var updated = new MediaItem { ContentId = "movie", PosterUrl = "https://fixture.s3.amazonaws.com/poster?X-Amz-Signature=new&width=300" };
         Assert.False(LibraryPosterBinding.RequiresReload(old, updated));
-        updated.PosterUrl = "https://example.test/poster?width=600&X-Amz-Signature=new";
+        updated.PosterUrl = "https://fixture.s3.amazonaws.com/poster?width=600&X-Amz-Signature=new";
         Assert.True(LibraryPosterBinding.RequiresReload(old, updated));
     }
 

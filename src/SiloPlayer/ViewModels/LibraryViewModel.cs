@@ -929,6 +929,7 @@ public partial class LibraryViewModel : ObservableObject
 
     private void CancelCurrentCatalogQuery()
     {
+        RestoreHeldExtent();
         try { _catalogQueryCts.Cancel(); } catch { }
         _catalogQueryCts.Dispose();
         _pendingEmptySeekEnd = null;
@@ -1030,13 +1031,15 @@ public partial class LibraryViewModel : ObservableObject
         return response;
     }
 
-    private async Task FetchWindowAsync(int startIndex, int itemCount, bool includeTotal,
-        Action<CatalogResponse> publishPage, string? snapshot = null, CancellationToken ct = default, bool publishState = true)
+    private async Task<bool> FetchWindowAsync(int startIndex, int itemCount, bool includeTotal,
+        Action<CatalogResponse> publishPage, string? snapshot = null, CancellationToken ct = default, bool publishState = true,
+        CatalogResponse? existing = null)
     {
         using var timing = SiloPlayer.Core.Services.LibraryPerformanceTrace.Measure(
             includeTotal ? "catalog-request-with-total" : "catalog-request-window");
-        var response = await FetchWindowPageAsync(startIndex, includeTotal, snapshot, ct, publishState);
+        var response = existing ?? await FetchWindowPageAsync(startIndex, includeTotal, snapshot, ct, publishState);
         ct.ThrowIfCancellationRequested();
+        if (!publishState && snapshot != null && response.Snapshot != snapshot) return false;
         publishPage(response);
         while (response.Items.Count < itemCount && response.HasMore)
         {
@@ -1044,12 +1047,14 @@ public partial class LibraryViewModel : ObservableObject
             var next = await FetchWindowPageAsync(startIndex + response.Items.Count,
                 false, response.Snapshot ?? snapshot, ct, publishState);
             ct.ThrowIfCancellationRequested();
+            if (!publishState && next.Snapshot != response.Snapshot) return false;
             response.HasMore = next.HasMore;
             if (response.Page is not null) response.Page.HasMore = next.HasMore;
             if (next.Items.Count == 0) break;
             response.Items.AddRange(next.Items);
             publishPage(response);
         }
+        return true;
     }
 
     private void EnsureExactCountRequested(bool receivedEmptyWindow = false)
@@ -1212,7 +1217,7 @@ public partial class LibraryViewModel : ObservableObject
             _completedBoundaries[startIndex + CatalogWindowPageSize] = new(startIndex, version, context, queryKey, response.Snapshot, response.Page.NextCursor);
             while (_completedBoundaries.Count > 16) _completedBoundaries.Remove(_completedBoundaries.Keys.First());
         }
-        if (response.Items.Count > 0)
+        if (publishState && response.Items.Count > 0)
             _observedCatalogEnd = Math.Max(_observedCatalogEnd, startIndex + response.Items.Count);
         return response;
     }
