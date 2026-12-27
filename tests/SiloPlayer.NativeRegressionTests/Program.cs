@@ -559,6 +559,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await LiveTvPlaybackNativeFixture.RunScheduledAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-captions")
+            {
+                await LiveTvPlaybackNativeFixture.RunCaptionsAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "transport-reload-controls")
             {
                 await TransportReloadControlsNativeFixture.RunAsync(_window);
@@ -976,7 +981,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await SubtitleIdentityNativeFixture.RunAsync(_window, parent, unresolvedOnly: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "expired-session-resume")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "expired-session-resume" or "profile-switch-playback")
             {
                 await ExpiredSessionResumeNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;

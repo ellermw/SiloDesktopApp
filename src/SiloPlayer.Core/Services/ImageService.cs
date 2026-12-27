@@ -619,17 +619,23 @@ public class ImageService : IDisposable
 
     internal static string NormalizeImageUrlForCache(string url, string? serverBaseUrl = null)
     {
+        const string artworkPath = "/api/v2/artwork/";
+        // Local artwork can still be root-relative when a card compares its old and new links.
+        if (url.StartsWith(artworkPath, StringComparison.Ordinal))
+        {
+            var parts = url.Split('#', 2)[0].Split('?', 2);
+            var query = parts.Length == 2 ? BuildStableQuery(parts[1], "exp") : "";
+            return query.Length == 0 ? parts[0] : parts[0] + "?" + query;
+        }
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return url.Trim();
 
         var builder = new UriBuilder(uri)
         {
             Fragment = "",
-            // The path of a signed preset picture, and of a live channel's logo or a program's image, names its
-            // content, so its expiry (and signature) are only the permission to read it: a renewed link is the same
-            // picture. TV links are signed again with every read of the channels.
-            Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri, serverBaseUrl) is null
-                && !Tv.TvImages.IsServed(uri.AbsolutePath) ? null : "exp")
+            // On these routes the path names the picture; exp and sig only authorize the read.
+            Query = BuildStableQuery(uri.Query, alsoVolatile: uri.AbsolutePath.StartsWith(artworkPath, StringComparison.Ordinal)
+                || Tv.TvImages.IsServed(uri.AbsolutePath) || FarmAvatars.SignedPresetId(uri, serverBaseUrl) is not null ? "exp" : null)
         };
 
         return builder.Uri.GetComponents(

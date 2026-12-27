@@ -19,9 +19,9 @@ internal static partial class LiveTvPlaybackNativeFixture
         var now = DateTimeOffset.UtcNow;
         using var server = new LiveTvPlaybackServer(
         [
-            new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse" },
+            new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse", CaptionServices = ["CC1"], Captions = () => LiveTvCaptions.Standing([(15, 0, "HARBOUR")]) },
             new("m", "Movie Night", "5.5", "purple", 280) { Schedule = [new("one", 41, "The Long Crossing", now.AddSeconds(-40), now.AddHours(1)), new("later", 42, "Harbour Lights", now.AddHours(1), now.AddHours(2))] },
-            new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden" },
+            new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden", CaptionServices = ["CC1"], Captions = () => LiveTvCaptions.Standing([(15, 0, "GARDEN")]) },
             new("x", "Late Show", "7", "blue", 210) { Schedule = [new("queued", 43, "Night Train", now, now.AddHours(1))] },
         ], await LogoAsync())
         {
@@ -257,11 +257,20 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(!(await screen.QueryAsync()).Scheduled && server.Playing == 0, "The program outlived its channel.");
             await screen.ShowControls();
             await screen.CaptureAsync("scheduled-then-live.png");
+            server.SubtitleLook = new { fontColor = "#ffff00" };
+            Press(KeyC);
+            await screen.Until(state => state.Captions != "" && Mpv.GetPropertyText("sub-color")?.EndsWith("FFFF00", StringComparison.OrdinalIgnoreCase) == true,
+                "Live captions did not load the original profile appearance.");
             Press(PageDown);
             await ProgramPlays("The Long Crossing");
             Require(server.Latest.EndReason == "stopped", "The live session was left to run out.");
+            // The profile now holds the appearance saved while the scheduled program was playing.
+            server.SubtitleLook = new { fontColor = "#00ffff" };
             Press(PageDown);
             await Watching("a");
+            await screen.Until(state => state.Captions != "" && Mpv.GetPropertyText("sub-color")?.EndsWith("00FFFF", StringComparison.OrdinalIgnoreCase) == true,
+                "Live captions restored the appearance from before the program.");
+            Press(KeyC);
             Press(PageUp);
             await ProgramPlays("The Long Crossing");
             Require(!server.Overlapped, "One kind of channel was started before the other was stopped.");

@@ -3509,6 +3509,9 @@ public sealed partial class MainWindow : Window
         NavView.Margin = new Thickness(0, 0, 0, isAudiobook ? 0 : 132);
     }
 
+    // The profile picker hides the shell while a profile is active. A player that ends or shrinks there must not bring it back.
+    private bool KeepsMainNavigationHidden => IsAdminShellActive || ContentFrame.Content is ProfileSelectPage;
+
     private void OnPlayerStateChanged(PlayerState state)
     {
         var threadId = Environment.CurrentManagedThreadId;
@@ -3540,7 +3543,7 @@ public sealed partial class MainWindow : Window
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.ResetSleepTimer();
-                if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
+                if (!KeepsMainNavigationHidden) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
                 NavView.Margin = new Thickness(0);
                 ApplyResponsiveShellLayout();
                 LogState($"  -> Idle: NavView.IsPaneVisible={NavView.IsPaneVisible} _navInitialized={_navInitialized}");
@@ -3570,7 +3573,7 @@ public sealed partial class MainWindow : Window
                 AudiobookNowListeningControl.Deactivate();
                 MiniPlayerBarControl.Deactivate();
                 MiniPlayerBarControl.Visibility = Visibility.Collapsed;
-                if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
+                if (!KeepsMainNavigationHidden) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
                 NavView.Margin = new Thickness(0);
                 ApplyResponsiveShellLayout();
                 break;
@@ -3578,7 +3581,7 @@ public sealed partial class MainWindow : Window
             case PlayerState.Minimized:
                 AudiobookNowListeningControl.Visibility = Visibility.Collapsed;
                 AudiobookNowListeningControl.Deactivate();
-                if (!IsAdminShellActive) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
+                if (!KeepsMainNavigationHidden) NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;
                 if (_playerService.IsLiveTv)
                 {
                     // A docked channel has its own bar above the pages (MainWindow.LiveDock.cs).
@@ -4664,6 +4667,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await _playerService.CloseAsync();
+            await _playerService.DrainFinalPlaybackWritesAsync();
         }
         catch
         {

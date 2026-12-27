@@ -42,6 +42,9 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         internal List<Showing>? Schedule { get; init; }
         internal string? Group { get; init; }
         internal bool HasLogo { get; init; }
+        /// <summary>Makes the captions inside its pictures, and the services the server has found in them.</summary>
+        internal Func<LiveTvCaptions>? Captions { get; init; }
+        internal string[] CaptionServices { get; set; } = [];
         /// <summary>Why nobody can play it, as the server says it in the lists.</summary>
         internal string? Unplayable { get; init; }
         /// <summary>How far back a viewer may go, in seconds.</summary>
@@ -84,7 +87,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         internal Session(Channel channel, string? replaces, Func<double> now, bool takesHevc = false)
         {
             (_channel, Replaces, _now) = (channel, replaces, now);
-            _encoder = new(channel.Size.Width, channel.Size.Height, channel.Hue);
+            _encoder = new(channel.Size.Width, channel.Size.Height, channel.Hue) { Captions = channel.Captions?.Invoke() };
             Hangs = channel.Hangs;
             _readyAt = now() + channel.OpensIn;
             _listed = Math.Max(Listed, (int)Math.Ceiling(channel.Rewind / SegmentSeconds));
@@ -216,6 +219,8 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
     internal volatile bool TvAllowed = true;
     internal volatile int SubtitleOffsetMs;
     internal volatile string? LastChannel;
+    /// <summary>How the profile wants its subtitles.</summary>
+    internal volatile object? SubtitleLook;
     internal volatile string Revision = "lineup-1";
     internal ConcurrentQueue<Session> Started { get; } = new();
     internal Channel this[string id] => Channels.Single(channel => channel.Id == id);
@@ -328,6 +333,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
                     value = key switch
                     {
                         "player.subtitle_sync_ms" => (object)SubtitleOffsetMs,
+                        "playback.subtitle_appearance" => SubtitleLook,
                         "playback.max_bitrate_kbps" => MaxBitrateKbps,
                         "tv.last_channel" => LastChannel ?? Channels[0].Id,
                         "tv.timezone" => "Etc/UTC",
@@ -391,10 +397,9 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         master_url = session.EndReason == null ? $"/api/v2/tv/live/s/{session.Token}/master.m3u8" : null,
         heartbeat_interval_seconds = 1,
         timeshift_window_seconds = this[session.ChannelId].Rewind,
-        inventory = new { captions = Array.Empty<string>() },
-        playback = this[session.ChannelId].Playback,
+        inventory = new { captions = this[session.ChannelId].CaptionServices },
         end_reason = session.EndReason,
-        playback = new { video = new { codec = session.IsOwn ? "hevc" : "h264" } },
+        playback = this[session.ChannelId].Playback ?? new { video = new { codec = session.IsOwn ? "hevc" : "h264" } },
     };
 
     private object Of(Channel channel) => new

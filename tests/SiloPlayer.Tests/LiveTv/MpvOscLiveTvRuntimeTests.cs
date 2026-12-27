@@ -138,7 +138,8 @@ public sealed partial class MpvOscRuntimeTests
         assert(key('silo-go-live') == 'silo-live-golive' and key('silo-menu-end') == 'silo-live-golive', 'L and End')
         assert(key('silo-play-pause-space') == 'silo-pause-toggle', 'Space')
         assert(key('silo-seek-back') == 'silo-live-skip back' and key('silo-seek-fwd') == 'silo-live-skip forward', 'the arrows')
-        for _, name in ipairs({'silo-captions-toggle', 'silo-subtitle-cycle-forward', 'silo-menu-home'}) do
+        assert(key('silo-captions-toggle') == 'silo-live-button captions' and key('silo-captions-toggle-shift') == 'silo-live-button captions', 'C')
+        for _, name in ipairs({'silo-subtitle-cycle-forward', 'silo-menu-home'}) do
             assert(key(name) == '', name .. ' does something')
         end
         assert(key('silo-window-minimize') == 'silo-minimize', 'N docks the channel')

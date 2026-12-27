@@ -198,7 +198,7 @@ internal static class EmbeddedSubtitleChecks
             Set(service, "_subtitleSyncFile", session.MediaFileId);
             Set(service, "_subtitleSyncOwner", Field(service, "_activeAuthority")!);
             Set(service, "_subtitleSyncAuthority", api.CaptureContext());
-            Call(service, "ApplySubtitleSyncState", new SubtitleSyncState { Key = track.SyncKey, MediaFileId = 42 }, syncOwner.Token);
+            Call(service, "ApplySubtitleSyncState", new SubtitleSyncState { Key = track.SyncKey, MediaFileId = 42 }, syncOwner.Token, false, null);
             if (((System.Collections.IDictionary)Field(service, "_subtitleSyncEntries")!).Count != 1)
                 throw new InvalidOperationException("The fixture did not establish a current sync owner.");
 
@@ -285,7 +285,7 @@ internal static class EmbeddedSubtitleChecks
                 {
                     Key = track.SyncKey, MediaFileId = 42, Source = "downloaded", Format = "vtt",
                     Timing = new SubtitleTiming { OffsetMs = offset },
-                }, syncOwner.Token);
+                }, syncOwner.Token, false, null);
                 if (Field(service, "_preparedSubtitleReload") != null || CachedPath() == oldPath)
                     throw new InvalidOperationException("Accepted timing retained stale prefetched bytes or a pending carry.");
                 await Until(() =>
@@ -312,7 +312,7 @@ internal static class EmbeddedSubtitleChecks
             var beforeRead = Volatile.Read(ref reads);
             Volatile.Write(ref marker, "INACTIVE_CORRECTION");
             Call(service, "ApplySubtitleSyncState", new SubtitleSyncState { Key = track.SyncKey, MediaFileId = 42,
-                Source = "downloaded", Format = "vtt", Timing = new SubtitleTiming { OffsetMs = 3000 } }, syncOwner.Token);
+                Source = "downloaded", Format = "vtt", Timing = new SubtitleTiming { OffsetMs = 3000 } }, syncOwner.Token, false, null);
             if (Field(service, "_preparedSubtitleReload") != null || CachedPath() != null || File.Exists(stalePath) ||
                 ((System.Collections.IDictionary)Field(service, "_loadedExternalSubtitleSids")!).Contains(track.Index) ||
                 mpv.GetSubtitleTrackIds(externalOnly: true).Contains(staleSid) ||

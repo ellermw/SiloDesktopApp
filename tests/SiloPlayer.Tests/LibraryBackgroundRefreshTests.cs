@@ -69,6 +69,47 @@ public sealed class LibraryBackgroundRefreshTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AContentRefreshKeepsEveryUnchangedItemAndReplacesOnlyTheChangedOnes(bool inserted)
+    {
+        var (wire, model, _) = Scrolled();
+        using (wire)
+        {
+            await wire.Idle();
+            var before = Enumerable.Range(400, 200).ToDictionary(index => "item-" + index, index => model.GetWindowItem(index)!);
+            wire.Titles[510] = ("item-510", "Renamed");
+            if (inserted) wire.Titles.Insert(450, ("new-title", "Brand New"));
+            var published = new List<bool>();
+            void Rendered()
+            {
+                for (var index = 500; index < 560; index++)
+                    if (model.GetRenderableWindowItem(index) is { } item && item.ContentId != "item-510")
+                        published.Add(ReferenceEquals(item, before[item.ContentId]));
+            }
+            model.WindowLoaded += Rendered;
+            Assert.Equal(LibraryViewModel.CatalogRefreshResult.Completed,
+                await model.RefreshInPlaceAsync(500, 60, kind: LibraryViewModel.CatalogRefreshKind.ContentChanged));
+            model.WindowLoaded -= Rendered;
+            Assert.NotEmpty(published);
+            Assert.All(published, kept => Assert.True(kept)); // Neither the early viewport nor the merge shows a copy.
+            var shift = inserted ? 1 : 0;
+            for (var index = 451; index < 599; index++)
+            {
+                var item = model.GetWindowItem(index)!;
+                Assert.Equal("item-" + (index - shift), item.ContentId);
+                if (item.ContentId == "item-510")
+                {
+                    Assert.NotSame(before["item-510"], item);
+                    Assert.Equal("Renamed", item.Title);
+                }
+                else Assert.Same(before[item.ContentId], item);
+            }
+            if (inserted) Assert.Equal("new-title", model.GetWindowItem(450)?.ContentId);
+        }
+    }
+
+    [Theory]
     [InlineData("watched", 500)]
     [InlineData("watched", 560)]
     [InlineData("favorite", 500)]

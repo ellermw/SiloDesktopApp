@@ -107,6 +107,25 @@ public static class MediaItemCollectionReconciler
         return changed;
     }
 
+    /// <summary>
+    /// Puts the held item back for every fetched row that draws the same card, so a refresh binds only the cards that
+    /// changed. Rows are matched by id: an insertion or removal moves an unchanged title without making it a new one.
+    /// <paramref name="held"/> then names the items to show, so a second read of the same rows keeps those.
+    /// </summary>
+    public static void KeepUnchanged(IDictionary<string, MediaItem> held, List<MediaItem> fetched)
+    {
+        for (var index = 0; index < fetched.Count; index++)
+        {
+            var next = fetched[index];
+            if (held.TryGetValue(next.ContentId, out var card) && !ReferenceEquals(card, next) && RenderEquivalent(card, next))
+            {
+                RefreshVolatileArtwork(card, next);
+                fetched[index] = card;
+            }
+            else held[next.ContentId] = next;
+        }
+    }
+
     private static bool RefreshVolatileArtwork(MediaItem current, MediaItem incoming)
     {
         var changed = !string.Equals(current.PosterUrl, incoming.PosterUrl, StringComparison.Ordinal)
@@ -129,6 +148,8 @@ public static class MediaItemCollectionReconciler
             && left.Title == right.Title
             && left.Year == right.Year
             && left.Runtime == right.Runtime
+            && (left.Authors ?? []).SequenceEqual(right.Authors ?? [])
+            && left.AdvisoryAge == right.AdvisoryAge
             && left.Genres.SequenceEqual(right.Genres)
             && left.Studios.SequenceEqual(right.Studios)
             && left.Networks.SequenceEqual(right.Networks)
@@ -158,6 +179,8 @@ public static class MediaItemCollectionReconciler
             && left.SeriesTitle == right.SeriesTitle
             && left.SeasonNumber == right.SeasonNumber
             && left.EpisodeNumber == right.EpisodeNumber
+            && left.EpisodeLabels == right.EpisodeLabels
+            && left.AirDate == right.AirDate
             && left.RatingImdb == right.RatingImdb
             && left.RatingTmdb == right.RatingTmdb
             && left.RatingRtCritic == right.RatingRtCritic

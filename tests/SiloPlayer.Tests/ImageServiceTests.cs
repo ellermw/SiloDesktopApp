@@ -33,12 +33,21 @@ public sealed class ImageServiceTests
     [InlineData("/api/v2/tv/program-images/p/ab?exp=1&sig=a&w=640", "/api/v2/tv/program-images/p/ab?w=640&exp=2&sig=b", true)]
     [InlineData("/api/v2/tv/program-images/p/ab?exp=1&sig=a&w=640", "/api/v2/tv/program-images/p/ab?exp=2&sig=b&w=1280", false)]
     [InlineData("/api/v2/tv/channel-logos/c/ab?exp=1&sig=a&w=128", "/api/v2/tv/channel-logos/c/cd?exp=1&sig=a&w=128", false)]
-    // Any other signed artwork keeps the rule it had.
-    [InlineData("/api/v2/artwork/posters/a.jpg?exp=1&sig=a", "/api/v2/artwork/posters/a.jpg?exp=2&sig=b", false)]
-    public void ARenewedTvImageLinkIsTheSamePicture(string first, string second, bool same)
+    [InlineData("/api/v2/artwork/posters/a.jpg?exp=1&sig=a", "/api/v2/artwork/posters/a.jpg?exp=2&sig=b", true)]
+    [InlineData("/api/v2/artwork/posters/a.jpg?exp=1&sig=a&v=1", "/api/v2/artwork/posters/a.jpg?exp=2&sig=b&v=2", false)]
+    [InlineData("/posters/a.jpg?exp=1&sig=a", "/posters/a.jpg?exp=2&sig=b", false)]
+    public void ARenewedImageLinkIsTheSamePicture(string first, string second, bool same)
     {
         const string server = "https://silo.invalid";
         Assert.Equal(same, ImageService.NormalizeImageUrlForCache(server + first, server) == ImageService.NormalizeImageUrlForCache(server + second, server));
+    }
+
+    [Fact]
+    public void RootRelativeArtworkKeepsItsIdentityAcrossRenewals()
+    {
+        const string path = "/api/v2/artwork/posters/a.jpg";
+        Assert.True(LibraryPosterBinding.HasSameArtworkUrl(path + "?exp=1&sig=a", path + "?exp=2&sig=b"));
+        Assert.False(LibraryPosterBinding.HasSameArtworkUrl(path + "?exp=1&sig=a&id=1", path + "?exp=2&sig=b&id=2"));
     }
 
     [Fact]
@@ -72,8 +81,11 @@ public sealed class ImageServiceTests
         }
     }
 
-    [Fact]
-    public async Task GetImageDiskPathAsync_ReusesPoster_WhenOnlySignedQueryChanges()
+    [Theory]
+    [InlineData("https://cdn.example.test/posters/movie-1.jpg?X-Amz-Date=20260430T000000Z&X-Amz-Expires=900&X-Amz-Signature=aaa",
+        "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Date=20260430T001500Z&X-Amz-Expires=900&X-Amz-Signature=bbb")]
+    [InlineData("https://silo.invalid/api/v2/artwork/posters/a.jpg?exp=1&sig=a", "https://silo.invalid/api/v2/artwork/posters/a.jpg?exp=2&sig=b")]
+    public async Task GetImageDiskPathAsync_ReusesPoster_WhenOnlySignedQueryChanges(string first, string renewed)
     {
         var cacheDir = CreateTempCacheDir();
         try
@@ -86,18 +98,10 @@ public sealed class ImageServiceTests
                 return Task.FromResult(ImageResponse());
             }));
 
-            var firstPath = await service.GetImageDiskPathAsync(
-                "movie-1",
-                "poster",
-                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Date=20260430T000000Z&X-Amz-Expires=900&X-Amz-Signature=aaa",
-                http);
+            var firstPath = await service.GetImageDiskPathAsync("movie-1", "poster", first, http);
+            var secondPath = await service.GetImageDiskPathAsync("movie-1", "poster", renewed, http);
 
-            var secondPath = await service.GetImageDiskPathAsync(
-                "movie-1",
-                "poster",
-                "https://cdn.example.test/posters/movie-1.jpg?X-Amz-Date=20260430T001500Z&X-Amz-Expires=900&X-Amz-Signature=bbb",
-                http);
-
+            Assert.NotNull(firstPath);
             Assert.Equal(firstPath, secondPath);
             Assert.Equal(1, requestCount);
         }

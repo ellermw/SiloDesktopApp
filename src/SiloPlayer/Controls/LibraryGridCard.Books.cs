@@ -55,6 +55,15 @@ public sealed partial class LibraryGridCard
         element => element.Text = ReferenceEquals(MediaItem, item)
             ? MediaItemCardActions.CardSubtitle(item, SortKey, ListeningSubtitle(item)) : _subtitleText.Text);
 
+    private void FollowAddedAgo() => AddedAgoClock.Follow(this, IsLoaded && MediaItemCardActions.ShowsAddedAgo(MediaItem, SortKey), RefreshAddedAgo);
+
+    private void RefreshAddedAgo()
+    {
+        if (MediaItem is not { } item || !MediaItemCardActions.ShowsAddedAgo(item, SortKey)) return;
+        var text = MediaItemCardActions.CardSubtitle(item, SortKey, ListeningSubtitle(item));
+        if (_subtitleText.Text != text) _subtitleText.Text = text;
+    }
+
     private void UpdateBookPresentation()
     {
         var authors = MediaItem is { Type: "audiobook", Authors.Count: > 0 } item && SortKey != "author"
