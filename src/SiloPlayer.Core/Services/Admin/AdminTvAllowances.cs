@@ -31,9 +31,13 @@ public sealed class AdminTvAllowances : IDisposable
     public const int Limit = 200;
     private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(30);
 
+    // PUT receipts share the authorization of their GET, even when a denial arrives out of order.
+    private sealed class ReadAuthorization { public bool Denied; }
     private sealed record Baseline(AdminTvAccessRead Read, MonitorAuthorityLease Owner, AdminTvAccessSubjectRef Subject)
     {
         public AdminTvAccessAllowances Value => Read.Value;
+        public ReadAuthorization Authorization { get; } = new();
+        public bool Writable => !Authorization.Denied && AdminValidators.IsStrong(Read.ETag);
     }
     private sealed record Draft(IReadOnlyList<AdminTvAccessItem> Items, Baseline Base);
     private readonly object _gate = new();
@@ -82,7 +86,7 @@ public sealed class AdminTvAllowances : IDisposable
     public bool ReviewRequired { get; private set; }
     public bool NeedsReadback => _draft != null && _read == null;
     public bool CanWrite => !_disposed && !_retired && !Saving && LoadError == null && _read is { } basis &&
-        AdminValidators.IsStrong(basis.Read.ETag) && basis.Owner.IsCurrent && (WriteAllowed?.Invoke() ?? true);
+        basis.Writable && basis.Owner.IsCurrent && (WriteAllowed?.Invoke() ?? true);
     public bool CanSave => _draft is { } draft && ReferenceEquals(_read, draft.Base) && draft.Items.Count <= Limit && CanWrite;
     // The Users page also reserves its workspace writer for the PUT and any readback.
     public Func<bool>? WriteAllowed { get; set; }
@@ -283,7 +287,7 @@ public sealed class AdminTvAllowances : IDisposable
                     Task<AdminTvAccessRead> sending;
                     lock (_gate)
                     {
-                        if (!Current() || !ReferenceEquals(_read, mine.Base) || WriteAllowed?.Invoke() == false ||
+                        if (!Current() || !ReferenceEquals(_read, mine.Base) || !mine.Base.Writable || WriteAllowed?.Invoke() == false ||
                             TryEnterWrite != null && admission == null) return false;
                         SaveError = null;
                         sending = _api.ReplaceAsync(lease, Subject, mine.Base.Read.ETag, mine.Items.Select(item => item.Target).ToArray());
@@ -294,7 +298,7 @@ public sealed class AdminTvAllowances : IDisposable
                     lock (_gate)
                     {
                         if (!Current()) return false;
-                        Adopt(new(saved, mine.Base.Owner, Subject));
+                        Adopt(mine.Base with { Read = saved });
                         Drop();
                         written = true;
                         return true;
@@ -375,7 +379,7 @@ public sealed class AdminTvAllowances : IDisposable
         {
             if (_disposed || Saving || NeedsReadback) return;
             Drop();
-            if (_read is { } basis && !AdminValidators.IsStrong(basis.Read.ETag)) LoadError = Text.T("access.card.validator");
+            if (_read is { Writable: false }) LoadError ??= Text.T("access.card.validator");
         }
         Raise();
     }
@@ -454,8 +458,8 @@ public sealed class AdminTvAllowances : IDisposable
     {
         // A failed authorization check invalidates write access even if the resource version hasn't changed.
         if (error is not ApiException { StatusCode: 401 or 403 } || _disposed || basis == null ||
-            !ReferenceEquals(_read, basis) || !Owns(basis)) return false;
-        _read = basis with { Read = basis.Read with { ETag = null } };
+            !ReferenceEquals(_read?.Authorization, basis.Authorization) || !Owns(basis)) return false;
+        basis.Authorization.Denied = true;
         return true;
     }
 
@@ -463,7 +467,8 @@ public sealed class AdminTvAllowances : IDisposable
     {
         _read = record;
         _readAt = _time.GetTimestamp();
-        LoadError = AdminValidators.IsStrong(record.Read.ETag) ? null : Text.T("access.card.validator");
+        if (!record.Authorization.Denied)
+            LoadError = AdminValidators.IsStrong(record.Read.ETag) ? null : Text.T("access.card.validator");
     }
 
     private void Drop()

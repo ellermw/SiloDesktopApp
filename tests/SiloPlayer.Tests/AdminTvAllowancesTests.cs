@@ -283,6 +283,117 @@ public sealed class AdminTvAllowancesTests
         Assert.False(card.Dirty);
     }
 
+    private sealed class StalledBody : HttpContent
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => throw new NotSupportedException();
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            Started.SetResult();
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task DeadlineDuringInitialUnauthorizedBodyInvalidatesAnOverlappingRefusedDraft()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        h.Kit.Client.SetTokenRefresher(_ => Task.FromResult(true));
+        h.Kit.Client.AdminResourceTimeout = TimeSpan.FromSeconds(1);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Kit.Http.Respond = (_, ct) => { started.SetResult(); return response.Task.WaitAsync(ct); };
+        var refresh = card.LoadAsync(force: true);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        h.Kit.Http.Respond = h.Server.RespondAsync;
+        h.Kit.Client.AdminResourceTimeout = TimeSpan.FromSeconds(30);
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        Assert.True(card.CanSave);
+
+        var body = new StalledBody();
+        response.SetResult(new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = body });
+        await body.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(card.Dirty);
+        Assert.False(card.CanWrite);
+        Assert.False(await card.SaveAsync());
+        Assert.Single(h.Server.Puts);
+
+        await card.RetryReloadAsync();
+        Assert.True(await card.SaveAsync());
+        Assert.Equal(2, h.Server.Puts.Count);
+    }
+
+    [Fact]
+    public async Task CallerCancellationDuringUnauthorizedBodyRemainsCancellation()
+    {
+        using var h = new Harness();
+        using var lease = h.Authority.Capture();
+        using var caller = new CancellationTokenSource();
+        var body = new StalledBody();
+        h.Kit.Client.SetTokenRefresher(_ => Task.FromResult(true));
+        h.Kit.Http.Respond = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = body });
+        var read = new AdminTvAccessApi(h.Kit.Client).AccessAsync(lease, AdminTvAccessSubjectRef.User("7"), caller.Token);
+        await body.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        caller.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AReceiptCannotAuthorizeAnotherEditAfterAnOverlappingDenial(bool receiptFirst)
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deny = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Kit.Http.Respond = async (request, ct) =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                started.SetResult();
+                await deny.Task.WaitAsync(ct);
+                return AdminMonitorKit.Json("{}", HttpStatusCode.Forbidden);
+            }
+            var receipt = await h.Server.RespondAsync(request, ct);
+            committed.SetResult();
+            await release.Task.WaitAsync(ct);
+            return receipt;
+        };
+        var refresh = card.LoadAsync(force: true);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var save = card.AddAsync(All);
+        await committed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        h.Kit.Http.Respond = h.Server.RespondAsync;
+        if (receiptFirst) { release.SetResult(); await save; }
+        deny.SetResult();
+        await refresh;
+        if (!receiptFirst) { release.SetResult(); await save; }
+
+        Assert.False(card.Unsaved);
+        Assert.True(card.ReachesAll);
+        Assert.NotNull(card.LoadError);
+        Assert.False(card.CanWrite);
+        await card.RemoveAsync(All.Key);
+        Assert.Single(h.Server.Puts);
+        h.Server.WeakVersion = true;
+        await card.LoadAsync(force: true);
+        Assert.False(card.CanWrite);
+        h.Server.WeakVersion = false;
+        await card.LoadAsync(force: true);
+        Assert.True(card.CanWrite);
+        await card.RemoveAsync(All.Key);
+        Assert.Equal("\"v2\"", h.Server.Puts[1].IfMatch);
+    }
+
     [Theory]
     [InlineData(401, false)]
     [InlineData(403, false)]

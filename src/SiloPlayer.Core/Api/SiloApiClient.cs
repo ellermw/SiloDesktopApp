@@ -991,7 +991,8 @@ public partial class SiloApiClient
         HttpRequestMessage request,
         CancellationToken ct,
         bool allowTokenRefresh = true,
-        HttpClient? transport = null)
+        HttpClient? transport = null,
+        Action? onUnauthorized = null)
     {
         transport ??= _http;
         // HttpClient defaults apply to its convenience methods, not to the
@@ -1031,6 +1032,7 @@ public partial class SiloApiClient
             var refusedRefreshesSeen = Volatile.Read(ref _refusedRefreshes);
             try
             {
+                onUnauthorized?.Invoke();
                 await BufferUnauthorizedBodyAsync(response, transport.Timeout, ct).ConfigureAwait(false);
                 await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
             }
