@@ -476,7 +476,11 @@ public sealed partial class LibraryPage : Page,
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             ViewModel.Library = library;
-            if (sameLibrary) RefreshPinnedCollectionTitles();
+            if (sameLibrary)
+            {
+                RefreshPinnedCollectionTitles();
+                SyncCollectionPinStates();
+            }
             UpdateShuffleHeader();
 
             // F7: set window title to the library name
@@ -1351,6 +1355,7 @@ public sealed partial class LibraryPage : Page,
         if (tag == "Collections") QueueCollectionResize();
 
         _currentTab = tag;
+        if (tag is "Collections" or "Recommended") SyncCollectionPinStates();
         if (_isNavigated && !_applyingLibraryState && tag == "Library" && _currentAudiobookAxis == "series")
             ResumeAudiobookSeriesCovers();
         UpdateLibraryLetters();
@@ -4404,15 +4409,49 @@ public sealed partial class LibraryPage : Page,
         }
     }
 
+    private long _pinRowsRequest;
+
     private async Task LoadPinnedCollectionRowsAsync(CatalogApi catalogApi, int libraryId, int version, CancellationToken cancellationToken)
     {
-        if (App.MainWindowInstance == null) return;
-        foreach (var pin in App.MainWindowInstance.GetSidebarPins(libraryId, "collection"))
+        if (App.MainWindowInstance is not { } window) return;
+        var request = ++_pinRowsRequest;
+        var context = catalogApi.CaptureContext();
+        bool Current() => request == _pinRowsRequest && version == _recommendationsVersion && _isNavigated &&
+            _currentTab == "Recommended" && ViewModel.Library?.Id == libraryId && !cancellationToken.IsCancellationRequested &&
+            catalogApi.IsCurrentContext(context);
+        if (!Current()) return;
+        var pins = window.GetSidebarPins(libraryId, "collection");
+        var rows = new Dictionary<string, SectionRow>(StringComparer.Ordinal);
+        foreach (var row in RecommendedSectionsPanel.Children.OfType<SectionRow>().ToList())
         {
+            if (row.Tag is not ValueTuple<string, string> previous || row.Section?.Id != $"pinned-collection-{previous.Item1}") continue;
+            if (!pins.Any(pin => pin.Id == previous.Item1) || !rows.TryAdd(previous.Item1, row))
+                RecommendedSectionsPanel.Children.Remove(row);
+        }
+        // Layout rows can change while a collection is loading. Insert before the remaining pinned rows.
+        foreach (var pin in pins)
+        {
+            if (rows.Remove(pin.Id, out var existing))
+            {
+                if (!pin.Equals(existing.Tag) && existing.Section is { } mounted)
+                {
+                    existing.Tag = pin;
+                    mounted.Title = catalogApi.ResolvePinLabel(libraryId, "collection", pin.Id, pin.Label);
+                    existing.RefreshTitle();
+                }
+                var index = RecommendedSectionsPanel.Children.Count - rows.Count - 1;
+                if (RecommendedSectionsPanel.Children.IndexOf(existing) != index)
+                {
+                    RecommendedSectionsPanel.Children.Remove(existing);
+                    RecommendedSectionsPanel.Children.Insert(index, existing);
+                }
+                continue;
+            }
             try
             {
                 var response = await catalogApi.GetLibraryCollectionItemsAsync(libraryId, pin.Id, cancellationToken);
-                if (version != _recommendationsVersion) return;
+                if (!Current()) return;
+                if (!pins.SequenceEqual(window.GetSidebarPins(libraryId, "collection"))) break;
                 if (response.Items.Count == 0) continue;
                 var section = new HomeSectionWithItems
                 {
@@ -4432,11 +4471,13 @@ public sealed partial class LibraryPage : Page,
                         Subtitle = ViewModel.Library?.Name,
                         LibraryId = libraryId,
                     });
-                RecommendedSectionsPanel.Children.Add(row);
+                RecommendedSectionsPanel.Children.Insert(RecommendedSectionsPanel.Children.Count - rows.Count, row);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
-            catch { }
+            catch { if (!Current()) return; }
         }
+        if (Current() && !pins.SequenceEqual(window.GetSidebarPins(libraryId, "collection")))
+            await LoadPinnedCollectionRowsAsync(catalogApi, libraryId, version, cancellationToken);
     }
 
     public void RefreshPinnedCollectionTitles()
@@ -4592,6 +4633,26 @@ public sealed partial class LibraryPage : Page,
     private static string CollectionPinTip(bool pinned) => AppStrings.Get(pinned
         ? "web.collections.posterCard.unpinFromSidebar" : "web.collections.posterCard.pinToSidebar");
 
+    /// <summary>The pin list changed, here or on the web: built collection cards follow in place.</summary>
+    internal void SyncCollectionPinStates()
+    {
+        if (App.MainWindowInstance is not { } window || !_uiCustomizationService.UsesShortcutPins) return;
+        if (_isNavigated && _currentTab == "Recommended" && _recommendedLoaded && !_recommendationsLoading &&
+            !_recommendedCardsAwaitingConfirmation && !RecommendedRowsRequireConfirmation && ViewModel.Library is { } library)
+            _ = LoadPinnedCollectionRowsAsync(App.Services.GetRequiredService<CatalogApi>(), library.Id,
+                _recommendationsVersion, CancellationToken.None);
+        foreach (var card in _collectionCardGrids.SelectMany(grid => grid.Built.Values))
+        {
+            if (card.PinKey is not { } key || card.PinButton is not { Content: FontIcon icon } button) continue;
+            var pinned = window.IsSidebarPin(key.LibraryId, "collection", key.Id);
+            var glyph = pinned ? "\uE841" : "\uE840";
+            if (icon.Glyph == glyph) continue;
+            icon.Glyph = glyph;
+            button.Opacity = pinned ? 1 : 0;
+            ToolTipService.SetToolTip(button, CollectionPinTip(pinned));
+        }
+    }
+
     private async Task ToggleCollectionPinAsync(int libraryId, string id, Func<Task<bool>> write)
     {
         var key = (libraryId, id);
@@ -4616,7 +4677,8 @@ public sealed partial class LibraryPage : Page,
         finally
         {
             _pendingCollectionPins.Remove(key);
-            var pinned = result ?? (App.MainWindowInstance?.IsSidebarPin(libraryId, "collection", id) == true);
+            var current = App.MainWindowInstance?.IsSidebarPin(libraryId, "collection", id) == true;
+            var pinned = _uiCustomizationService.UsesShortcutPins ? current : result ?? current;
             foreach (var button in Buttons())
             {
                 ((FontIcon)button.Content).Glyph = pinned ? "\uE841" : "\uE840";

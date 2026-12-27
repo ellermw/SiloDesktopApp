@@ -79,6 +79,7 @@ public sealed partial class MainWindow
         if (header < 0 || _hydratedShellKey is not { } key ||
             !IsCurrentShellHydration(key, _shellHydrationCts?.Token ?? CancellationToken.None)) return;
 
+        ApplyShortcutPins();
         var focused = NavView.XamlRoot == null ? null : FocusManager.GetFocusedElement(NavView.XamlRoot) as FrameworkElement;
         var focusedOwner = FindSidebarFocusOwner(focused);
         var focusState = focused?.FocusState ?? FocusState.Unfocused;
