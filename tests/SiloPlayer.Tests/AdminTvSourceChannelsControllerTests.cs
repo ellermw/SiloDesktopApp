@@ -729,6 +729,40 @@ public sealed class AdminTvSourceChannelsControllerTests
         await UntilAsync(() => bench.Controller.Collecting?.Offered?.Single().Name == "Kids", "the new list");
     });
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFailedSubmitWhileCollectionsLoadStillOffersExistingCollections(bool refuseCreate) => Run(async bench =>
+    {
+        bench.Server.Collections.Add(("3", "Kids"));
+        await bench.OpenAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Intercept = async (op, _) =>
+        {
+            if (op == "GET /api/v2/admin/tv/collections") await release.Task;
+            if (refuseCreate && op.StartsWith("POST")) return AdminTvServer.Problem(409, "conflict", "Too many.");
+            if (op.StartsWith("PUT")) return AdminTvServer.Problem(503, "unavailable", "Try again.");
+            return null;
+        };
+        bench.Controller.ChoosePage(true);
+        bench.Controller.AskCollect();
+        var dialog = bench.Controller.Collecting!;
+        await UntilAsync(() => bench.Server.Asked.Contains("GET /api/v2/admin/tv/collections"), "the list request");
+        dialog.ToggleNew();
+        dialog.SetName("Mine");
+        await dialog.SubmitAsync();
+        release.SetResult();
+        if (refuseCreate)
+        {
+            Assert.NotNull(dialog.NameError);
+            dialog.ToggleNew();
+        }
+        else Assert.Equal("77", dialog.CollectionId);
+        await UntilAsync(() => dialog.Offered?.Any(row => row.Id == "3") == true, "the existing collection");
+        Assert.False(dialog.IsCreating);
+        Assert.Equal(refuseCreate ? 1 : 2, dialog.Offered!.Count);
+    });
+
     [Fact]
     public void AddsWhatIsPickedToACollectionAsItStandsNow() => Run(async bench =>
     {
@@ -862,6 +896,40 @@ public sealed class AdminTvSourceChannelsControllerTests
         Assert.True(bench.Server.Row("ch-1").Enabled);
         Assert.Equal(["Success: Enabled 1 channel"], bench.Said);
         Assert.Equal((0, 0, 1), (changes, bench.SourceAsked, bench.Server.Reads.Count));
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LeavingThePageReleasesItsLeaseButNotRunningWrites(bool retire) => Run(async bench =>
+    {
+        bench.Server.Guides.Add(AdminTvSourceChannelsServer.Guide());
+        await bench.OpenAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Intercept = async (op, _) =>
+        {
+            if (op.EndsWith("/switch") || op.EndsWith("/guide")) await release.Task;
+            return null;
+        };
+        bench.Controller.ChooseRow(bench.Shown("ch-1"), true, false);
+        var switching = bench.Controller.EnableAsync();
+        var picking = bench.Controller.OpenPicker(bench.Shown("ch-2"))!.PickNoneAsync();
+        await UntilAsync(() => bench.Server.Writes.Count == 2, "both writes");
+        // AdminTvSourcesPage.Clear disposes the section and its page lease, not the authority.
+        bench.Controller.Dispose();
+        bench.Lease.Dispose();
+        if (retire) bench.Authority.Retire();
+        release.SetResult();
+        await Task.WhenAll(switching, picking);
+        Assert.Equal(!retire, bench.Server.Row("ch-1").Enabled);
+        Assert.Equal(retire ? "none" : "off", bench.Server.Row("ch-2").Match);
+        Assert.Equal(0, bench.SourceAsked);
+        if (retire) Assert.Empty(bench.Toasts);
+        else
+        {
+            Assert.Contains("Success: Enabled 1 channel", bench.Said);
+            Assert.Contains("Success: Channel saved", bench.Said);
+        }
     });
 
     [Fact]

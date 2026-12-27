@@ -30,6 +30,7 @@ public sealed class AdminTvGroupCollection
 
     public event Action? Changed;
     internal event Action<AdminTvListCollection>? Made;
+    internal event Action<string>? Failed;
     /// <summary>The name is missing: it needs the keyboard.</summary>
     public event Action? NameAsked;
 
@@ -68,19 +69,26 @@ public sealed class AdminTvGroupCollection
             NameAsked?.Invoke();
             return;
         }
+        using var write = AdminTvSourceChannelsController.CaptureWrite(_owner);
+        if (write == null) return;
         IsSaving = true;
         Error = null;
         Changed?.Invoke();
         AdminTvListCollection? made = null;
-        try { made = await _api.CreateCollectionAsync(_owner, name, _sourceId, Group, Follows); }
+        try { made = await _api.CreateCollectionAsync(write, name, _sourceId, Group, Follows); }
         catch (Exception error)
         {
-            if (!_owner.IsCurrent) return;
+            if (!write.IsCurrent) return;
             Error = Presentation.CollectionRefusal(error);
         }
         finally { IsSaving = false; }
+        if (!write.IsCurrent) return;
         if (made != null) Made?.Invoke(made);
-        else Changed?.Invoke();
+        else
+        {
+            Failed?.Invoke(Error ?? Text.T("common.actionFailed"));
+            if (_owner.IsCurrent) Changed?.Invoke();
+        }
     }
 }
 
@@ -114,6 +122,7 @@ public sealed class AdminTvSourceCollect
     public event Action? Changed;
     /// <summary>The channels are in: the collection, and how many it did not hold before.</summary>
     internal event Action<AdminTvListCollection, int>? Added;
+    internal event Action<string>? Failed;
     /// <summary>The new collection's name is missing or refused: it needs the keyboard.</summary>
     public event Action? NameAsked;
 
@@ -196,6 +205,8 @@ public sealed class AdminTvSourceCollect
             Changed?.Invoke();
             return;
         }
+        using var write = AdminTvSourceChannelsController.CaptureWrite(_owner);
+        if (write == null) return;
         CancelRead();
         IsSaving = true;
         Error = NameError = null;
@@ -203,28 +214,34 @@ public sealed class AdminTvSourceCollect
         (AdminTvListCollection Collection, int Count)? added = null;
         try
         {
-            if (IsCreating && !await CreateAsync()) return;
-            added = await AddAsync(CollectionId!);
+            if (IsCreating && !await CreateAsync(write)) return;
+            added = await AddAsync(write, CollectionId!);
             if (added == null) Error = Text.T("collections.channelLimit", ("limit", Text.Number(AdminTvChannelsApi.IdsLimit)));
         }
         catch (Exception error)
         {
-            if (_owner.IsCurrent) Error = AdminTvChannelsPresentation.ErrorText(error);
+            if (write.IsCurrent) Error = AdminTvChannelsPresentation.ErrorText(error);
         }
         finally
         {
             IsSaving = false;
-            if (added is { } done) Added?.Invoke(done.Collection, done.Count);
-            else if (_owner.IsCurrent)
+            if (write.IsCurrent)
             {
-                Changed?.Invoke();
-                if (NameError != null) NameAsked?.Invoke();
+                if (added is { } done) Added?.Invoke(done.Collection, done.Count);
+                else if (_closed) Failed?.Invoke(NameError ?? Error ?? Text.T("common.actionFailed"));
+                else
+                {
+                    // Submit cancelled the initial list read. Back must still offer existing collections or Retry.
+                    if (_listed == null) _ = ReadAsync();
+                    else Changed?.Invoke();
+                    if (NameError != null) NameAsked?.Invoke();
+                }
             }
         }
     }
 
     /// <summary>Makes the new collection; false when it was not made, and the name's line says why.</summary>
-    private async Task<bool> CreateAsync()
+    private async Task<bool> CreateAsync(MonitorAuthorityLease write)
     {
         var name = Name.Trim();
         if (name.Length == 0)
@@ -232,8 +249,8 @@ public sealed class AdminTvSourceCollect
             NameError = Text.T("collections.nameRequired");
             return false;
         }
-        try { _made = await _api.CreateCollectionAsync(_owner, name, Everyone); }
-        catch (Exception error) when (_owner.IsCurrent)
+        try { _made = await _api.CreateCollectionAsync(write, name, Everyone); }
+        catch (Exception error) when (write.IsCurrent)
         {
             NameError = Presentation.CollectionRefusal(error);
             return false;
@@ -241,7 +258,7 @@ public sealed class AdminTvSourceCollect
         CollectionId = _made.Id;
         _wantsNew = false;
         if (_listed != null) _learned(_listed = [.. _listed, _made]);
-        Changed?.Invoke();
+        if (!_closed) Changed?.Invoke();
         return true;
     }
 
@@ -249,17 +266,17 @@ public sealed class AdminTvSourceCollect
     /// A collection's list is written whole, so it is read again first and the channels are added to what it holds then, at its end; a write that
     /// finds it changed meanwhile is done once more. Null when it would hold more than it can.
     /// </summary>
-    private async Task<(AdminTvListCollection Collection, int Count)?> AddAsync(string id)
+    private async Task<(AdminTvListCollection Collection, int Count)?> AddAsync(MonitorAuthorityLease write, string id)
     {
         for (var attempt = 0; ; attempt++)
         {
-            var now = await _api.CollectionAsync(_owner, id);
+            var now = await _api.CollectionAsync(write, id);
             if (now.Id != id || now.ChannelIds is not { } held) throw new InvalidDataException("Incomplete collection membership.");
             var next = held.Union(ChannelIds, StringComparer.Ordinal).ToArray();
             if (next.Length > AdminTvChannelsApi.IdsLimit) return null;
             var added = next.Length - held.Count;
             if (added == 0) return (now, 0);
-            try { return (await _api.ReplaceCollectionChannelsAsync(_owner, now, next), added); }
+            try { return (await _api.ReplaceCollectionChannelsAsync(write, now, next), added); }
             catch (Exception error) when (Presentation.IsConflict(error) && attempt == 0) { }
         }
     }

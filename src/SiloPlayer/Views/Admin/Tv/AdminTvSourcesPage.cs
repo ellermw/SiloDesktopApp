@@ -126,9 +126,15 @@ public sealed partial class AdminTvSourcesPage : Page, IAdminGutterScrollPage, I
             }
             _section.Show(record, guides);
         }
-        catch (Exception)
+        catch (Exception error)
         {
             if (!owner.IsCurrent || revision != _revision) return;
+            if (AdminTvChannelsPresentation.IsNotInBuild(error))
+            {
+                ClearSection();
+                ShowStatus(Text.T("channels.switch.reason.liveUnavailable"));
+                return;
+            }
             ShowStatus(Text.T("common.actionFailed"));
             Kit.Show(_retry, true);
         }
@@ -150,9 +156,9 @@ public sealed partial class AdminTvSourcesPage : Page, IAdminGutterScrollPage, I
 
     private void Clear()
     {
+        ClearSection();
         _owner?.Dispose();
         _owner = null;
-        ClearSection();
         Kit.Show(_retry, false);
         Kit.Show(_status, false);
     }

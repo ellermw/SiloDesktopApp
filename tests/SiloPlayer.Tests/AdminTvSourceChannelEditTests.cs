@@ -265,6 +265,26 @@ public sealed class AdminTvSourceChannelEditTests
         (row.Match, row.GuideSource, row.Key) = ("override", "g2", "two");
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewSlotLengthKeepsAStoredPickOnADisabledGuide(bool rename) => Run(async (bench, editor) =>
+    {
+        if (rename) editor.SetName("Mine");
+        editor.SetPlaceholder(7200);
+        await editor.SaveAsync();
+        Assert.Null(bench.Controller.Editing);
+        Assert.Equal(rename ? "Mine" : "Channel 1", bench.Server.Row("ch-1").Name);
+        var write = Assert.Single(bench.Server.WritesOf(Guide));
+        Assert.Equal(rename ? "\"ch-1-2\"" : "\"ch-1-1\"", write.IfMatch);
+        AdminTvSourceChannelsBench.Same("""{"match":"override","guide_source_id":"g2","channel_key":"two","placeholder_seconds":7200}""", write.Body);
+    }, extra: server =>
+    {
+        server.Guides.Add(AdminTvSourceChannelsServer.Guide("g2", "Off", enabled: false));
+        var row = server.Row("ch-1");
+        (row.Match, row.GuideSource, row.Key) = ("override", "g2", "two");
+    });
+
     [Fact]
     public void DisablingAGuideInvalidatesAnUnsavedPick() => Run(async (bench, editor) =>
     {

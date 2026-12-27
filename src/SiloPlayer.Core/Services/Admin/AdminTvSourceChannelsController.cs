@@ -57,7 +57,7 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
     private CancellationTokenSource? _checkingGroup;
     private bool _disposed;
 
-    /// <param name="owner">The page's lease. Everything ends with it.</param>
+    /// <param name="owner">The page's lease. Reads end with it; writes already started end with its authority.</param>
     /// <param name="sourceChanged">Asks the page to read the source again after a write.</param>
     public AdminTvSourceChannelsController(AdminTvSourceChannelsApi api, MonitorAuthorityLease owner, string sourceId, Action sourceChanged, TimeProvider? time = null)
     {
@@ -68,6 +68,20 @@ public sealed partial class AdminTvSourceChannelsController : IDisposable
         SourceId = sourceId;
         _offers = new(api, owner, _time);
         _groups = new(api.Lineup, owner, [sourceId], one: true, _time, OnGroups, () => null);
+    }
+
+    // A whole action (including subsequent chunks or a second write) survives navigation, but never a change of authority.
+    internal static MonitorAuthorityLease? CaptureWrite(MonitorAuthorityLease page)
+    {
+        if (!page.IsCurrent) return null;
+        MonitorAuthorityLease write;
+        try { write = page.Owner.Capture(); }
+        catch (MonitorAuthorityRetiredException) { return null; }
+        catch (ObjectDisposedException) { return null; }
+        // Capture re-evaluates authority. Never transfer an old page's action to a new epoch.
+        if (page.IsCurrent && write.Epoch == page.Epoch) return write;
+        write.Dispose();
+        return null;
     }
 
     public event Action? Changed;

@@ -314,7 +314,9 @@ public sealed partial class AdminTvSourceChannelsController
     private async Task SwitchAsync(IReadOnlyList<string>? ids, bool enabled, bool clears)
     {
         var (filter, total) = (_filter, Total);
-        if (Working || !_owner.IsCurrent || (ids == null && total == null)) return;
+        if (_disposed || Working || (ids == null && total == null)) return;
+        using var write = CaptureWrite(_owner);
+        if (write == null) return;
         _acting = true;
         Raise();
         var asking = false;
@@ -325,7 +327,8 @@ public sealed partial class AdminTvSourceChannelsController
         {
             if (ids == null)
             {
-                changed = (await _api.SwitchWholeAsync(_owner, SourceId, enabled, filter, total!.Value)).Changed;
+                changed = (await _api.SwitchWholeAsync(write, SourceId, enabled, filter, total!.Value)).Changed;
+                if (!write.IsCurrent) return;
                 WriteEnabled((query, _) => query.Filter == filter && !_pages[query].Stale && !_reading.ContainsKey(query), enabled);
                 if (clears) Choice.LetGoOfWhole(filter);
                 if (enabled && changed > 0) GuideDue();
@@ -333,7 +336,8 @@ public sealed partial class AdminTvSourceChannelsController
             else foreach (var part in ids.Chunk(AdminTvSourceChannelsApi.SwitchLimit))
             {
                 // A successful request is committed even if the next one never answers.
-                var reply = await _api.SwitchAsync(_owner, SourceId, enabled, part);
+                var reply = await _api.SwitchAsync(write, SourceId, enabled, part);
+                if (!write.IsCurrent) return;
                 confirmed += part.Length;
                 changed += reply.Changed;
                 var sent = part.ToHashSet(StringComparer.Ordinal);
@@ -342,11 +346,11 @@ public sealed partial class AdminTvSourceChannelsController
                 if (enabled && reply.Changed > 0) GuideDue();
                 if (confirmed < ids.Count) Raise();
             }
-            if (clears || changed == 0) Say(AdminTvToastKind.Success, Result());
+            if (_disposed || clears || changed == 0) Say(AdminTvToastKind.Success, Result());
         }
         catch (Exception error)
         {
-            if (!_owner.IsCurrent) return;
+            if (!write.IsCurrent) return;
             // A whole choice the server refuses is not switched at all: it stays chosen with its count as it is now, and turning it off is asked
             // about again.
             if (ids != null || WholeRefusal(error) is not { } refusal)
@@ -363,14 +367,14 @@ public sealed partial class AdminTvSourceChannelsController
             }
             else
             {
-                var left = (await RecountAsync(filter))?.Matching;
-                if (!_owner.IsCurrent) return;
+                var left = _disposed ? null : (await RecountAsync(filter))?.Matching;
+                if (!write.IsCurrent) return;
                 if (left == 0)
                 {
                     Choice.LetGoOfWhole(filter);
                     Say(AdminTvToastKind.Success, Text.T("live.switch.nothingLeft"));
                 }
-                else if (!enabled && Choice.Whole == filter)
+                else if (!_disposed && !enabled && Choice.Whole == filter)
                 {
                     asking = true;
                     Ask(new(null, Clears: true, refusal));
@@ -385,7 +389,7 @@ public sealed partial class AdminTvSourceChannelsController
             _turning = null;
             if (!asking) EndOff();
         }
-        if (enabled && changed > 0) _ = WarnSharedAsync(ids is { Count: <= AdminTvChannelSelection.Limit } ? ids : null);
+        if (!_disposed && enabled && changed > 0) _ = WarnSharedAsync(ids is { Count: <= AdminTvChannelSelection.Limit } ? ids : null);
         ReadAgain();
         Raise();
     }
@@ -425,6 +429,12 @@ public sealed partial class AdminTvSourceChannelsController
     }
 
     private void Say(AdminTvToastKind kind, string message) => Toast?.Invoke(new(kind, message));
+
+    // A dialog normally shows its own error, but navigation has closed it.
+    private void ReportIfLeft(string message)
+    {
+        if (_disposed) Say(AdminTvToastKind.Error, message);
+    }
 
     // --- The line about guides ------------------------------------------------------------------
 
@@ -568,6 +578,7 @@ public sealed partial class AdminTvSourceChannelsController
     {
         if (_disposed || IsPending || Editing != null) return;
         var editor = Editing = new(_offers, SourceId, channel, Guides, Source.NumberMode);
+        editor.Failed += ReportIfLeft;
         editor.Saved += () =>
         {
             Say(AdminTvToastKind.Success, Text.T("live.channel.saved"));
@@ -608,6 +619,7 @@ public sealed partial class AdminTvSourceChannelsController
     {
         if (_disposed || Making != null || Group is not { } group) return;
         var making = Making = new(_api, _owner, SourceId, group);
+        making.Failed += ReportIfLeft;
         making.Made += collection =>
         {
             Making = null;
@@ -639,6 +651,7 @@ public sealed partial class AdminTvSourceChannelsController
             _collections = read;
             _collectionsReadAt = _time.GetUtcNow();
         });
+        collecting.Failed += ReportIfLeft;
         collecting.Added += (collection, added) =>
         {
             Collecting = null;

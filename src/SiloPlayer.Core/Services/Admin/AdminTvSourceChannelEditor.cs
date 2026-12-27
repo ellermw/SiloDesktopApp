@@ -73,6 +73,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
     public event Action? Changed;
     /// <summary>Everything that changed was written.</summary>
     public event Action? Saved;
+    internal event Action<string>? Failed;
     public event Action<AdminTvSourceChannelField>? FocusAsked;
 
     /// <summary>The channel the inputs are compared with: as listed, then as last written from here or read again.</summary>
@@ -141,7 +142,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
     public bool CanSearch => Guide.Way == AdminTvGuideWay.Pick && IsUsable(Guide.GuideSourceId);
     /// <summary>A search was sent: its result is shown under the box.</summary>
     public bool HasSearch => CanSearch && _query.Length > 0 && _query == Typed.Trim();
-    private bool InvalidPick => Guide.Way == AdminTvGuideWay.Pick && HasNewGuide && (!CanSearch || Guide.Key.Length == 0);
+    private bool InvalidPick => Guide.Way == AdminTvGuideWay.Pick && (Guide.Key.Length == 0 || (!Guide.SameMapping(StoredGuide) && !CanSearch));
     public string SearchPlaceholder => Channel.GuideId ?? Channel.Name;
 
     /// <summary>Starts to read what the dialog offers.</summary>
@@ -270,7 +271,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
     /// </summary>
     public async Task SaveAsync()
     {
-        if (!CanSave || !_offers.Owner.IsCurrent) return;
+        if (_disposed || !CanSave || !_offers.Owner.IsCurrent) return;
         if (Name.Trim().Length == 0)
         {
             _refusals = new(StringComparer.Ordinal) { ["name"] = Text.T("live.field.nameRequired") };
@@ -289,6 +290,8 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
             Raise();
             return;
         }
+        using var write = AdminTvSourceChannelsController.CaptureWrite(_offers.Owner);
+        if (write == null) return;
         IsSaving = true;
         _error = null;
         _refusals = new(StringComparer.Ordinal);
@@ -296,7 +299,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
         var saved = false;
         try
         {
-            if (HasNewIdentity) await WriteIdentityAsync();
+            if (HasNewIdentity) await WriteIdentityAsync(write);
             // A guide can have been turned off while the identity write was in flight.
             if (InvalidPick) _error = Text.T("live.mapping.pickOne");
             else if (HasNewGuide)
@@ -307,14 +310,14 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
                     AdminTvGuideWay.Off => AdminTvGuideChoice.Off,
                     _ => AdminTvGuideChoice.Auto,
                 };
-                await _offers.Api.SetGuideAsync(_offers.Owner, Channel.ChannelId, Channel.Etag, choice, Guide.PlaceholderSeconds);
+                await _offers.Api.SetGuideAsync(write, Channel.ChannelId, Channel.Etag, choice, Guide.PlaceholderSeconds);
             }
             saved = _error == null;
         }
         catch (Exception error)
         {
-            if (!_offers.Owner.IsCurrent) return;
-            if (Presentation.IsConflict(error)) await CarryOverAsync();
+            if (!write.IsCurrent) return;
+            if (!_disposed && Presentation.IsConflict(error)) await CarryOverAsync();
             else
             {
                 _error = AdminTvChannelsPresentation.ErrorText(error);
@@ -322,11 +325,13 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
             }
         }
         finally { IsSaving = false; }
+        if (!write.IsCurrent) return;
         if (saved) Saved?.Invoke();
+        else if (_disposed) Failed?.Invoke(_error ?? Text.T("common.actionFailed"));
         else Raise();
     }
 
-    private async Task WriteIdentityAsync()
+    private async Task WriteIdentityAsync(MonitorAuthorityLease write)
     {
         var (name, number) = (Name.Trim(), Number.Trim());
         var changes = new JsonObject();
@@ -334,7 +339,7 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
         // A cleared number stays empty.
         if (number != StoredNumber) changes["number"] = number.Length > 0 ? number : null;
         if (Kind != StoredKind) changes["program_kind"] = Kind.Length > 0 ? Kind : null;
-        var etag = await _offers.Api.EditAsync(_offers.Owner, Channel.ChannelId, Channel.Etag, changes);
+        var etag = await _offers.Api.EditAsync(write, Channel.ChannelId, Channel.Etag, changes);
         HasWritten = true;
         Channel = Channel with
         {

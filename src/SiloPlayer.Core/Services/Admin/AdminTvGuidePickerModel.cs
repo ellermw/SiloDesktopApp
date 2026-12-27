@@ -146,7 +146,9 @@ public sealed class AdminTvGuidePickerModel : IDisposable
     private async Task WriteAsync(AdminTvGuideChoice choice, string said)
     {
         // Also a second press in the same moment.
-        if (!CanWrite || !_offers.Owner.IsCurrent) return;
+        if (!CanWrite) return;
+        using var write = AdminTvSourceChannelsController.CaptureWrite(_offers.Owner);
+        if (write == null) return;
         var target = Target;
         IsPicking = true;
         Error = null;
@@ -156,13 +158,13 @@ public sealed class AdminTvGuidePickerModel : IDisposable
         try
         {
             // The length of the empty slots stays as it is set.
-            written = await _offers.Api.SetGuideAsync(_offers.Owner, target.ChannelId, target.Etag, choice);
-            if (!_offers.Owner.IsCurrent) return;
+            written = await _offers.Api.SetGuideAsync(write, target.ChannelId, target.Etag, choice);
+            if (!write.IsCurrent) return;
             Toast?.Invoke(new(AdminTvToastKind.Success, said));
         }
         catch (Exception error)
         {
-            if (!_offers.Owner.IsCurrent) return;
+            if (!write.IsCurrent) return;
             heard = Presentation.IsConflict(error);
             _conflicted = heard && target.Etag == Target.Etag;
             Error = heard ? Text.T("live.suggest.changed") : AdminTvChannelsPresentation.ErrorText(error);
