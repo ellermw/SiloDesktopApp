@@ -171,6 +171,28 @@ public class SubtitleSyncBehaviorTests
     }
 
     [Fact]
+    public void TimingChangeReadFailureIsReportedEvenWhenTheLastJobIsSynced()
+    {
+        var timing = new SubtitleTiming { OffsetMs = 1200 };
+        var job = new SubtitleSyncJob { Id = "4", Status = "synced", Result = timing };
+        var entry = new SubtitleSyncObservation { WatchedJobId = job.Id };
+        entry.Observe(new() { Key = "stored-4", Timing = timing, Sync = job });
+        var beforeChange = entry.Revision;
+        entry.MarkTimingChanged();
+        Assert.True(entry.TryBeginRead());
+        Assert.False(entry.ShouldReportReadFailure(beforeChange));
+        Assert.True(entry.ShouldReportReadFailure(entry.Revision));
+        Assert.False(entry.FinishRead());
+
+        Assert.True(entry.TryBeginRead());
+        var reset = new SubtitleSyncState { Key = "stored-4", Timing = new(), Sync = job };
+        Assert.Equal(SubtitleSyncUpdate.Applied, entry.Observe(reset, readRevision: entry.Revision));
+        Assert.False(entry.FinishRead());
+        Assert.True(entry.TryBeginRead());
+        Assert.False(entry.ShouldReportReadFailure(entry.Revision));
+    }
+
+    [Fact]
     public void StaleWatchReadSharesAQueuedConfirmationWithoutLosingItsWatch()
     {
         var entry = new SubtitleSyncObservation();

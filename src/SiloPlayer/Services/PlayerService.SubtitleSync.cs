@@ -212,7 +212,7 @@ public partial class PlayerService
                 lock (_subtitleSyncGate) if (SyncCurrent(ct) && entry.ShouldReportReadFailure(sentRevision))
                 {
                     entry.PollStopped = true; entry.Error = SubtitleSyncReadError;
-                    if (entry.WatchedJob != null) SendSubtitleSyncNotice("Couldn't check sync status", "Reload to try again.", "warning");
+                    if (SubtitleSyncPolicy.InProgress(entry.WatchedJob)) SendSubtitleSyncNotice("Couldn't check sync status", "Reload to try again.", "warning");
                 }
             }
             finally
@@ -391,7 +391,7 @@ public partial class PlayerService
         {
             if (!_subtitleSyncEntries.TryGetValue(key, out var entry))
             { _ = ReadSubtitleSyncAsync(key, ct); return; }
-            if (timingChanged) { entry.Revision++; _ = ReadSubtitleSyncAsync(key, ct); return; }
+            if (timingChanged) { entry.MarkTimingChanged(); _ = ReadSubtitleSyncAsync(key, ct); return; }
             var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
                 NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString };
             try
@@ -593,7 +593,7 @@ public partial class PlayerService
             {
                 if (!SyncCurrent(ct) || _subtitleSyncFeedback.Applying != (key, jobId) ||
                     !_subtitleSyncEntries.TryGetValue(key, out var entry) || entry.WatchedJobId != jobId || entry.State.Sync?.Id != jobId) return;
-                if (entry.Error != null)
+                if (entry.Error != null && entry.Error != SubtitleSyncReadError)
                 {
                     _subtitleSyncFeedback.Finish(entry.State);
                     SendSubtitleSyncNotice("Couldn't load the synced subtitles", "Your current subtitles are still showing.", "warning");

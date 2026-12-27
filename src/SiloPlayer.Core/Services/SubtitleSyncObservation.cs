@@ -13,7 +13,7 @@ internal class SubtitleSyncObservation
     public bool Reading;
     public bool ReadAgain => _pendingConfirmation.HasValue;
     public string? WatchedJobId, AnnouncedJobId;
-    private bool _watchOnRead, _confirming;
+    private bool _watchOnRead, _confirming, _timingReadPending;
     private bool? _pendingConfirmation;
     public SubtitleSyncJob? WatchedJob => State.Sync is { } job && job.Id == WatchedJobId ? job : null;
 
@@ -48,9 +48,16 @@ internal class SubtitleSyncObservation
         return false;
     }
 
+    // A reset can change timing without replacing the finished job.
+    public void MarkTimingChanged()
+    {
+        _timingReadPending = true;
+        Revision++;
+    }
+
     public bool ShouldReportReadFailure(long sentRevision) => !_confirming &&
         SubtitleSyncPolicy.CanApplyObservation(sentRevision, Revision) &&
-        (State.Sync == null || SubtitleSyncPolicy.InProgress(State.Sync));
+        (_timingReadPending || State.Sync == null || SubtitleSyncPolicy.InProgress(State.Sync));
 
     public SubtitleSyncUpdate Observe(SubtitleSyncState next, bool realtime = false, long? readRevision = null)
     {
@@ -69,6 +76,7 @@ internal class SubtitleSyncObservation
             if (next.Sync != null) WatchedJobId = next.Sync.Id;
             _watchOnRead = false;
         }
+        _timingReadPending = false;
         State = next;
         Revision++;
         return SubtitleSyncUpdate.Applied;
