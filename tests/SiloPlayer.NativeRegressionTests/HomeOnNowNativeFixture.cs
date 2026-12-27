@@ -224,6 +224,23 @@ internal static class HomeOnNowNativeFixture
             Check(All<Button>(own).Single(button => AutomationProperties.GetName(button) == "Edit News channels").IsEnabled, "the own row cannot be edited.");
             await MediaParityNativeFixture.CaptureAsync(surface, "home-on-now-editor.png");
 
+            // Where no poster peek stands, each row draws its group's icon (official rowIcons.ts).
+            var build = typeof(SettingsPage).GetMethod("BuildHomeSectionRow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var groups = new StackPanel { Width = 900, Spacing = 8, Padding = new Thickness(12), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+            foreach (var (type, title) in new[] { ("continue_watching", "Continue watching"), ("recently_added", "Recently added"), ("trending_on_server", "Trending on this server"),
+                ("recommended_for_you", "Recommended for you"), ("hidden_gems", "Hidden gems"), ("collection_posters", "Collections") })
+                groups.Children.Add((Border)build.Invoke(page, [new SiloPlayer.Core.Models.Home.SettingsSectionEntry { Id = "icon-" + type, SectionType = type, Title = title, ItemLimit = 20 }])!);
+            parent.Children.Add(groups);
+            try
+            {
+                groups.UpdateLayout(); await Task.Delay(300);
+                foreach (var row in groups.Children.OfType<Border>())
+                    Check(((Grid)row.Child).Children.OfType<Grid>().Single(child => Grid.GetColumn(child) == 1).Children is [Viewbox { ActualWidth: > 21 }],
+                        "a row without a peek draws no group icon.");
+                await MediaParityNativeFixture.CaptureAsync(groups, "home-row-group-icons.png");
+            }
+            finally { parent.Children.Remove(groups); }
+
             // Moving a row writes only the On Now rows, over the version read.
             await vm.MoveHomeRowAsync("on-now:live-server", int.MaxValue);
             await Until(() => vm.CanEditHomeSections && wire.Writes.Count == 1, "the move");
@@ -335,6 +352,12 @@ internal static class HomeOnNowNativeFixture
             await drained.WaitAsync(TimeSpan.FromSeconds(10));
             Check(first.IsCompletedSuccessfully && second.IsCompletedSuccessfully, "Navigation did not wait for both moves.");
             Check(wire.LibraryTopRows.SequenceEqual(["s2", "s1"]), "The library moves did not save in order.");
+
+            wire.HiddenNullType = true;
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            Check(vm.CanEditHomeSections && vm.HomeRowOrder.SequenceEqual(["old", "s2"]), "A hidden null-type row interrupted the editor load.");
+            await Until(() => All<ToggleSwitch>(list).Any(toggle => toggle.IsEnabled && AutomationProperties.GetName(toggle) == "Show Recently Added on this page"),
+                "the editable row following a hidden null-type row");
             Program.Log("PASS: HOME_ON_NOW_EDITOR server and own rows, move, removal, gallery kind and form.");
         }
         finally
@@ -472,7 +495,7 @@ internal static class HomeOnNowNativeFixture
         internal string? Capabilities = """{"state":"available","allowed":true,"home_rows":true,"supported_modes":["scheduled"],"revision":"1"}""";
         internal TaskCompletionSource? RowsGate, OnNowGate;
         internal TaskCompletionSource? PutGate, SectionGate;
-        internal bool RejectPut, NullEditingRead;
+        internal bool RejectPut, NullEditingRead, HiddenNullType;
         internal int CapabilityReads, RowReads, SectionWrites;
         internal readonly List<string> LibraryTopRows = [];
         internal readonly List<string> Favorites = [];
@@ -545,6 +568,12 @@ internal static class HomeOnNowNativeFixture
                 var items = string.Join(",", Enumerable.Range(1, 8).Select(n => $$"""{"content_id":"{{id}}-{{n}}","type":"movie","title":"A film {{n}}","year":2026}"""));
                 return Json($$"""{"id":"{{id}}","title":"{{title}}","section_type":"{{type}}","items":[{{items}}]}""");
             }
+            if (path == "/api/v2/profile/sections/settings" && HiddenNullType)
+                return Json("""
+                    {"items":[
+                    {"id":"old","section_type":null,"title":"Old row","hidden":true,"position":0},
+                    {"id":"s2","section_type":"recently_added","title":"Recently Added","item_limit":20,"position":1}]}
+                    """);
             if (path == "/api/v2/profile/sections/settings")
                 return Json("""
                     {"items":[

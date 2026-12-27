@@ -122,7 +122,7 @@ public static class AdminRouteCatalog
         ["streams", "sessions", "now playing", "transcode"]);
     // Official PAGES.insights (BarChart3), including #6314's search terms.
     private static readonly AdminNavLeaf InsightsLeaf = Page(AdminRoute.Insights, "/admin/insights", "bar-chart-3", "insights", null, "insights",
-        ["activity", "live", "streams", "sessions", "now playing", "transcription", "translation", "analytics", "insights", "playback", "watch time", "bandwidth", "egress",
+        ["activity", "live", "streams", "sessions", "now playing", "transcription", "translation", "analytics", "insights", "playback", "watch time", "bandwidth", "egress", "downloads",
          "devices", "codecs", "transcode", "heatmap", "leaderboard"], [AdminSubtitleJobsPresentation.TitleKey]);
     private static readonly AdminNavLeaf ServerLogLeaf = Page(AdminRoute.ServerLog, "/admin/logs", "scroll-text", "logs",
         "web.admin.shell.nav.item.serverLog", "logs", ["logs", "server logs", "debug", "tail", "events"]);

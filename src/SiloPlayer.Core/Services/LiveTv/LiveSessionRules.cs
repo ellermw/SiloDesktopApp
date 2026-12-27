@@ -73,6 +73,9 @@ public interface ILiveCapabilityProvider
     /// <summary>The start's <c>client_capabilities</c>; empty for H.264 alone.</summary>
     Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId);
 
+    /// <summary>A channel is being tuned: what its start will need can be read meanwhile.</summary>
+    void Prepare() { }
+
     /// <summary>The channel's HEVC gave no picture here: it is left out for this channel from now on.</summary>
     void HevcFailed(string channelId);
 

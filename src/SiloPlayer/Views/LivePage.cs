@@ -3,6 +3,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls.Live;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Tv;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -11,7 +12,10 @@ namespace SiloPlayer.Views;
 
 /// <param name="Browse">The address to open at; null for a plain visit.</param>
 /// <param name="ProfileId">The profile the address was made for: another one starts from its own choices.</param>
-public sealed record LivePageArgs(string? Browse, string? ProfileId);
+public sealed record LivePageArgs(string? Browse, string? ProfileId)
+{
+    internal LiveDockEntry? Dock { get; init; }
+}
 
 /// <summary>
 /// Live TV (WebUI <c>pages/tv/LiveTV.tsx</c>). The page is retained: a return shows it as it was left, at the same place, and
@@ -27,6 +31,7 @@ public sealed partial class LivePage : Page
     private CancellationTokenSource? _asking;
     private LivePageArgs? _entry;
     private LiveBrowse _opening = LiveBrowse.Everything;
+    private LiveDockEntry? _openingDock;
     private bool _navigated, _failed, _shown = true;
 
     public LivePage()
@@ -52,6 +57,22 @@ public sealed partial class LivePage : Page
         Follow();
     }
 
+    /// <summary>The Full Guide is shown: it takes the sidebar's room, as a title's page does.</summary>
+    internal bool WantsRoom => _browser is { View: LiveView.Guide } && _capability.IsAvailable;
+    /// <summary><see cref="WantsRoom"/> may have changed while the page is open.</summary>
+    internal event Action? RoomChanged;
+
+    /// <summary>Whether a visit opens on the Full Guide. Asked as the page is gone to, before it is drawn: it is not drawn wide and then moved.</summary>
+    internal bool OpensOnGuide(NavigationEventArgs e)
+    {
+        if (!_capability.IsAvailable) return false;
+        if (_browser != null && e.NavigationMode == NavigationMode.Back) return WantsRoom;
+        var profile = _client.CaptureIdentityContext().ProfileId;
+        var args = e.Parameter as LivePageArgs;
+        var asked = args?.Browse == null || args.ProfileId != null && args.ProfileId != profile ? null : LiveBrowse.Parse(args.Browse).View;
+        return (asked ?? LiveGuidePreferences.Get(App.Services.GetRequiredService<SettingsService>().Load(), _client.BaseUrl, profile).View) == LiveView.Guide;
+    }
+
     internal Task CatchUpAfterReconnectAsync() => _browser?.CatchUpAfterReconnectAsync() ?? Task.CompletedTask;
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -60,13 +81,15 @@ public sealed partial class LivePage : Page
         _navigated = true;
         _capability.Changed += OnCapability;
         var args = e.Parameter as LivePageArgs;
-        var browse = args?.Browse == null || args.ProfileId != null && args.ProfileId != _client.CaptureIdentityContext().ProfileId ? LiveBrowse.Everything : LiveBrowse.Parse(args.Browse);
+        var owned = args == null || (args.ProfileId == null && args.Dock == null) || args.ProfileId == _client.CaptureIdentityContext().ProfileId;
+        _openingDock = owned ? args?.Dock : null;
+        var browse = owned ? _openingDock?.CurrentBrowse ?? LiveBrowse.Parse(args?.Browse) : LiveBrowse.Everything;
         if (_browser != null)
         {
             // Back shows the page as it was left. A new visit, or a way back to another entry, goes where it says: a plain one
             // to what the profile left the page on, without the search and the type, which are passing choices.
             var back = e.NavigationMode is NavigationMode.Back or NavigationMode.Forward && Equals(args, _entry);
-            if (!back) _browser.Open(browse);
+            if (!back) _browser.Open(browse, _openingDock);
         }
         _entry = args;
         _opening = browse;
@@ -76,6 +99,11 @@ public sealed partial class LivePage : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        // A refresh continues the same visit, even if capabilities haven't allowed its first browser to open yet.
+        if (_entry?.Dock is { } dock && !App.Services.GetRequiredService<NavigationService>().IsRefreshingCurrentEntry)
+            dock.DiscardChoices();
+        if (_openingDock != null && _browser != null && _browser.ProfileId == _entry?.ProfileId)
+            _openingDock.CurrentBrowse = _browser.CurrentBrowse;
         _navigated = false;
         _asking?.Cancel();
         _asking = null;
@@ -97,12 +125,17 @@ public sealed partial class LivePage : Page
         }
         if (_capability.IsAvailable)
         {
-            if (_browser == null) _browser = new LiveBrowserView(_opening);
+            if (_browser == null)
+            {
+                _browser = new LiveBrowserView(_opening, entry: _openingDock);
+                _browser.ViewSwitched += () => RoomChanged?.Invoke();
+            }
             if (!_root.Children.Contains(_browser))
             {
                 _root.Children.Clear();
                 _unavailable = null;
                 _root.Children.Add(_browser);
+                RoomChanged?.Invoke();
             }
             if (_shown) _browser.Activate();
             else _browser.Deactivate();
@@ -155,6 +188,7 @@ public sealed partial class LivePage : Page
         if (failed) Add(LiveStrings.Get("common.tryAgain", "Try again"), true, () => _ = AskAsync(fresh: true));
         if (navigation.CanGoBack) Add(LiveStrings.Get("common.back", "Back"), !failed, navigation.GoBack);
         Add(LiveStrings.Get("web.shell.pageUnavailable.goHome", "Go home"), actions.Children.Count == 0, () => navigation.Navigate<HomePage>());
+        RoomChanged?.Invoke();
         _unavailable = new StackPanel { Spacing = 24, Padding = new(24), VerticalAlignment = VerticalAlignment.Center, Children = { icon, new StackPanel { Spacing = 8, Children = { title, body } }, actions } };
         _root.Children.Clear();
         _root.Children.Add(_unavailable);

@@ -511,6 +511,7 @@ public sealed partial class AdminActivityPage
         viewer.Children.Add(nameLine);
         var clientLine = new AdminShrinkPanel { Spacing = 6 };
         if (JellyfinPill(s) is { } jellyfin) clientLine.Children.Add(jellyfin);
+        if (A.TvOriginPill(s.Origin) is { } live) clientLine.Children.Add(live);
         if (P.GetSessionClientLabel(s) is { Length: > 0 } clientLabel)
         {
             var client = A.Text(clientLabel, 12, A.Muted);
@@ -557,17 +558,24 @@ public sealed partial class AdminActivityPage
         info.Children.Add(Title(s));
         // The stacked card shows the episode line only for an episode (official StreamRow: isEpisodeSession); the wide row's Stream cell shows any subtitle.
         if (P.IsEpisodeSession(s) && P.GetPlaybackSessionSubtitle(s) is { } subtitle) info.Children.Add(A.Text(subtitle, 12, A.Muted));
-        // One flex line (e130f262d): the name link and the client label truncate; the pills and the middle dot keep their width.
-        var viewer = new AdminShrinkPanel { Spacing = 6 };
-        viewer.AddShrinking(UserLink(s, 12, FontWeights.Normal, A.Muted));
+        // Live rows wrap the profile and each badge independently. Keep the separator with the client label.
+        var live = A.TvOriginPill(s.Origin);
+        var clientLine = new AdminShrinkPanel { Spacing = 6 };
+        Panel viewer = live == null ? clientLine : new LogsWrapPanel { Spacing = 6, RowSpacing = 2, CenterItemsVertically = true };
+        var name = UserLink(s, 12, FontWeights.Normal, A.Muted);
+        if (live == null) clientLine.AddShrinking(name);
+        else viewer.Children.Add(name);
         if (ProfileChip(s) is { } profile) viewer.Children.Add(profile);
         if (JellyfinPill(s) is { } jellyfin) viewer.Children.Add(jellyfin);
+        if (live != null) viewer.Children.Add(live);
         if (P.GetSessionClientLabel(s) is { Length: > 0 } client)
         {
-            viewer.Children.Add(A.Text("·", 12, A.Muted));
-            var label = A.Text(client, 12, A.Muted); ToolTipService.SetToolTip(label, ClientTitle(s)); viewer.AddShrinking(label);
+            clientLine.Children.Add(A.Text("·", 12, A.Muted));
+            var label = A.Text(client, 12, A.Muted); ToolTipService.SetToolTip(label, ClientTitle(s)); clientLine.AddShrinking(label);
+            if (live != null) viewer.Children.Add(clientLine);
         }
-        info.Children.Add(viewer); top.Children.Add(info);
+        info.Children.Add(viewer);
+        top.Children.Add(info);
         var actions = ActionsCell(s, state, compact: true); Grid.SetColumn(actions, 1); top.Children.Add(actions); body.Children.Add(top);
         var method = new Grid { ColumnSpacing = 4 };
         method.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });

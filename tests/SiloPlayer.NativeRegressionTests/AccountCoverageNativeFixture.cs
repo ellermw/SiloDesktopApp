@@ -95,6 +95,12 @@ internal static class AccountCoverageNativeFixture
             if (!vm.SeekSettingsAvailable || vm.ErrorMessage is not null) throw new InvalidOperationException("Actual Settings load did not establish usable contract state: " + vm.ErrorMessage);
             if (!SiloPlayer.Helpers.PageBackdrop.GetEnabled(page) || page.Background is not RadialGradientBrush)
                 throw new InvalidOperationException("Navigated Settings page did not attach the standard body backdrop.");
+            if (Environment.GetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE") == "webui-icons")
+            {
+                await ProfileKeysAsync(frame, page, wire);
+                await TourHeadphonesAsync(frame);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE") == "advanced")
             {
                 wire.AdvancedActive = true;
@@ -457,6 +463,69 @@ internal static class AccountCoverageNativeFixture
     private static object? Read(object value, string name) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value);
     private static void Set(object value, string name, object field) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(value, field);
     private static void Invoke(object value, string name, params object[] args) => value.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(value, args);
+    private const string LongNamePrefix = "A protected profile with a name much wider than the narrow Connect Apps picker";
+    private const string LongPinnedName = LongNamePrefix + " East";
+    private const string OtherLongPinnedName = LongNamePrefix + " West";
+
+    // The Jellyfin profile buttons, drawn only while the compatibility API is on: a profile with a PIN carries a key.
+    private static async Task ProfileKeysAsync(Frame frame, SettingsPage page, Wire wire)
+    {
+        static bool Fits(FrameworkElement element, FrameworkElement container)
+        {
+            var bounds = element.TransformToVisual(container).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+            return bounds.Width > 0 && bounds.Height > 0 && bounds.Left >= -1 && bounds.Top >= -1
+                && bounds.Right <= container.ActualWidth + 1 && bounds.Bottom <= container.ActualHeight + 1;
+        }
+
+        wire.JellyfinEnabled = true;
+        Invoke(page, "ShowSettingsDetail", page.FindName("ConnectAppsTab"));
+        var host = (FrameworkElement)page.FindName("ConnectAppsContentHost");
+        Button? Named(string name) => Descendants<Button>(host).SingleOrDefault(button => AutomationProperties.GetName(button) == name);
+        await UntilAsync(() => Named("Restricted, PIN") is not null);
+        foreach (var width in new[] { 1400, 460 })
+        {
+            frame.Width = width; await LayoutAsync(frame);
+            var pinned = Named("Restricted, PIN")!;
+            pinned.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .4 });
+            await LayoutAsync(frame);
+            foreach (var (name, hasPin) in new[] { ("Primary", false), ("Restricted", true), ("Long profile name", false), ("Family movies", true), (LongPinnedName, true), (OtherLongPinnedName, true) })
+            {
+                var button = Named(hasPin ? name + ", PIN" : name);
+                if (button is null || !Fits(button, host) || !Fits(button, frame))
+                    throw new InvalidOperationException($"Profile '{name}' is missing or clipped at width {width}.");
+                var children = ((Panel)button.Content).Children;
+                var label = children.OfType<TextBlock>().Single();
+                if (label.Text != name || label.IsTextTrimmed || !Fits(label, button))
+                    throw new InvalidOperationException($"Profile label '{name}' is incomplete at width {width}.");
+                if (width == 460 && name.StartsWith(LongNamePrefix, StringComparison.Ordinal)
+                    && label.ActualHeight <= ((Panel)pinned.Content).Children.OfType<TextBlock>().Single().ActualHeight)
+                    throw new InvalidOperationException($"Profile label '{name}' did not wrap at width {width}.");
+                var keys = children.OfType<Viewbox>().ToArray();
+                if (keys.Length != (hasPin ? 1 : 0) || keys.Any(key => !Fits(key, button)))
+                    throw new InvalidOperationException($"Incorrect or clipped PIN key for '{name}' at width {width}.");
+            }
+            await CaptureAsync(frame, $"connect-apps-profile-keys-{width}x740.png");
+        }
+        frame.Width = 1400; await LayoutAsync(frame);
+        wire.JellyfinEnabled = false;
+        Program.Log("PASS: CONNECT_APPS_PIN_KEY the profile with a PIN carries the key and says PIN in its name.");
+    }
+    // The audiobooks tour step draws headphones, where it fell to the default star.
+    private static async Task TourHeadphonesAsync(Frame frame)
+    {
+        var tour = new SiloPlayer.Views.Dialogs.FeatureTourDialog(new() { TourId = "fixture-icons", Steps = [new() { Id = "audiobooks", Kind = "feature_card", Illustration = "audiobooks", Title = "Listen to audiobooks", Body = "Fixture audiobooks step" }] }) { XamlRoot = frame.XamlRoot };
+        var showing = tour.ShowAsync();
+        try
+        {
+            await UntilAsync(() => Descendants<Border>(tour).Any(border => border.Name == "TourIllustration"));
+            var tile = Descendants<Border>(tour).Single(border => border.Name == "TourIllustration");
+            if (tile.Child is not FontIcon { Glyph: "\uE7F6" }) throw new InvalidOperationException("The audiobooks tour step does not draw headphones.");
+            await Task.Delay(400);
+            await MediaParityNativeFixture.CaptureAsync(tour, "tour-audiobooks-step.png");
+        }
+        finally { tour.Hide(); await showing; }
+        Program.Log("PASS: TOUR_AUDIOBOOKS_ICON the audiobooks tour step draws headphones.");
+    }
     private static async Task ConnectAddressAsync(Frame frame, SettingsPage page, Wire wire)
     {
         const string local = "https://account-coverage-fixture.invalid";
@@ -565,7 +634,7 @@ internal static class AccountCoverageNativeFixture
     {
         internal readonly AccountAdvancedNativeFixture.State Advanced = new();
         internal bool AdvancedActive;
-        internal bool RequestsEnabled = true; internal int TasteWrites; internal TaskCompletionSource<HttpResponseMessage>? TasteGate;
+        internal bool RequestsEnabled = true, JellyfinEnabled; internal int TasteWrites; internal TaskCompletionSource<HttpResponseMessage>? TasteGate;
         internal int ProviderWrites; internal JsonElement? ProviderPayload; internal TaskCompletionSource<HttpResponseMessage>? ProviderGate;
         internal int RecoveryRequests, RecoverySaves, RecoveryLookups, RecoveryLogouts;
         internal int PolicyMinimum = 8;
@@ -602,7 +671,12 @@ internal static class AccountCoverageNativeFixture
             if (path == "/api/v2/capabilities/password-reset") return Task.FromResult(RecoveryAvailabilityStatus == HttpStatusCode.OK ? Reply(new { state = RecoveryAvailable ? "available" : "disabled" }) : Reply(new { error = "unavailable", message = "Fixture capability failure" }, RecoveryAvailabilityStatus));
             if (path == "/api/v2/password-resets/lookup" && method == "POST") { RecoveryLookups++; return Task.FromResult(RecoveryLookupStatus == HttpStatusCode.OK ? Reply(new { username = "Fixture", server_name = "Fixture Silo", expires_at = "2026-10-01T12:00:00Z" }) : Reply(new { error = "unavailable", message = "Fixture lookup failure" }, RecoveryLookupStatus)); }
             object body = new { items = Array.Empty<object>(), page = new { has_more = false } };
-            if (path == "/api/v2/profiles") body = new { items = new[] { new { id = "fixture", name = "Primary", is_primary = true, has_pin = false }, new { id = "child", name = "Restricted", is_primary = false, has_pin = true }, new { id = "third", name = "Long profile name", is_primary = false, has_pin = false } }, avatar_upload_enabled = false, max_advisory_age_supported = true, require_advisory_age_supported = true };
+            if (path == "/api/v2/profiles")
+            {
+                var items = new[] { new { id = "fixture", name = "Primary", is_primary = true, has_pin = false }, new { id = "child", name = "Restricted", is_primary = false, has_pin = true }, new { id = "third", name = "Long profile name", is_primary = false, has_pin = false } };
+                if (JellyfinEnabled) items = [.. items, new { id = "family", name = "Family movies", is_primary = false, has_pin = true }, new { id = "long", name = LongPinnedName, is_primary = false, has_pin = true }, new { id = "other-long", name = OtherLongPinnedName, is_primary = false, has_pin = true }];
+                body = new { items, avatar_upload_enabled = false, max_advisory_age_supported = true, require_advisory_age_supported = true };
+            }
             else if (path == "/api/v2/capabilities/password-reset") body = new { state = "available" };
             else if (path == "/api/v2/theme/branding") body = new { server_name = "Fixture Silo" };
             else if (path == "/api/v2/password-resets/lookup") body = new { username = "Fixture", server_name = "Fixture Silo", expires_at = "2026-10-01T12:00:00Z" };
@@ -616,7 +690,7 @@ internal static class AccountCoverageNativeFixture
             else if (path.StartsWith("/api/v2/settings/values/")) { var key = Uri.UnescapeDataString(path[24..]); body = new { key, value = _defaults.GetValueOrDefault(key, JsonSerializer.SerializeToElement<object?>(null)), source = "default" }; }
             else if (path == "/api/v2/theme/admin-css") body = new { vars = JsonSerializer.Serialize(new Dictionary<string, string> { ["background"] = "#101722", ["foreground"] = "#F4F8FF", ["card"] = "#151E2B", ["card-foreground"] = "#F4F8FF", ["popover"] = "#121A25", ["popover-foreground"] = "#F4F8FF", ["primary"] = "#78AEFC", ["primary-foreground"] = "#0F1722", ["secondary"] = "#1B2634", ["secondary-foreground"] = "#D7E2F1", ["muted"] = "#151E2B", ["muted-foreground"] = "#90A0B5", ["surface"] = "#151E2B", ["surface-raised"] = "#223245", ["surface-hover"] = "#1D2A3B", ["accent"] = "#203043", ["accent-foreground"] = "#F4F8FF", ["border"] = "#28384D", ["input"] = "#182231", ["ring"] = "#78AEFC", ["destructive"] = "#EF6B73", ["destructive-foreground"] = "#FFFFFF", ["ambient"] = "#78AEFC" }), raw_css = "" };
             else if (path == "/api/v2/recommendations/taste-seed/items") body = new { items = Enumerable.Range(1, 15).Select(index => new { id = "taste-" + index, content_id = "taste-" + index, type = "movie", title = "Fixture title " + index, year = 2000 + index, user_state = new { is_favorite = false } }).ToArray(), page = new { has_more = false } };
-            else if (path == "/api/v2/compat/connect-info") body = new { jellyfin = new { enabled = false, pending_restart = false, public_url = "", server_name = "Fixture Silo" }, account = new { password_login_available = true } };
+            else if (path == "/api/v2/compat/connect-info") body = new { jellyfin = new { enabled = JellyfinEnabled, pending_restart = false, public_url = JellyfinEnabled ? "https://jellyfin.fixture.invalid" : "", server_name = "Fixture Silo" }, account = new { password_login_available = true } };
             else if (path == "/api/v2/auth/providers") body = new { password_login = ConnectMode == "password", items = new[] { new { id = "fixture-provider", mode = ConnectMode, display_name = "Fixture provider", native_start_path = "/api/v2/auth/fixture-provider/start" } } };
             else if (path == "/api/v2/account/identities") body = new { items = new[] { new { provider_id = "fixture-provider", provider_name = "Fixture provider" } } };
             else if (path == "/api/v2/card-overlays/config") body = new { enabled = true, preset = "standard", items = new { }, quick_actions_enabled = true, quick_actions = "both" };

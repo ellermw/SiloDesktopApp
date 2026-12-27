@@ -436,6 +436,7 @@ public partial class App : Application
         services.AddAdminHomeSections();
         services.AddAdminUserResources();
         services.AddAdminRequests();
+        services.AddAdminTvSources();
         services.AddAdminIssues();
         services.AddAdminLiveTvSettings();
 
@@ -490,6 +491,10 @@ public partial class App : Application
         services.AddSingleton<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer, LiveChannelPlayer>();
         services.AddSingleton<SiloPlayer.Services.LiveTv.IScheduledChannelPlayer, ScheduledChannelPlayer>();
         services.AddSingleton<SiloPlayer.Services.LiveTv.ITvChannelTray, SiloPlayer.Services.LiveTv.LiveChannelTray>();
+        // One for the app's life: a channel whose HEVC failed here is not asked for it again.
+        services.AddSingleton<SiloPlayer.Core.Services.LiveTv.ILiveCapabilityProvider>(sp => SiloPlayer.Core.Services.LiveTv.LiveHevcCapabilities.For(
+            sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<SiloPlayer.Core.Services.LiveTv.TvPlaybackGate>(),
+            static () => PlaybackConnectionNetwork.CaptureForQuality().Metered));
         services.AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         services.AddSingleton<AccessibilityService>();
 
