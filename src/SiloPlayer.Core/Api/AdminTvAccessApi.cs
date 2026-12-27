@@ -48,14 +48,16 @@ public sealed class AdminTvAccessApi(SiloApiClient client)
         var result = Read<AdminTvAccessExplanation>(body);
         if (body.Member("allowed") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } ||
             body.Member("channels") is not { ValueKind: JsonValueKind.Number } || result.Channels < 0 ||
-            body.Member("user") is { } user && user.Text("id") != userId ||
-            body.Member("profile") is { } profile && profile.Text("id") != profileId ||
+            result.Allowed != (result.Channels > 0) ||
+            body.Member("user") is not { ValueKind: JsonValueKind.Object } user || user.Text("id") != userId ||
+            body.Member("profile") is not { ValueKind: JsonValueKind.Object } profile || profile.Text("id") != profileId ||
             !ValidRefs(result.Allowances)) throw new InvalidDataException("Invalid Live access explanation.");
         if (string.IsNullOrEmpty(channelId) ? result.Channel != null :
             result.Channel is not { } channel || channel.Id != channelId || string.IsNullOrWhiteSpace(channel.Name) ||
             body.Member("channel") is not { } detail || detail.Member("visible") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } ||
-            channel.Rules?.Any(rule => rule == null || string.IsNullOrWhiteSpace(rule.Rule) ||
-                string.IsNullOrWhiteSpace(rule.Result) || !ValidRefs(rule.Via)) == true)
+            channel.Visible && !result.Allowed || channel.Rules is not { Count: > 0 } ||
+            channel.Rules.Any(rule => rule == null || string.IsNullOrWhiteSpace(rule.Rule) ||
+                string.IsNullOrWhiteSpace(rule.Result) || !ValidRefs(rule.Via)))
             throw new InvalidDataException("Invalid Live channel explanation.");
         return result;
     }

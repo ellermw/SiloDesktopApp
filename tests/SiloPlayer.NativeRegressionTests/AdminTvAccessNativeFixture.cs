@@ -65,7 +65,7 @@ internal static class AdminTvAccessNativeFixture
         private readonly Dictionary<string, (JsonArray Entries, int Version)> _sets = new(StringComparer.Ordinal);
         internal readonly List<(string Path, string Body, string IfMatch)> Puts = [];
         internal string Mode = "restricted";
-        internal bool Absent, LiveEnabled = true, RefuseNext, LaterGroup;
+        internal bool Absent, LiveEnabled = true, RefuseNext, LoseNextResponse, LaterGroup;
         internal TaskCompletionSource? Hold, HoldPut, HoldGroup, HoldSettings;
         internal readonly TaskCompletionSource PutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource ConflictRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -148,6 +148,7 @@ internal static class AdminTvAccessNativeFixture
                     var entries = JsonNode.Parse(body)!["allowances"]!.AsArray().Select(target => (JsonNode?)Entry(target!["kind"]!.GetValue<string>(),
                         (target["source_id"] ?? target["collection_id"])?.GetValue<string>())).ToArray();
                     _sets[path] = (new JsonArray(entries), _sets[path].Version + 1);
+                    if (LoseNextResponse) { LoseNextResponse = false; throw new HttpRequestException(); }
                 }
                 var set = _sets[path];
                 var kind = path.Contains("/profiles/", StringComparison.Ordinal) ? "profile" : path.Contains("/users/", StringComparison.Ordinal) ? "user" : "group";
@@ -634,6 +635,23 @@ internal static class AdminTvAccessNativeFixture
             CheckInside(card, "the account card at 560");
             await CaptureAsync(card, "live-account-card-560.png");
             await ResizeAsync(window, 1440);
+
+            card = Find<FrameworkElement>(Page(), "LiveAccess_user");
+            server.RefuseNext = true;
+            Find<ComboBox>(card, "LiveAccess_user_Kind").SelectedIndex = 0;
+            await Click(Find<Button>(card, "LiveAccess_user_Add"));
+            await Until(() => Shown(TryFind<TextBlock>(card, "LiveAccess_user_Error")), "the account has a refused draft");
+            var viewAs = SiloPlayer.Core.Services.Admin.Users.AdminUsersText.T("web.admin.users.detail.header.viewAs");
+            await Click(All(Page()).OfType<Button>().First(button => AutomationProperties.GetName(button) == viewAs));
+            await Until(() => HasText(Page(), "Resolve the pending Live permissions"), "the blocked header action explains how to continue");
+            await Click(Find<Button>(Page(), "UserTab_overview"));
+            await Until(() => Dialog(frame) is { PrimaryButtonText: "Save and continue" } prompt &&
+                All(prompt).OfType<Button>().Any(button => button.Name == "PrimaryButton" && Shown(button)), "the draft can be saved before leaving");
+            server.LoseNextResponse = true;
+            var puts = server.Puts.Count;
+            await Click(All(Dialog(frame)!).OfType<Button>().First(button => button.Name == "PrimaryButton"));
+            await Until(() => Dialog(frame) == null && HasText(Page(), "Recently watched"), "verified readback continues to Overview");
+            Check(!server.LoseNextResponse && server.Puts.Count == puts + 1, "the committed write was not repeated");
 
             await LeaveAsync(frame);
             server.LaterGroup = true;

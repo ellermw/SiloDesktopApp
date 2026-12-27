@@ -96,6 +96,7 @@ public sealed partial class AdminUsersPage
 
     private void LiveAccessChanged()
     {
+        if (!LiveDirty && _notice.Text == LiveDraftNotice) _notice.Text = "";
         var clean = !LiveDirty && (_liveCard == null || !_actionBusy);
         foreach (var button in _liveLocked) button.IsEnabled = clean;
         if (_liveDelete != null) _liveDelete.IsEnabled = clean;
@@ -106,12 +107,13 @@ public sealed partial class AdminUsersPage
     {
         if (_dialog != null || XamlRoot == null || _liveCard is not { } card || card.Model.Saving) return false;
         var generation = _generation;
-        var unverified = card.Model.NeedsReadback;
+        var needsReadback = card.Model.NeedsReadback;
+        var unverified = card.Model.OutcomeUnknown;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = unverified ? LiveText.T("access.card.leaveTitle") : T("web.admin.users.detail.common.unsaved.title"),
             Content = Text(unverified ? LiveText.T("access.card.leaveWarning") : T("web.admin.users.detail.common.unsaved.description", ("count", card.Model.Changes), ("card", LiveText.Label)), 14),
-            PrimaryButtonText = unverified ? "" : T("web.admin.users.detail.common.unsaved.saveAndContinue"),
+            PrimaryButtonText = needsReadback ? "" : T("web.admin.users.detail.common.unsaved.saveAndContinue"),
             SecondaryButtonText = unverified ? LiveText.T("access.card.leave") : T("web.admin.users.detail.common.unsaved.discard"),
             CloseButtonText = T("web.admin.users.detail.common.unsaved.keepEditing"), DefaultButton = ContentDialogButton.Close,
         };
@@ -124,10 +126,10 @@ public sealed partial class AdminUsersPage
             if (ReferenceEquals(_dialog, dialog)) { _dialog = null; card.Render(); }
         }
         if (!_workspace.IsCurrent(generation) || !ReferenceEquals(_liveCard, card)) return !RequiresLeaveConfirmation;
-        if (card.Model.Saving || card.Model.NeedsReadback != unverified) return false;
-        if (answer == ContentDialogResult.Primary && !unverified) return await card.Model.SaveAsync() && !LiveDirty;
+        if (card.Model.Saving || card.Model.NeedsReadback != needsReadback || card.Model.OutcomeUnknown != unverified) return false;
+        if (answer == ContentDialogResult.Primary && !needsReadback) return await card.Model.SaveAsync() && !LiveDirty;
         if (answer != ContentDialogResult.Secondary) return false;
-        if (unverified) return card.Model.LeaveUnverified();
+        if (needsReadback) return card.Model.LeaveUnverified();
         card.Model.Discard();
         return !LiveDirty;
     }

@@ -58,9 +58,10 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         var allowed = await _leave.CanLeaveAsync(async _ =>
         {
             var model = _liveCard?.Model;
-            var unverified = model?.NeedsReadback == true;
+            var unverified = model?.OutcomeUnknown == true;
+            var needsReadback = model?.NeedsReadback;
             bool Current() => ReferenceEquals(model, _liveCard?.Model) && model?.Saving != true &&
-                (model?.NeedsReadback == true) == unverified;
+                model?.NeedsReadback == needsReadback && (model?.OutcomeUnknown == true) == unverified;
             if (!Current()) return false;
             var confirmed = unverified
                 ? await _host.ConfirmAsync(AdminTvAccessText.T("access.card.leaveTitle"), AdminTvAccessText.T("access.card.leaveWarning"),

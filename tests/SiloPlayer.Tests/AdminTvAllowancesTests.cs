@@ -236,6 +236,53 @@ public sealed class AdminTvAllowancesTests
     }
 
     [Fact]
+    public async Task FailedForcedRefreshOfARefusedDraftPreservesTheConfirmedBaseline()
+    {
+        using var h = new Harness();
+        h.Server.Set(UserPath, Entry("source", "10"));
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        var refusal = card.SaveError;
+        Assert.NotNull(refusal);
+
+        h.Server.ReadFailures = 1;
+        await card.LoadAsync(force: true);
+
+        Assert.NotNull(card.ReloadError);
+        Assert.Equal(refusal, card.SaveError);
+        Assert.False(card.OutcomeUnknown);
+        Assert.False(card.NeedsReadback);
+        Assert.True(card.Dirty);
+        card.Discard();
+        Assert.False(card.Unsaved);
+        Assert.True(card.CanWrite);
+        Assert.Equal(Source("10").Key, Assert.Single(card.Items).Key);
+        Assert.Single(h.Server.Puts);
+    }
+
+    [Fact]
+    public async Task SaveAndContinueSucceedsWhenReadbackConfirmsTheLostResponse()
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.User("7"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (422, "{}");
+        await card.AddAsync(All);
+        Assert.True(card.Dirty);
+        h.Server.LoseResponse = true;
+
+        Assert.True(await card.SaveAsync());
+        Assert.False(card.Dirty);
+        Assert.False(card.Saving);
+        Assert.False(card.OutcomeUnknown);
+        Assert.True(card.ReachesAll);
+        Assert.Equal(2, h.Server.Puts.Count);
+        Assert.Equal(2, h.Server.Reads.Count);
+    }
+
+    [Fact]
     public async Task AnUnconfirmedSaveKeepsTheDraftToSaveAgain()
     {
         using var h = new Harness();
@@ -310,6 +357,36 @@ public sealed class AdminTvAllowancesTests
         Assert.False(card.Dirty);
         await card.LoadAsync();
         Assert.True(card.ReachesAll);
+    }
+
+    [Theory]
+    [InlineData(412)]
+    [InlineData(428)]
+    public async Task ARejectedValidatorCannotBeReusedEvenAfterRetry(int status)
+    {
+        using var h = new Harness();
+        using var card = h.Card(AdminTvAccessSubjectRef.Group("2"));
+        await card.LoadAsync();
+        h.Server.PutProblem = (status, "{}");
+        await card.AddAsync(All);
+
+        Assert.NotNull(card.ReloadError);
+        Assert.True(card.NeedsReadback);
+        Assert.False(card.OutcomeUnknown);
+        Assert.False(card.CanWrite);
+        await card.RetryReloadAsync();
+        Assert.NotNull(card.ReloadError);
+        await card.AddAsync(Source("10"));
+        Assert.False(await card.SaveAsync());
+        Assert.Single(h.Server.Puts);
+        Assert.Equal(All.Key, Assert.Single(card.Items).Key);
+
+        h.Server.Set(GroupPath, Entry("source", "11"));
+        await card.RetryReloadAsync();
+        Assert.Null(card.ReloadError);
+        Assert.False(card.NeedsReadback);
+        Assert.True(await card.SaveAsync());
+        Assert.Equal("\"v2\"", h.Server.Puts[1].IfMatch);
     }
 
     [Theory]

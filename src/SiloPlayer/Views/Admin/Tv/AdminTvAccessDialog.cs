@@ -118,7 +118,7 @@ internal static class AdminTvAccessDialog
             else if (card.Model.Dirty)
             {
                 args.Cancel = true;
-                unverified = card.Model.NeedsReadback;
+                unverified = card.Model.OutcomeUnknown;
                 title.Text = unverified ? Text.T("access.card.leaveTitle") : AppStrings.Get("web.shell.unsavedChanges.title", fallback: "Discard unsaved changes?");
                 warning.Text = unverified ? Text.T("access.card.leaveWarning") : AppStrings.Get("web.shell.unsavedChanges.description", fallback: "This page has edits that were never saved. Leaving now throws them away.");
                 U.Relabel(leave, unverified ? Text.T("access.card.leave") : Text.T("access.card.discard"));
@@ -129,7 +129,7 @@ internal static class AdminTvAccessDialog
         stay.Click += (_, _) => confirm.Visibility = Visibility.Collapsed;
         leave.Click += (_, _) =>
         {
-            if (card.Model.Saving || unverified != card.Model.NeedsReadback) return;
+            if (card.Model.Saving || unverified != card.Model.OutcomeUnknown) return;
             discarding = true;
             dialog.Hide();
         };
@@ -138,7 +138,7 @@ internal static class AdminTvAccessDialog
         {
             check.IsEnabled = !card.Model.Dirty;
             caption.Opacity = check.IsEnabled ? 1 : 0.5;
-            if (!card.Model.Dirty || card.Model.Saving || unverified != card.Model.NeedsReadback) confirm.Visibility = Visibility.Collapsed;
+            if (!card.Model.Dirty || card.Model.Saving || unverified != card.Model.OutcomeUnknown) confirm.Visibility = Visibility.Collapsed;
             Fold();
         }
         card.Changed += Changed;

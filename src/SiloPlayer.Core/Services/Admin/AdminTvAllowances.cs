@@ -304,26 +304,30 @@ public sealed class AdminTvAllowances : IDisposable
                             SaveError = Refusal(error, mine);
                             return false;
                         }
+                        // Only an uncertain write or rejected precondition invalidates the baseline, not a voluntary refresh.
+                        _read = null;
                         OutcomeUnknown = error is AdminResourceOutcomeUnknownException;
                         ReviewRequired |= OutcomeUnknown || error is ApiException { StatusCode: 428 };
                         if (OutcomeUnknown) SaveError = Text.T("access.card.saveFailed");
                     }
                 }
             }
-            lock (_gate)
-            {
-                if (!Current()) return false;
-                _read = null; // The old snapshot is only a merge base, never a rollback target.
-            }
+            lock (_gate) if (!Current()) return false;
             Raise();
             var read = await _api.AccessAsync(lease, Subject);
             lock (_gate)
             {
                 if (!Current()) return false;
                 if (!AdminValidators.IsStrong(read.ETag)) ReloadError = Text.T("access.card.validator");
-                // A GET can overtake a timed-out PUT. The original validator cannot rule out a late commit.
-                else if (OutcomeUnknown && read.ETag == mine.Base.Read.ETag) ReloadError = Text.T("access.card.pending");
-                else Reconcile(mine, new(read, mine.Base.Owner, Subject));
+                // A GET can overtake a timed-out PUT or repeat the validator that a 412/428 rejected.
+                else if (NeedsReadback && read.ETag == mine.Base.Read.ETag)
+                    ReloadError = Text.T(OutcomeUnknown ? "access.card.pending" : "access.card.validator");
+                else
+                {
+                    Reconcile(mine, new(read, mine.Base.Owner, Subject));
+                    // The requested changes are verified, even if we cannot attribute them to this PUT.
+                    return !reloadOnly && !Unsaved;
+                }
             }
             return false;
         }
