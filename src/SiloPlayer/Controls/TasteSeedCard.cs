@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Converters;
 using SiloPlayer.Helpers;
 using SiloPlayer.ViewModels;
@@ -51,6 +52,8 @@ public sealed class TasteSeedCard : Button
     public TasteSeedCard()
     {
         _reveal = new ArtworkReveal(_revealed, _image, _fallback);
+        _image.ImageOpened += (_, _) => _reveal.Opened();
+        _image.ImageFailed += (_, _) => Missing();
         _art.Background = (Brush)Application.Current.Resources["SurfaceBrush"];
         _revealed.Children.Add(_image);
         _heart.Background = _heartBrush;
@@ -151,8 +154,14 @@ public sealed class TasteSeedCard : Button
         _reveal.Begin();
         var source = Artwork.Convert(card.Item.PosterUrl, typeof(ImageSource), Math.Ceiling(width), "") as ImageSource;
         _image.Source = source;
+        if (source == null) { Missing(); return; }
         var outcome = UrlToImageSourceConverter.GetLoadOutcome(source);
-        if (outcome == null) { Missing(); return; }
+        if (outcome == null)
+        {
+            // A bitmap the converter kept from an earlier card can come back without its outcome: go by the bitmap itself.
+            _reveal.Reveal(decoded: source is BitmapImage { PixelWidth: > 0 });
+            return;
+        }
         // A bitmap that is already decoded shows with the card; one that has to load fades in over its blur.
         if (outcome.IsCompletedSuccessfully && outcome.Result) { _reveal.Reveal(decoded: true); return; }
         var loaded = await outcome;
