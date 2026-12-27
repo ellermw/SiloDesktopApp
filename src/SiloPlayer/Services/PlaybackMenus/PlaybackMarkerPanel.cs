@@ -33,7 +33,10 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
     // The window keeps one size; what shows and takes clicks is the panel's own outline.
     private const double WindowHeight = 560;
 
-    private static Brush White(double opacity) => PlaybackMenuStyle.Rgb((byte)Math.Round(255 * opacity), 255, 255, 255);
+    private static Windows.UI.Color Light(double opacity) => Windows.UI.Color.FromArgb((byte)Math.Round(255 * opacity), 255, 255, 255);
+    private static SolidColorBrush White(double opacity) => new(Light(opacity));
+    private static readonly Windows.UI.Color NeutralColor = Windows.UI.Color.FromArgb(255, 0x17, 0x17, 0x17), DangerColor = Windows.UI.Color.FromArgb(255, 0xFF, 0xA2, 0xA2);
+    private static Brush Neutral => new SolidColorBrush(NeutralColor);
     private static FontFamily Mono => new("Cascadia Mono, Consolas");
 
     /// <summary>Official MARKER_DOT_COLORS (Tailwind 400), as the seek bar draws them.</summary>
@@ -52,8 +55,8 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
     private readonly DragHead _head = new() { Background = PlaybackMenuStyle.Clear, Padding = new Thickness(16, 14, 16, 12), ColumnSpacing = 8 };
     private readonly TextBlock _title = Line(14, White(1), FontWeights.SemiBold), _hint = Line(11, White(.4)), _clock = Line(11, White(.4));
     private readonly Button _close, _resetAll, _cancel, _save;
-    private readonly TextBlock _resetAllText = Line(12, White(.6), FontWeights.Medium), _cancelText = Line(12, White(.7), FontWeights.Medium),
-        _saveText = Line(12, Neutral, FontWeights.SemiBold), _error = Line(11, PlaybackMenuStyle.Rgb(255, 0xFF, 0xA2, 0xA2));
+    private readonly TextBlock _resetAllText = Line(12, null, FontWeights.Medium), _cancelText = Line(12, null, FontWeights.Medium),
+        _saveText = Line(12, null, FontWeights.SemiBold), _error = Line(11, new SolidColorBrush(DangerColor));
     private readonly Border _errorBox;
     private readonly FrameworkElement _saveIcon;
     private readonly ProgressRing _saving;
@@ -65,8 +68,6 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
     private (double X, double Y) _offset, _dragBase;
     private (int X, int Y) _dragFrom;
     private bool _dragging;
-
-    private static Brush Neutral => PlaybackMenuStyle.Rgb(255, 0x17, 0x17, 0x17);
 
     internal PlaybackMarkerPanel(MpvVideoWindow owner, PlayerMarkerEditor editor, MarkerPanelActions actions)
         : this(owner, editor, actions, new Grid { RequestedTheme = ElementTheme.Dark }) { }
@@ -87,7 +88,7 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         var words = new StackPanel { Spacing = 2 };
         words.Children.Add(_title); words.Children.Add(_hint);
         Grid.SetColumn(words, 1); _head.Children.Add(words);
-        _close = IconButton("x-mark", 16, 4, White(.5), White(1), actions.Close);
+        _close = IconButton("x-mark", 16, 4, Light(.5), Light(1), actions.Close);
         _close.VerticalAlignment = VerticalAlignment.Top; _close.Margin = new Thickness(0, 0, -4, 0);
         Grid.SetColumn(_close, 2); _head.Children.Add(_close);
 
@@ -105,15 +106,14 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
             Background = PlaybackMenuStyle.Rgb(38, 0xFB, 0x2C, 0x36), Child = _error, Visibility = Visibility.Collapsed,
         };
 
-        _resetAll = TextButton(White(.6), 10, 8, () => { _editor.ResetAll(); _actions.Changed(); });
+        _resetAll = TextButton(Light(.6), 10, () => { _editor.ResetAll(); _actions.Changed(); });
         _resetAllText.TextTrimming = TextTrimming.CharacterEllipsis;
         _resetAll.Content = IconAndText(WebUiIcon.Create("rotate-ccw", 14, White(.6)), _resetAllText, 4);
         _resetAll.HorizontalAlignment = HorizontalAlignment.Right;
-        _cancel = TextButton(White(.7), 12, 8, actions.Close);
+        _cancel = TextButton(Light(.7), 12, actions.Close);
         _cancel.Content = _cancelText;
-        _save = TextButton(Neutral, 14, 8, actions.Save);
-        PlaybackMenuStyle.Paint(_save, White(1), White(.9), Neutral);
-        _save.Resources["ButtonBackgroundDisabled"] = White(1);
+        _save = Plain(new(Light(1), Light(.9), Light(.9), NeutralColor, NeutralColor), 8, actions.Save);
+        _save.Padding = new Thickness(14, 6, 14, 6);
         _saveIcon = WebUiIcon.Create("check", 14, Neutral);
         _saving = new ProgressRing { Width = 12, Height = 12, MinWidth = 0, MinHeight = 0, IsActive = false, Foreground = Neutral, Visibility = Visibility.Collapsed };
         var slot = new Grid { Width = 14, Height = 14 };
@@ -316,10 +316,13 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
 
     // -- Parts --
 
-    private static TextBlock Line(double size, Brush brush, Windows.UI.Text.FontWeight? weight = null) => new()
+    // Without a brush of its own a line takes the colour of the button it is on, in every state.
+    private static TextBlock Line(double size, Brush? brush, Windows.UI.Text.FontWeight? weight = null)
     {
-        FontSize = size, Foreground = brush, FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center,
-    };
+        var line = new TextBlock { FontSize = size, FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center };
+        if (brush != null) line.Foreground = brush;
+        return line;
+    }
 
     private static void Enable(Button button, bool enabled, double dimmed)
     {
@@ -328,37 +331,54 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
         if (button.Opacity != opacity) button.Opacity = opacity;
     }
 
-    private static Button Plain(Brush text, Brush hoverText, double radius, Action click)
+    /// <summary>A button's fills in every state. One that is off keeps its own and is dimmed as a whole.</summary>
+    private readonly record struct Coat(Windows.UI.Color Rest, Windows.UI.Color Hover, Windows.UI.Color Pressed, Windows.UI.Color Text, Windows.UI.Color HoverText,
+        Windows.UI.Color Border = default, Windows.UI.Color HoverBorder = default);
+
+    private static Button Plain(Coat coat, double radius, Action click)
     {
         var button = new Button { MinWidth = 0, MinHeight = 0, CornerRadius = new CornerRadius(radius), VerticalAlignment = VerticalAlignment.Center };
-        PlaybackMenuStyle.Paint(button, PlaybackMenuStyle.Clear, White(.1), text, hoverText);
-        button.Resources["ButtonBackgroundDisabled"] = PlaybackMenuStyle.Clear;
-        button.Resources["ButtonForegroundDisabled"] = text;
+        Paint(button, coat);
         button.Click += (_, _) => click();
         return button;
     }
 
-    private static Button TextButton(Brush text, double side, double radius, Action click)
+    // Each state gets a brush of its own, once: a resource of a button is not replaced afterwards.
+    private static void Paint(Button button, Coat coat)
     {
-        var button = Plain(text, White(1), radius, click);
+        button.Background = new SolidColorBrush(coat.Rest); button.Foreground = new SolidColorBrush(coat.Text);
+        button.BorderBrush = new SolidColorBrush(coat.Border); button.BorderThickness = new Thickness(coat.Border == default ? 0 : 1);
+        foreach (var (state, fill, text, border) in new[]
+        {
+            ("", coat.Rest, coat.Text, coat.Border), ("PointerOver", coat.Hover, coat.HoverText, coat.HoverBorder),
+            ("Pressed", coat.Pressed, coat.HoverText, coat.HoverBorder), ("Disabled", coat.Rest, coat.Text, coat.Border),
+        })
+        {
+            button.Resources["ButtonBackground" + state] = new SolidColorBrush(fill);
+            button.Resources["ButtonForeground" + state] = new SolidColorBrush(text);
+            button.Resources["ButtonBorderBrush" + state] = new SolidColorBrush(border);
+        }
+        button.FocusVisualPrimaryBrush = PlaybackMenuStyle.Lamp(); button.FocusVisualSecondaryBrush = PlaybackMenuStyle.Rgb(153, 0, 0, 0);
+    }
+
+    private static Button TextButton(Windows.UI.Color text, double side, Action click)
+    {
+        var button = Plain(new(default, Light(.1), Light(.1), text, Light(1)), 8, click);
         button.Padding = new Thickness(side, 6, side, 6);
         return button;
     }
 
-    private static Button IconButton(string icon, double size, double padding, Brush brush, Brush hover, Action click)
+    private static Button IconButton(string icon, double size, double padding, Windows.UI.Color colour, Windows.UI.Color hover, Action click)
     {
-        var button = Plain(brush, hover, 6, click);
+        var button = Plain(new(default, Light(.1), Light(.1), colour, hover), 6, click);
         button.Padding = new Thickness(padding);
-        var image = WebUiIcon.Create(icon, size, brush);
-        button.Content = image;
-        void Colour(Brush colour)
-        {
-            foreach (var path in ((Canvas)image.Child).Children.OfType<Microsoft.UI.Xaml.Shapes.Path>()) path.Stroke = colour;
-        }
-        button.PointerEntered += (_, _) => { if (button.IsEnabled) Colour(hover); };
-        button.PointerExited += (_, _) => Colour(brush);
-        button.PointerCanceled += (_, _) => Colour(brush);
-        button.IsEnabledChanged += (_, _) => { if (!button.IsEnabled) Colour(brush); };
+        // The icon's own brush follows the pointer: its strokes do not take the button's foreground.
+        var stroke = new SolidColorBrush(colour);
+        button.Content = WebUiIcon.Create(icon, size, stroke);
+        button.PointerEntered += (_, _) => { if (button.IsEnabled) stroke.Color = hover; };
+        button.PointerExited += (_, _) => stroke.Color = colour;
+        button.PointerCanceled += (_, _) => stroke.Color = colour;
+        button.IsEnabledChanged += (_, _) => { if (!button.IsEnabled) stroke.Color = colour; };
         return button;
     }
 
@@ -383,7 +403,7 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
     {
         private readonly PlaybackMarkerPanel _panel;
         private readonly Ellipse _ring, _dot;
-        private readonly TextBlock _name = Line(13, White(.7), FontWeights.Medium), _range = Line(11, White(.35)), _startText = Line(11, White(.85), FontWeights.Medium), _endText = Line(11, White(.85), FontWeights.Medium);
+        private readonly TextBlock _name = Line(13, White(.7), FontWeights.Medium), _range = Line(11, White(.35)), _startText = Line(11, null, FontWeights.Medium), _endText = Line(11, null, FontWeights.Medium);
         private readonly Button _start, _end, _reset, _clear;
         private readonly Grid _tools = new() { ColumnSpacing = 6, Margin = new Thickness(0, 8, 0, 0) };
         private bool? _active, _set;
@@ -414,13 +434,13 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
                 Role = AutomationControlType.ListItem, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Choose = Choose,
             };
-            PlaybackMenuStyle.Paint(Select, PlaybackMenuStyle.Clear, PlaybackMenuStyle.Clear, White(1));
+            Paint(Select, new(default, default, default, Light(1), Light(1)));
             Select.Click += (_, _) => Choose();
 
             _start = EdgeButton(_startText, start: true);
             _end = EdgeButton(_endText, start: false);
-            _reset = IconButton("rotate-ccw", 14, 6, White(.4), White(1), () => { panel._editor.Reset(Kind); panel._actions.Changed(); });
-            _clear = IconButton("trash-2", 14, 6, White(.4), PlaybackMenuStyle.Rgb(255, 0xFF, 0xA2, 0xA2), () => { panel._editor.Clear(Kind); panel._actions.Changed(); });
+            _reset = IconButton("rotate-ccw", 14, 6, Light(.4), Light(1), () => { panel._editor.Reset(Kind); panel._actions.Changed(); });
+            _clear = IconButton("trash-2", 14, 6, Light(.4), DangerColor, () => { panel._editor.Clear(Kind); panel._actions.Changed(); });
             foreach (var width in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) _tools.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
             _clear.Margin = new Thickness(-4, 0, 0, 0);
             foreach (var (part, column) in new[] { (_start, 0), (_end, 1), (_reset, 3), (_clear, 4) }) { Grid.SetColumn(part, column); _tools.Children.Add(part); }
@@ -432,16 +452,11 @@ internal sealed class PlaybackMarkerPanel : CompanionSurface
 
         private Button EdgeButton(TextBlock text, bool start)
         {
-            var button = Plain(White(.85), White(1), 6, () =>
+            var button = Plain(new(Light(.05), Light(.1), Light(.16), Light(.85), Light(1), Light(.1), Light(.2)), 6, () =>
             {
                 _panel._editor.SetEdge(Kind, start, _panel._actions.Playhead());
                 _panel._actions.Changed();
             });
-            PlaybackMenuStyle.Paint(button, White(.05), White(.1), White(.85), White(1));
-            button.Resources["ButtonBackgroundPressed"] = White(.16);
-            button.BorderThickness = new Thickness(1); button.BorderBrush = White(.1);
-            button.Resources["ButtonBorderBrush"] = White(.1);
-            button.Resources["ButtonBorderBrushPointerOver"] = button.Resources["ButtonBorderBrushPressed"] = White(.2);
             button.Padding = new Thickness(10, 4, 10, 4);
             button.Content = text;
             return button;
