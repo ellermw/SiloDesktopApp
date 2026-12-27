@@ -168,7 +168,7 @@ internal sealed class VideoAccessRow : AccessRow
         var pair = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         pair.Children.Add(_mode); pair.Children.Add(_max);
         _mode.IsEnabled = _max.IsEnabled = enabled;
-        _note.TextAlignment = TextAlignment.Right; _note.MaxWidth = 240; _note.Visibility = Visibility.Collapsed;
+        _note.TextAlignment = TextAlignment.Right; _note.MaxWidth = 320; _note.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(_note, id + "Note");
         var custom = new StackPanel { Spacing = 4 };
         custom.Children.Add(pair); custom.Children.Add(_note);
