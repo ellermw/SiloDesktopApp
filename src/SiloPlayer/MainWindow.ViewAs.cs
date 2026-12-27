@@ -22,14 +22,16 @@ public sealed partial class MainWindow
     {
         _authService.ViewAsChanged += OnViewAsChanged;
         ViewAsBannerControl.EndRequested += () => _ = EndViewAsAsync();
-        // The Server Activity button is pinned to the window: it keeps its distance below the banner.
-        void PlaceActivityButton()
-        {
-            var margin = new Thickness(0, ActivityButtonTop + (ViewAsBannerControl.Visibility == Visibility.Visible ? ViewAsBannerControl.ActualHeight : 0), 20, 0);
-            if (MainServerActivityButton.Margin != margin) MainServerActivityButton.Margin = margin;
-        }
         ViewAsBannerControl.SizeChanged += (_, _) => PlaceActivityButton();
         ViewAsBannerControl.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => PlaceActivityButton());
+    }
+
+    // Server Activity is pinned to the window, above the page but below both shell rows.
+    private void PlaceActivityButton()
+    {
+        var bannerHeight = ViewAsBannerControl.Visibility == Visibility.Visible ? ViewAsBannerControl.ActualHeight : 0;
+        var margin = new Thickness(0, ActivityButtonTop + bannerHeight + (_liveDockBar?.Height ?? 0), 20, 0);
+        if (MainServerActivityButton.Margin != margin) MainServerActivityButton.Margin = margin;
     }
 
     /// <summary>
