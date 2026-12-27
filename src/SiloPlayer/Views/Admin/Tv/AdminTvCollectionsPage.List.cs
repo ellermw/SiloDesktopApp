@@ -92,7 +92,7 @@ internal sealed class AdminTvCollectionListRowView : Button
     private readonly TextBlock _name = TvUi.FromContent(Kit.Text("", wrap: false));
     private readonly TextBlock _sync = TvUi.FromContent(Kit.Text("", 12, muted: true, wrap: false));
     private readonly Border _syncTag;
-    private readonly TextBlock _channels = Kit.Text("", wrap: false), _order = Kit.Text("", muted: true, wrap: false);
+    private readonly TextBlock _channels = Kit.Text(""), _order = Kit.Text("", muted: true);
     private readonly TextBlock _visibility = Kit.Text("", muted: true), _granted = Kit.Text("", muted: true);
     private readonly Viewbox _arrow = Kit.Icon("chevron-right", 16, Kit.Muted);
     private readonly Grid _columns = new(), _whole = new() { ColumnSpacing = 12, MinHeight = 64, Padding = new(20, 12, 20, 12) };

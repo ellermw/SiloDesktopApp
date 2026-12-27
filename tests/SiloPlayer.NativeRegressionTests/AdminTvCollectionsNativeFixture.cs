@@ -341,7 +341,15 @@ internal static partial class AdminTvCollectionsNativeFixture
                     var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     var holdChannels = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     server.Hold = asked => asked.Op == "GET " + Server.Tv + "collections/c2" ? hold.Task : asked.Op == "GET " + Server.Tv + "channels" ? holdChannels.Task : null;
-                    await OpenAsync(Evening, drawn: false, cold: !known);
+                    if (known)
+                    {
+                        // From its row, as an administrator does.
+                        var list = page;
+                        await Click(Find<Button>(page, "TvCollection_c2"));
+                        await Until(() => !ReferenceEquals(Inner().Content, list), "its page");
+                        await FollowAsync();
+                    }
+                    else await OpenAsync(Evening, drawn: false, cold: true);
                     await Task.Delay(300);
                     Dictionary<string, Rect> Places() => new()
                     {
@@ -714,11 +722,18 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await CaptureAsync(root, $"admin-tv-collections-who-closed-{width}.png");
                     await Click(head);
                     await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), width >= 1024 ? 160 : 16);
-                    await Until(() => Find<Button>(page, "TvCollectionAccount_7") is { ActualHeight: > 0 } && Find<CheckBox>(page, "TvCollectionGranted_5_p2") is { ActualHeight: > 0 }, "who holds it, and the accounts");
+                    await Until(() => Find<CheckBox>(page, "TvCollectionGranted_5_p2") is { ActualHeight: > 0 } && IsShown(Find<Border>(page, "TvCollectionAccounts")), "who holds it, and the accounts");
+                    await ScrollToAsync(Find<TextBox>(page, "TvCollectionAccountSearch")!, 260);
+                    await Until(() => Find<Button>(page, "TvCollectionAccount_7") is { ActualHeight: > 0 }, "an account");
                     await Click(Find<Button>(page, "TvCollectionAccount_7"));
                     await Until(() => Find<CheckBox>(page, "TvCollectionAccount_7_p7c") is { ActualHeight: > 0 } && IsShown(Find<Button>(page, "TvCollectionGrantAll_7")), "the profiles of an account");
                     await Click(Find<Button>(page, "TvCollectionGrantAll_7"), reveal: false);
-                    await Until(() => Editor().IsDirty && Texts(page).Contains("Granted to 6 profiles") && Find<CheckBox>(page, "TvCollectionGranted_7_p7a") is { ActualHeight: > 0 }, "granted to all of them");
+                    await Until(() => Editor().IsDirty && Texts(page).Contains("Granted to 6 profiles"), "granted to all of them");
+                    await Task.Delay(500);
+                    Program.Log($"INFO: {width}: held at {Bounds(Part<FrameworkElement>("_grantsTitle"), page).Y}, offset {Scroll().VerticalOffset}, first of the new {Find<CheckBox>(page, "TvCollectionGranted_7_p7b")?.ActualHeight}");
+                    await ScrollToAsync(Part<FrameworkElement>("_grantsTitle"), width >= 1024 ? 160 : 16);
+                    await Until(() => Find<CheckBox>(page, "TvCollectionGranted_7_p7a") is { ActualHeight: > 0 }, "their ticks among those that hold it");
+                    await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), width >= 1024 ? 160 : 16);
                     Select(Find<RadioButton>(page, "TvCollectionWho_chosen")!);
                     await Until(() => !Editor().Details.DefaultVisible, "only those chosen");
                     await Task.Delay(300);
@@ -856,11 +871,18 @@ internal static partial class AdminTvCollectionsNativeFixture
         void Add(DependencyObject at)
         {
             if (at is UIElement { Visibility: Visibility.Collapsed }) return;
-            if (at is TextBlock text) texts.Add(text.Text);
+            if (at is TextBlock text) texts.Add(text.Text.Length > 0 ? text.Text : string.Concat(text.Inlines.Select(Words)));
             for (var i = 0; i < VisualTreeHelper.GetChildrenCount(at); i++) Add(VisualTreeHelper.GetChild(at, i));
         }
         Add(root);
         return texts;
+
+        static string Words(Microsoft.UI.Xaml.Documents.Inline inline) => inline switch
+        {
+            Microsoft.UI.Xaml.Documents.Run run => run.Text,
+            Microsoft.UI.Xaml.Documents.Span span => string.Concat(span.Inlines.Select(Words)),
+            _ => "",
+        };
     }
 
     /// <summary>No control and no words reach out of the box they are in; what scrolls sideways by itself is left out.</summary>

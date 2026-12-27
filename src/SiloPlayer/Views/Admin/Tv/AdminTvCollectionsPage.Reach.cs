@@ -19,9 +19,12 @@ public sealed partial class AdminTvCollectionsPage
     private TextBlock _reachEveryoneText = null!, _reachEmpty = null!, _reachChannels = null!, _reachMoreFailed = null!;
     private AdminTvCollectionList<AdminTvCollectionReachView> _reachRows = null!;
     private Button _reachMore = null!;
+    /// <summary>What the box over the list says now.</summary>
+    private string? _reachNotice;
 
     private void BuildReach()
     {
+        _reachNotice = null;
         _reachBar = Kit.Decorative(AdminSettingsUi.Skeleton(48));
         _reachFailed = new("TvCollectionReachFailed", _touch, () => { if (_editor?.Reach is { } reach) _ = reach.ReadAgainAsync(); }, Text.T("access.reach.loadFailed"), "common.tryAgain");
         _reachEveryoneText = Kit.Named(Kit.Text("", muted: true), "TvCollectionReachEveryone");
@@ -73,7 +76,10 @@ public sealed partial class AdminTvCollectionsPage
     {
         var notice = reach.EveryoneNotice;
         Kit.Show(_reachEveryone, notice != null);
-        if (notice == null || _reachEveryoneText.Inlines.Count > 0) return;
+        var words = notice == null ? null : string.Concat(notice.Select(part => part.Text));
+        if (notice == null || words == _reachNotice) return;
+        _reachNotice = words;
+        _reachEveryoneText.Inlines.Clear();
         foreach (var (part, tag) in notice)
         {
             if (tag == null || !CanOpen(AdminTvCollectionLinks.AccessSettings)) { _reachEveryoneText.Inlines.Add(new Run { Text = part }); continue; }

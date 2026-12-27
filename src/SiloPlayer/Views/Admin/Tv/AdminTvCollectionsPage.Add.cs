@@ -169,7 +169,7 @@ internal sealed class AdminTvCollectionChannelsView
         AutomationProperties.SetName(_kinds, Text.T("channels.live.source"));
         _kindGroup = new Border { Child = _kinds, Padding = new(4), CornerRadius = new(Kit.RadiusXl), Background = Ui.Solid(Ui.ColorOf("MutedBrush", Ui.Surface), .6) };
         Search = touch.Add(TvUi.SearchBox("TvCollectionAddSearch", Text.T("builder.collection.addSearch"), AdminTvChannelFilter.MaxSearchLength, picker.SetTyped));
-        _mostly = new("TvCollectionAddMostly", Text.T("collections.contents.mostly"), 178);
+        _mostly = new("TvCollectionAddMostly", Text.T("collections.contents.mostly"), 168);
         touch.Add(_mostly.Box);
         _mostly.Set([(AllChoices, AdminTvCollectionChannelPicker.KindText(null)), .. AdminTvCollectionChannelPicker.Kinds.Select(kind => (kind, AdminTvCollectionChannelPicker.KindText(kind)))], AllChoices);
         _mostly.Chosen += value => picker.SetMostly(value == AllChoices ? null : value);
