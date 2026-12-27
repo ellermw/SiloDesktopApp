@@ -83,21 +83,28 @@ internal static class PlayerMarkerEditorNativeFixture
             Call(service, "WireMpvEvents");
             await stage.LoadAsync(manager);
 
-            await OfferAsync(stage, auth);
-            await EditAsync(stage, version);
-            await DragAsync(stage);
-            await SaveAsync(stage, version);
-            await RefuseAsync(stage);
-            await SizesAsync(stage);
-            await OwnershipAsync(stage, manager);
-            await LanguageAndTextSizeAsync(stage, settings, locale);
-            await KeyboardAsync(stage);
-        }
-        catch (Exception ex)
-        {
-            Program.Log("FAIL: player-marker-editor: " + ex);
-            try { await stage.Picture("failure-marker-editor"); } catch (Exception picture) { Program.Log("No failure picture: " + picture.Message); }
-            throw;
+            // One part that fails leaves the others their own say.
+            var failures = new List<string>();
+            foreach (var (name, run) in new (string, Func<Task>)[]
+            {
+                ("offer", () => OfferAsync(stage, auth)), ("edit", () => EditAsync(stage, version)), ("drag", () => DragAsync(stage)),
+                ("save", () => SaveAsync(stage, version)), ("refuse", () => RefuseAsync(stage)), ("sizes", () => SizesAsync(stage)),
+                ("ownership", () => OwnershipAsync(stage, manager)), ("language", () => LanguageAndTextSizeAsync(stage, settings, locale)),
+                ("keyboard", () => KeyboardAsync(stage)),
+            })
+            {
+                try { await run(); }
+                catch (Exception ex)
+                {
+                    var error = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
+                    Program.Log($"FAIL: player-marker-editor {name}: {error}");
+                    failures.Add($"{name}: {error.Message}");
+                    try { await stage.Picture("failure-" + name); } catch (Exception picture) { Program.Log("No failure picture: " + picture.Message); }
+                    LocaleService.Shared.Apply(LocaleService.Shared.Create(locale.Resolution));
+                    await stage.ResetAsync();
+                }
+            }
+            Require(failures.Count == 0, string.Join(" | ", failures));
         }
         finally
         {
@@ -149,6 +156,8 @@ internal static class PlayerMarkerEditorNativeFixture
 
     private static async Task EditAsync(Stage stage, FileVersion version)
     {
+        await stage.EnsureOpenAsync();
+        await stage.SeekAsync(300);
         var before = stage.Frame();
         Invoke(stage.Button("Recap, Not set"));
         await stage.Settle();
@@ -175,6 +184,8 @@ internal static class PlayerMarkerEditorNativeFixture
 
     private static async Task DragAsync(Stage stage)
     {
+        await stage.EnsureOpenAsync();
+        await stage.SeekAsync(330);
         Invoke(stage.Button("Intro, "));
         await Until(async () => (await stage.QueryAsync()).Kind == "intro", "The seek bar did not select the intro.");
         var bar = await stage.QueryAsync();
@@ -209,7 +220,9 @@ internal static class PlayerMarkerEditorNativeFixture
 
     private static async Task SaveAsync(Stage stage, FileVersion version)
     {
+        await stage.EnsureOpenAsync();
         await stage.SeekAsync(110);
+        Invoke(stage.Button("Intro, "));
         Invoke(stage.Button("Set start"));
         Invoke(stage.Button("Credits / Outro, "));
         Invoke(stage.Button("Clear Credits / Outro marker"));
@@ -273,6 +286,7 @@ internal static class PlayerMarkerEditorNativeFixture
 
     private static async Task OwnershipAsync(Stage stage, PlaybackManager manager)
     {
+        await stage.EnsureOpenAsync();
         Invoke(stage.Button("Set end"));
         Require(stage.Editor.Dirty, "Set end changed nothing.");
         var service = stage.Service;
@@ -464,6 +478,21 @@ internal static class PlayerMarkerEditorNativeFixture
             // Exact: a seek to the nearest key frame ends a second early in this clip.
             Call(Service, "SeekCore", seconds, false, false);
             await Until(() => Math.Abs(Mpv.Position - seconds) < .01 && Math.Abs(Service.Position - seconds) < .01, $"The clip did not reach {seconds}.");
+        }
+
+        internal Task EnsureOpenAsync() => Shown && Editor.Editing ? Settle() : OpenAsync();
+
+        internal async Task ResetAsync()
+        {
+            if (Get(Service, "_nativeMenu") is { } menu) Call(menu, "Input", "cancel");
+            Wire.Held?.TrySetResult(); Wire.Held = null; Wire.Refuse = false;
+            Mpv.SendScriptMessage("osc-mouse-cancel");
+            Property(Service, "State", PlayerState.Expanded);
+            Call(Service, "RefreshPlaybackText");
+            await Task.Delay(300);
+            Call(Service, "CloseMarkerEditor");
+            await SizeAsync(1440, 810);
+            await PauseAtAsync(300);
         }
 
         internal async Task OpenAsync()
