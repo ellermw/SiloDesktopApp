@@ -614,6 +614,28 @@ internal static class LibraryLettersNativeFixture
                     ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
                     "a shift retargeted keyboard focus");
             }
+            // Insert again while changing the focused title back to its original name.
+            var titleIndex = (int)renamed.Tag;
+            wire.RenamedItem = null;
+            wire.CatalogIndexShift = -1;
+            var renameEpoch = ScanEpoch();
+            Storm();
+            await Until(() => ScanEpoch() == renameEpoch + 1 && ScanOwner() == 0 && Settled() &&
+                Cards().Any(card => (int)card.Tag == titleIndex + 1 && Text(card, "_titleText") == "Fixture " + titleIndex));
+            Check((int)renamed.Tag == titleIndex + 1 && renamed.MediaItem?.ContentId == focusedItem!.ContentId &&
+                Text(renamed, "_titleText") == "Fixture " + titleIndex &&
+                ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
+                "a shift with a rename lost the focused title or its action");
+
+            // Remove that title. Focus should stay at its position as the next title moves up.
+            wire.RemovedIndex = titleIndex;
+            var removalEpoch = ScanEpoch();
+            Storm();
+            await Until(() => ScanEpoch() == removalEpoch + 1 && ScanOwner() == 0 && Settled() &&
+                Cards().Any(card => (int)card.Tag == titleIndex + 1 && card.MediaItem!.ContentId == "item-" + (titleIndex + 1)));
+            Check((int)renamed.Tag == titleIndex + 1 && renamed.MediaItem?.ContentId == "item-" + (titleIndex + 1) &&
+                ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), focus),
+                "removing the focused title moved focus away from its position");
             frame.Navigate(typeof(Page));
             await Until(() => !page.IsLoaded && !Counting());
             wire.AddedAt = null; wire.RenamedItem = null;
@@ -1519,6 +1541,7 @@ internal static class LibraryLettersNativeFixture
         internal bool RejectNextCursor;
         internal int CurrentLibraryId;
         internal int CatalogIndexShift;
+        internal int? RemovedIndex;
         internal string CurrentType = "movie";
         internal string? LastOrder, LastGenre;
         internal bool FailIndex, OmitWindowTotals, FailLibraries, EmptyCatalog;
@@ -1560,7 +1583,7 @@ internal static class LibraryLettersNativeFixture
             foreach (var gate in scanGates) gate.Release.TrySetResult();
             scanGates.Clear();
             ReadScanOwner = null;
-            EmptyCatalog = false; AddedAt = null; RenamedItem = null; CatalogIndexShift = 0;
+            EmptyCatalog = false; AddedAt = null; RenamedItem = null; CatalogIndexShift = 0; RemovedIndex = null;
         }
         internal List<int> Seeks { get; } = [];
         internal List<int> WindowSeeks { get; } = [];
@@ -1638,7 +1661,9 @@ internal static class LibraryLettersNativeFixture
                     if (held is not null) { held.Offset = offset; held.Fresh = fresh; held.ScanOwner = scanOwner; }
                 }
                 var cursorScope = query.GetValueOrDefault("group", "") + ":" + ScopeVersion;
-                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift).Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O") }),
+                var reply = Reply(new { items = Enumerable.Range(offset, count).Select(index => index + CatalogIndexShift)
+                    .Select(index => RemovedIndex is int removed && index >= removed ? index + 1 : index)
+                    .Select(index => new { content_id = "item-" + index, title = "item-" + index == RenamedItem ? "Renamed by the scan" : "Fixture " + index, type = ItemType == "mixed" ? "movie" : ItemType, added_at = AddedAt?.ToString("O") }),
                     total = OmitWindowTotals && skipTotal ? 0 : total, total_exact = !skipTotal || EmptyCatalog, window_cursor = query["library_id"] + ":" + limit + ":0:" + cursorScope,
                     page = new { has_more = offset + count < total, next_cursor = query["library_id"] + ":" + limit + ":" + (offset + count) + ":" + cursorScope } });
                 return CompleteCatalogAsync(held is null ? reply : CompleteCatalogWindowAsync(reply, ct, held), skipTotal, ct);

@@ -330,6 +330,16 @@ internal static partial class ArtworkMotionNativeFixture
         Refresh("?id=200&sig=renewed");
         await Until(() => !ReferenceEquals(original, image.Source) && image.Source is BitmapImage { PixelWidth: > 0 } && image.Opacity == 1);
         Check(wire.Requests.ContainsKey(path + "?id=200&sig=renewed"), "A changed provider image id replaces a loaded poster without thumbhashes");
+
+        path = "/api/v2/artwork/posters/" + Guid.NewGuid().ToString("N") + ".jpg";
+        var signed = Item("?exp=1&sig=a");
+        held[signed.ContentId] = signed;
+        card.Bind(signed, "title");
+        await Until(() => wire.Requests.ContainsKey(path) && image.Source is BitmapImage { PixelWidth: > 0 } && image.Opacity == 1);
+        var decoded = image.Source;
+        Refresh("?exp=2&sig=b");
+        Check(ReferenceEquals(decoded, image.Source) && wire.Requests[path] == 1,
+            "Renewing a server artwork expiry and signature keeps the decoded poster without another request");
     }
 
     private static async Task CardCasesAsync(StackPanel parent, Wire wire, SiloApiClient client, string kind)
@@ -531,7 +541,7 @@ internal static partial class ArtworkMotionNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path.StartsWith("/art/"))
+            if (path.StartsWith("/art/") || path.StartsWith("/api/v2/artwork/", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref ImageRequests);
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);

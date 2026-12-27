@@ -2299,9 +2299,12 @@ public sealed partial class LibraryPage : Page,
         var assignStartIndex = _libraryCardSlots.Count < range.EndIndex - range.StartIndex + 1
             ? visibleStartIndex
             : range.StartIndex;
+        var focusedCard = XamlRoot is { } root && FocusManager.GetFocusedElement(root) is FrameworkElement { Parent: LibraryGridCard focused }
+            ? focused : null;
         var assignments = VirtualGridSlotAllocator.Assign(
             _libraryCardSlots, _visibleLibraryCards, assignStartIndex, range.EndIndex,
-            static card => card.MediaItem, _catalogCardsAwaitingConfirmation ? null : ViewModel.GetRenderableWindowItem);
+            static card => card.MediaItem, _catalogCardsAwaitingConfirmation ? null : ViewModel.GetRenderableWindowItem,
+            focusedCard?.Tag as int?);
         _visibleLibraryCards.Clear();
 
         foreach (var (index, card) in assignments
@@ -2320,8 +2323,14 @@ public sealed partial class LibraryPage : Page,
                 card.Bind(item, ViewModel.SelectedSort);
             else if (!ReferenceEquals(card.MediaItem, item) || card.SortKey != ViewModel.SelectedSort)
             {
-                if (!sameIndex) card.BindPlaceholder();
-                _pendingCardBinds.Enqueue(index);
+                // Keep the focused action live and current even when the rest of the batch is deferred.
+                var recycled = !sameIndex && card.MediaItem?.ContentId != item.ContentId;
+                if (!recycled && ReferenceEquals(card, focusedCard)) card.Bind(item, ViewModel.SelectedSort);
+                else
+                {
+                    if (recycled) card.BindPlaceholder();
+                    _pendingCardBinds.Enqueue(index);
+                }
             }
 
             if (card.Visibility != Visibility.Visible)
