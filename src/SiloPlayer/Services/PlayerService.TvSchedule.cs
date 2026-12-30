@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
 

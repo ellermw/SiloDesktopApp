@@ -4,6 +4,7 @@ using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Core.Services.Tv;
 using LiveBrowse = SiloPlayer.Core.Services.Tv.LiveBrowse;
 
 namespace SiloPlayer.Services.LiveTv;
@@ -1659,7 +1660,9 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         var next = onAir == null ? schedule.Upcoming.FirstOrDefault() : LiveHudText.NextAfter(onAir, schedule.Listed);
         if (next == null || next.Program.IsUnlisted) return null;
         var now = DateTimeOffset.FromUnixTimeMilliseconds(_serverClock.NowMs);
-        return new(_deps.Times().Upcoming(next.Program.StartAt, now),
+        var times = _deps.Times();
+        var words = new LiveTimeText(times.Zone.Id, times.ClockPreference);
+        return new(words.Upcoming(next.Program.StartAt, now),
             ProgramHeading.WithYear(next.Program.Title, next.Summary?.Year ?? next.Program.Year));
     }
 
