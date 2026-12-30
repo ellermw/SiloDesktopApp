@@ -542,6 +542,20 @@ internal static partial class LiveTvPlaybackNativeFixture
             Call(retainedBrowser, "OnViewerChanged");
             await Until(() => !ReferenceEquals(scaled, LivePageModel), "The same-profile browser did not rebuild.");
             Require(LivePageModel.Browse == all && LivePageModel.Choices.Favorites, "A same-profile rebuild replaced All or replayed the dock preferences.");
+
+            await OpenAnotherPageAsync("between Live visits");
+            Require(navigation.NavigateImmediately(typeof(LivePage)), "A plain Live visit did not open.");
+            var plain = LivePageModel;
+            plain.PickLayout(OnNowLayout.Cards);
+            navigation.GoBackImmediately();
+            using (var guide = provider.GetRequiredService<ILivePage>().CreateDock("a", all.ToString()))
+            {
+                var separate = (LiveViewModel)Get(((Border)guide.View).Child!, "_model")!;
+                separate.PickLayout(OnNowLayout.List);
+            }
+            navigation.GoBackImmediately();
+            Require(ReferenceEquals(plain, LivePageModel) && LivePageModel.Browse == all && LivePageModel.Choices.Favorites
+                && LivePageModel.Layout == OnNowLayout.List, "Back to an older Stop visit lost All or ignored the separate dock's layout.");
         }
 
         private async Task ReconnectWithFailedGroups()

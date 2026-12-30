@@ -157,20 +157,21 @@ public sealed class LiveViewModel : IDisposable
     /// Goes to an address. One that names a filter is taken whole and is not remembered: a link is not a choice. A plain one
     /// opens on what the profile left the page on.
     /// </summary>
-    public void Open(LiveBrowse address, LiveGuideChoices? dockChoices = null)
+    public void Open(LiveBrowse address, LiveGuideChoices? dockChoices = null, bool exact = false)
     {
-        // A dock return is an explicit selection (including All), not a plain visit to a cached page.
+        // A dock address stays exact (including All) after its one-time choices have been consumed.
         _openingWithDockChoices = dockChoices != null;
         if (dockChoices != null)
         {
+            exact = true;
             Choices = dockChoices;
             (ChannelCount, FavoriteCount) = (Choices.ChannelCount, Choices.FavoriteCount);
-            // A retained page may not have watched the dock unhide this collection.
-            Collections = _reads.Collections().State.Data;
         }
         // A retained browser can receive a new address before it is activated again.
         else ReloadChoices();
-        Browse = dockChoices != null ? address : address.Restore(Choices);
+        // A retained page may not have watched the dock unhide this collection.
+        if (exact) Collections = _reads.Collections().State.Data;
+        Browse = exact ? address : address.Restore(Choices);
         if (Browse.CollectionId != null) _ = _collections?.Read.RefreshIfNeededAsync();
         DropGoneCollection();
         Changed?.Invoke();
@@ -372,8 +373,8 @@ public sealed class LiveViewModel : IDisposable
         if (Browse.CollectionId is not { } gone || _collections?.Read.FreshData is not { } currentList
             || currentList.Items.Find(collection => collection.Id == gone) != null) return;
         Browse = Browse.DropList();
-        if (Choices.CollectionId != gone) return;
-        Save(current => current.CollectionId == gone ? current with { CollectionId = null, CollectionName = null } : current);
+        Save(current => current.CollectionId == gone ? current with { CollectionId = null, CollectionName = null } : current,
+            keepCurrentChoices: true);
     }
 
     private void Raise() { if (!_disposed) Changed?.Invoke(); }
