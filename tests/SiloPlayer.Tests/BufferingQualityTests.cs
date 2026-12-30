@@ -489,6 +489,22 @@ public class BufferingQualityTests
         Assert.Equal(5600, c.KeptEstimateKbps);
     }
 
+    // Official #6921: a stall while the media arrived fast enough, or with nothing measured, is no evidence of a slow link.
+    [Theory] [InlineData(null)] [InlineData(8000)] [InlineData(12000)]
+    public void AutoLowersWithoutTeachingALimitUnlessTheMediaArrivedSlowly(int? measured)
+    {
+        var c = Controller();
+        c.Observe(new(11000, true, false, false, false, false, 0, measured));
+        var action = c.Observe(new(17001, true, false, false, false, false, 0, measured));
+        Assert.Equal("replan", action?.Kind);
+        Assert.Equal("auto", action?.Replan?.QualityPreference);
+        Assert.Equal(5600, action?.Replan?.BandwidthEstimateKbps);
+        Assert.Null(action?.Replan?.BandwidthEstimateSource);
+        Assert.Null(action?.Replan?.ObservedThroughputKbps);
+        // The estimate still holds for the rest of this playback.
+        Assert.Equal(5600, c.KeptEstimateKbps);
+    }
+
     [Theory] [InlineData("ask", "auto")] [InlineData("always", "1080p")]
     public void ConsentRequiredForAskOrFixedQuality(string mode, string quality)
     {

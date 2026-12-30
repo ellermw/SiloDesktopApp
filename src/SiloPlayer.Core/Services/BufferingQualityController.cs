@@ -377,7 +377,11 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         Summary.BufferingAction = undo ? "lowered" : "accepted";
         if (Plan.Quality != "auto") return new("replan", new(rung.Label));
         KeptEstimateKbps = Plan.DeliveredKbps * 7 / 10;
-        return new("replan", new("auto", KeptEstimateKbps, "observed_rebuffer", Summary.ThroughputKbps));
+        // Only media that arrived more slowly than it plays shows a slow link, and teaches the server a limit for this device. Without that the stall
+        // may have been the server's: the server plans under the estimate and learns nothing (official #6921).
+        return Summary.ThroughputKbps is int arrived && arrived < Plan.DeliveredKbps
+            ? new("replan", new("auto", KeptEstimateKbps, "observed_rebuffer", arrived))
+            : new("replan", new("auto", KeptEstimateKbps));
     }
     private void ResetHistory(long now) { _stalls.Clear(); _longEnded = null; _stall = _waiting ? Math.Max(now, _grace) : null; }
     private void FinishStall(long now, bool count)
