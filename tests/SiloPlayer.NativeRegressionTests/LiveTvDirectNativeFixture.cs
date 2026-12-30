@@ -41,6 +41,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                 await DirectPauseRewindAndLive();
                 await DirectRedialAndEnd();
                 await DirectChannelChanges();
+                await DirectDock();
                 await CloseDirect();
                 await NothingOfTheLibraryWasAsked();
                 await NoAddressWasLogged();
@@ -227,6 +228,38 @@ internal static partial class LiveTvPlaybackNativeFixture
                 call.Path.EndsWith("/" + previous.Id) && call.Query == "?release=true");
             var started = Array.FindIndex(calls, released + 1, call => call.Method == "POST" && call.Path == $"/api/v2/tv/channels/{next}/session");
             Require(released >= 0 && started > released && previous.EndReason == "stopped", "Changing channels did not release the old session before the new start.");
+        }
+
+        private async Task DirectDock()
+        {
+            var session = server.Latest;
+            var reads = session.StreamReads;
+            Press(NKey);
+            await DockedAsync();
+            await Until(() => BarChannel == "5.1 Harbour One" && Line == "The Lighthouse", "The dock lost the direct channel or its program.");
+            await PictureRuns();
+            await CaptureShellAsync("live-direct-dock-wide.png");
+            Invoke(PlayOrPause);
+            await Until(() => Mpv.IsPaused && service.IsPaused, "The dock did not pause the direct picture.");
+            var sent = session.SecondsSent;
+            window.AppWindow.ResizeClient(new(620, 700));
+            await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale <= 621 && BarFits() && PictureInSlot() &&
+                session.SecondsSent > sent, "The narrow dock lost the picture or stopped reading while paused.");
+            await CaptureShellAsync("live-direct-dock-narrow.png");
+            Invoke(PlayOrPause);
+            await Until(() => !Mpv.IsPaused && !service.IsPaused, "The direct picture did not resume in the dock.");
+            await OpenAnotherPageAsync("while watching the broadcast");
+            await Until(PictureInSlot, "Browsing took the direct picture out of the dock.");
+            await PictureRuns();
+            window.AppWindow.ResizeClient(new(1440, 900));
+            await Until(() => Root.ActualWidth * Root.XamlRoot.RasterizationScale > 1400 && BarFits() && PictureInSlot(),
+                "The dock lost the direct picture when the window grew.");
+            Invoke(Back);
+            await ExpandedAsync("Return to player did not restore the direct broadcast.");
+            await Watching("air");
+            Require(Window.Direct && server.Latest == session && session.StreamReads == reads && session.MasterReads == 0,
+                "Docking or returning replaced the direct broadcast.");
+            Program.Log("PASS: a direct channel docks at both widths, keeps reading on pause, resumes and returns from browsing without a new stream or session.");
         }
 
         private async Task CloseDirect()
