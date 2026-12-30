@@ -133,6 +133,33 @@ public sealed class LiveHevcCapabilitiesTests
     }
 
     [Fact]
+    public async Task DirectComesWithTheServersPermissionAndWithoutABitrateLimitOnly()
+    {
+        var server = new Settings { Capability = "\"live_hevc\":true,\"live_direct\":true,\"live_quick_start\":true", Unlimited = true };
+        using var http = new HttpClient(server);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://fixture.invalid");
+        client.SetProfile("profile-1");
+        var gate = new TvPlaybackGate(client, new TvPlaybackApi(client));
+        var forms = LiveHevcCapabilities.For(client, gate, static () => false);
+        var all = await forms.ForStartAsync("a");
+        Assert.True(forms.HoldsReads);
+        Assert.True(forms.SupportsDirect);
+        Assert.Contains("direct", all.Keys);
+        Assert.DoesNotContain("quick_start", all.Keys);
+        Assert.Equal(All, JsonSerializer.Serialize(await forms.ForStartAsync("a", allowDirect: false)));
+        var limited = LiveHevcCapabilities.For(client, gate, static () => true);
+        var capped = await limited.ForStartAsync("a");
+        Assert.Contains("max_bitrate", capped.Keys);
+        Assert.DoesNotContain("direct", capped.Keys);
+        server.Capability = "\"live_hevc\":true";
+        forms.Invalidate();
+        Assert.Equal(All, JsonSerializer.Serialize(await forms.ForStartAsync("b")));
+        Assert.False(forms.HoldsReads);
+        Assert.Equal(2, server.Asked.Count(path => path.Contains("tv/capabilities")));
+    }
+
+    [Fact]
     public async Task AChangeOfConnectionChangesTheLimitEvenDuringTheCacheLifetime()
     {
         var server = new Settings { Unlimited = true };

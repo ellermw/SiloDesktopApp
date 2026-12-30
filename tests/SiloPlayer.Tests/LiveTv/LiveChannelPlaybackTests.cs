@@ -154,9 +154,9 @@ internal sealed class ChannelKit
         Session = hooks => new()
         {
             Start = (channel, body, _) => { Starts.Add((channel, body)); return OnStart(channel, body); },
-            Read = id => { Reads.Add(id); return OnRead(id); },
+            Read = (id, _, _) => { Reads.Add(id); return OnRead(id); },
             Heartbeat = (id, paused, stalls, _) => { Beats.Add((id, paused, stalls)); return OnBeat(id); },
-            Stop = id =>
+            Stop = (id, _) =>
             {
                 Stops.Add(id);
                 hooks.OnStopping(Task.CompletedTask);

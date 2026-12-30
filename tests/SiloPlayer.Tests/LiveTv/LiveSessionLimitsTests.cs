@@ -8,6 +8,41 @@ namespace SiloPlayer.Tests.LiveTv;
 /// <summary>Ported from <c>liveSession.limits.test.ts</c>, <c>.followup</c> and <c>.away</c>: starts that never answer, heartbeats, and a viewer who is elsewhere.</summary>
 public sealed class LiveSessionLimitsTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyDirectRestartsAfterSourceChangedAndOnlyUpToTheBound(bool direct)
+    {
+        var kit = new LiveKit(new DirectCapabilities());
+        kit.OnStart = (_, _, _) => Task.FromResult(direct ? Direct($"s{kit.Starts.Count}") : Session($"s{kit.Starts.Count}"));
+        kit.On("ch-a");
+        for (var i = 0; i <= (direct ? LiveSessionRules.MaxRestarts : 0); i++)
+        {
+            var id = kit.Playing.Session.Id;
+            kit.OnRead = _ => Over(id, "source_changed");
+            kit.Controller.PlayerFailed();
+            kit.Clock.Advance(10_000);
+        }
+        Assert.Equal(direct ? LiveSessionRules.MaxRestarts + 1 : 1, kit.Starts.Count);
+        Assert.Equal("source_changed", Assert.IsType<LiveEnded>(kit.Controller.State).Reason);
+        Assert.Equal(kit.Starts.Count, kit.LineupChanges);
+    }
+
+    [Fact]
+    public void AReadThatNeverAnswersCannotExtendTheStartDeadline()
+    {
+        var kit = new LiveKit(new DirectCapabilities { HoldsReads = true })
+        {
+            OnStart = (_, _, _) => Task.FromResult(Session("s", "starting")),
+            OnRead = _ => new TaskCompletionSource<TvPlaySession>().Task,
+        };
+        kit.Controller.Watch("ch-a");
+        kit.Clock.Advance(LiveSessionRules.StartGiveUpMs);
+        Assert.True(Assert.Single(kit.ReadOptions).Token.IsCancellationRequested);
+        Assert.Equal(["s"], kit.Stops);
+        Assert.Equal(LiveRefusalKind.Unavailable, kit.Refused.Refusal.Kind);
+    }
+
     /// <summary>A server that answers nothing, or refuses the connection, until <see cref="Up"/>.</summary>
     private sealed class Silent
     {

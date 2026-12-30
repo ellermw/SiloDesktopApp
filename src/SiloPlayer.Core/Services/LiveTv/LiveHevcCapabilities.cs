@@ -9,7 +9,8 @@ namespace SiloPlayer.Core.Services.LiveTv;
 /// </summary>
 /// <param name="serverTakes">The server's <c>live_hevc</c>: without it nothing is said, and H.264 plays.</param>
 /// <param name="limitKbps">The most the viewer lets a stream take; null for no limit.</param>
-public sealed class LiveHevcCapabilities(Func<Task<bool>> serverTakes, Func<Task<int?>> limitKbps, TimeProvider? time = null) : ILiveCapabilityProvider
+public sealed class LiveHevcCapabilities(Func<Task<bool>> serverTakes, Func<Task<int?>> limitKbps, TimeProvider? time = null,
+    TvPlaybackGate? gate = null) : ILiveCapabilityProvider
 {
     // libmpv decodes Main and Main 10, and brings HDR down by itself on a screen without it.
     private const int MaxWidth = 3840, MaxHeight = 2160;
@@ -30,7 +31,12 @@ public sealed class LiveHevcCapabilities(Func<Task<bool>> serverTakes, Func<Task
 
     /// <summary>The app's own: the capability of the profile, and the bitrate it allows on this connection.</summary>
     public static LiveHevcCapabilities For(SiloApiClient client, TvPlaybackGate gate, Func<bool> isMetered)
-        => new(async () => (await gate.ReadAsync().ConfigureAwait(false))?.LiveHevc == true, new LiveBitrateLimit(client, isMetered).ReadAsync);
+        => new(async () => (await gate.ReadAsync().ConfigureAwait(false))?.LiveHevc == true,
+            new LiveBitrateLimit(client, isMetered).ReadAsync, gate: gate);
+
+    public bool SupportsDirect => gate?.Current?.LiveDirect == true;
+    public bool HoldsReads => gate?.Current?.LiveQuickStart == true;
+    public void Invalidate() => gate?.Invalidate();
 
     private long NowMs => _time.GetUtcNow().ToUnixTimeMilliseconds();
 
@@ -42,11 +48,13 @@ public sealed class LiveHevcCapabilities(Func<Task<bool>> serverTakes, Func<Task
         catch (Exception) { /* The start asks again, and says what follows. */ }
     }
 
-    public async Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId)
+    public async Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId, bool allowDirect = true)
     {
+        bool omitHevc;
         lock (_gate)
-            if (_marks.TryGetValue(channelId, out var mark) && NowMs < mark.UntilMs) return Nothing;
-        try { return await AskAsync().WaitAsync(AnswerWithin, _time).ConfigureAwait(false); }
+            omitHevc = _marks.TryGetValue(channelId, out var mark) && NowMs < mark.UntilMs;
+        if (omitHevc && (!allowDirect || !SupportsDirect)) return Nothing;
+        try { return await AskAsync(omitHevc, allowDirect).WaitAsync(AnswerWithin, _time).ConfigureAwait(false); }
         catch (Exception)
         {
             // Left out this once: should H.264 be refused, the viewer may try again.
@@ -55,18 +63,30 @@ public sealed class LiveHevcCapabilities(Func<Task<bool>> serverTakes, Func<Task
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, object?>> AskAsync()
+    private async Task<IReadOnlyDictionary<string, object?>> AskAsync(bool omitHevc = false, bool allowDirect = true)
     {
-        if (!await serverTakes().ConfigureAwait(false)) return Nothing;
+        var hevc = await serverTakes().ConfigureAwait(false) && !omitHevc;
+        var direct = allowDirect && SupportsDirect;
+        if (!hevc && !direct) return Nothing;
         var limit = await limitKbps().ConfigureAwait(false);
-        var says = new Dictionary<string, object?>
+        if (!hevc && limit is > 0) return Nothing;
+        var says = new Dictionary<string, object?>();
+        if (hevc)
         {
-            ["video_codecs"] = new[] { "hevc" },
-            ["dynamic_ranges"] = new[] { "hdr10", "hlg" },
-            ["max_width"] = MaxWidth,
-            ["max_height"] = MaxHeight,
-        };
+            says["video_codecs"] = new[] { "hevc" };
+            says["dynamic_ranges"] = new[] { "hdr10", "hlg" };
+        }
+        says["max_width"] = MaxWidth;
+        says["max_height"] = MaxHeight;
         if (limit is > 0) says["max_bitrate"] = limit.Value * 1000L;
+        else if (direct)
+            says["direct"] = new Dictionary<string, object?>
+            {
+                ["video_codecs"] = new[] { "h264", "hevc", "mpeg2video" },
+                ["audio_codecs"] = new[] { "aac", "aac_latm", "ac3", "eac3", "mp2" },
+                ["dynamic_ranges"] = new[] { "hdr10", "hlg" },
+                ["interlaced"] = true,
+            };
         return says;
     }
 

@@ -63,6 +63,40 @@ public sealed class TvPlaybackApiTests
     }
 
     [Fact]
+    public async Task SendsExactlyTheDeclaredDirectFormatsAndKeepsTheStreamAddressOutOfDiagnostics()
+    {
+        var server = new Server { Answer = path => path.EndsWith("/capabilities")
+            ? (200, """{"state":"available","allowed":true,"supported_modes":["live"],"live_direct":true,"live_quick_start":true}""")
+            : (200, """{"id":"s","state":"ready","delivery":"direct","stream_url":"/api/v2/tv/live/s/THE-GRANT/stream.ts","master_url":""}""") };
+        var gate = new TvPlaybackGate(server.Client, server.Api);
+        var forms = new LiveHevcCapabilities(async () => (await gate.ReadAsync())?.LiveHevc == true, () => Task.FromResult<int?>(null), gate: gate);
+        var session = await server.Api.StartSessionAsync(server.Owner, "a", new("i", "p", "a", await forms.ForStartAsync("a")));
+        Assert.Equal("""{"max_width":3840,"max_height":2160,"direct":{"video_codecs":["h264","hevc","mpeg2video"],"audio_codecs":["aac","aac_latm","ac3","eac3","mp2"],"dynamic_ranges":["hdr10","hlg"],"interlaced":true}}""",
+            server.Requests[^1].Body!.Value.GetProperty("client_capabilities").GetRawText());
+        Assert.True(session.IsDirect);
+        Assert.Equal("/api/v2/tv/live/s/THE-GRANT/stream.ts", session.MediaUrl);
+        Assert.DoesNotContain("THE-GRANT", new LivePlaying("a", session, "s:1").ToString());
+    }
+
+    [Fact]
+    public async Task ARefusedReleaseStillStopsAndOnlyAHeldReadAddsAQuery()
+    {
+        var server = new Server();
+        server.Answer = path => path.Contains("release=true")
+            ? (422, """{"status":422,"type":"https://siloserver.org/docs/api/v2/problems/validation_failed","title":"Validation failed"}""")
+            : server.Requests[^1].Method == "DELETE" ? (204, null) : (200, Ready);
+        var deps = LiveSessionDeps.For(server.Api, server.Owner, () => false);
+        await deps.Read("s/1", 10, default);
+        await deps.Read("s/1", null, default);
+        await deps.Stop("s/1", true);
+        Assert.Equal([
+            "GET /api/v2/tv/sessions/s%2F1?wait_seconds=10", "GET /api/v2/tv/sessions/s%2F1",
+            "DELETE /api/v2/tv/sessions/s%2F1?release=true", "DELETE /api/v2/tv/sessions/s%2F1",
+        ], server.Requests.Select(request => $"{request.Method} {request.Path}"));
+        Assert.All(server.Requests, request => Assert.Null(request.Body));
+    }
+
+    [Fact]
     public async Task AHeartbeatCarriesStallsOnlyForAServerThatTakesThem()
     {
         var server = new Server();
@@ -162,7 +196,7 @@ public sealed class TvPlaybackApiTests
         await deps.Heartbeat("s-1", false, new(1, 300), default);
         Assert.Contains("\"stall_count\":1", server.Sent);
         Assert.Equal(0, deps.MaxTimeshiftSeconds);
-        await deps.Stop("s-1");
+        await deps.Stop("s-1", false);
         Assert.Equal(("DELETE", "/api/v2/tv/sessions/s-1"), (server.Requests[^1].Method, server.Requests[^1].Path));
     }
 

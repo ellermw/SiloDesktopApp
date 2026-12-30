@@ -80,7 +80,9 @@ internal sealed class LiveKit
     public FakeLiveClock Clock { get; } = new();
     public List<(string ChannelId, TvPlaySessionStart Body)> Starts { get; } = [];
     public List<string> Reads { get; } = [];
+    public List<(int? Wait, CancellationToken Token)> ReadOptions { get; } = [];
     public List<string> Stops { get; } = [];
+    public List<string> Releases { get; } = [];
     public List<(string Id, bool Paused, TvPlayStalls Stalls, CancellationToken Token)> Beats { get; } = [];
     public List<string> Unsupported { get; } = [];
     public int LineupChanges { get; private set; }
@@ -91,6 +93,7 @@ internal sealed class LiveKit
     /// <summary>What the next starts answer; by default a session ready at once, named by its number.</summary>
     public Func<string, TvPlaySessionStart, CancellationToken, Task<TvPlaySession>> OnStart { get; set; }
     public Func<string, Task<TvPlaySession>> OnRead { get; set; } = id => Task.FromResult(Session(id));
+    public Func<Task> OnStop { get; set; } = () => Task.CompletedTask;
     public Func<string, Task<TvPlaySession>> OnBeat { get; set; } = id => Task.FromResult(Session(id));
     public Func<Task<string>> OnInstallation { get; set; } = () => Task.FromResult("install-1");
     public bool Hidden { get; set; }
@@ -107,9 +110,10 @@ internal sealed class LiveKit
                 Starts.Add((channelId, body));
                 return OnStart(channelId, body, ct);
             },
-            Read = id =>
+            Read = (id, wait, ct) =>
             {
                 Reads.Add(id);
+                ReadOptions.Add((wait, ct));
                 return OnRead(id);
             },
             Heartbeat = (id, paused, stalls, ct) =>
@@ -117,10 +121,11 @@ internal sealed class LiveKit
                 Beats.Add((id, paused, stalls, ct));
                 return OnBeat(id);
             },
-            Stop = id =>
+            Stop = (id, release) =>
             {
                 Stops.Add(id);
-                return Task.CompletedTask;
+                if (release) Releases.Add(id);
+                return OnStop();
             },
             InstallationId = () =>
             {
@@ -148,6 +153,11 @@ internal sealed class LiveKit
 
     public static Task<TvPlaySession> Over(string id, string reason = "replaced") => Task.FromResult(Session(id, "ended", reason));
 
+    public static TvPlaySession Direct(string id, string channel = "ch-a") => Session(id, channel: channel) with
+    {
+        MasterUrl = "", Delivery = "direct", StreamUrl = $"/api/v2/tv/live/s/grant-{id}/stream.ts",
+    };
+
     /// <summary>On this channel with a picture.</summary>
     public LiveKit On(string channelId)
     {
@@ -161,4 +171,21 @@ internal sealed class LiveKit
     public LiveRefused Refused => Assert.IsType<LiveRefused>(Controller.State);
     public int BeatsOf(string id) => Beats.Count(beat => beat.Id == id);
     public string[] StartedChannels => [.. Starts.Select(start => start.ChannelId)];
+}
+
+internal sealed class DirectCapabilities : ILiveCapabilityProvider
+{
+    public bool SupportsDirect { get; init; } = true;
+    public bool HoldsReads { get; init; }
+    public int Invalidations { get; private set; }
+    public int HevcFailures { get; private set; }
+    public void Invalidate() => Invalidations++;
+    public void HevcFailed(string channelId) => HevcFailures++;
+    public Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId, bool allowDirect = true)
+    {
+        var says = new Dictionary<string, object?> { ["video_codecs"] = new[] { "hevc" } };
+        if (SupportsDirect && allowDirect) says["direct"] = new Dictionary<string, object?>();
+        return Task.FromResult<IReadOnlyDictionary<string, object?>>(says);
+    }
+    public LiveRefusal AfterRefusal(string channelId, LiveRefusal refusal, bool hevc) => refusal;
 }
