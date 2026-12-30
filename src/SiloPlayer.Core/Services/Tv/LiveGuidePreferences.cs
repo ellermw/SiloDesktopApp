@@ -13,7 +13,7 @@ public enum GuideColorBy { Type, Channel, None }
 /// <summary>What a profile chose on the Live page. The defaults are what it opens with the first time.</summary>
 public sealed record LiveGuideChoices
 {
-    public LiveView View { get; init; } = LiveView.OnNow;
+    public LiveView View { get; init; } = LiveView.Guide;
     /// <summary>Null until the viewer picks one: the lineup's size decides (<see cref="LiveGuidePreferences.DefaultLayout"/>).</summary>
     public OnNowLayout? Layout { get; init; }
     public bool CompactRows { get; init; }
@@ -52,7 +52,8 @@ public static class LiveGuidePreferences
         var group = string.IsNullOrWhiteSpace(kept.Group) ? null : kept.Group;
         return new()
         {
-            View = kept.View == "guide" ? LiveView.Guide : LiveView.OnNow,
+            // Until December 2026 On Now was where the page opened, and was not written down: a record without a view opens on the guide.
+            View = kept.View == "on-now" ? LiveView.OnNow : LiveView.Guide,
             Layout = kept.Layout switch { "cards" => OnNowLayout.Cards, "shelves" => OnNowLayout.Shelves, "list" => OnNowLayout.List, _ => null },
             CompactRows = kept.Compact ?? false,
             DetailsPanel = kept.Panel ?? true,
@@ -82,7 +83,7 @@ public static class LiveGuidePreferences
         list.Add(new()
         {
             Key = key,
-            View = choices.View == LiveView.Guide ? "guide" : null,
+            View = choices.View == LiveView.Guide ? "guide" : "on-now",
             Layout = choices.Layout?.ToString().ToLowerInvariant(),
             Compact = choices.CompactRows ? true : null,
             Panel = choices.DetailsPanel ? null : false,
