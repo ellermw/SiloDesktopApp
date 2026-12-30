@@ -276,12 +276,26 @@ public sealed class AdminStorageRulesTests
         Assert.Equal("web.admin.settings.storage.s3.locationUnlockedPrivate", R.LocationNoteKey(false, null, false));
     }
 
+    // Official #6820.
+    [Fact]
+    public void AKnownReasonSaysWhatToFixAndStandsAlone()
+    {
+        AdminStorageTransitionJob Job(string status, string? category, string? reason) => new("j1", status, "failed", null, category, false) { FailureReason = reason };
+        Assert.Equal("The new folder is read-only. Mount it with write access, then try again.", R.FailureText(Job("failed", "target_check_failed", "read_only")));
+        Assert.Equal("Couldn’t find the S3 bucket. Check the bucket name and the endpoint.", R.FailureText(Job("failed", "copy_failed", "bucket_not_found")));
+        // An older server sends no reason, a newer one may send one this build does not know: the failed step, and where to look.
+        foreach (var reason in new[] { null, "", "quantum_flux" })
+            Assert.Equal("Couldn’t verify the destination storage. Check server diagnostics for details.", R.FailureText(Job("failed", "target_check_failed", reason)));
+        Assert.Equal("The storage migration was canceled. Check server diagnostics for details.", R.FailureText(Job("cancelled", "target_check_failed", "read_only")));
+    }
+
     [Fact]
     public void EveryStorageMessageKeyResolvesToCatalogText()
     {
         var keys = new List<string>();
         foreach (var phase in new string?[] { "queued", "checking_target", "copying", "verifying", "committing", "restart_pending", "completed", "failed", "canceled", null }) keys.Add(R.PhaseKey(phase));
         foreach (var category in new string?[] { "preparation_failed", "target_check_failed", "copy_failed", "verification_failed", "commit_failed", null }) keys.Add(R.FailureKey(category));
+        foreach (var reason in new[] { "not_writable", "read_only", "storage_full", "unreachable", "access_denied", "bucket_not_found" }) keys.Add(R.FailureReasonKey(reason)!);
         foreach (var state in new string?[] { "running", "waiting_retry", "blocked", null }) { keys.Add(R.RecoveryTitleKey(state)); keys.Add(R.RecoveryMessageKey(state)); }
         foreach (var privateOnly in new[] { true, false }) foreach (var changing in new[] { true, false })
             foreach (var row in R.PolicyRows(privateOnly, changing)) { keys.Add(row.TitleKey); keys.Add(row.DescriptionKey); }

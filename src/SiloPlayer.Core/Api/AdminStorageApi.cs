@@ -131,7 +131,7 @@ public sealed class AdminStorageApi(SiloApiClient client)
         var status = state switch { "succeeded" => "completed", "canceled" => "cancelled", "canceling" => "running", _ => state };
         var result = job.StorageTransitionResult;
         long? verified = result?.VerifiedObjects is { } count && count >= 0 ? count : null;
-        return new(job.Id!, status, Bound(result?.Phase), verified, Bound(result?.FailureCategory), result?.ManualRestartRequired == true);
+        return new(job.Id!, status, Bound(result?.Phase), verified, Bound(result?.FailureCategory), result?.ManualRestartRequired == true) { FailureReason = Bound(result?.FailureReason) };
     }
 
     private async Task<T> ReadAsync<T>(MonitorAuthorityLease lease, HttpMethod method, string path, object? body, CancellationToken ct)
@@ -208,6 +208,7 @@ public sealed class AdminStorageApi(SiloApiClient client)
         public string? Phase { get; init; }
         public long? VerifiedObjects { get; init; }
         public string? FailureCategory { get; init; }
+        public string? FailureReason { get; init; }
         public bool? ManualRestartRequired { get; init; }
     }
     private sealed record AcceptedWire { public JobWire? Job { get; init; } }
