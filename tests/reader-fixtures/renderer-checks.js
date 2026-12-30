@@ -110,6 +110,8 @@ window.runReaderChecks = async function(fixtureRoot) {
     check(await highlighted({format:'pdf'})===unmarked,'a highlight of another format is not drawn');
     // A file that cannot follow the saved location opens at its fraction and stays "at opening" until the reader moves.
     const atOpening=()=>reader.snapshot().atOpening;
+    // The reader reports where it is after its own scrolling: wait for that report rather than a fixed time.
+    const reported=async()=>{for(let wait=0;wait<20&&!reader.snapshot();wait++)await settle();check(reader.snapshot()!==null,'the reader reported its position');};
     await reader.open({...options,fallback:.5});await settle();
     check(reader.snapshot().index===1&&atOpening()===true,'another file opens at the saved fraction');
     reader.appearance({flow:'scrolled',spread:'none',fontSize:150});await settle();await settle();
@@ -120,7 +122,7 @@ window.runReaderChecks = async function(fixtureRoot) {
     check(reader.snapshot()?.index===1&&atOpening()===true,"another client's location opens at the saved fraction");
     await reader.open({...options,location:cfi,progress:.5,fallback:.5});await settle();
     check(atOpening()===false,'an exact place is not approximate');
-    await reader.open({...options,fallback:0});await settle();await settle();await settle();
+    await reader.open({...options,fallback:0});await settle();await reported();
     // The short first chapter does not fill the window, so the position is what says "start", not the section.
     check(reader.snapshot().progress<.2&&atOpening()===true,'a finished book not yet shown opens at the start without saving '+JSON.stringify(reader.snapshot()));
     await reader.chapter(1);await settle();
