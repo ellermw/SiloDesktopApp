@@ -355,7 +355,14 @@ internal static partial class LiveTvPlaybackNativeFixture
             await OpenAnotherPageAsync("past the guide");
             await Until(() => GuideHost.Child == null && GuideHost.Visibility == Visibility.Collapsed && Pages.Visibility == Visibility.Visible, "The guide stayed over another page.");
             Require(service.IsLiveDocked && ReferenceEquals(Bar, bar), "Going elsewhere took the bar.");
-            await Until(PictureInSlot, "The picture left the bar.");
+            try { await Until(PictureInSlot, "The picture left the bar."); }
+            catch (InvalidOperationException)
+            {
+                GetWindowRect(screen.Video.Hwnd, out var video);
+                Program.Log($"Dock after navigation: picture visible {IsWindowVisible(screen.Video.Hwnd)}, HWND {video.Left},{video.Top}-{video.Right},{video.Bottom}, slot {Bounds(Slot)}, pane {nav.PaneDisplayMode}/{nav.IsPaneVisible}/{nav.IsPaneOpen}, placement {Get(window, "_liveDockPlaced")}.");
+                throw;
+            }
+            await CaptureShellAsync("live-dock-after-navigation.png");
             Invoke(Back);
             await ExpandedAsync("Return to player did not.");
             await Watching("b");

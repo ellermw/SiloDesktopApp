@@ -27,6 +27,7 @@ public sealed class LiveViewModel : IDisposable
     private CancellationTokenSource? _settingsRead;
     private int _posted;
     private bool _catchUpOnActivate;
+    private bool _openingWithDockChoices;
     private bool _disposed;
 
     public LiveViewModel(TvReadCoordinator reads, LivePageSettings settings, SettingsService local, Action<Action> post,
@@ -104,7 +105,8 @@ public sealed class LiveViewModel : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_channels != null) return;
-        ReloadChoices();
+        if (!_openingWithDockChoices) ReloadChoices();
+        _openingWithDockChoices = false;
         _channels = _reads.Count(TvListFilter.Everything).Watch(Post);
         _favorites = _reads.Count(new() { FavoritesOnly = true }).Watch(Post);
         _collections = _reads.Collections().Watch(Post);
@@ -158,9 +160,11 @@ public sealed class LiveViewModel : IDisposable
     public void Open(LiveBrowse address, LiveGuideChoices? dockChoices = null)
     {
         // A dock return is an explicit selection (including All), not a plain visit to a cached page.
+        _openingWithDockChoices = dockChoices != null;
         if (dockChoices != null)
         {
             Choices = dockChoices;
+            (ChannelCount, FavoriteCount) = (Choices.ChannelCount, Choices.FavoriteCount);
             // A retained page may not have watched the dock unhide this collection.
             Collections = _reads.Collections().State.Data;
         }
@@ -328,11 +332,12 @@ public sealed class LiveViewModel : IDisposable
     }
 
     // The retained page and the player dock can both write this profile. Apply only this edit to its latest choices.
-    private void Save(Func<LiveGuideChoices, LiveGuideChoices> change)
+    private void Save(Func<LiveGuideChoices, LiveGuideChoices> change, bool keepCurrentChoices = false)
     {
         var settings = _local.Load();
-        Choices = change(string.IsNullOrWhiteSpace(ProfileId) ? Choices : LiveGuidePreferences.Get(settings, _serverUrl, ProfileId));
-        if (!LiveGuidePreferences.Set(settings, _serverUrl, ProfileId, Choices)) return;
+        var saved = change(string.IsNullOrWhiteSpace(ProfileId) ? Choices : LiveGuidePreferences.Get(settings, _serverUrl, ProfileId));
+        Choices = keepCurrentChoices ? change(Choices) : saved;
+        if (!LiveGuidePreferences.Set(settings, _serverUrl, ProfileId, saved)) return;
         _ = _local.SaveInBackground(settings).ContinueWith(static write => LocalLog.AppendException("errors.txt", write.Exception!, "live_page_choices"),
             CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
     }
@@ -355,7 +360,8 @@ public sealed class LiveViewModel : IDisposable
         Collections = _collections!.Read.State.Data ?? Collections;
         Groups = _groups!.Read.State.Data?.Items ?? Groups;
         DropGoneCollection();
-        if (Noted(Choices) != Choices) Save(Noted);
+        // Incoming counts must not replace the current view or layout with the stored choices.
+        if (Noted(Choices) != Choices) Save(Noted, keepCurrentChoices: true);
         Changed?.Invoke();
     }
 

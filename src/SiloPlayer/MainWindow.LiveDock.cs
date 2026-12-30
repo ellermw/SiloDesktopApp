@@ -29,6 +29,7 @@ public sealed partial class MainWindow
     // The pane lies over the page rather than beside it.
     private bool _liveDockPaneOver;
     private long _liveDockPaneModeToken;
+    private long _liveDockPaneVisibilityToken;
     private int _liveOverlayCount;
 
     private void SyncLiveDock(PlayerState state)
@@ -42,7 +43,7 @@ public sealed partial class MainWindow
         CloseLiveDock();
         var bar = _liveDockBar = new LiveDockBar();
         _liveDockChannel = channel;
-        _liveDockPaneOver = NavView.IsPaneOpen && NavView.PaneDisplayMode != NavigationViewPaneDisplayMode.Left;
+        _liveDockPaneOver = IsLiveDockOverlayPane && NavView.IsPaneOpen;
         bar.PlayPausePressed += _playerService.RequestUserPauseToggle;
         bar.ReturnPressed += _playerService.Expand;
         bar.StopPressed += StopLiveDock;
@@ -55,6 +56,7 @@ public sealed partial class MainWindow
         NavView.PaneOpening += OnLiveDockPaneOpening;
         NavView.PaneClosed += OnLiveDockPaneClosed;
         _liveDockPaneModeToken = NavView.RegisterPropertyChangedCallback(NavigationView.PaneDisplayModeProperty, OnLiveDockPaneModeChanged);
+        _liveDockPaneVisibilityToken = NavView.RegisterPropertyChangedCallback(NavigationView.IsPaneVisibleProperty, OnLiveDockPaneModeChanged);
         channel.DockChanged += ShowLiveDock;
         _playerService.PauseChanged += OnLiveDockPauseChanged;
         _liveDockKeys = OnLiveDockKeyDown;
@@ -81,6 +83,7 @@ public sealed partial class MainWindow
         NavView.PaneOpening -= OnLiveDockPaneOpening;
         NavView.PaneClosed -= OnLiveDockPaneClosed;
         NavView.UnregisterPropertyChangedCallback(NavigationView.PaneDisplayModeProperty, _liveDockPaneModeToken);
+        NavView.UnregisterPropertyChangedCallback(NavigationView.IsPaneVisibleProperty, _liveDockPaneVisibilityToken);
         _playerService.PauseChanged -= OnLiveDockPauseChanged;
         if (_liveDockKeys != null) RootGrid.RemoveHandler(UIElement.KeyDownEvent, _liveDockKeys);
         _liveDockKeys = null;
@@ -145,15 +148,18 @@ public sealed partial class MainWindow
 
     private void OnLiveDockPaneModeChanged(DependencyObject sender, DependencyProperty property)
     {
-        // Inline needs no PaneClosed. Otherwise keep covering until the closing animation finishes.
-        if (NavView.PaneDisplayMode == NavigationViewPaneDisplayMode.Left) _liveDockPaneOver = false;
+        // A hidden or desktop pane can no longer cover the slot, even if WinUI omits PaneClosed during the mode change.
+        if (!IsLiveDockOverlayPane) _liveDockPaneOver = false;
         else if (NavView.IsPaneOpen) _liveDockPaneOver = true;
         PlaceLiveDockPicture();
     }
 
+    // The desktop rail settles closed and the expanded desktop pane is inline. Only the mobile pane overlays the slot.
+    private bool IsLiveDockOverlayPane => NavView.IsPaneVisible && NavView.PaneDisplayMode == NavigationViewPaneDisplayMode.LeftMinimal;
+
     private void OnLiveDockPaneOpening(NavigationView sender, object args)
     {
-        _liveDockPaneOver = sender.PaneDisplayMode != NavigationViewPaneDisplayMode.Left;
+        _liveDockPaneOver = IsLiveDockOverlayPane;
         PlaceLiveDockPicture();
     }
 
