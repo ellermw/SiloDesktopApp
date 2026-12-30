@@ -116,6 +116,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         RecordRecovery(sample, native: false, cacheTransitionPending);
         // Native transitions may already have accounted for this jump on the recovery clock.
         if (qualityPositionJump) sample = sample with { Seeking = true };
+        var previous = _lastObservation;
         _lastObservation = sample;
         var now = sample.AtMs; var delta = Math.Max(0, now - _last); _last = now;
         var skipMeasurement = sample.Seeking || !double.IsFinite(sample.BufferedSeconds);
@@ -160,7 +161,11 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
             if (!_rendererWait)
             {
                 _stall ??= Math.Max(now, _grace);
-                if (now >= _stall && measured != null) _stallThroughputKbps = measured;
+                // Rates cover the preceding interval. The first tick of a wait can include
+                // playback, and the first tick after silence can include time without data.
+                if (measured != null && previous is { Waiting: true } && previous.AtMs >= _stall &&
+                    previous.AtMs < now && ValidThroughput(previous.MeasuredKbps) != null)
+                    _stallThroughputKbps = measured;
             }
             _waiting = true;
         }
@@ -200,7 +205,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         if (Plan?.Quality != "auto" || Mode != "always" || _answered || _pendingAt != null || _room || now < _blocked ||
             (_outageEndedAt is long recovered && now - recovered < 6000) ||
             _lastObservation is not { Paused:false, Seeking:false, Outage:false, WatchParty:false, MeasuredKbps: int rate } || rate >= Plan.DeliveredKbps || LowerRung() == null) return null;
-        return Lower(now, true, _stall != null ? ValidThroughput(rate) : null);
+        return Lower(now, true, _stallThroughputKbps);
     }
     public void ReplanFailed(bool unsent) { if (unsent) { _pendingAt = null; KeptEstimateKbps = null; } }
     // Native cache transitions and the watchdog share one clock and one set of
