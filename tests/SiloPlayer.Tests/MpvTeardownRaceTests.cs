@@ -23,13 +23,32 @@ public sealed class MpvTeardownRaceTests
         Assert.False(player.TryGetPropertyFlag("pause", out _));
     }
 
+    [Fact]
+    public async Task DisposeReturnsBeforeAnInFlightCallRetires()
+    {
+        using var player = new MpvPlayer();
+        player.Initialize(16, 16);
+        var enterNative = typeof(MpvPlayer).GetMethod("EnterNative", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(enterNative);
+        using (var lease = Assert.IsAssignableFrom<IDisposable>(enterNative.Invoke(player, null)))
+        {
+            var dispose = Task.Factory.StartNew(player.Dispose, CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            await dispose.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(player.NativeCleanupCompletion.IsCompleted);
+            Assert.False(player.TryGetPropertyFlag("pause", out _));
+        }
+        await player.NativeCleanupCompletion.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Throws<ObjectDisposedException>(() => player.Initialize(16, 16));
+    }
+
     // UI timers and background playback tasks read and write mpv properties
     // while the player can be disposed. Without call leases, a caller that
     // passed the handle check could enter libmpv after mpv_terminate_destroy.
     [Fact]
     public async Task ConcurrentPropertyCallsDuringDisposeNeverReachADestroyedHandle()
     {
-        for (var round = 0; round < 25; round++)
+        for (var round = 0; round < 325; round++)
         {
             var player = new MpvPlayer();
             player.Initialize(16, 16);
@@ -60,11 +79,20 @@ public sealed class MpvTeardownRaceTests
                 }
             })).ToArray();
 
-            await Task.Delay(15 + round % 5 * 5);
-            player.Dispose();
-            await Task.Delay(10);
-            stop.Cancel();
-            await Task.WhenAll(workers);
+            try
+            {
+                await Task.Delay(15 + round % 5 * 5);
+                var dispose = Task.Factory.StartNew(player.Dispose, CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                try { await dispose.WaitAsync(TimeSpan.FromSeconds(3)); }
+                catch (TimeoutException error) { throw new TimeoutException($"Dispose did not return in three seconds in round {round + 1}.", error); }
+            }
+            finally
+            {
+                stop.Cancel();
+                await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(4));
+            }
+            await player.NativeCleanupCompletion.WaitAsync(TimeSpan.FromSeconds(8));
 
             Assert.True(Interlocked.Read(ref calls) > 0);
             Assert.Equal(0, player.GetPropertyDouble("volume"));
