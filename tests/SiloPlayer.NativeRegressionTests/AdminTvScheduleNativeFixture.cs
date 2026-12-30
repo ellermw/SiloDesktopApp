@@ -479,12 +479,25 @@ internal static partial class AdminTvScheduleNativeFixture
                 section.Call("Discard");
                 await Until(() => !section.Is("Dirty") && Chosen("any"), "the stored choice is back");
 
-                Get<TextBox>("TvScheduleSearch").Focus(FocusState.Keyboard);
-                await Until(() => FocusedId(root) == "TvScheduleSearch", "focus starts in the search");
+                var search = Get<TextBox>("TvScheduleSearch");
                 var skip = Get<RadioButton>("TvScheduleVersions_skip_4k_only");
-                // Exercise the radio's native click path without moving the desktop pointer or focusing it first.
-                typeof(RadioButton).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(skip, null);
-                await Until(() => Chosen("skip_4k_only") && skip.FocusState == FocusState.Pointer, "the clicked choice takes pointer focus");
+                // Space raises a real Click. Move focus away during Checked, before Click, so the
+                // radio cannot pass by keeping the keyboard focus it needed to receive Space.
+                var focusedSearch = false;
+                void FocusSearch(object sender, RoutedEventArgs args)
+                {
+                    search.Focus(FocusState.Keyboard);
+                    focusedSearch = FocusedId(root) == "TvScheduleSearch";
+                }
+                skip.IsTabStop = true;
+                skip.Focus(FocusState.Keyboard);
+                await Until(() => FocusedId(root) == "TvScheduleVersions_skip_4k_only", "the radio can receive Space");
+                skip.Checked += FocusSearch;
+                try
+                {
+                    await KeyAsync(window, VirtualKey.Space, () => focusedSearch && Chosen("skip_4k_only") && skip.FocusState == FocusState.Pointer, "the clicked choice takes pointer focus from the search");
+                }
+                finally { skip.Checked -= FocusSearch; }
                 await KeyAsync(window, VirtualKey.Right, () => Chosen("has_4k") && FocusedId(root) == "TvScheduleVersions_has_4k", "the arrow continues from the clicked choice");
             });
 
