@@ -2010,6 +2010,7 @@ public sealed class PlaybackTrackIntentTests
         public bool IncludeStoredIds;
         public bool GrantOnlyInSubtitle;
         public bool IncludeStoredKeys;
+        public int InitialAudioSelection;
         public int InitialSubtitleSelection;
         public int SubtitleIndexOffset;
         public int? ReplanSubtitleSelection;
@@ -2030,7 +2031,7 @@ public sealed class PlaybackTrackIntentTests
             if (path.EndsWith("/start"))
             {
                 Starts.Add(body); _file = int.Parse(body.GetProperty("file_id").GetString()!);
-                _audio = body.TryGetProperty("audio_track_index", out var startAudio) ? startAudio.GetInt32() : 0;
+                _audio = body.TryGetProperty("audio_track_index", out var startAudio) ? startAudio.GetInt32() : InitialAudioSelection;
                 _selected = body.TryGetProperty("subtitle_track_index", out var startSub) ? startSub.GetInt32() : InitialSubtitleSelection;
             }
             else
