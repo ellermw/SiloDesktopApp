@@ -559,6 +559,19 @@ internal static class ReaderInteropFixture
                 if (sent.RootElement.GetProperty("metadata").GetProperty("format").GetString() != "epub")
                     throw new InvalidOperationException("The highlight did not record its format: " + handler.Highlights[0]);
 
+            // The saved highlight comes back drawn on its passage.
+            var marks = "0";
+            for (var attempt = 0; attempt < 60 && (marks == "0" || marks == "null"); attempt++)
+            {
+                await Task.Delay(50);
+                marks = await web.ExecuteScriptAsync("document.querySelector('foliate-view').renderer.getContents().find(item=>item.index===1)?.overlayer?.element.children.length??0");
+            }
+            if (marks == "0" || marks == "null") throw new InvalidOperationException("The saved highlight was not drawn.");
+            await web.ExecuteScriptAsync("document.querySelector('foliate-view').renderer.getContents().forEach(({doc})=>doc.getSelection().removeAllRanges())");
+            await Task.Delay(200);
+            using (var preview = File.Create(Path.Combine(Program.ResultDirectory, "media-reader-place-highlight.png")))
+                await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, preview.AsRandomAccessStream());
+
             Call(page, "Next_Click", page, new RoutedEventArgs());
             await WaitAsync(() => !(bool)Get(page, "_openedApproximately")!, "A page turn was not treated as a move.");
             if (await SaveAsync() != 1 || handler.Writes[0].FileId != 42)
@@ -620,9 +633,9 @@ internal static class ReaderInteropFixture
             }
             if (path.EndsWith("/annotations", StringComparison.Ordinal))
             {
-                if (request.Method != HttpMethod.Post) return Json("""{"items":[],"page":{"has_more":false}}""");
+                if (request.Method != HttpMethod.Post) return Json("{\"items\":[" + string.Join(",", Highlights) + "],\"page\":{\"has_more\":false}}");
                 Highlights.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
-                return Json("""{"id":"h1","kind":"highlight","etag":"\"h1\""}""");
+                return Json(Highlights[^1]);
             }
             return Json("""{"items":[]}""");
         }
