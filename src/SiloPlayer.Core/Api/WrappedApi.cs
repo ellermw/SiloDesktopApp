@@ -25,7 +25,8 @@ public sealed class WrappedAccess
 
     public ApiIdentityContext Identity { get; }
     public bool HasProfile => !string.IsNullOrEmpty(Identity.ProfileId);
-    public bool IsCurrent => _authority?.IsCurrent != false && _client.IsCurrentIdentityContext(Identity) && string.Equals(_client.ProfileToken, _proof, StringComparison.Ordinal);
+    internal bool IsIdentityAndProofCurrent => _client.IsCurrentIdentityContext(Identity) && string.Equals(_client.ProfileToken, _proof, StringComparison.Ordinal);
+    public bool IsCurrent => _authority?.IsCurrent != false && IsIdentityAndProofCurrent;
     public override string ToString() => nameof(WrappedAccess);
 }
 
@@ -106,7 +107,8 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
         Require(access);
         var body = new Dictionary<string, object?> { ["year"] = year, ["tz"] = tz, ["action"] = action };
         var answer = await client.SendIdentityBoundRequestWithoutRefreshAsync<InvitationAnswer>(access.Identity, HttpMethod.Post, path, body).ConfigureAwait(false);
-        Require(access);
+        // The one-time prompt belongs to the profile, not the visit. Showing it still requires a current lease.
+        if (!access.IsIdentityAndProofCurrent) throw new OperationCanceledException("The profile changed.");
         return answer?.State;
     }
 

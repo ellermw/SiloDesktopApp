@@ -155,6 +155,37 @@ public sealed class ServerWrappedTests
         Assert.NotSame(snapshot.People, next.People);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AClaimThatOutlivesItsLeaseKeepsThePromptForTheNextVisit(bool refreshAccess)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Http.Respond = (_, _) => { sent.SetResult(); return answer.Task; };
+        var api = new WrappedApi(kit.Client);
+        var invitations = new WrappedInvitations(api, () => new DateTime(2027, 1, 3), () => "UTC");
+        using var lease = authority.Capture();
+        var access = api.Capture(lease);
+        var claim = invitations.ClaimAsync(access, server: true, 2026);
+        await sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (refreshAccess) kit.Client.InvalidateAccessContext();
+        else lease.Dispose();
+        answer.SetResult(AdminMonitorKit.Json("""{"state":"prompt"}"""));
+
+        Assert.Equal(WrappedInvitationState.Prompt, await claim);
+        Assert.Equal(WrappedOfferStep.Done, new WrappedOffer(invitations, access, true, 2026).Look(true));
+        using var renewed = authority.Capture();
+        var next = api.Capture(renewed);
+        Assert.Equal(WrappedInvitationState.Prompt, invitations.StateOf(next, server: true, 2026));
+        var offer = new WrappedOffer(invitations, next, true, 2026);
+        Assert.Equal(WrappedOfferStep.Wait, offer.Look(true));
+        Assert.Equal(WrappedOfferStep.Show, offer.Look(true));
+        Assert.Single(kit.Http.Requests);
+    }
+
     [Fact]
     public async Task TheServersInvitationGoesToItsOwnRoute()
     {
