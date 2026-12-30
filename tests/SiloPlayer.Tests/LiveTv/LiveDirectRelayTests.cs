@@ -16,6 +16,7 @@ public sealed class LiveDirectRelayTests
     {
         private long _ms;
         public ConcurrentQueue<TimeSpan> Waits { get; } = new();
+        public long OversleepMs { get; init; }
         public override long TimestampFrequency => 1000;
         public override long GetTimestamp() => Interlocked.Read(ref _ms);
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(GetTimestamp());
@@ -23,7 +24,7 @@ public sealed class LiveDirectRelayTests
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan due, TimeSpan period)
         {
             Waits.Enqueue(due);
-            Pass((long)due.TotalMilliseconds);
+            Pass((long)due.TotalMilliseconds + OversleepMs);
             return base.CreateTimer(callback, state, TimeSpan.Zero, period);
         }
     }
@@ -211,6 +212,63 @@ public sealed class LiveDirectRelayTests
         Assert.Equal(2 + failedRedials, kit.Server.Requests.Count);
         Assert.Equal(new[] { 500d, 1000, 2000, 2000 }.Take(1 + failedRedials), clock.Waits.Select(delay => delay.TotalMilliseconds));
         Assert.Equal(10, kit.Relay.Window!.Start, 4);
+    }
+
+    [Fact]
+    public async Task GoingLiveSoonAfterRecoveryStartsAFreshRetryBudget()
+    {
+        await CheckLiveHandoverAsync(seconds: 60, pauseMs: 2_500);
+    }
+
+    [Fact]
+    public async Task ResumingWithoutRewindDoesNotCountThePauseAsAnOutage()
+    {
+        await CheckLiveHandoverAsync(seconds: 0, pauseMs: 60_000);
+    }
+
+    private static async Task CheckLiveHandoverAsync(int seconds, int pauseMs)
+    {
+        var clock = new Clock();
+        var sample = Sample();
+        var recovered = new Broadcast(sample);
+        await using var kit = new Kit(number => number switch
+        {
+            1 => Body(new Broadcast(sample, breaks: true)),
+            9 => Body(recovered),
+            11 => Body(new Broadcast(sample)),
+            _ => throw new HttpRequestException("Connection refused"),
+        }, seconds, clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        await recovered.Drained.Task.WaitAsync(Deadline);
+        Assert.Equal(13_500, clock.GetTimestamp());
+        // Leave the recovered response open with no further progress during the pause.
+        clock.Pass(pauseMs);
+        using var live = await kit.Player.GetStreamAsync(kit.Relay.PlayAt(null));
+        // Even if the first new dial fails, retry from the shortest backoff.
+        Assert.Equal(12 * 90_000, Read(await ReadAsync(live, sample.Length)).Of(Video)[0]);
+        Assert.Equal(11, kit.Server.Requests.Count);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), clock.Waits.Last());
+        Assert.False(kit.Over.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SleepDuringBackoffAllowsOneDialBeforeGivingUp(bool unavailable)
+    {
+        var clock = new Clock { OversleepMs = 60_000 };
+        var sample = Sample();
+        await using var kit = new Kit(number => number switch
+        {
+            1 => Body(new Broadcast(sample, breaks: true)),
+            2 when unavailable => new(HttpStatusCode.ServiceUnavailable),
+            _ => Body(new Broadcast(sample)),
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        if (unavailable) Assert.Equal(LiveRelayEvent.NoPicture, await kit.Over);
+        else Assert.Equal(50, Read(await ReadAsync(stream, 2 * sample.Length)).Of(Video).Length);
+        Assert.Equal(60_500, clock.GetTimestamp());
+        Assert.Equal(2, kit.Server.Requests.Count);
     }
 
     [Fact]

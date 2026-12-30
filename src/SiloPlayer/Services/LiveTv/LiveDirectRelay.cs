@@ -204,11 +204,8 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
             {
                 var dialStarted = _time.GetTimestamp();
                 var timeout = DialTimeout(dialStarted);
-                if (timeout <= TimeSpan.Zero)
-                {
-                    Raise(LiveRelayEvent.NoPicture);
-                    return;
-                }
+                // Backoff can span a device sleep. Try the connection before declaring it lost.
+                if (timeout < TimeSpan.FromSeconds(2)) timeout = TimeSpan.FromSeconds(2);
                 var opened = false;
                 var interrupted = false;
                 using var reading = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -242,6 +239,11 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                             }
                             // A server-directed wait survives a new input and doesn't spend the retry budget.
                             var waitStarted = _time.GetTimestamp();
+                            if (DialTimeout(waitStarted) <= TimeSpan.Zero)
+                            {
+                                Raise(LiveRelayEvent.NoPicture);
+                                return;
+                            }
                             await Task.Delay(delay, _time, ct).ConfigureAwait(false);
                             if (asked > TimeSpan.Zero && failingSince != null)
                                 failingSince += _time.GetTimestamp() - waitStarted;
@@ -333,7 +335,16 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                 }
                 finally { lock (_data) _reading = null; }
 
-                if (reading.IsCancellationRequested) continue;
+                if (reading.IsCancellationRequested)
+                {
+                    // Going live replaces an open response, even during the recovery burst.
+                    if (opened)
+                    {
+                        failures = 0;
+                        failingSince = null;
+                    }
+                    continue;
+                }
                 var now = _time.GetTimestamp();
                 // A reset after 200 ends a body just like EOF. Failed dials get time to recover
                 // instead of spending the three ends, but must give up before the player watchdog.
