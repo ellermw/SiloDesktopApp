@@ -8892,9 +8892,18 @@ function state.define_live_tv()
         local names, programs = 32 * sc, 45.5 * sc
         local column = c.tile + 16 * sc + names + 16 * sc + programs + 24 * sc + 35 * sc
         local top = math.max(16 * sc, (32 * sc + H - column) / 2)
-        c.lines = live.wrap(cover.detail, math.min(448 * sc, W - 48 * sc), math.floor(14 * sc))
+        local wrap_width, font = math.min(448 * sc, W - 48 * sc), math.floor(14 * sc)
+        c.reason = live.wrap(cover.reason, wrap_width, font)
+        c.lines = live.wrap(cover.detail, wrap_width, font)
+        c.next = {}
+        if tostring(cover.next_title or "") ~= "" then
+            c.next = live.wrap((cover.next_label or "") .. "  " .. (cover.next_time or "") .. "  " .. cover.next_title, wrap_width, font)
+        end
         local message = (cover.busy and 15 * sc or 0) + (title ~= "" and 28 * sc or 0)
-            + (#c.lines > 0 and (8 + 22.75 * #c.lines) * sc or 0) + (tostring(cover.status or "") ~= "" and 28 * sc or 0)
+            + (#c.reason > 0 and (8 + 22.75 * #c.reason) * sc or 0)
+            + (#c.lines > 0 and (8 + 22.75 * #c.lines) * sc or 0)
+            + (#c.next > 0 and (8 + 22.75 * #c.next) * sc or 0)
+            + (tostring(cover.status or "") ~= "" and 28 * sc or 0)
             + (tostring(cover.retry or "") ~= "" and 68 * sc or 0)
         -- A refusal stands where the program's lines would, when there are none.
         local told = title ~= "" and tostring(live.hud.program or "") == ""
@@ -9699,11 +9708,13 @@ function state.define_live_tv()
             draw_text(ass, W / 2, y + 14 * sc, ass_escape_text(live.fit(cover.title, room, font, true, bolder_weight.label)), font, paper, "00", alpha, 5, nil, true, bolder_weight.label)
             y = y + 28 * sc
         end
-        if #c.lines > 0 then
-            y = y + 8 * sc
-            for _, line in ipairs(c.lines) do
-                draw_text(ass, W / 2, y + 11 * sc, ass_escape_text(line), math.floor(14 * sc), ash, "00", alpha, 5)
-                y = y + 22.75 * sc
+        for _, lines in ipairs({ c.reason, c.lines, c.next }) do
+            if #lines > 0 then
+                y = y + 8 * sc
+                for _, line in ipairs(lines) do
+                    draw_text(ass, W / 2, y + 11 * sc, ass_escape_text(line), math.floor(14 * sc), ash, "00", alpha, 5)
+                    y = y + 22.75 * sc
+                end
             end
         end
         if tostring(cover.status or "") ~= "" then

@@ -128,6 +128,23 @@ public static class DetailVersionRanking
         return closest ?? files.FirstOrDefault();
     }
 
+    /// <summary>Chooses a single-file copy of the scheduled edition with the same running time.</summary>
+    public static FileVersion? SelectChannelVersion(int scheduledFileId, IReadOnlyList<FileVersion> files,
+        IReadOnlyList<PlaybackVariant>? variants, string? quality)
+    {
+        var edition = Editions(files, variants)
+            .FirstOrDefault(candidate => candidate.Versions.Any(file => file.FileId == scheduledFileId));
+        var scheduled = edition?.Versions.FirstOrDefault(file => file.FileId == scheduledFileId)
+            ?? files.FirstOrDefault(file => file.FileId == scheduledFileId)
+            ?? variants?.SelectMany(variant => variant.Parts).SelectMany(part => part.Versions)
+                .FirstOrDefault(file => file.FileId == scheduledFileId);
+        if (scheduled is not { Duration: > 0 } || edition == null) return scheduled;
+
+        var eligible = edition.Versions.Where(file => file.PresentationPartTotal.GetValueOrDefault() <= 1 &&
+            file.Duration > 0 && Math.Abs(file.Duration - scheduled.Duration) <= 5).ToArray();
+        return Rank(eligible, quality) ?? scheduled;
+    }
+
     public static FileVersion? StartVersion(FileVersion? selected, IReadOnlyList<PlaybackVariant>? variants, string? quality)
     {
         if (selected == null) return null;

@@ -6,6 +6,25 @@ namespace SiloPlayer.Tests;
 public sealed class VersionRankingCurrentParityTests
 {
     [Fact]
+    public void ChannelsRankOnlySingleFilesOfTheScheduledRuntimeAndEdition()
+    {
+        var scheduled = Version(1, "2160p", "theatrical");
+        scheduled.Duration = 100;
+        var shorter = Version(2, "1080p", "theatrical");
+        shorter.Duration = 95;
+        var longCut = Version(3, "720p", "theatrical");
+        longCut.Duration = 105.1;
+        var multipart = Version(4, "480p", "theatrical");
+        multipart.Duration = 100;
+        multipart.PresentationPartTotal = 2;
+        var otherEdition = Version(5, "720p", "extended");
+        otherEdition.Duration = 100;
+
+        Assert.Same(shorter, DetailVersionRanking.SelectChannelVersion(1, [longCut, multipart, otherEdition, scheduled, shorter], null, "1080p"));
+        Assert.Same(scheduled, DetailVersionRanking.SelectChannelVersion(1, [longCut, multipart, otherEdition, scheduled], null, "1080p"));
+    }
+
+    [Fact]
     public void DirectPlaybackOpensTheFirstServerVariant()
     {
         var standard = Variant("standard", 1, Version(1, "1080p", "standard"));

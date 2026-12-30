@@ -96,6 +96,7 @@ public interface IScheduledChannelPlayer
     IReadOnlyList<LogoQuietSpan> Marked => [];
     /// <summary>To this second of the file, to play on from there.</summary>
     void PlayFrom(double seconds);
+    Task<WatchDetailResponse?> ReadAheadAsync(string contentId, CancellationToken token) => Task.FromResult<WatchDetailResponse?>(null);
 }
 
 /// <summary>What is known of the session on screen, for the playback information.</summary>
@@ -431,6 +432,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _retryAfterProgram = null;
         // The list is of the channel it was opened from.
         var previous = _channelId;
+        CancelProgramReadAhead();
         _channelId = channelId;
         if (previous != null && previous != channelId)
             _deps.Tray?.ChannelChanged(channelId, restore);
@@ -456,6 +458,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         switch (state)
         {
             case TunerLive live:
+                CancelProgramReadAhead();
                 _programs?.Off();
                 Remember(state.ChannelId);
                 _startingBrowse = (state.ChannelId, _pendingBrowse ?? Browse);
@@ -1377,7 +1380,12 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_stopped || shown == _shown) return;
         _shown = shown;
         _nowPlaying.SetShown(shown);
-        if (shown) _tuner.Verify();
+        if (shown)
+        {
+            _tuner.Verify();
+            PlanProgramReadAhead();
+        }
+        else CancelProgramReadAhead();
     }
 
     /// <summary>The controls came up or went: their clock runs only while they are seen.</summary>
@@ -1459,6 +1467,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             foreach (var run in waiting) run();
         }
         StopPrograms();
+        CancelProgramReadAhead();
         _tuner.Stop();
         _switching.Stop();
         _nowPlaying.Stop();
@@ -1499,6 +1508,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (channel != _saidChannel) _surface.ShowChannel(_saidChannel = channel);
         // The name first: the cover is drawn as it is told of.
         PublishHead(channel);
+        PlanProgramReadAhead();
         // The library's controls are up before the cover goes, and the cover is before they go.
         if (_programs is { HasPicture: true }) PublishProgram();
         PublishCover();
@@ -1623,17 +1633,34 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["busy"] = cover?.Busy == true,
             ["title"] = cover?.Title ?? "",
             ["detail"] = cover?.Detail ?? "",
+            ["reason"] = cover?.Reason ?? "",
+            ["next_label"] = cover?.Next == null ? "" : AppStrings.Get("web.tv.onNow.upNext", null, "Up next"),
+            ["next_time"] = cover?.Next?.Time ?? "",
+            ["next_title"] = cover?.Next?.Title ?? "",
             ["status"] = cover?.Status ?? "",
             ["retry"] = cover?.Retry == true ? AppStrings.Get("web.tv.live.retry", null, "Try again") : "",
         }, ref _saidCover);
     }
 
+    private sealed record CoverNext(string Time, string Title);
+
     /// <param name="Busy">Something is being waited for: a progress line shows once the wait has lasted a moment.</param>
-    private sealed record CoverText(bool Busy, string Title = "", string Detail = "", string Status = "", bool Retry = false)
+    private sealed record CoverText(bool Busy, string Title = "", string Detail = "", string Status = "", bool Retry = false,
+        string? Reason = null, CoverNext? Next = null)
     {
         public static CoverText Waiting(string key, string english) => new(true, Status: AppStrings.Get(key, null, english));
         public static CoverText Of(LiveMessage message, bool busy = false)
             => new(busy, message.Title.Localized, message.Detail?.Localized ?? "", Retry: message.Retry);
+    }
+
+    private CoverNext? NextOnCover(TvPlayProgram? onAir)
+    {
+        var schedule = _nowPlaying.View;
+        var next = onAir == null ? schedule.Upcoming.FirstOrDefault() : LiveHudText.NextAfter(onAir, schedule.Listed);
+        if (next == null || next.Program.IsUnlisted) return null;
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(_serverClock.NowMs);
+        return new(_deps.Times().Upcoming(next.Program.StartAt, now),
+            ProgramHeading.WithYear(next.Program.Title, next.Summary?.Year ?? next.Program.Year));
     }
 
     private CoverText Cover()
@@ -1646,9 +1673,10 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
                 return CoverText.Of(new(new LiveText("web.tv.player.unreachable.title", "Can’t reach the channel"),
                     new LiveText("web.tv.player.unreachable.body", "Trying again…")), busy: true);
             case TunerUnavailable unavailable:
+                var next = NextOnCover(null);
                 return CoverText.Of(new(new LiveText("web.tv.player.nothingPlaying.title", "Nothing playing right now"), unavailable.Between
-                    ? new LiveText("web.tv.player.nothingPlaying.between", "The next program starts soon.")
-                    : new LiveText("web.tv.player.nothingPlaying.body", "This channel has nothing scheduled. It starts by itself when something comes on.")));
+                    ? next == null ? new LiveText("web.tv.player.nothingPlaying.between", "The next program starts soon.") : null
+                    : new LiveText("web.tv.player.nothingPlaying.body", "This channel has nothing scheduled. It starts by itself when something comes on."))) with { Next = next };
             case TunerNotFound:
                 // Not said gone while its place is still being found out: the first channel may yet take over.
                 return _restored && _lineup.View.ResolvingFirst ? tuning : CoverText.Of(LiveRefusalText.ChannelGone);

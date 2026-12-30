@@ -54,7 +54,7 @@ public sealed class ChannelTuner(ILiveClock clock, Func<string, CancellationToke
     private const long EventSettleMs = 1_500;
     // A file that ends this close to the end of its slot is the ordinary case of a slot as long as its
     // file: the picture holds its last frame until the next program.
-    private const long BetweenGraceMs = 3_000;
+    private const long BetweenGraceMs = 5_000 + SlotEndSlackMs;
 
     /// <summary>The play the tuner last handed to the player.</summary>
     private sealed class Broadcast(string programId, long fileId, string playKey)
