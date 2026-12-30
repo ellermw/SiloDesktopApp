@@ -407,6 +407,8 @@ public sealed partial class AdminUsersPage
             AwaitingRead("invitations") && !_loadErrors.ContainsKey("invitations-capabilities") ? "Loading Users…" : T("admin.native.users.noSnapshot"), 14, true));
         else panel.Children.Add(_wideTable ? InvitationTable(items, capability!) : InvitationCards(items, capability!));
         AddMoreButton(panel, "invitations", T("web.admin.settings.invitations.loadMore"));
+        if (Feature("access_groups") && InvitationGroups != null)
+            AddMoreButton(panel, "groups", T("admin.native.users.loadMoreGroups"));
         return panel;
     }
 
@@ -478,15 +480,22 @@ public sealed partial class AdminUsersPage
         return string.Join(" · ", parts);
     }
 
+    // Failed reads can retain rows but remove their freshness marker. Don't join those rows to fresh invitations.
+    private UserPageRows? InvitationGroups => _data.Fresh.ContainsKey("groups") && (!_loadingLocation || IsFresh("groups"))
+        ? _rows.GetValueOrDefault("groups") : null;
+
     /// <summary>The access group an invitation puts its account in (official #6851).</summary>
-    private string InvitationGroup(JsonObject invitation) =>
-        AdminUserInvitationGroup.Name(invitation, _rows.GetValueOrDefault("groups") is { } groups ? groups.Items : null, _rows.GetValueOrDefault("groups")?.Complete == true) switch
+    private string InvitationGroup(JsonObject invitation)
+    {
+        var groups = InvitationGroups;
+        return AdminUserInvitationGroup.Name(invitation, groups?.Items, groups?.Complete == true) switch
         {
             (AdminUserInvitationGroupKind.Named, var name) => name,
             (AdminUserInvitationGroupKind.Default, var name) => T("web.admin.settings.invitations.create.defaultGroup", ("name", name)),
             (AdminUserInvitationGroupKind.Unknown, _) => T("web.admin.users.list.unknownGroup"),
             _ => "—",
         };
+    }
 
     /// <summary>From the wide table width up; cards below it. The access group column only where the server has access groups.</summary>
     private FrameworkElement InvitationTable(IReadOnlyList<JsonObject> items, JsonObject capability)

@@ -15,9 +15,13 @@ public static class AdminUserInvitationGroup
     public static (AdminUserInvitationGroupKind Kind, string Name) Name(JsonObject invitation, IReadOnlyList<JsonObject>? groups, bool complete)
     {
         if (groups == null || invitation.Text("role") == "admin") return (AdminUserInvitationGroupKind.None, "");
-        if (invitation.Text("access_group_id") is { Length: > 0 } id)
+        if (invitation["access_group_id"] != null)
+        {
+            var id = invitation.Text("access_group_id");
+            if (string.IsNullOrWhiteSpace(id)) return (AdminUserInvitationGroupKind.None, "");
             return groups.FirstOrDefault(group => group.Text("id") == id) is { } named ? (AdminUserInvitationGroupKind.Named, named.Text("name"))
                 : (complete ? AdminUserInvitationGroupKind.Unknown : AdminUserInvitationGroupKind.None, "");
+        }
         return invitation.Text("status") is "pending" or "expired" && groups.FirstOrDefault(group => group.Flag("is_default")) is { } standard
             ? (AdminUserInvitationGroupKind.Default, standard.Text("name")) : (AdminUserInvitationGroupKind.None, "");
     }

@@ -28,6 +28,19 @@ public sealed class AdminUserInvitationGroupTests
         Assert.Equal((Kind.None, ""), AdminUserInvitationGroup.Name(Invitation(status: "revoked"), Groups, true));
     }
 
+    [Theory]
+    [InlineData("2")]
+    [InlineData("{}")]
+    [InlineData("true")]
+    [InlineData("\"\"")]
+    [InlineData("\" \"")]
+    public void MalformedExplicitIdsNeverImplyDefaultMembership(string json)
+    {
+        var invitation = Invitation();
+        invitation["access_group_id"] = JsonNode.Parse(json);
+        Assert.Equal((Kind.None, ""), AdminUserInvitationGroup.Name(invitation, Groups, true));
+    }
+
     [Fact]
     public void WithoutTheWholeListNothingIsCalledUnknown()
     {

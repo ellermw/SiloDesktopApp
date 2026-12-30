@@ -92,6 +92,8 @@ internal static partial class AdminUsersNativeFixture
         internal int LivePositionReads;
         internal bool EmptyUsers;
         internal bool MoreUsers;
+        internal bool MoreGroups;
+        internal string? InvitationRows;
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
         internal bool FailUsers;
         private static string Ago(TimeSpan span) => DateTimeOffset.UtcNow.Subtract(span).ToString("O");
@@ -140,13 +142,17 @@ internal static partial class AdminUsersNativeFixture
             if (path == "/api/v2/admin/request-users/5/limit") return Json("""{"user_id":"5","limit_mode":"custom","max_requests":2,"window_days":7,"approval_mode":"inherit"}""", "\"quota-5\"");
             if (path == "/api/v2/admin/request-users/5/usage") return Json("""{"requests_enabled":true,"allowed":true,"unlimited":true,"used":0,"max_requests":0,"window_days":7}""");
             if (path == "/api/v2/libraries") return Items("{\"id\":\"l1\",\"name\":\"Movies\",\"type\":\"movie\",\"enabled\":true},{\"id\":\"l2\",\"name\":\"TV Shows\",\"type\":\"series\",\"enabled\":true},{\"id\":\"l3\",\"name\":\"Music\",\"type\":\"music\",\"enabled\":false}");
+            if (MoreGroups && path == "/api/v2/admin/access-groups")
+                return request.RequestUri!.Query.Contains("cursor=groups2", StringComparison.Ordinal)
+                    ? Items("""{"id":"g1","name":"Family","is_default":true},{"id":"g2","name":"Guests"}""")
+                    : Json("""{"items":[{"id":"g0","name":"Other"}],"page":{"has_more":true,"next_cursor":"groups2"}}""");
             if (path == "/api/v2/admin/access-groups") return Items(TimeoutLiveProbe ? "" : RichGroups());
             if (TimeoutLiveProbe && path == "/api/v2/admin/users/policy-defaults")
             {
                 TimeoutLiveProbe = false;
                 throw new OperationCanceledException("Synthetic policy defaults timeout.");
             }
-            if (path == "/api/v2/admin/invitations") return Items(InvitationText());
+            if (path == "/api/v2/admin/invitations") return Items(InvitationRows ?? InvitationText());
             if (path.StartsWith("/api/v2/admin/invitations/", StringComparison.Ordinal) && ((JsonArray)JsonNode.Parse("[" + InvitationText() + "]")!).OfType<JsonObject>().FirstOrDefault(item => path.EndsWith("/" + item.Text("id"), StringComparison.Ordinal)) is { } oneInvitation) return Json(oneInvitation.ToJsonString());
             if (path == "/api/v2/admin/invite-codes")
                 return Items("{\"id\":\"c1\",\"code\":\"BETA2026\",\"label\":\"Beta testers\",\"enabled\":true,\"use_count\":3,\"max_uses\":10,\"created_at\":\"" + Ago(TimeSpan.FromDays(12)) + "\"}," +
@@ -1475,6 +1481,31 @@ internal static partial class AdminUsersNativeFixture
             Check(Descendants(body).OfType<TextBlock>().Any(text => text.Text == "Access group") && Descendants(body).OfType<TextBlock>().Any(text => text.Text == "Guests"), "the invitations table names each invitation's access group");
             await Shot("users-invitations", 1100, 900); await Shot("users-invitations", 560, 900);
             Check(Descendants(body).OfType<TextBlock>().Any(text => text.Text == "Guests"), "an invitation's card names its access group");
+
+            bool InvitationTextShown(string value) => Descendants(body).OfType<TextBlock>().Any(text => text.Text == value);
+            var defaultGroup = AdminUsersText.T("web.admin.settings.invitations.create.defaultGroup", ("name", "Family"));
+            var moreGroups = AdminUsersText.T("admin.native.users.loadMoreGroups");
+            server.MoreGroups = true;
+            await Show(null, "invitations");
+            Check(!InvitationTextShown("Guests") && !InvitationTextShown(AdminUsersText.T("web.admin.users.list.unknownGroup")), "an unloaded group is not called unknown");
+            await InvokeAsync(FindButton(users, moreGroups));
+            await SettledAsync(() => Ready(users) && InvitationTextShown("Guests") && InvitationTextShown(defaultGroup));
+            Check(FindButton(users, moreGroups) == null, "the last group page resolves explicit and default memberships without paging invitations");
+
+            server.InvitationRows = """{"id":"inv5","email":"fresh@example.test","role":"user","status":"pending"},{"id":"inv6","email":"named@example.test","role":"user","status":"pending","access_group_id":"g2"}""";
+            server.ReadFaultStatus = HttpStatusCode.ServiceUnavailable;
+            server.ReadFaultPath = "/api/v2/admin/access-groups";
+            await Show(null, "invitations");
+            Check(InvitationTextShown("fresh@example.test") && !InvitationTextShown(defaultGroup) && !InvitationTextShown("Guests"),
+                "a failed group refresh cannot label fresh invitations from the retained snapshot");
+            server.ReadFaultPath = null;
+            server.ReadFaultStatus = HttpStatusCode.Forbidden;
+            await InvokeAsync(FindButton(users, AdminUsersText.T("admin.native.users.reload")));
+            await SettledAsync(() => Ready(users) && FindButton(users, moreGroups) != null);
+            await InvokeAsync(FindButton(users, moreGroups));
+            await SettledAsync(() => Ready(users) && InvitationTextShown("Guests") && InvitationTextShown(defaultGroup));
+            server.MoreGroups = false;
+            server.InvitationRows = null;
             await Show(null, "invite-codes"); await Shot("users-invite-codes", 1440, 900); await Shot("users-invite-codes", 560, 900);
             foreach (var tab in new[] { "overview", "profiles", "access", "sign-in", "activity", "downloads", "preferences" })
             {
