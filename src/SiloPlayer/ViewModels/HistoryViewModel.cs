@@ -72,11 +72,7 @@ public partial class HistoryViewModel : ObservableObject
     {
         if (items.Count == 0) return;
 
-        var targets = items.Select(item => new HistoryRemovalTarget
-        {
-            ContentId = item.ContentId,
-            Scope = item.Type is "series" or "season" ? "show" : "item"
-        });
+        var targets = items.Select(item => HistoryRemovalTarget.For(item.ContentId, item.Type));
         await _catalogApi.RemoveHistoryAsync(targets);
         foreach (var item in items)
         {
