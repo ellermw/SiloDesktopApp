@@ -164,6 +164,38 @@ public sealed class LiveDirectRelayTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(10_000)]
+    public async Task PersistentConnectionFailuresRequestHlsBeforeThePlayerWatchdog(int dialMs)
+    {
+        var clock = new Clock();
+        await using var kit = new Kit(_ =>
+        {
+            clock.Pass(dialMs);
+            throw new HttpRequestException("Connection refused");
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(LiveRelayEvent.NoPicture, await kit.Over);
+        Assert.InRange(clock.GetTimestamp(), 15_000, 44_999);
+        if (dialMs == 0) Assert.Equal([500d, 1000, 2000], clock.Waits.Take(3).Select(delay => delay.TotalMilliseconds));
+        else Assert.Equal(2, kit.Server.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RepeatedBrokenBodiesRequestHlsEvenAfterAnOpeningBurst(bool burst)
+    {
+        var clock = new Clock();
+        var bytes = burst ? Sample() : Array.Empty<byte>();
+        await using var kit = new Kit(_ => Body(new Broadcast(bytes, breaks: true)), time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(LiveRelayEvent.NoPicture, await kit.Over);
+        Assert.Equal(3, kit.Server.Requests.Count);
+        Assert.Equal([500d, 1000], clock.Waits.Select(delay => delay.TotalMilliseconds));
+    }
+
+    [Theory]
     [InlineData(408)]
     [InlineData(429)]
     [InlineData(500)]
@@ -384,6 +416,25 @@ public sealed class LiveDirectRelayTests
             Assert.Equal(store.Bytes, store.LengthOnDisk);
         }
         finally { directory.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(0xb8, true)]  // I (2)
+    [InlineData(0x88, true)]  // I (7)
+    [InlineData(0xc0, false)] // P
+    [InlineData(0xa0, false)] // B
+    public void H264RecoveryPointWithoutAnIndicatorNeedsAnIntraPicture(byte slice, bool independent)
+    {
+        var transport = new LiveDirectTransport(900_000);
+        Assert.Single(transport.Scan([.. Sample()[..376], .. Packet(VideoPid, true, Pes(Video, 900_000))]));
+        // SPS, PPS, recovery-point SEI, then a non-IDR slice split just after its NAL header.
+        Assert.Empty(transport.Scan(Packet(VideoPid, true, [.. Pes(Video, 990_000, size: 0),
+            0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 6, 6, 1, 0xc4, 0x80, 0, 0, 1, 0x41])));
+        var cuts = transport.Scan(Packet(VideoPid, false, [slice, 0x80]));
+        if (independent) Assert.Equal(-188, Assert.Single(cuts).Offset);
+        else Assert.Empty(cuts);
+        // The next PES cannot borrow the preceding parameter sets.
+        Assert.Empty(transport.Scan(Packet(VideoPid, true, [.. Pes(Video, 1_080_000, size: 0), 0, 0, 1, 0x41, 0xb8])));
     }
 
     [Fact]

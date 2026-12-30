@@ -23,6 +23,7 @@ public sealed class LiveDirectTransport(long firstTicks)
     private long? _last, _cut;
     private (int Offset, long Ticks, byte[] Tables)? _candidate;
     private ulong _prefix;
+    private bool _sps, _pps, _sliceHeader;
     private long _frame = TicksPerSecond / 25;
     private readonly byte[] _cc = new byte[PacketSize + 104];
     private int _held;
@@ -80,6 +81,7 @@ public sealed class LiveDirectTransport(long firstTicks)
                     {
                         _candidate = (offset, pts, _tables);
                         _prefix = ulong.MaxValue;
+                        _sps = _pps = _sliceHeader = false;
                     }
                 }
             }
@@ -110,11 +112,23 @@ public sealed class LiveDirectTransport(long firstTicks)
         var codec = Format?.Video;
         foreach (var value in bytes)
         {
+            // A non-IDR entry point needs the parameter sets and an I slice starting at
+            // macroblock zero. Their unsigned Exp-Golomb codes are 1 then 011 (2) or 0001000 (7).
+            if (_sliceHeader) return (value & 0xf0) == 0xb0 || value == 0x88;
             _prefix = (_prefix << 8) | value;
             if (codec == 0x02 && ((_prefix >> 16) & 0xffffffff) == 0x00000100)
                 return (value & 0x38) == 8; // MPEG-2 I picture
             if ((_prefix & 0xffffff00) != 0x00000100) continue;
-            if (codec == 0x1b && (value & 31) is >= 1 and <= 5) return (value & 31) == 5;
+            if (codec == 0x1b)
+            {
+                switch (value & 31)
+                {
+                    case 7: _sps = true; break;
+                    case 8: _pps = true; break;
+                    case 1 when _sps && _pps: _sliceHeader = true; break;
+                    case >= 1 and <= 5: return (value & 31) == 5;
+                }
+            }
             if (codec == 0x24 && ((value >> 1) & 63) <= 31) return ((value >> 1) & 63) is >= 16 and <= 21;
         }
         return null;

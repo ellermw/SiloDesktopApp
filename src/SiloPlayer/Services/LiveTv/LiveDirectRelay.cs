@@ -195,9 +195,13 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
             var output = new ArrayBufferWriter<byte>(Block + 188);
             long run = 0;
             var failures = 0;
+            long? failingSince = null;
             TimeSpan Backoff() => TimeSpan.FromMilliseconds(500 << Math.Min(failures++, 2));
             while (!ct.IsCancellationRequested)
             {
+                var lastProgress = _time.GetTimestamp();
+                var opened = false;
+                var interrupted = false;
                 using var reading = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 lock (_data) _reading = reading;
                 try
@@ -230,7 +234,7 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                             // A new local input must not shorten a server-directed wait.
                             await Task.Delay(delay, _time, ct).ConfigureAwait(false);
                             continue;
-                        case HttpStatusCode.OK: break;
+                        case HttpStatusCode.OK: opened = true; break;
                         default:
                             Raise(LiveRelayEvent.SessionGone);
                             return;
@@ -249,7 +253,6 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                         var count = await body.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
                         idle.CancelAfter(Timeout.InfiniteTimeSpan);
                         if (count == 0) break;
-                        failures = 0;
                         output.ResetWrittenCount();
                         retimer.Write(buffer.AsSpan(0, count), output);
                         if (retimer.Failed)
@@ -278,7 +281,6 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                         lock (_data)
                         {
                             token.ThrowIfCancellationRequested();
-                            _ticks = media.EndTicks;
                             // An automatic redial appends its burst to the previous one, less the
                             // time playback could consume while the source was away.
                             if (burstStart == null)
@@ -288,6 +290,14 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                                 carried = _holdBack = Math.Max(0, _holdBack - gap);
                             }
                             var elapsed = _time.GetElapsedTime(burstStart.Value, received).TotalSeconds;
+                            // Only advancing pictures beyond the opening burst prove recovery.
+                            if (elapsed >= 10 && media.EndTicks > _ticks)
+                            {
+                                failures = 0;
+                                failingSince = null;
+                                lastProgress = received;
+                            }
+                            _ticks = media.EndTicks;
                             if (elapsed <= 10) _holdBack = Math.Max(_holdBack, carried + (_ticks - first) / (double)TicksPerSecond - elapsed);
                             _lastMediaAt = received;
                             room = Append(output.WrittenSpan, cuts, media.End, run);
@@ -308,22 +318,26 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                 }
                 catch (Exception error) when (error is OperationCanceledException or IOException or HttpRequestException)
                 {
-                    // An idle timeout, broken read or failed connection is not an empty program.
-                    if (!reading.IsCancellationRequested) await Task.Delay(Backoff(), _time, ct).ConfigureAwait(false);
-                    continue;
+                    interrupted = true;
                 }
                 finally { lock (_data) _reading = null; }
 
                 if (reading.IsCancellationRequested) continue;
                 var now = _time.GetTimestamp();
-                while (ends.TryPeek(out var at) && _time.GetElapsedTime(at, now).TotalSeconds >= 60) ends.Dequeue();
-                ends.Enqueue(now);
-                if (ends.Count >= 3)
+                // A reset after 200 ends a body just like EOF. Failed dials get time to recover
+                // instead of spending the three ends, but must give up before the player watchdog.
+                if (opened)
+                {
+                    while (ends.TryPeek(out var at) && _time.GetElapsedTime(at, now).TotalSeconds >= 60) ends.Dequeue();
+                    ends.Enqueue(now);
+                }
+                if (interrupted) failingSince ??= lastProgress;
+                if (ends.Count >= 3 || failingSince is { } since && _time.GetElapsedTime(since, now).TotalSeconds >= 15)
                 {
                     Raise(LiveRelayEvent.NoPicture);
                     return;
                 }
-                await Task.Delay(TimeSpan.FromMilliseconds(500), _time, ct).ConfigureAwait(false);
+                await Task.Delay(interrupted ? Backoff() : TimeSpan.FromMilliseconds(500), _time, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
