@@ -1,10 +1,48 @@
 using System.Net;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Tests;
 
 public sealed class ImageServiceTests
 {
+    [Theory]
+    [InlineData("poster", "http://silo.invalid:8096")]
+    [InlineData("backdrop", "https://silo.invalid")]
+    public async Task RootRelativeArtworkLoadsFromTheActiveServer(string kind, string server)
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            var requests = new List<string>();
+            using var http = new HttpClient(new DelegateHandler((request, _) =>
+            {
+                requests.Add(request.RequestUri!.OriginalString);
+                return Task.FromResult(ImageResponse());
+            }));
+            var client = new SiloApiClient(http);
+            using var service = new ImageService(cacheDir);
+            client.SetBaseUrl(server);
+            var path = $"/api/v2/artwork/{kind}s/a.jpg?exp=1&sig=a%2Fb%2Bc";
+            if (kind == "poster")
+            {
+                var source = await service.GetImageDiskPathOrBytesAsync("movie", kind, path, http);
+                Assert.True(File.Exists(source.Path) || source.Bytes is { Length: > 0 });
+            }
+            else
+                Assert.NotNull(await service.GetImageAsync("movie", kind, path, http));
+
+            Assert.Equal(server + path, Assert.Single(requests));
+            Assert.NotNull(await service.GetImageDiskPathAsync("movie", kind, server + path, http));
+            Assert.Single(requests);
+
+            client.SetBaseUrl("https://second.invalid");
+            Assert.NotNull(await service.GetImageAsync("movie", kind, path, http));
+            Assert.Equal(new[] { server + path, "https://second.invalid" + path }, requests);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.NotFound, true)]
     [InlineData(HttpStatusCode.Gone, true)]
