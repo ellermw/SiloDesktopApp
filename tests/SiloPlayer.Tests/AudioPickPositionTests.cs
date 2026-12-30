@@ -3,7 +3,7 @@ using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Tests;
 
-// Official #7311, with the cases of audioChoicePersistence.test.ts. The picked track is the second one of its file.
+// Official #7311, with the cases of audioChoicePersistence.test.ts.
 public sealed class AudioPickPositionTests
 {
     private static AudioTrackInfo Track(string? language = null, string? codec = "aac", string? title = null) => new() { Language = language, Codec = codec, Title = title };
@@ -28,6 +28,30 @@ public sealed class AudioPickPositionTests
     }
 
     [Fact]
+    public void AUniqueUntaggedPickCanMoveToAShorterVersion()
+    {
+        AudioTrackInfo[] source = [Track("en"), Track("fr"), Track("und", "ac3")];
+        Assert.Equal(0, AudioPickPosition.On(source, [Track(codec: "ac3"), Track("en")], 2));
+        Assert.Null(AudioPickPosition.On(source, [Track(), Track("en")], 2));
+    }
+
+    [Fact]
+    public void DuplicateDestinationsDoNotChooseAnArbitraryMatch()
+    {
+        AudioTrackInfo[] source = [Track("en"), Track("und", "ac3")];
+        Assert.Equal(1, On(source, [Track(codec: "ac3"), Track(), Track(codec: "ac3")]));
+        Assert.Null(On(source, [Track(codec: "ac3"), Track("en"), Track(codec: "ac3")]));
+    }
+
+    [Theory]
+    [InlineData("Main", "Director Commentary")]
+    [InlineData("Director Commentary", "Main")]
+    public void PositionalFallbackDoesNotSwitchCommentaryRoles(string picked, string other)
+    {
+        Assert.Null(On([Track("en"), Track(title: picked)], [Track(codec: "ac3", title: picked), Track(title: other)]));
+    }
+
+    [Fact]
     public void WhatALanguageCanFindIsLeftToTheLanguage()
     {
         Assert.Null(On([Track("es"), Track("en")], [Track("en"), Track("es")]));
@@ -38,5 +62,76 @@ public sealed class AudioPickPositionTests
         Assert.Null(On([Track("en"), Track(codec: null)], [Track("en"), Track(codec: null)]));
         Assert.Null(On([Track("en"), Track("en")], [Track("en")]));
         Assert.Null(AudioPickPosition.On([Track("en")], [Track("en")], -1));
+    }
+
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("pre-play")]
+    [InlineData("in-player")]
+    public async Task OnlyExplicitUntaggedPicksCarryPositionAcrossVersions(string selection)
+    {
+        using var scope = new PlaybackTrackIntentTests.Fixture();
+        var versions = scope.Manager.WatchDetail!.Versions;
+        versions.Single(v => v.FileId == 42).AudioTracks = [Track("und")];
+        versions.Single(v => v.FileId == 43).AudioTracks = [Track(codec: "ac3"), Track("en")];
+        await scope.Manager.StartSessionAsync(42, audioTrackIndex: selection == "pre-play" ? 0 : null);
+        if (selection == "in-player") scope.Manager.RecordLocalAudioSelection(0);
+
+        await scope.Manager.StartReplacementSessionAsync(43, 8);
+
+        var start = scope.Wire.Starts[1];
+        if (selection == "auto") Assert.False(start.TryGetProperty("audio_track_index", out _));
+        else Assert.Equal(0, start.GetProperty("audio_track_index").GetInt32());
+    }
+
+    [Fact]
+    public async Task APartOutsideTopLevelVersionsCanReceiveAndSupplyAPick()
+    {
+        using var scope = new PlaybackTrackIntentTests.Fixture();
+        var detail = scope.Manager.WatchDetail!;
+        detail.Versions.Single(v => v.FileId == 42).AudioTracks = [Track("en"), Track("und")];
+        detail.PlaybackVariants = [new() { PartCount = 2, Parts =
+        [
+            new() { PartIndex = 1, Versions = [new() { FileId = 43 }] },
+            new() { PartIndex = 2, Versions = [new() { FileId = 45, AudioTracks = [Track(), Track("en")] }] },
+        ] }];
+        await scope.Manager.StartSessionAsync(42);
+        scope.Manager.RecordLocalAudioSelection(1);
+        await scope.Manager.StartReplacementSessionAsync(45, 8);
+        Assert.Equal(0, scope.Wire.Starts[1].GetProperty("audio_track_index").GetInt32());
+
+        scope.Manager.RecordLocalAudioSelection(0);
+        await scope.Manager.StartReplacementSessionAsync(42, 9);
+        Assert.Equal(1, scope.Wire.Starts[2].GetProperty("audio_track_index").GetInt32());
+    }
+
+    [Fact]
+    public async Task LanguageRankingCannotBreakATieBetweenTracksWithoutASpokenLanguage()
+    {
+        using var scope = new PlaybackTrackIntentTests.Fixture();
+        var versions = scope.Manager.WatchDetail!.Versions;
+        versions.Single(v => v.FileId == 42).AudioTracks = [Track("en"), Track("zxx")];
+        versions.Single(v => v.FileId == 43).AudioTracks = [Track("zxx"), Track("en"), Track("zxx")];
+        await scope.Manager.StartSessionAsync(42);
+        scope.Manager.RecordLocalAudioSelection(1);
+
+        await scope.Manager.StartReplacementSessionAsync(43, 8);
+
+        Assert.False(scope.Wire.Starts[1].TryGetProperty("audio_track_index", out _));
+    }
+
+    [Fact]
+    public async Task LanguageRankingCannotReselectAnUnknownCodecWhenAKnownCodecExists()
+    {
+        using var scope = new PlaybackTrackIntentTests.Fixture();
+        var versions = scope.Manager.WatchDetail!.Versions;
+        versions.Single(v => v.FileId == 42).AudioTracks = [Track("en", null, "Main")];
+        versions.Single(v => v.FileId == 43).AudioTracks = [Track("en", null, "Main"), Track("en", "aac", "Alternate")];
+        await scope.Manager.StartSessionAsync(42);
+        scope.Manager.RecordLocalAudioSelection(0);
+
+        await scope.Manager.StartReplacementSessionAsync(43, 8);
+
+        Assert.Equal(1, scope.Wire.Starts[1].GetProperty("audio_track_index").GetInt32());
     }
 }

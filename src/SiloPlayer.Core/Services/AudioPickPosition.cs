@@ -6,20 +6,23 @@ namespace SiloPlayer.Core.Services;
 public static class AudioPickPosition
 {
     /// <summary>
-    /// The pick's index in <paramref name="tracks"/>, or null where its language has to find it. An identical track at the same position keeps the pick:
-    /// a search would take the first of several identical ones. A pick that names no language follows its only identical track, or else keeps its position.
+    /// An identical track at the same position keeps the pick, even among duplicates. A pick without a language
+    /// follows a match unique in both versions, or keeps its position if the language and commentary roles allow it.
+    /// Otherwise return null for language matching or Auto.
     /// </summary>
     public static int? On(IReadOnlyList<AudioTrackInfo> pickedTracks, IReadOnlyList<AudioTrackInfo> tracks, int picked)
     {
-        if (picked < 0 || picked >= pickedTracks.Count || picked >= tracks.Count) return null;
-        var key = Key(pickedTracks[picked]);
+        if (picked < 0 || picked >= pickedTracks.Count) return null;
+        var source = pickedTracks[picked];
+        var key = Key(source);
         var index = picked;
-        if (Key(tracks[picked]) != key)
+        if (picked >= tracks.Count || Key(tracks[picked]) != key)
         {
-            if (NamesLanguage(pickedTracks[picked].Language)) return null;
-            var moved = pickedTracks.Count(track => Key(track) == key) == 1 ? tracks.ToList().FindIndex(track => Key(track) == key) : -1;
-            if (moved >= 0) index = moved;
-            else if (NamesLanguage(tracks[picked].Language)) return null;
+            if (NamesLanguage(source.Language)) return null;
+            var matches = Enumerable.Range(0, tracks.Count).Where(i => Key(tracks[i]) == key).Take(2).ToArray();
+            if (matches.Length == 1 && pickedTracks.Count(track => Key(track) == key) == 1) index = matches[0];
+            else if (picked >= tracks.Count || NamesLanguage(tracks[picked].Language) ||
+                IsCommentary(tracks[picked]) != IsCommentary(source)) return null;
         }
         // The server skips a track whose codec it does not know when another one is known.
         return HasKnownCodec(tracks[index]) || !tracks.Any(HasKnownCodec) ? index : null;
@@ -40,7 +43,10 @@ public static class AudioPickPosition
     }
 
     /// <summary>False for no tag and for the codes that name no spoken language.</summary>
-    private static bool NamesLanguage(string? value) => Text(value) is not ("" or "und" or "mul" or "zxx" or "mis");
+    internal static bool NamesLanguage(string? value) => Text(value) is not ("" or "und" or "mul" or "zxx" or "mis");
 
-    private static bool HasKnownCodec(AudioTrackInfo track) => Text(track.Codec) is not ("" or "unknown");
+    internal static bool HasKnownCodec(AudioTrackInfo track) => Text(track.Codec) is not ("" or "unknown");
+
+    internal static bool IsCommentary(AudioTrackInfo track)
+        => $"{track.Title} {track.EmbeddedTitle}".Contains("commentary", StringComparison.OrdinalIgnoreCase);
 }
