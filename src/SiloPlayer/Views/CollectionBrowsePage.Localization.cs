@@ -78,9 +78,20 @@ public sealed partial class CollectionBrowsePage
     private void LocalizeSortChoices()
     {
         foreach (var item in SortCombo.Items.OfType<ComboBoxItem>())
-            if (item.Tag is string tag && SortKeys.TryGetValue(tag, out var key)
-                && _sortChoices.FirstOrDefault(choice => choice.Value == tag)?.Label is string english)
-                CollectionText.Relabel(SortCombo, item, CollectionText.Get(key, english));
+            if (item.Tag is CollectionDefaultSort && _header.DefaultSortField is { } field)
+                CollectionText.Relabel(SortCombo, item, DefaultSortLabel(field));
+            else if (item.Tag is string tag && SortLabel(tag) is { } label)
+                CollectionText.Relabel(SortCombo, item, label);
+    }
+
+    private string? SortLabel(string field) => SortKeys.TryGetValue(field, out var key)
+        && _sortChoices.FirstOrDefault(choice => choice.Value == field)?.Label is string english
+            ? CollectionText.Get(key, english) : null;
+
+    private string DefaultSortLabel(string field)
+    {
+        var sort = SortLabel(field) ?? field;
+        return CollectionText.Get("web.catalog.sort.defaultNamed", $"Default ({sort})", ("sort", sort));
     }
 
     /// <summary>"by Owner · Read-only" under someone else's collection, with the owner's name emphasised.</summary>

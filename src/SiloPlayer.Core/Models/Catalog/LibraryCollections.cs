@@ -18,6 +18,8 @@ public sealed class LibraryCollection
     public string? Description { get; set; }
     public string? BackdropUrl { get; set; }
     public string? BackdropThumbhash { get; set; }
+    /// <summary>The default sort the collection's creator set (<c>field</c>, <c>order</c>); null when there is none.</summary>
+    public System.Text.Json.JsonElement? SortConfig { get; set; }
 }
 
 public sealed class LibraryTabCollection
@@ -29,6 +31,7 @@ public sealed class LibraryTabCollection
     public string? Description { get; set; }
     public string? BackdropUrl { get; set; }
     public string? BackdropThumbhash { get; set; }
+    public System.Text.Json.JsonElement? SortConfig { get; set; }
     public int ItemCount { get; set; }
     public bool Featured { get; set; }
     public string? CreatorProfileId { get; set; }

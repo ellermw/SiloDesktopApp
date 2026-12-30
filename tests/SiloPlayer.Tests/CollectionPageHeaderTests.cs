@@ -195,6 +195,59 @@ public sealed class CollectionPageHeaderTests
         Assert.Equal(4, wire.PersonalReads);   // rejected retries do not retire the displayed baseline
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ServerCollectionCarriesTheDefaultSortItsCreatorSet(bool grouped)
+    {
+        const string collection = """{"id":"c1","title":"One","sort_config":{"field":"release_date","order":"asc"}}""";
+        using var wire = new Wire();
+        wire.Tab[7] = grouped
+            ? $$"""{"library_id":7,"collections":[],"groups":[{"id":"g1","collections":[{{collection}}]}]}"""
+            : $$"""{"library_id":7,"collections":[{{collection}}],"groups":[]}""";
+        var header = await Load(wire, "c1", false, 7);
+        Assert.Equal("release_date", header.DefaultSortField);
+        Assert.Equal("asc", header.DefaultSortOrder);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("""{"field":""}""")]
+    [InlineData("""{"field":7}""")]
+    public async Task ServerCollectionWithoutADefaultSortNamesNone(string sortConfig)
+    {
+        using var wire = new Wire();
+        wire.Tab[7] = $$"""{"library_id":7,"collections":[{"id":"c1","title":"One","sort_config":{{sortConfig}}}],"groups":[]}""";
+        var header = await Load(wire, "c1", false, 7);
+        Assert.Null(header.DefaultSortField);
+        Assert.False(header.ReadFailed);
+    }
+
+    [Theory]
+    [InlineData("me")]
+    [InlineData("owner")]
+    public async Task PersonalCollectionCarriesItsDefaultSortForItsOwnerAndForOthers(string creator)
+    {
+        using var wire = new Wire { Personal = $$"""{"id":"p1","creator_profile_id":"{{creator}}","name":"Mine","sort_config":{"field":"title","order":"desc"}}""" };
+        var header = await Load(wire, "p1", true, null, profile: "me");
+        Assert.Equal("title", header.DefaultSortField);
+        Assert.Equal("desc", header.DefaultSortOrder);
+
+        using var unset = new Wire { Personal = $$"""{"id":"p1","creator_profile_id":"{{creator}}","name":"Mine","sort_config":{}}""" };
+        Assert.Null((await Load(unset, "p1", true, null, profile: "me")).DefaultSortField);
+    }
+
+    [Theory]
+    [InlineData("library", "c1", "?collection_kind=library&collection_id=c1")]
+    [InlineData("user", "a b&c", "?collection_kind=user&collection_id=a%20b%26c")]
+    public async Task ReturningToTheDefaultDeletesTheSavedSortForThatCollection(string kind, string id, string query)
+    {
+        using var wire = new Wire();
+        await new CollectionsApi(wire.Client()).ClearCollectionSortPreferenceAsync(kind, id);
+        Assert.Equal(["DELETE /api/v2/collections/sort-preference" + query], wire.Requests);
+    }
+
     private const string ThreeLibraries = "{\"items\":[{\"id\":1,\"name\":\"Movies\"},{\"id\":2,\"name\":\"Shows\"},{\"id\":3,\"name\":\"Kids\"}]}";
 
     [Fact]
@@ -302,6 +355,7 @@ public sealed class CollectionPageHeaderTests
         public int PersonalReads;
         public readonly List<string> DeleteTags = [];
         public readonly List<string> PatchTags = [];
+        public readonly List<string> Requests = [];
         public bool FailPersonal, FailProfiles, FailTabs, FailServerList, FailLibraries, FailCapabilities;
         public int LibraryReads, CapabilityReads;
         public readonly Dictionary<int, string> Tab = [];
@@ -314,6 +368,7 @@ public sealed class CollectionPageHeaderTests
         {
             ct.ThrowIfCancellationRequested();
             var path = request.RequestUri!.AbsolutePath;
+            lock (Requests) Requests.Add(request.Method + " " + request.RequestUri.PathAndQuery);
             if (path == "/api/v2/collections/server") { Interlocked.Increment(ref ServerListReads); return Task.FromResult(FailServerList ? Fail() : Ok(ServerList ?? "{\"libraries\":[]}")); }
             if (path == "/api/v2/profiles") { Interlocked.Increment(ref ProfileReads); return Task.FromResult(FailProfiles ? Fail() : Ok(Profiles ?? "{\"items\":[]}")); }
             if (path.StartsWith("/api/v2/library/") && path.EndsWith("/collections"))

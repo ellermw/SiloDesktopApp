@@ -31,6 +31,10 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private readonly SemaphoreSlim _sortPreferenceGate = new(1, 1);
     private int _sortPreferenceGeneration;
     private Task _sortPreferenceWrite = Task.CompletedTask;
+    // "Default (sort)" is an action, never the selected value: the menu shows the sort that applies.
+    private const string CollectionDefaultSort = "__collection_default";
+    // The creator's sort, shown from the moment Default is chosen until the server's answer says what applies.
+    private string? _returningToSort;
 
     /// <summary>Parameter passed via NavigationService.Navigate.</summary>
     public sealed class NavArgs
@@ -245,7 +249,8 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
                 && !loadCts.IsCancellationRequested && _apiClient.IsCurrentContext(context)
                 && _currentArgs == args && _sort == sort && _order == order && _mediaScope == scope
                 && query == JsonSerializer.Serialize(_browseQuery);
-            if (_explicitSourceOrder) await _sortPreferenceWrite.WaitAsync(loadCts.Token);
+            // Without a sort of its own the read takes the saved one, so a save or reset goes first.
+            if (_sort == null) await _sortPreferenceWrite.WaitAsync(loadCts.Token);
             async Task<CatalogResponse> ReadWindowAsync(int offset, int limit, string? snapshot)
             {
                 if (!Current()) throw new OperationCanceledException();
@@ -408,6 +413,8 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private async void SortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_isNavigated || _suppressSortEvents || CollectionText.Relabeling || _currentArgs == null) return;
+        if (SortCombo.SelectedItem is ComboBoxItem { Tag: CollectionDefaultSort }) { await ReturnToDefaultSortAsync(); return; }
+        _returningToSort = null;
         _sort = SortCombo.SelectedItem is ComboBoxItem { Tag: string value } && !string.IsNullOrWhiteSpace(value)
             ? value
             : null;
@@ -426,6 +433,9 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
 
     private void ApplyServerEffectiveSort(CatalogResponse response)
     {
+        var returning = _returningToSort != null;
+        _returningToSort = null;
+        if (returning) RefreshSortChoices();
         if (_sort != null || _explicitSourceOrder || string.IsNullOrWhiteSpace(response.EffectiveSort?.Field)
             || !_sortChoices.Any(choice => choice.Value == response.EffectiveSort.Field)) return;
 
@@ -445,8 +455,62 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         _sort = "title";
         _order = "asc";
         _explicitSourceOrder = false;
+        _returningToSort = null;
         _kept.MarkStale();
         RefreshSortChoices();
+    }
+
+    private async Task ReturnToDefaultSortAsync()
+    {
+        if (_currentArgs is not { } args || _header.DefaultSortField is not { } field) return;
+        var context = _apiClient.CaptureContext();
+        var visit = _navigationGeneration;
+        var owner = _loadCts;
+        var saved = (Sort: _sort, Order: _order, SourceOrder: _explicitSourceOrder);
+        _sort = _order = null;
+        _explicitSourceOrder = false;
+        _returningToSort = field;
+        RefreshSortChoices();
+        _kept.MarkStale();
+        _retainedRefreshPending = true;
+        owner?.Cancel();
+        var generation = ++_sortPreferenceGeneration;
+        var write = ClearCollectionSortAsync(args, context, visit, generation);
+        _sortPreferenceWrite = write;
+        var cleared = await write;
+        if (!_isNavigated || visit != _navigationGeneration || _currentArgs != args || generation != _sortPreferenceGeneration
+            || !_apiClient.IsCurrentContext(context)) return;
+        if (!cleared)
+        {
+            // The saved sort still applies: show it again.
+            (_sort, _order, _explicitSourceOrder) = saved;
+            _returningToSort = null;
+            RefreshSortChoices();
+        }
+        // A read begun meanwhile took no sort: it stands after a reset, but not beside a restored sort.
+        if (!cleared || _loadCts == owner) await LoadFirstPageAsync();
+    }
+
+    private async Task<bool> ClearCollectionSortAsync(NavArgs args, ApiRequestContext context, int visit, int generation)
+    {
+        await _sortPreferenceGate.WaitAsync();
+        try
+        {
+            if (generation != _sortPreferenceGeneration || !_apiClient.IsCurrentContext(context)) return false;
+            await _collectionsApi.ClearCollectionSortPreferenceAsync(args.IsUserCollection ? "user" : "library", args.CollectionId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (_isNavigated && visit == _navigationGeneration && _apiClient.IsCurrentContext(context))
+                App.Services.GetRequiredService<ToastService>().Error(ex,
+                    CollectionText.Get("web.collections.toast.resetSortFailed", "Couldn't switch to the default sort"));
+            return false;
+        }
+        finally
+        {
+            _sortPreferenceGate.Release();
+        }
     }
 
     private async Task SaveSortAndReloadAsync()
@@ -509,12 +573,21 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         _suppressSortEvents = true;
         try
         {
-            CatalogSortChoices.Apply(SortCombo, _sortChoices, _shownRatingSources,
-                null, _sort ?? "", keepSavedEditorSort: !_ratingSourcesKnown, preserveItems: true);
+            CatalogSortChoices.Apply(SortCombo, SortChoices(), _shownRatingSources,
+                null, _sort ?? _returningToSort ?? "", keepSavedEditorSort: !_ratingSourcesKnown, preserveItems: true);
             UpdateOrderChoice();
         }
         finally { _suppressSortEvents = suppressed; }
         LocalizeSortChoices();
+    }
+
+    /// <summary>The sort rows, led by "Default (sort)" when the collection's own default is one of the offered sorts.</summary>
+    private IReadOnlyList<CatalogSortChoices.Choice> SortChoices()
+    {
+        var field = _header.DefaultSortField;
+        if (string.IsNullOrEmpty(field) || !_sortChoices.Any(choice => choice.Value == field)
+            || !CatalogRatingSortPolicy.IsAvailable(field, _shownRatingSources)) return _sortChoices;
+        return [new(DefaultSortLabel(field), CollectionDefaultSort), .. _sortChoices];
     }
 
     private void UpdateOrderChoice()
@@ -522,7 +595,9 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         var suppressed = _suppressSortEvents;
         _suppressSortEvents = true;
         OrderCombo.IsEnabled = _sort != null;
-        SelectComboTag(OrderCombo, _order ?? "desc");
+        SelectComboTag(OrderCombo, _order ?? (_returningToSort is { } pending
+            ? _header.DefaultSortOrder is "asc" or "desc" ? _header.DefaultSortOrder : DefaultSortOrder(pending)
+            : "desc"));
         _suppressSortEvents = suppressed;
     }
 

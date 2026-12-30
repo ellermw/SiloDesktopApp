@@ -103,6 +103,10 @@ public class CollectionsApi(SiloApiClient client)
             },
             ct);
 
+    /// <summary>Removes the sort the profile saved for a collection, so it follows its creator's default again.</summary>
+    public Task ClearCollectionSortPreferenceAsync(string collectionKind, string collectionId, CancellationToken ct = default)
+        => client.DeleteAsync($"/api/v2/collections/sort-preference?collection_kind={Uri.EscapeDataString(collectionKind)}&collection_id={Uri.EscapeDataString(collectionId)}", ct);
+
     public Task<MDBListDiscoveryResponse> SearchMDBListAsync(string query, CancellationToken ct = default)
         => ReadDiscoveryAsync($"/api/v2/collections/import/mdblist/search?q={Uri.EscapeDataString(query)}", ct);
 
