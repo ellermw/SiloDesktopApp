@@ -196,7 +196,10 @@ public partial class PlayerService
             Session = hooks => LiveSessionDeps.For(api, owner, () => takesStalls, forms,
                 hooks.MaxTimeshiftSeconds, hooks.Hidden, hooks.Offline, hooks.OnUnsupported, hooks.OnLineupChanged, hooks.OnStopping),
             Resolve = address => Uri.TryCreate(client.ResolveServerUrl(address), UriKind.Absolute, out var master) ? master : null,
-            Relay = (master, load) => new LiveHlsProxy(master, load, new Uri(owner.BaseUrl)),
+            Relay = (address, load, session) => session.IsDirect
+                ? new LiveDirectRelay(address, load, session.TimeshiftWindowSeconds,
+                    () => PlaybackArtworkDirectory("LiveTvRewind"), new Uri(owner.BaseUrl))
+                : new LiveHlsProxy(address, load, new Uri(owner.BaseUrl)),
             Remember = id => _ = RememberChannelAsync(settingsOwner, id),
             Found = (id, plays) => LiveChannelFindings.Note(owner.ProfileId, id, plays),
             OnDisabled = LiveGate.Invalidate,

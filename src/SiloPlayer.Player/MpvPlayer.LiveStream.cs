@@ -37,6 +37,20 @@ public sealed partial class MpvPlayer
         ("sub-delay", "0"),
     ];
 
+    // The first video and sound are the ones the server checked. Rewind belongs to the relay
+    // and can be forbidden altogether. Never let mpv create an ever-growing copy of the stream.
+    internal static readonly IReadOnlyList<(string Name, string Value)> DirectLiveFileOptions =
+    [
+        .. LiveFileOptions.Where(option => option.Name is not ("demuxer-lavf-o" or "demuxer-max-back-bytes" or "sid")),
+        ("demuxer-lavf-analyzeduration", "0.25"),
+        ("demuxer-lavf-o", "merge_pmt_versions=1"),
+        ("demuxer-max-back-bytes", "0"),
+        ("cache-on-disk", "no"),
+        ("vid", "1"),
+        ("aid", "1"),
+        ("sid", "no"),
+    ];
+
     /// <summary>Each value by its length in bytes, so no character of it can be taken for a separator.</summary>
     internal static string FileOptions(IEnumerable<(string Name, string Value)> options)
         => string.Join(',', options.Select(option =>
@@ -44,7 +58,7 @@ public sealed partial class MpvPlayer
 
     /// <summary>Replaces what plays with a live channel's relay.</summary>
     /// <param name="load">Names this load in <see cref="OwnedInputFailed"/>.</param>
-    public void LoadLive(string url, long load)
+    public void LoadLive(string url, long load, bool direct = false)
     {
         ThrowIfNotInitialized();
         SubmitSubtitleFileTransition(() =>
@@ -56,10 +70,21 @@ public sealed partial class MpvPlayer
             // The account's token is none of the channel's.
             SetNativeString("http-header-fields", "");
             Volatile.Write(ref _directRequest, null);
-            if (!CommandCore(["loadfile", url, "replace", "-1", FileOptions(LiveFileOptions)], load))
+            var options = direct ? DirectLiveFileOptions : LiveFileOptions;
+            if (!CommandCore(["loadfile", url, "replace", "-1", FileOptions(options)], load))
                 InvokeSafely(OwnedInputFailed, (load, SiloPlayer.Core.Models.Playback.PlaybackRouteFailure.MediaLoad), nameof(OwnedInputFailed));
         });
     }
+
+    /// <summary>The synthetic CC track can come after any number of DVB subtitle streams.</summary>
+    public void SelectLiveCaptions()
+    {
+        if (CaptionTrack(GetEmbeddedSubtitleTracks()) is { } id)
+            SetNativeString("file-local-options/sid", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    internal static int? CaptionTrack(IEnumerable<NativeSubtitleTrack> tracks) =>
+        tracks.FirstOrDefault(track => track.Codec is "eia_608" or "eia_708" or "cc_dec")?.Id;
 
     /// <summary>How long a rebuffering live picture waits for: file-local, as the rest of the live options.</summary>
     public void SetLiveRefill(double seconds)

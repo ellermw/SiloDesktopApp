@@ -31,7 +31,8 @@ public sealed partial class AdminIntegrationsPage
     /// <summary>Whether the server's text model also writes recaps and answers questions; null until read, or to be read again.</summary>
     private bool? _writesRecaps;
     private bool _writesRecapsShown;
-    private string TextModelDescription() => _writesRecapsShown
+    // With a model of its own, Understory asks that one instead of the text model.
+    private string TextModelDescription() => _writesRecapsShown && Value(AdminIntegrationsSettings.UnderstoryModel) == ""
         ? AdminText.T("web.admin.settings.ai.text.taglineWithRecapsAndQuestions")
         : "Choose the provider and model used for translation and metadata.";
     private async Task ReadWritesRecapsAsync(MonitorAuthorityLease lease)
@@ -49,6 +50,7 @@ public sealed partial class AdminIntegrationsPage
     {
         var state = _controller?.State;
         var value = state?.Values.GetValueOrDefault(key, "") ?? "";
+        if (key == AdminIntegrationsSettings.UnderstoryModel) return value.Trim();
         return value.Length > 0 || state?.DirtyKeys.Contains(key) == true ? value : fallback.Length > 0 ? fallback : Defaults.GetValueOrDefault(key, "");
     }
     private FrameworkElement BuildSettings()
@@ -69,7 +71,10 @@ public sealed partial class AdminIntegrationsPage
                 Toggle("subtitle_ai.enabled", "Translate subtitles", "Use the text model to translate subtitle files"),
                 Toggle("subtitle_ai.transcribe_enabled", "Create subtitles from audio", "Use the speech model to create subtitle files"),
                 Toggle("metadata_ai.enabled", "Translate descriptions", "Use AI translation for metadata"),
-                Select("metadata_ai.on_view", "Description translation for viewers", [("off", "Off"), ("button", "Button"), ("auto", "Automatic")])));
+                Select("metadata_ai.on_view", "Description translation for viewers", [("off", "Off"), ("button", "Button"), ("auto", "Automatic")]),
+                // Not tied to the text model: Just said works without one.
+                Toggle(AdminIntegrationsSettings.Understory, AdminText.T("web.admin.settings.ai.features.understory"), AdminText.T("web.admin.settings.ai.features.watchCompanionDescription")),
+                BuildUnderstoryModel()));
             host.Children.Add(Group("Advanced", "Job controls and per-account transcription allowance.",
                 Text("ai.max_concurrent_jobs", "Jobs running at once", "Maximum simultaneous AI jobs", true), Text("subtitle_ai.batch_size", "Subtitle lines per request", "Lines in one translation request", true),
                 Text("subtitle_ai.context_neighbors", "Surrounding lines", "Context lines sent with each subtitle", true), Text("subtitle_ai.asr_chunk_seconds", "Audio per request", "60 to 600 seconds", true),
@@ -105,10 +110,18 @@ public sealed partial class AdminIntegrationsPage
             host.Children.Add(Group("Audiobookshelf", "Beta compatibility for Audiobookshelf apps.", Toggle("audiobookshelf_compat.enabled", "Allow Audiobookshelf apps to connect", "This compatibility surface is beta.")));
         }
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        _discard = AdminSettingsUi.Action("Discard", "AdminIntegrationsDiscard"); _discard.Click += (_, _) => { _controller?.Discard(); ClearProviderEditor(); };
+        _discard = AdminSettingsUi.Action("Discard", "AdminIntegrationsDiscard");
+        _discard.Click += (_, _) =>
+        {
+            var model = Value(AdminIntegrationsSettings.UnderstoryModel);
+            _controller?.Discard(); ClearProviderEditor();
+            if (model != Value(AdminIntegrationsSettings.UnderstoryModel)) { _modelDebounce.Stop(); RequestModelRefresh(); }
+        };
         _save = AdminSettingsUi.Action("Save changes", "AdminIntegrationsSave", primary: true); _save.Click += (_, _) => _saveTask = SaveSettingsAsync();
         actions.Children.Add(_discard); actions.Children.Add(_save); host.Children.Add(actions); return host;
     }
+
+    private const string ServiceTierDescription = "Default uses your OpenAI project's setting. Fast and Ultrafast cost more and require model support.";
 
     private Expander BuildTextModelAdvanced()
     {
@@ -121,7 +134,7 @@ public sealed partial class AdminIntegrationsPage
         }
         var reasoning = AdvancedSelect("ai.reasoning_effort", "Reasoning level", "");
         const string key = "ai.service_tier", label = "Service tier";
-        _serviceTierRow = AdvancedSelect(key, label, "Default uses your OpenAI project's setting. Fast and Ultrafast cost more and require model support.");
+        _serviceTierRow = AdvancedSelect(key, label, ServiceTierDescription);
         AutomationProperties.SetAutomationId(_serviceTierRow, "AdminIntegrationServiceTierRow");
         _textModelAdvanced = new Expander
         {
@@ -137,7 +150,7 @@ public sealed partial class AdminIntegrationsPage
     private async Task SaveSettingsAsync()
     {
         var controller = _controller; if (!Ready || controller == null) return;
-        var error = _route == AdminRoute.AiSettings ? AdminIntegrationPolicy.ValidateAi(controller.State, _providers, _capabilities, _connection, _accountModels) : null;
+        var error = _route == AdminRoute.AiSettings ? AdminIntegrationPolicy.ValidateAi(controller.State, _providers, _capabilities, _connection, _accountModels, CurrentUnderstoryCapabilities) : null;
         if (error != null) { _domainError = error; Render(controller.State); return; }
         await controller.SaveAsync();
     }
@@ -197,7 +210,9 @@ public sealed partial class AdminIntegrationsPage
         };
         return Field(key, label, "Choose an existing provider or add one", combo);
     }
-    private FrameworkElement ModelField(string key, string label)
+    private FrameworkElement ModelField(string key, string label) =>
+        Field(key, label, "Choose a suggestion or enter a model name. ChatGPT requires an available account model.", ModelInputs(key, label));
+    private StackPanel ModelInputs(string key, string label)
     {
         var input = AdminSettingsUi.Input(label, "AdminIntegration-" + key); _fields[key] = input;
         var combo = AdminSettingsUi.Select("Suggested " + label, "AdminIntegration-" + key + "-Models", []); combo.Width = 160; combo.PlaceholderText = "Choose model"; _modelPickers[key] = combo;
@@ -206,17 +221,17 @@ public sealed partial class AdminIntegrationsPage
             // TextChanged also arrives later for programmatic updates, including a displayed fallback; ignore that echo.
             if (_syncing || _controller == null || !ReferenceEquals(_fields.GetValueOrDefault(key), input) || input.Text == Value(key)) return;
             _controller.Set(key, input.Text);
-            if (key == "ai.chat_model") { _modelDebounce.Stop(); _modelDebounce.Start(); }
+            if (key is "ai.chat_model" or AdminIntegrationsSettings.UnderstoryModel) { _modelDebounce.Stop(); _modelDebounce.Start(); }
         };
         input.LostFocus += (_, _) => { _ = CommitFieldAsync(key); };
         combo.SelectionChanged += (_, _) =>
         {
             if (_syncing || _controller == null || combo.SelectedItem is not ComboBoxItem item) return;
             _controller.Set(key, item.Tag?.ToString() ?? "");
-            if (key == "ai.chat_model") { _modelDebounce.Stop(); RequestModelRefresh(); }
+            if (key is "ai.chat_model" or AdminIntegrationsSettings.UnderstoryModel) { _modelDebounce.Stop(); RequestModelRefresh(); }
             _ = CommitFieldAsync(key);
         };
-        return Field(key, label, "Choose a suggestion or enter a model name. ChatGPT requires an available account model.", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { input, combo } });
+        return new() { Orientation = Orientation.Horizontal, Spacing = 8, Children = { input, combo } };
     }
     private void UpdateChoices()
     {
@@ -225,24 +240,29 @@ public sealed partial class AdminIntegrationsPage
             if (!_fields.TryGetValue(key, out var element) || element is not ComboBox combo) continue;
             var choices = new List<(string, string)> { ("", "None") };
             choices.AddRange(_providers.Where(provider => provider.Capabilities.Contains(capability)).Select(provider => (provider.Id, provider.Name)));
-            if (key == "ai.text_provider_id" && (_capabilities?.ChatGptSignIn == true || Value("ai.auth_mode") == "chatgpt")) choices.Add(("__chatgpt", "ChatGPT plan"));
+            if (key == "ai.text_provider_id" && (CanChooseChatGpt || Value("ai.auth_mode") == "chatgpt")) choices.Add(("__chatgpt", "ChatGPT plan"));
             var current = Value(key);
             if (current != "" && !choices.Any(item => item.Item1 == current)) choices.Add((current, "Unavailable provider (choose another)"));
             choices.Add(("__add", "Add provider…")); SetChoices(combo, choices);
         }
-        if (_fields.GetValueOrDefault("ai.reasoning_effort") is ComboBox reasoning)
+        foreach (var (reasoningKey, tierKey, capabilities) in new[] { ("ai.reasoning_effort", "ai.service_tier", _capabilities),
+            (AdminIntegrationsSettings.UnderstoryReasoning, AdminIntegrationsSettings.UnderstoryTier, CurrentUnderstoryCapabilities) })
         {
-            var levels = new List<(string, string)> { ("", "Default") }; levels.AddRange((_capabilities?.ReasoningLevels ?? []).Select(level => (level, level)));
-            var value = Value("ai.reasoning_effort"); if (value != "" && !levels.Any(choice => choice.Item1 == value)) levels.Add((value, value + " (unsupported)"));
-            SetChoices(reasoning, levels);
+            if (_fields.GetValueOrDefault(reasoningKey) is ComboBox reasoning)
+            {
+                var levels = new List<(string, string)> { ("", "Default") }; levels.AddRange((capabilities?.ReasoningLevels ?? []).Select(level => (level, level)));
+                var value = Value(reasoningKey); if (value != "" && !levels.Any(choice => choice.Item1 == value)) levels.Add((value, capabilities == null ? value : value + " (unsupported)"));
+                SetChoices(reasoning, levels);
+            }
+            if (_fields.GetValueOrDefault(tierKey) is ComboBox service)
+                SetChoices(service, AdminIntegrationPolicy.ServiceTierChoices(capabilities?.ServiceTiers,
+                    _controller?.State.PersistedValues.GetValueOrDefault(tierKey, "") ?? "", Value(tierKey))
+                    .Select(tier => (tier, tier switch { "" => "Default", "priority" => "Fast/Priority", "ultrafast" => "Ultrafast", _ => tier })));
         }
-        if (_fields.GetValueOrDefault("ai.service_tier") is ComboBox service)
-            SetChoices(service, AdminIntegrationPolicy.ServiceTierChoices(_capabilities?.ServiceTiers,
-                _controller?.State.PersistedValues.GetValueOrDefault("ai.service_tier", "") ?? "", Value("ai.service_tier"))
-                .Select(tier => (tier, tier switch { "" => "Default", "priority" => "Fast/Priority", "ultrafast" => "Ultrafast", _ => tier })));
-        foreach (var (key, providerKey, kind) in new[] { ("ai.chat_model", "ai.text_provider_id", "chat"), ("ai.asr_model", "ai.speech_provider_id", "speech"), ("recommendations.embedding_model", "recommendations.embedding_provider_id", "embeddings") })
+        foreach (var (key, providerKey, kind) in new[] { ("ai.chat_model", "ai.text_provider_id", "chat"), (AdminIntegrationsSettings.UnderstoryModel, "ai.text_provider_id", "chat"), ("ai.asr_model", "ai.speech_provider_id", "speech"), ("recommendations.embedding_model", "recommendations.embedding_provider_id", "embeddings") })
         {
             if (!_modelPickers.TryGetValue(key, out var combo)) continue;
+            if (key == AdminIntegrationsSettings.UnderstoryModel && Value("ai.auth_mode") == "chatgpt") { SetUnderstoryPlanChoices(combo); continue; }
             var choices = key == "ai.chat_model" && Value("ai.auth_mode") == "chatgpt" ? _accountModels.Select(model => (model.Id, model.Name))
                 : (_models.GetValueOrDefault(Value(providerKey)) ?? []).Where(model => model.Kind == kind).Select(model => (model.Id, model.Id));
             SetChoices(combo, choices);

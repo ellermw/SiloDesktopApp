@@ -172,10 +172,13 @@ public partial class PlaybackApi
         => RoomRequestAsync(HttpMethod.Post, RoomPath(roomId) + "/suggestions/promote",
             new Dictionary<string, object?> { ["suggestion_id"] = suggestionId }, RoomProof(roomToken), ct);
 
-    public async Task<PlaybackControlTicket> CreateRoomControlTicketAsync(string roomId, string roomToken, CancellationToken ct = default)
+    public Task<PlaybackControlTicket> CreateRoomControlTicketAsync(string roomId, string roomToken, CancellationToken ct = default)
+        => CreateRoomControlTicketAsync(client.CaptureIdentityContext(), roomId, roomToken, ct);
+
+    public async Task<PlaybackControlTicket> CreateRoomControlTicketAsync(ApiIdentityContext authority, string roomId, string roomToken, CancellationToken ct = default)
     {
-        var authority = client.CaptureContext();
-        var ticket = await client.SendRequestAsync<PlaybackControlTicket>(HttpMethod.Post, RoomPath(roomId) + "/ws-ticket", null, RoomProof(roomToken), ct).ConfigureAwait(false);
+        var ticket = await client.SendIdentityBoundRequestAsync<PlaybackControlTicket>(authority, HttpMethod.Post,
+            RoomPath(roomId) + "/ws-ticket", null, ct, RoomProof(roomToken)).ConfigureAwait(false);
         EnsureAuthority(authority);
         if (ticket.Protocol != "silo.room.v2" || string.IsNullOrWhiteSpace(ticket.Ticket))
             throw new InvalidOperationException("Invalid Watch Together socket ticket.");

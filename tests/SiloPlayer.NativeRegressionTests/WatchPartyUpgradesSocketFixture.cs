@@ -19,12 +19,14 @@ internal static class WatchPartyUpgradesSocketFixture
         var origin = $"http://127.0.0.1:{port}";
         listener.Prefixes.Add(origin + "/");
         listener.Start();
-        using var http = new HttpClient(new RoomWire());
+        var wire = new RoomWire();
+        using var http = new HttpClient(wire);
         var api = new SiloApiClient(http);
         api.SetBaseUrl(origin);
+        api.SetAccessToken("fixture-access");
         api.SetProfile("profile");
         using var room = new WatchTogetherRoomViewModel(new PlaybackApi(api), api);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         await room.LoadCapabilitiesAsync();
         await room.InitializeAsync("room", "fixture-proof");
         async Task<WebSocket> OpenAsync()
@@ -90,6 +92,79 @@ internal static class WatchPartyUpgradesSocketFixture
             Require(await change.WaitAsync(deadline.Token) == (order != "conflict"), "Change title accepted the wrong lobby or lost a matching one.");
         }
         Program.Log("PASS: Watch Party preparation negotiation on connect/reconnect, activity and correlated row dismissal/undo.");
+
+        // Official #7004: the sign-in runs out while the server is briefly away. The socket closes, the renewal gets no answer, so the next ticket is
+        // refused with a 401 that stands; and a permission change moves the request context meanwhile. The party goes on over a new connection.
+        api.SetTokenRefresher(_ => Task.FromResult(false));
+        wire.RefusedTickets = 2;
+        api.InvalidateAccessContext();
+        await second.CloseOutputAsync((WebSocketCloseStatus)4003, "credential expired", deadline.Token);
+        using var third = await OpenAsync();
+        await ReceiveTypeAsync(third, "party_features", deadline.Token);
+        Require(wire.RefusedTickets == 0, "The party came back without asking for its ticket again.");
+        api.InvalidateAccessContext();
+        // The room says it is connected a moment after its first message went out.
+        while (room.ConnectionState != "connected") await Task.Delay(20, deadline.Token);
+        var kept = room.SetPickerHiddenAsync(shared: false, "episode", hidden: true);
+        var sent = await ReceiveTypeAsync(third, "hide_personal", deadline.Token);
+        await SendAsync(third, new { type = "snapshot", room = new { room_id = "room", phase = "lobby",
+            selection_revision = 6, selected_content_id = "new-title" } }, deadline.Token);
+        await SendAsync(third, new { type = "party_result", action = "hide_personal", request_id = sent.GetProperty("request_id").GetString(), ok = true }, deadline.Token);
+        Require(await kept.WaitAsync(deadline.Token), "A permission change made the room connection deaf.");
+        bool CanAdopt() => (bool)room.GetType().GetProperty("CanAdoptRoom",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(room)!;
+        Require(room.Room?.SelectedContentId == "new-title" && CanAdopt() && room.ConnectionState == "connected",
+            "A new staged title or a return to the room lost ownership after a permission change.");
+        // Another profile is another viewer: that connection ends and does not come back.
+        var asked = wire.Tickets;
+        api.SetProfile("someone-else");
+        await third.CloseOutputAsync((WebSocketCloseStatus)4003, "credential expired", deadline.Token);
+        await Task.Delay(1500, deadline.Token);
+        Require(wire.Tickets == asked, "The room connection was opened again for another profile.");
+        Program.Log("PASS: Watch Party stays connected through an unanswered sign-in renewal and a permission change, and ends with its profile.");
+
+        async Task<WebSocket> RejoinAsync()
+        {
+            await room.InitializeAsync("room", "fixture-proof");
+            var socket = await OpenAsync();
+            await ReceiveTypeAsync(socket, "party_features", deadline.Token);
+            while (room.ConnectionState != "connected") await Task.Delay(20, deadline.Token);
+            return socket;
+        }
+
+        api.SetProfile("profile");
+        using var fourth = await RejoinAsync();
+        wire.RefusalStatus = HttpStatusCode.Gone;
+        wire.RefusedTickets = 1;
+        await fourth.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "missed room end", deadline.Token);
+        while (room.ConnectionState != "disconnected") await Task.Delay(20, deadline.Token);
+        Require(room.ClosedReason == "room_closed" && !CanAdopt(), "A terminal ticket refusal left a reusable room.");
+
+        using var fifth = await RejoinAsync();
+        Require(room.ClosedReason == null && CanAdopt(), "Reopening the room retained the terminal refusal.");
+        var renewals = 0;
+        api.SetTokenRefresher(_ =>
+        {
+            Interlocked.Increment(ref renewals);
+            api.SetAccessToken("fixture-renewed");
+            return Task.FromResult(true);
+        });
+        asked = wire.Tickets;
+        wire.RefusalStatus = HttpStatusCode.Unauthorized;
+        wire.RefusedTickets = 2;
+        await fifth.CloseOutputAsync((WebSocketCloseStatus)4003, "credential expired", deadline.Token);
+        while (room.ConnectionState != "disconnected") await Task.Delay(20, deadline.Token);
+        Require(wire.Tickets == asked + 2 && renewals == 1 && api.AccessToken == "fixture-renewed",
+            "A rejected ticket replay did not stop after one successful renewal.");
+
+        using var sixth = await RejoinAsync();
+        asked = wire.Tickets;
+        api.SetProfile("replacement");
+        Require(!await room.SetPickerHiddenAsync(false, "episode", true).WaitAsync(TimeSpan.FromSeconds(1), deadline.Token),
+            "The replacement profile used the previous profile's socket.");
+        while (room.ConnectionState != "disconnected") await Task.Delay(20, deadline.Token);
+        Require(!CanAdopt() && wire.Tickets == asked, "The old socket survived a send by another profile.");
+        Program.Log("PASS: Watch Party retires terminal tickets, rejected refresh replays and outbound sockets owned by another profile.");
     }
 
     private static async Task<JsonElement> ReceiveTypeAsync(WebSocket socket, string type, CancellationToken ct)
@@ -126,8 +201,26 @@ internal static class WatchPartyUpgradesSocketFixture
 
     private sealed class RoomWire : HttpMessageHandler
     {
+        private int _refused, _tickets;
+        internal HttpStatusCode RefusalStatus = HttpStatusCode.Unauthorized;
+        internal int RefusedTickets { get => Volatile.Read(ref _refused); set => Volatile.Write(ref _refused, value); }
+        internal int Tickets => Volatile.Read(ref _tickets);
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/ws-ticket", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref _tickets);
+                if (RefusedTickets > 0)
+                {
+                    Interlocked.Decrement(ref _refused);
+                    return Task.FromResult(new HttpResponseMessage(RefusalStatus)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new { title = RefusalStatus.ToString(), status = (int)RefusalStatus }), Encoding.UTF8, "application/problem+json"),
+                        RequestMessage = request,
+                    });
+                }
+            }
             var body = request.RequestUri!.AbsolutePath switch
             {
                 "/api/v2/watch-together/capabilities" => """{"allowed":true,"state":"available","party_upgrades":true}""",

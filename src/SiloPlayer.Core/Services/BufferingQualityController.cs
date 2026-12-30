@@ -68,7 +68,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     private BufferingObservation? _lastObservation;
     private string? _lastQuality;
     private long? _outageEndedAt;
-    private long? _longEnded;
+    private int? _candidateThroughputKbps, _stallThroughputKbps, _promptThroughputKbps;
     private enum RecoveryWait { None, Renderer, Data, Excluded }
     private RecoveryWait _cleanWait;
     private readonly Queue<BufferingObservation> _pendingWatchdogs = new();
@@ -80,7 +80,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     private long? _cleanStallAt;
     private bool _cleanPlaying, _cleanPaused, _cleanOutage;
     private bool _summaryEnded;
-    private readonly Queue<long> _stalls = new();
+    private readonly Queue<(long Ended, bool IsLong, int? ThroughputKbps)> _stalls = new();
     public void Adopt(BufferingQualityPlan plan, long atMs)
     {
         if (plan.AdoptionId == Plan?.AdoptionId) return;
@@ -98,8 +98,9 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         _cleanStallAt = null;
         _cleanPlaying = _cleanPaused = _cleanOutage = false;
         RestartCleanWindow();
-        _last = atMs; _grace = _startupGrace = atMs + 10000; _stall = null; _stalls.Clear(); _longEnded = null;
+        _last = atMs; _grace = _startupGrace = atMs + 10000; _lastObservation = null;
         _paused = _waiting = _rendererWait = false; Pill = null; _blocked = 0;
+        ResetHistory(atMs);
         if (pending && !_pendingRestore)
         {
             if (plan.DeliveredKbps >= _pendingBitrate || plan.ReductionUnavailable)
@@ -115,6 +116,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         RecordRecovery(sample, native: false, cacheTransitionPending);
         // Native transitions may already have accounted for this jump on the recovery clock.
         if (qualityPositionJump) sample = sample with { Seeking = true };
+        var previous = _lastObservation;
         _lastObservation = sample;
         var now = sample.AtMs; var delta = Math.Max(0, now - _last); _last = now;
         var skipMeasurement = sample.Seeking || !double.IsFinite(sample.BufferedSeconds);
@@ -122,8 +124,9 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         { _grace = Math.Max(_grace, now + 6000); _outageEndedAt = now; _outage = false; }
         Summary.BufferingMode = Mode;
         if (!_paused && !_waiting && _played) Summary.PlayedMs += delta;
-        if (sample.MeasuredKbps is >= 100 and <= 1000000 && !sample.Paused && !skipMeasurement && !sample.Outage)
-            Summary.ThroughputKbps = sample.MeasuredKbps;
+        var measured = ValidThroughput(sample.MeasuredKbps);
+        if (measured != null && !sample.Paused && !skipMeasurement && !sample.Outage)
+            Summary.ThroughputKbps = measured;
         if (Pill != null && !sample.Paused && !sample.Obscured)
         {
             PillRemainingMs -= delta;
@@ -155,25 +158,46 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
                 _rendererWait = true;
             }
             if (_rendererWait && sample.BufferedSeconds <= 1) _rendererWait = false;
-            if (!_rendererWait) _stall ??= Math.Max(now, _grace);
+            if (!_rendererWait)
+            {
+                _stall ??= Math.Max(now, _grace);
+                // Both edges of a burst can include silence. Only trust a waiting
+                // interval with valid rates on both sides in this stall.
+                if (measured != null && previous is { Waiting: true } && previous.AtMs >= _stall &&
+                    previous.AtMs < now && ValidThroughput(previous.MeasuredKbps) != null)
+                {
+                    if (_candidateThroughputKbps is int confirmed) _stallThroughputKbps = confirmed;
+                    _candidateThroughputKbps = measured;
+                }
+                else _candidateThroughputKbps = null;
+            }
             _waiting = true;
         }
         else
         {
+            // A fast resume can follow a partly silent burst, so only a slow resume confirms the last waiting interval.
+            if (measured < Plan?.DeliveredKbps && previous is { Waiting: true } && previous.AtMs < now &&
+                _candidateThroughputKbps is int confirmed) _stallThroughputKbps = confirmed;
             FinishStall(now, true); _waiting = _rendererWait = false; _played = true;
         }
-        while (_stalls.TryPeek(out var ended) && now - ended >= 120000) _stalls.Dequeue();
+        while (_stalls.TryPeek(out var ended) && now - ended.Ended >= 120000) _stalls.Dequeue();
         if (Plan == null || _room || _answered || _pendingAt != null || Pill != null || now < _blocked ||
             (!_played && (sample.MeasuredKbps == null || sample.MeasuredKbps >= Plan.DeliveredKbps))) return null;
-        if (_stalls.Count < 2 && !(_stall is long start && now - start >= 6000) && !(_longEnded is long l && now - l < 120000)) return null;
+        var longStall = _stall is long start && now - start >= 6000;
+        if (!longStall && _stalls.Count < 2 && !(_stalls.TryPeek(out var only) && only.IsLong)) return null;
         if (Mode == "never") { Summary.BufferingAction = "ignored"; return null; }
         if (LowerRung() == null || (Plan.Quality == "auto" && Plan.DeliveredKbps * 7 / 10 < 100))
         { _blocked = now + 300000; Summary.BufferingAction = "cant_lower"; if (_cantLowerShown) return null; _cantLowerShown = true; return new("cant_lower"); }
-        if (Mode == "always" && Plan.Quality == "auto") return Lower(now, true);
+        // A long stall stands on its own. For short stalls use the last valid rate in
+        // the counted window, not the playback sample that ended the wait.
+        var throughput = longStall ? _stallThroughputKbps
+            : _stalls.LastOrDefault(s => s.IsLong || s.ThroughputKbps != null).ThroughputKbps;
+        if (Mode == "always" && Plan.Quality == "auto") return Lower(now, true, throughput);
         if (now < _reoffer) return null;
+        _promptThroughputKbps = throughput;
         Pill = "prompt"; PillRemainingMs = 15000; return new("prompt");
     }
-    public BufferingQualityAction? Accept(long now) => Pill == "prompt" ? Lower(now, false) : null;
+    public BufferingQualityAction? Accept(long now) => Pill == "prompt" ? Lower(now, false, _promptThroughputKbps) : null;
     public void Keep() { if (Pill == "prompt") { _answered = true; Summary.BufferingAction = "kept"; } Pill = null; }
     public BufferingQualityAction? Restore(long now)
     {
@@ -188,7 +212,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         if (Plan?.Quality != "auto" || Mode != "always" || _answered || _pendingAt != null || _room || now < _blocked ||
             (_outageEndedAt is long recovered && now - recovered < 6000) ||
             _lastObservation is not { Paused:false, Seeking:false, Outage:false, WatchParty:false, MeasuredKbps: int rate } || rate >= Plan.DeliveredKbps || LowerRung() == null) return null;
-        return Lower(now, true);
+        return Lower(now, true, _stallThroughputKbps);
     }
     public void ReplanFailed(bool unsent) { if (unsent) { _pendingAt = null; KeptEstimateKbps = null; } }
     // Native cache transitions and the watchdog share one clock and one set of
@@ -370,23 +394,33 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         var ceiling = Math.Min(named is > 0 ? named.Value : int.MaxValue, Plan?.DeliveredKbps ?? 0);
         return Plan?.Qualities.Where(q => !q.PreservesSource && q.BitrateKbps > 0 && q.BitrateKbps < ceiling).OrderByDescending(q => q.BitrateKbps).FirstOrDefault();
     }
-    private BufferingQualityAction? Lower(long now, bool undo)
+    private static int? ValidThroughput(int? rate) => rate is >= 100 and <= 1000000 ? rate : null;
+    private BufferingQualityAction? Lower(long now, bool undo, int? throughputKbps)
     {
         var rung = LowerRung(); if (Plan == null || rung == null) return null;
         Pill = null; _pendingAt = now; _pendingBitrate = Plan.DeliveredKbps; _pendingUndo = undo; _pendingRestore = false;
         Summary.BufferingAction = undo ? "lowered" : "accepted";
         if (Plan.Quality != "auto") return new("replan", new(rung.Label));
         KeptEstimateKbps = Plan.DeliveredKbps * 7 / 10;
-        return new("replan", new("auto", KeptEstimateKbps, "observed_rebuffer", Summary.ThroughputKbps));
+        // Only media that arrived more slowly than it plays shows a slow link, and teaches the server a limit for this device. Without that the stall
+        // may have been the server's: the server plans under the estimate and learns nothing (official #6921).
+        return throughputKbps is int arrived && arrived < Plan.DeliveredKbps
+            ? new("replan", new("auto", KeptEstimateKbps, "observed_rebuffer", arrived))
+            : new("replan", new("auto", KeptEstimateKbps));
     }
-    private void ResetHistory(long now) { _stalls.Clear(); _longEnded = null; _stall = _waiting ? Math.Max(now, _grace) : null; }
+    private void ResetHistory(long now)
+    {
+        _stalls.Clear();
+        _candidateThroughputKbps = _stallThroughputKbps = null;
+        _stall = _waiting ? Math.Max(now, _grace) : null;
+    }
     private void FinishStall(long now, bool count)
     {
         if (_stall is not long start) return;
         var duration = Math.Max(0, now - start);
         Summary.RecordStall(duration, count);
-        if (duration >= 1000 && count) _stalls.Enqueue(now);
-        if (count && duration >= 6000) _longEnded = now;
+        if (duration >= 1000 && count) _stalls.Enqueue((now, duration >= 6000, _stallThroughputKbps));
+        _candidateThroughputKbps = _stallThroughputKbps = null;
         _stall = null;
     }
     private void FinishRecoveryStall(long now, bool count)

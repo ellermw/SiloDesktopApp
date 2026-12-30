@@ -245,7 +245,7 @@ public sealed class AdminInsightsAiTests
         var band = Assert.Single(P.Chart(data, P.Direction.Total, P.Split.Feature)!.Bands);
         Assert.Equal(("vision", "Other"), (band.Key, band.Label));
         Assert.Equal("Other", P.FeatureRows(data)[0].Feature);
-        Assert.Equal(["Subtitle Translation", "Metadata Translation", "Subtitle Transcription", "Recommendations & Search", "Watch Companion Recaps", "Watch Companion Ask", "Other"],
+        Assert.Equal(["Subtitle Translation", "Metadata Translation", "Subtitle Transcription", "Recommendations & Search", "Understory Recaps", "Understory Ask", "Other"],
             new[] { "subtitle_translation", "metadata_translation", "transcription", "embeddings", "dialogue_recap", "dialogue_ask", "other" }.Select(P.FeatureLabel));
     }
 

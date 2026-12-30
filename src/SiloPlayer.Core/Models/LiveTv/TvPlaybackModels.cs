@@ -14,6 +14,8 @@ public sealed record TvPlayCapabilities
     public List<string>? SupportedModes { get; init; }
     public double? TimeshiftWindowSeconds { get; init; }
     public bool? LiveHevc { get; init; }
+    public bool? LiveDirect { get; init; }
+    public bool? LiveQuickStart { get; init; }
     public bool? LiveStallReports { get; init; }
     public double? LiveBufferDefaultSeconds { get; init; }
     public string? Revision { get; init; }
@@ -197,8 +199,8 @@ public static class TvPlaySessionStates
 }
 
 /// <summary>
-/// A live session. <see cref="MasterUrl"/> carries the session's grant in its path: whoever has it
-/// has the stream, so it is never logged or shown, and <see cref="ToString"/> leaves it out.
+/// A live session. Both delivery addresses carry the session's grant in the path. Never log or
+/// show either of them. <see cref="ToString"/> deliberately omits them.
 /// </summary>
 public sealed record TvPlaySession
 {
@@ -206,6 +208,10 @@ public sealed record TvPlaySession
     public string? ChannelId { get; init; }
     public string State { get; init; } = "";
     public string? MasterUrl { get; init; }
+    public string? Delivery { get; init; }
+    public string? StreamUrl { get; init; }
+    public bool IsDirect => Delivery == "direct";
+    public string? MediaUrl => IsDirect ? StreamUrl : MasterUrl;
     public double HeartbeatIntervalSeconds { get; init; } = 15;
     public double TimeshiftWindowSeconds { get; init; }
     public double? LiveOffsetSeconds { get; init; }

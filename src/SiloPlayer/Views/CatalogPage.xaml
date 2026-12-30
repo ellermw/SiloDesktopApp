@@ -6,6 +6,7 @@
     xmlns:helpers="using:SiloPlayer.Helpers"
     xmlns:controls="using:SiloPlayer.Controls"
     xmlns:models="using:SiloPlayer.Core.Models.Home"
+    xmlns:wrapped="using:SiloPlayer.Views.WrappedStory"
     Background="{StaticResource AppBackgroundBrush}"
     SizeChanged="Page_SizeChanged">
 
@@ -25,6 +26,7 @@
                 <TextBlock x:Name="PageTitleText" Text="Catalog" Style="{StaticResource PageHeaderTitleStyle}" />
                 <TextBlock x:Name="PageSubtitleText" MinHeight="22.75" Style="{StaticResource PageHeaderSubtitleStyle}" AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
+            <wrapped:WrappedLauncher x:Name="WrappedButton" />
         </controls:PageHeaderPanel>
 
         <Border x:Name="WatchlistTabs" Grid.Row="1" Visibility="Collapsed" Margin="40,0,40,24" Height="36"

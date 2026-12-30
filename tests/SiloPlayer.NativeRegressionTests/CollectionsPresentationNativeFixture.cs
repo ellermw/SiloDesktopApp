@@ -39,8 +39,10 @@ internal static partial class CollectionsPresentationNativeFixture
         var catalog = new CatalogApi(client); var collections = new CollectionsApi(client); var settings = new SettingsApi(client);
         var presentation = new UICustomizationService(settings); var overlays = new CardOverlayService(settings); var navigation = new NavigationService();
         using var events = new EventChannelClient(client, auth); using var images = new ImageService(Path.Combine(Program.ResultDirectory, "collections-images"));
+        var toastService = new ToastService(); var toasts = new ToastContainer();
         serviceField.SetValue(null, new Services(previous, new()
         {
+            [typeof(ToastService)] = () => toastService,
             [typeof(SiloApiClient)] = () => client, [typeof(AuthService)] = () => auth, [typeof(CatalogApi)] = () => catalog, [typeof(CollectionsApi)] = () => collections,
             [typeof(AuthApi)] = () => new AuthApi(client), [typeof(SettingsApi)] = () => settings, [typeof(NavigationService)] = () => navigation,
             [typeof(SettingsService)] = () => new SettingsService(Path.Combine(Program.ResultDirectory, "collections-settings")),
@@ -63,6 +65,9 @@ internal static partial class CollectionsPresentationNativeFixture
             await fixture.LongTitleViewportAsync();
             await fixture.HeroMoreActionsAsync();
             await fixture.CollectionPickerPartialFailuresAsync();
+            parent.Children.Add(toasts); toastService.Register(toasts, parent.DispatcherQueue);
+            await fixture.DefaultSortAsync(toasts);
+            toastService.Unregister();
         }
         finally { parent.Children.Clear(); await Task.Delay(100); serviceField.SetValue(null, previous); }
     }
@@ -1062,6 +1067,15 @@ internal static partial class CollectionsPresentationNativeFixture
         internal readonly List<string> Paths = [];
         internal object? PersonalSnapshot;
         private readonly List<object> _groups = [];
+        private readonly Dictionary<string, object> _sortConfigs = [];
+        /// <summary>The sort the profile saved for the collection; the catalog answers with it, else with the creator's.</summary>
+        internal (string Field, string Order)? SavedSort;
+        internal bool FailSortReset;
+        internal TaskCompletionSource<bool>? SortResetGate, SortSaveGate;
+        internal readonly List<string> SortWrites = [];
+        internal int CatalogCount { get { lock (SyncRequests) return CatalogRequests.Count; } }
+        internal string LastCatalogQuery { get { lock (SyncRequests) return CatalogRequests.LastOrDefault() ?? ""; } }
+        internal void DefaultSort(string id, string field, string order) => _sortConfigs[id] = new { field, order };
         private int _own, _shared, _libraries;
 
         internal int TabReads(int libraryId) { lock (_tabReads) return _tabReads.GetValueOrDefault(libraryId); }
@@ -1075,6 +1089,7 @@ internal static partial class CollectionsPresentationNativeFixture
             BackdropRequests.Clear(); _described.Clear(); _groups.Clear(); PersonalSnapshot = null; lock (Paths) Paths.Clear();
             Imports = true; FailLibraries = FailSync = FailDelete = false; FirstOwnType = null; NoPosterId = null; SyncStatus = "success"; SyncMessage = ""; SyncGate = DeleteGate = null; SnapshotReads = 0;
             lock (SyncRequests) { SyncRequests.Clear(); DeleteRequests.Clear(); CatalogRequests.Clear(); }
+            _sortConfigs.Clear(); SavedSort = null; FailSortReset = false; SortResetGate = SortSaveGate = null; SortWrites.Clear();
         }
         internal void Described(string id, int libraryId, string description, bool backdrop) => _described[id] = (libraryId, description, backdrop);
 
@@ -1144,6 +1159,25 @@ internal static partial class CollectionsPresentationNativeFixture
                 if (FailSync) return Reply(new { message = "sync unavailable" }, HttpStatusCode.ServiceUnavailable);
                 body = new { status = SyncStatus, message = SyncMessage, items_matched = 9, items_unmatched = 0 };
             }
+            else if (path == "/api/v2/collections/sort-preference")
+            {
+                if (request.Method == HttpMethod.Delete)
+                {
+                    SortWrites.Add("DELETE " + request.RequestUri.PathAndQuery);
+                    if (SortResetGate != null) await SortResetGate.Task;
+                    if (FailSortReset) return Reply(new { message = "reset refused" }, HttpStatusCode.ServiceUnavailable);
+                    SavedSort = null;
+                }
+                else
+                {
+                    var written = await request.Content!.ReadAsStringAsync(ct);
+                    SortWrites.Add("PUT " + written);
+                    if (SortSaveGate != null) await SortSaveGate.Task;
+                    using var payload = JsonDocument.Parse(written);
+                    SavedSort = (payload.RootElement.GetProperty("field").GetString()!, payload.RootElement.GetProperty("order").GetString()!);
+                }
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
             else if (request.Method == HttpMethod.Delete && path.StartsWith("/api/v2/collections/"))
             {
                 lock (SyncRequests) DeleteRequests.Add(path + " if-match=" + string.Join(",", request.Headers.IfMatch.Select(tag => tag.Tag)));
@@ -1168,7 +1202,7 @@ internal static partial class CollectionsPresentationNativeFixture
                     {
                         id, title = "Described " + id, item_count = 6, description = described.Description,
                         backdrop_url = described.Backdrop ? Origin + "/backdrop/" + id + ".png?sig=wide" : "", backdrop_thumbhash = described.Backdrop ? SampleThumbhash : "",
-                        poster_url = Origin + "/poster/" + id + ".png",
+                        poster_url = Origin + "/poster/" + id + ".png", sort_config = _sortConfigs.GetValueOrDefault(id),
                     });
                 body = new { library_id = libraryId, collections = cards, groups = Array.Empty<object>() };
             }
@@ -1186,7 +1220,9 @@ internal static partial class CollectionsPresentationNativeFixture
             else if (path == "/api/v2/catalog")
             {
                 lock (SyncRequests) CatalogRequests.Add(request.RequestUri.Query);
-                body = new { items = Enumerable.Range(0, 6).Select(n => new { content_id = "item-" + n, title = "Collection title " + n, type = "movie", year = 2020 + n }).ToArray(), total = 6, total_exact = true, page = new { has_more = false } };
+                var effective = SavedSort is { } saved && !request.RequestUri.Query.Contains("sort=") ? new { field = saved.Field, order = saved.Order }
+                    : !request.RequestUri.Query.Contains("sort=") ? _sortConfigs.Values.FirstOrDefault() : null;
+                body = new { items = Enumerable.Range(0, 6).Select(n => new { content_id = "item-" + n, title = "Collection title " + n, type = "movie", year = 2020 + n }).ToArray(), total = 6, total_exact = true, page = new { has_more = false }, effective_sort = effective };
             }
             else if (path == "/api/v2/catalog/filters") body = new { genres = Array.Empty<string>() };
             else if (request.Method == HttpMethod.Put && path.StartsWith("/api/v2/settings/values/"))

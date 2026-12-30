@@ -279,7 +279,7 @@ internal static class ProfilesMetadataNativeFixture
             await MediaParityNativeFixture.CaptureAsync(dialog, $"profiles-metadata-{type}.png");
             Click(Descendants(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton"));
             await Until(() => dialog.HasSaved); await showing;
-            Check(wire.MetadataBody.GetProperty("locked_fields").EnumerateArray().Select(v => v.GetInt32()).SequenceEqual((type == "episode" ? new[] { 0, 7, 13 } : new[] { 0, 13 }).Concat(preservedLocks).Order()), "Child metadata PATCH lacks exact locks.");
+            Check(wire.MetadataBody.GetProperty("lock_fields").EnumerateArray().Select(v => v.GetInt32()).SequenceEqual(type == "episode" ? new[] { 0, 7, 13 } : new[] { 0, 13 }) && !wire.MetadataBody.TryGetProperty("locked_fields", out _), "Child metadata PATCH lacks exact locks.");
         }
         finally { dialog.Hide(); await showing; await Task.Delay(80); }
         wire.MetadataOrder.Clear();
@@ -438,7 +438,7 @@ internal static class ProfilesMetadataNativeFixture
             {
                 var body = JsonSerializer.Deserialize<JsonElement>(await request.Content.ReadAsStringAsync(ct));
                 if (path.StartsWith("/api/v2/profiles")) { ProfileBody = body; return Json(new { id = "primary", name = "Entered name", is_primary = true }); }
-                if (path.EndsWith("/metadata")) { MetadataBody = body; MetadataOrder.Add("PATCH:" + string.Join(",", body.GetProperty("locked_fields").EnumerateArray().Select(v => v.GetInt32()))); return Json(new { content_id = "child", type = "episode", title = "Child edit" }); }
+                if (path.EndsWith("/metadata")) { MetadataBody = body; MetadataOrder.Add("PATCH:" + (body.TryGetProperty("locked_fields", out var whole) ? string.Join(",", whole.EnumerateArray().Select(v => v.GetInt32())) : "changes")); return Json(new { content_id = "child", type = "episode", title = "Child edit" }); }
                 if (path.EndsWith("/refresh-metadata")) { MetadataOrder.Add("POST:" + body.GetProperty("mode").GetString()); return Json(new { id = "fixture-job", state = "queued" }); }
                 if (path.EndsWith("/match/search")) { SearchBody = body; Searches++; return Json(new { candidates = Array.Empty<object>() }); }
             }

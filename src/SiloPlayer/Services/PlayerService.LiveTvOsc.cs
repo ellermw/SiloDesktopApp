@@ -16,6 +16,7 @@ public partial class PlayerService
     // Sweep only our two-slot bitmap names, while the app owns the single-instance mutex.
     internal static void ClearLiveArtwork()
     {
+        _ = Task.Run(() => LiveDirectRewind.Clear(PlaybackArtworkDirectory("LiveTvRewind")));
         try
         {
             var directory = PlaybackArtworkDirectory("LiveTv");
@@ -82,7 +83,7 @@ public partial class PlayerService
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
-        public void Load(string url, long load) => InLine(mpv =>
+        public void Load(string url, long load, bool direct) => InLine(mpv =>
         {
             // A program before it was played with its own tracks: a stream has others.
             if (Interlocked.Exchange(ref player._tvTracksChosen, 0) != 0)
@@ -90,7 +91,11 @@ public partial class PlayerService
                 mpv.SetProperty("aid", "auto");
                 mpv.SetSubtitleTrack(0);
             }
-            mpv.LoadLive(url, load);
+            mpv.LoadLive(url, load, direct);
+        });
+        public void SelectLiveCaptions(string url) => InLine(mpv =>
+        {
+            if (mpv.IsCurrentInput(url)) mpv.SelectLiveCaptions();
         });
         public void SetPaused(bool paused) => InLine(mpv =>
         {
@@ -107,6 +112,20 @@ public partial class PlayerService
             ? mpv.GetPropertyDouble("time-pos") : null;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
         public bool HasVideo => player._mpv?.GetPropertyText("vid") != "no";
+
+        private int _checkingVideo;
+        private string? _soundAlone;
+
+        public bool HasDirectVideo(string url)
+        {
+            if (Interlocked.Exchange(ref _checkingVideo, 1) == 0)
+                _ = InLine(mpv =>
+                {
+                    if (mpv.IsCurrentInput(url))
+                        Volatile.Write(ref _soundAlone, mpv.GetPropertyText("vid") == "no" ? url : null);
+                }).ContinueWith(_ => Volatile.Write(ref _checkingVideo, 0), TaskScheduler.Default);
+            return Volatile.Read(ref _soundAlone) != url;
+        }
 
         public Task<LivePlayerReading> ReadPlayerAsync()
         {

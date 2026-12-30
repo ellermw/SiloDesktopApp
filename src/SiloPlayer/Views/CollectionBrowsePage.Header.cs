@@ -123,6 +123,8 @@ public sealed partial class CollectionBrowsePage
         CollectionEditButton.Visibility = header.Access.Kind == CollectionPageAccessKind.Manage && _currentArgs is { IsUserCollection: true } ? Visibility.Visible : Visibility.Collapsed;
         CollectionAddToHomeButton.Visibility = header.Access.Kind == CollectionPageAccessKind.ReadOnly ? Visibility.Visible : Visibility.Collapsed;
         UpdateMoreMenu(header.Access);
+        // The header may arrive after the first items: the sort menu gains or loses its Default choice.
+        RefreshSortChoices();
         UpdateHeroLayout(new Windows.Foundation.Size(ActualWidth, ActualHeight));
         UpdateCollectionTitleShadow();
     }

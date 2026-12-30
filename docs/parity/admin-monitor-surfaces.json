@@ -540,6 +540,7 @@
     "src/SiloPlayer/Views/Admin/AdminIntegrationsPage.Providers.cs",
     "src/SiloPlayer/Views/Admin/AdminIntegrationsPage.ChatGpt.cs",
     "src/SiloPlayer/Views/Admin/AdminIntegrationsPage.Status.cs",
+    "src/SiloPlayer/Views/Admin/AdminIntegrationsPage.Understory.cs",
     "src/SiloPlayer/Views/Admin/AdminIntegrationsPage.xaml",
     "src/SiloPlayer.Core/Services/Admin/AdminEmailSettingsController.cs",
     "src/SiloPlayer.Core/Api/AdminNotificationSettingsApi.cs",

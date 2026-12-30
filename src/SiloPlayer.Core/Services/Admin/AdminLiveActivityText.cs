@@ -12,6 +12,8 @@ public static class AdminLiveActivityText
     private static readonly IReadOnlyDictionary<string, string> English = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["activity.title"] = "Live",
+        ["activity.startBuffer"] = "Buffer at start",
+        ["activity.startup"] = "Time to start",
         ["activity.watched"] = "Watched",
         ["activity.watching"] = "Watching for {time}",
         ["activity.reasonValue"] = "{label}: {value}",

@@ -90,6 +90,196 @@ public sealed class AdminIntegrationSettingsControllerTests
         else Assert.Equal("\"after\"", submittedTag);
     }
 
+    private static AdminIntegrationSettingsController Understory(AdminMonitorKit kit, AdminMonitorAuthority authority, AdminServerSettingsStore store, string effective, List<string>? puts = null, string? managed = null)
+    {
+        kit.Http.Respond = async (request, _) =>
+        {
+            if (request.Method == HttpMethod.Put) puts?.Add(await request.Content!.ReadAsStringAsync());
+            var response = request.Method == HttpMethod.Put ? AdminMonitorKit.Json("""{"values":{"understory.enabled":"true"},"restart_required":false}""")
+                : request.RequestUri!.AbsolutePath.EndsWith("effective") ? AdminMonitorKit.Json(effective)
+                : managed != null && request.RequestUri!.AbsolutePath.EndsWith("sensitive-status") ? AdminMonitorKit.Json(System.Text.Json.JsonSerializer.Serialize(new { configured = Array.Empty<string>(), managed_by_env = new[] { managed } })) : Read(request);
+            response.Headers.ETag = new("\"one\"");
+            return response;
+        };
+        return new(AdminIntegrationsSettings.AiKeys, new AdminServerSettingsApi(kit.Client), store, authority, new AdminIntegrationsApi(kit.Client));
+    }
+
+    [Fact]
+    public async Task UnderstoryDraftsAreDroppedWhenReloadLosesServerSupport()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var store = new AdminServerSettingsStore(new AdminServerSettingsApi(kit.Client), authority, AdminIntegrationsSettings.AllKeys, []);
+        using var controller = Understory(kit, authority, store, """{"understory.enabled":"false"}""");
+        await controller.OpenAsync();
+        controller.Set("understory.enabled", "true");
+        controller.Set("understory.chat_model", "own");
+        controller.Set("understory.reasoning_effort", "high");
+        controller.Set("understory.service_tier", "priority");
+        controller.Set("ai.max_concurrent_jobs", "3");
+        string? put = null;
+        kit.Http.Respond = async (request, token) =>
+        {
+            if (request.Method != HttpMethod.Put) return Read(request);
+            put = await request.Content!.ReadAsStringAsync(token);
+            return WithTag(AdminMonitorKit.Json("""{"values":{"ai.max_concurrent_jobs":"3"},"restart_required":false}"""));
+        };
+        await controller.ReloadAsync(true);
+        Assert.Contains("Understory", controller.State.Error);
+        Assert.Equal("ai.max_concurrent_jobs", Assert.Single(controller.State.DirtyKeys));
+        await controller.SaveAsync();
+        Assert.Contains("ai.max_concurrent_jobs", put);
+        Assert.DoesNotContain("understory.", put);
+    }
+
+    [Theory]
+    [InlineData("ai.auth_mode", "api_key", null)]
+    [InlineData("ai.auth_mode", "chatgpt", "another")]
+    [InlineData("ai.text_provider_id", "chatgpt", "another")]
+    [InlineData("ai.text_provider_id", "api_key", "another")]
+    [InlineData("ai.auth_mode", "api_key", "saved")]
+    public async Task BlockedOrUnchangedProviderKeepsUnderstoryDrafts(string managed, string mode, string? requested)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var store = new AdminServerSettingsStore(new AdminServerSettingsApi(kit.Client), authority, AdminIntegrationsSettings.AllKeys, []);
+        using var controller = Understory(kit, authority, store,
+            $$"""{"ai.auth_mode":"{{mode}}","ai.text_provider_id":"saved","understory.enabled":"true","understory.chat_model":"own","understory.reasoning_effort":"high","understory.service_tier":"priority"}""", managed: managed);
+        await controller.OpenAsync();
+        Assert.Contains(managed, controller.State.ManagedByEnvironment);
+        controller.SelectTextProvider(requested);
+        Assert.Empty(controller.State.DirtyKeys);
+        controller.Set("understory.chat_model", " edited ");
+        controller.SelectTextProvider(requested);
+        Assert.Equal("understory.chat_model", Assert.Single(controller.State.DirtyKeys));
+        Assert.Equal("edited", controller.State.Values["understory.chat_model"]);
+    }
+
+    [Fact]
+    public async Task UnderstorysModelFollowsTheSavedTextProvider()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var store = new AdminServerSettingsStore(new AdminServerSettingsApi(kit.Client), authority, AdminIntegrationsSettings.AllKeys, []);
+        using var controller = Understory(kit, authority, store,
+            """{"ai.text_provider_id":"saved","understory.enabled":"true","understory.chat_model":"own","understory.reasoning_effort":"high","understory.service_tier":""}""");
+        await controller.OpenAsync();
+        string[] Model() => [.. AdminIntegrationsSettings.UnderstoryModelKeys.Select(key => controller.State.Values[key])];
+
+        foreach (var other in new[] { null, "another", "" })
+        {
+            controller.SelectTextProvider(other);
+            Assert.Equal(["", "", ""], Model());
+            Assert.Equal(["understory.chat_model", "understory.reasoning_effort"], controller.State.DirtyKeys.Where(key => key.StartsWith("understory.")).Order());
+            // No saved mode reads as an API key, so the saved provider brings the model back, over an edit too.
+            controller.Set(AdminIntegrationsSettings.UnderstoryModel, "edited");
+            controller.SelectTextProvider("saved");
+            Assert.Equal(["own", "high", ""], Model());
+            Assert.DoesNotContain(controller.State.DirtyKeys, key => key.StartsWith("understory."));
+        }
+    }
+
+    [Fact]
+    public async Task UnderstoryIsWrittenOnlyToAServerThatHasIt()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var store = new AdminServerSettingsStore(new AdminServerSettingsApi(kit.Client), authority, AdminIntegrationsSettings.AllKeys, []);
+        var puts = new List<string>();
+        using (var older = Understory(kit, authority, store, """{"ai.text_provider_id":"saved"}""", puts))
+        {
+            await older.OpenAsync();
+            Assert.False(AdminIntegrationsSettings.UnderstoryShown(older.State.PersistedValues));
+            older.Set(AdminIntegrationsSettings.Understory, "true"); older.Set(AdminIntegrationsSettings.UnderstoryModel, "own");
+            older.SelectTextProvider("another"); older.SelectTextProvider("saved");
+            Assert.DoesNotContain(older.State.DirtyKeys, key => key.StartsWith("understory."));
+        }
+        using var current = Understory(kit, authority, store, """{"ai.text_provider_id":"saved","understory.enabled":"false"}""", puts);
+        await current.OpenAsync();
+        Assert.True(AdminIntegrationsSettings.UnderstoryShown(current.State.PersistedValues));
+        current.Set(AdminIntegrationsSettings.Understory, "true");
+        await current.SaveAsync();
+        Assert.Contains("\"understory.enabled\":\"true\"", Assert.Single(puts));
+        Assert.Empty(current.State.DirtyKeys);
+    }
+
+    [Fact]
+    public void ChangingOnlyTheUnderstoryModelChecksSavedReasoningAgainstMatchingCapabilities()
+    {
+        var state = new AdminIntegrationSettingsState
+        {
+            Values = new Dictionary<string, string> { ["ai.text_provider_id"] = "p", ["understory.chat_model"] = "limited-model", ["understory.reasoning_effort"] = "high" },
+            DirtyKeys = ["understory.chat_model"],
+        };
+        AdminAiProvider provider = new("p", "openai", "Provider", "", true, ["chat"], []);
+        string? Validate(AdminAiCapabilities? caps) => AdminIntegrationPolicy.ValidateAi(state, [provider], null, null, [], caps);
+        AdminAiCapabilities limited = new("limited-model", ["minimal"], [], false);
+        Assert.Contains("reasoning", Validate(limited));
+        Assert.Null(Validate(limited with { ReasoningLevels = ["high"] }));
+        Assert.Null(Validate(limited with { Model = "own-model" }));
+        Assert.Null(Validate(null));
+    }
+
+    [Fact]
+    public void UnderstoryTuningMustMatchTheEditedModelAndProvider()
+    {
+        var values = new Dictionary<string, string> { ["ai.text_provider_id"] = "p", ["understory.chat_model"] = "new", ["understory.reasoning_effort"] = "high", ["understory.service_tier"] = "priority" };
+        var state = new AdminIntegrationSettingsState { Values = values, DirtyKeys = ["understory.chat_model", "understory.reasoning_effort", "understory.service_tier"] };
+        AdminAiProvider provider = new("p", "openai", "Provider", "", true, ["chat"], []);
+        string? Validate(AdminAiCapabilities caps) => AdminIntegrationPolicy.ValidateAi(state, [provider], null, null, [], caps);
+        AdminAiCapabilities supported = new("new", ["high"], ["priority"], false);
+        Assert.Null(Validate(supported));
+        Assert.NotNull(Validate(supported with { Model = "old" }));
+        Assert.Contains("reasoning", Validate(supported with { ReasoningLevels = ["low"] }));
+        Assert.Contains("tier", Validate(supported with { ServiceTiers = [] }));
+        provider = provider with { Type = "custom" };
+        Assert.Contains("tier", Validate(supported));
+        values["ai.text_provider_id"] = "missing";
+        Assert.NotNull(Validate(supported));
+        state = state with { DirtyKeys = ["understory.enabled"] };
+        Assert.Null(Validate(supported));
+        state = state with { DirtyKeys = ["understory.chat_model"] };
+        values["understory.chat_model"] = "   ";
+        Assert.Null(Validate(supported));
+        state = state with { DirtyKeys = ["understory.chat_model", "understory.reasoning_effort"] };
+        Assert.NotNull(Validate(supported));
+        values["understory.reasoning_effort"] = "";
+        Assert.Null(Validate(supported));
+    }
+
+    [Fact]
+    public async Task PreservedUnderstoryPlanModelMustStillBeAvailableAfterReload()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var store = new AdminServerSettingsStore(new AdminServerSettingsApi(kit.Client), authority, AdminIntegrationsSettings.AllKeys, []);
+        using var controller = Understory(kit, authority, store, """{"ai.auth_mode":"chatgpt","understory.enabled":"true"}""");
+        await controller.OpenAsync();
+        controller.Set("understory.chat_model", "own");
+        AdminChatGptStatus plan = new("a", [new("a", "", true, false, false, false)], false, "", "", false);
+        Assert.Null(AdminIntegrationPolicy.ValidateAi(controller.State, [], null, plan, [new("own", "Own")]));
+        await controller.ReloadAsync(true);
+        Assert.NotNull(AdminIntegrationPolicy.ValidateAi(controller.State, [], null, plan, [new("other", "Other")]));
+        controller.Set("understory.chat_model", "");
+        Assert.Null(AdminIntegrationPolicy.ValidateAi(controller.State, [], null, null, []));
+    }
+
+    [Fact]
+    public void UnderstorysCheckAsksItsOwnModelAtTheTextProvider()
+    {
+        var state = new AdminIntegrationSettingsState
+        {
+            Values = new Dictionary<string, string> { ["understory.chat_model"] = " own ", ["understory.reasoning_effort"] = "high", ["understory.service_tier"] = "" },
+            DirtyKeys = ["ai.text_provider_id", "understory.chat_model", "subtitle_ai.enabled"],
+        };
+        var (values, dirty) = AdminIntegrationPolicy.UnderstoryCheck(new Dictionary<string, string>
+        {
+            ["ai.text_provider_id"] = "provider", ["ai.auth_mode"] = "api_key", ["ai.chat_model"] = "text", ["ai.reasoning_effort"] = "low", ["ai.service_tier"] = "priority",
+        }, state);
+        Assert.Equal(("provider", "api_key", "own", "high", ""), (values["ai.text_provider_id"], values["ai.auth_mode"], values["ai.chat_model"], values["ai.reasoning_effort"], values["ai.service_tier"]));
+        Assert.Equal(["ai.chat_model", "ai.reasoning_effort", "ai.service_tier", "ai.text_provider_id"], dirty.Order());
+    }
+
     [Fact]
     public void ServiceTierKeepsAnEditAndOffersSavedValueWithoutCapabilities()
     {

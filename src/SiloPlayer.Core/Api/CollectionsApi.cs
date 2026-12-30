@@ -86,13 +86,58 @@ public class CollectionsApi(SiloApiClient client)
         return result;
     }
 
+    // Pages can be replaced while a write is in flight. Only the tail of each profile/collection
+    // queue is retained; readers wait for settlement even if the writer reports a failure.
+    private readonly Dictionary<(ApiIdentityContext Identity, string Kind, string Id), Task> _sortWrites = new();
+
+    public async Task WaitForCollectionSortAsync(ApiIdentityContext identity, string kind, string id, CancellationToken ct)
+    {
+        while (true)
+        {
+            Task? pending;
+            lock (_sortWrites) pending = _sortWrites.GetValueOrDefault((identity, kind, id));
+            if (pending == null) return;
+            await pending.WaitAsync(ct);
+        }
+    }
+
+    private async Task WriteSortPreferenceAsync(string kind, string id, HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var identity = client.CaptureIdentityContext();
+        var context = client.CaptureContext();
+        var key = (identity, kind, id);
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? previous;
+        lock (_sortWrites)
+        {
+            previous = _sortWrites.GetValueOrDefault(key);
+            _sortWrites[key] = settled.Task;
+        }
+        try
+        {
+            if (previous != null) await previous;
+            // Skip a queued pick superseded before it reached the wire.
+            lock (_sortWrites)
+                if (_sortWrites[key] != settled.Task) throw new OperationCanceledException();
+            if (!client.IsCurrentContext(context)) throw new OperationCanceledException();
+            await client.SendIdentityBoundNoContentAsync(identity, method, path, body, ct);
+        }
+        finally
+        {
+            lock (_sortWrites)
+                if (_sortWrites[key] == settled.Task) _sortWrites.Remove(key);
+            settled.SetResult();
+        }
+    }
+
     public Task SetCollectionSortPreferenceAsync(
         string collectionKind,
         string collectionId,
         string field,
         string order,
         CancellationToken ct = default)
-        => client.PutNoContentAsync(
+        => WriteSortPreferenceAsync(collectionKind, collectionId, HttpMethod.Put,
             "/api/v2/collections/sort-preference",
             new Dictionary<string, object?>
             {
@@ -102,6 +147,11 @@ public class CollectionsApi(SiloApiClient client)
                 ["order"] = order,
             },
             ct);
+
+    /// <summary>Removes the sort the profile saved for a collection, so it follows its creator's default again.</summary>
+    public Task ClearCollectionSortPreferenceAsync(string collectionKind, string collectionId, CancellationToken ct = default)
+        => WriteSortPreferenceAsync(collectionKind, collectionId, HttpMethod.Delete,
+            $"/api/v2/collections/sort-preference?collection_kind={Uri.EscapeDataString(collectionKind)}&collection_id={Uri.EscapeDataString(collectionId)}", null, ct);
 
     public Task<MDBListDiscoveryResponse> SearchMDBListAsync(string query, CancellationToken ct = default)
         => ReadDiscoveryAsync($"/api/v2/collections/import/mdblist/search?q={Uri.EscapeDataString(query)}", ct);

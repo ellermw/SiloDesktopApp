@@ -62,8 +62,9 @@ public sealed class TvPlaybackApi(SiloApiClient client)
         return SendAsync<TvPlaySession>(owner, HttpMethod.Post, Channel(channelId) + "/session", body, ct);
     }
 
-    public Task<TvPlaySession> ReadSessionAsync(ApiIdentityContext owner, string sessionId, CancellationToken ct = default)
-        => SendAsync<TvPlaySession>(owner, HttpMethod.Get, Session(sessionId), null, ct);
+    public Task<TvPlaySession> ReadSessionAsync(ApiIdentityContext owner, string sessionId, int? waitSeconds = null, CancellationToken ct = default)
+        => SendAsync<TvPlaySession>(owner, HttpMethod.Get, Session(sessionId) +
+            (waitSeconds is > 0 ? "?wait_seconds=" + Math.Min(10, waitSeconds.Value).ToString(CultureInfo.InvariantCulture) : ""), null, ct);
 
     /// <summary>
     /// Says the player is still watching and answers the session as it is now. <paramref name="stalls"/>
@@ -81,8 +82,17 @@ public sealed class TvPlaybackApi(SiloApiClient client)
     }
 
     /// <summary>Stops a session; one already gone is not an error.</summary>
-    public Task StopSessionAsync(ApiIdentityContext owner, string sessionId, CancellationToken ct = default)
-        => Owned(owner, ct, () => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete, Session(sessionId), null, ct));
+    public async Task StopSessionAsync(ApiIdentityContext owner, string sessionId, bool release = false, CancellationToken ct = default)
+    {
+        Task Delete(string suffix) => Owned(owner, ct, () =>
+            client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete, Session(sessionId) + suffix, null, ct));
+        try { await Delete(release ? "?release=true" : "").ConfigureAwait(false); }
+        catch (ApiException error) when (release && error.StatusCode == 422)
+        {
+            // An older node refused the parameter and still holds the viewer's stream.
+            await Delete("").ConfigureAwait(false);
+        }
+    }
 
     public Task SetFavoriteAsync(ApiIdentityContext owner, string channelId, bool favorite, CancellationToken ct = default)
         => Owned(owner, ct, () => client.SendIdentityBoundNoContentAsync(owner, favorite ? HttpMethod.Put : HttpMethod.Delete,

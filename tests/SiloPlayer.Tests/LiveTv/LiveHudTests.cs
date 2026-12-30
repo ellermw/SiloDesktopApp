@@ -236,6 +236,21 @@ public sealed class LiveHudTextTests
 public sealed class MpvPlayerLiveTvTests
 {
     [Fact]
+    public void DirectTakesOnlyTheCheckedTracksAndSelectsClosedCaptionsByCodec()
+    {
+        var options = MpvPlayer.DirectLiveFileOptions.ToDictionary(pair => pair.Name, pair => pair.Value);
+        Assert.Equal("1", options["vid"]);
+        Assert.Equal("1", options["aid"]);
+        Assert.Equal("no", options["sid"]);
+        Assert.Equal("no", options["cache-on-disk"]);
+        Assert.Equal("0", options["demuxer-max-back-bytes"]);
+        Assert.Equal("0.25", options["demuxer-lavf-analyzeduration"]);
+        var dvb = new NativeSubtitleTrack(1, 2, null, "dvb_subtitle", null, null);
+        Assert.Null(MpvPlayer.CaptionTrack([dvb]));
+        Assert.Equal(2, MpvPlayer.CaptionTrack([dvb, new(2, null, null, "eia_608", null, null)]));
+    }
+
+    [Fact]
     public void EachFileOptionIsGivenByItsLength()
     {
         Assert.Equal("a=%2%no,b=%3%x=1,c=%2%é", MpvPlayer.FileOptions([("a", "no"), ("b", "x=1"), ("c", "é")]));

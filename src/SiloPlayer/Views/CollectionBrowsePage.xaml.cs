@@ -28,9 +28,13 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private readonly SiloApiClient _apiClient;
     private readonly CollectionsApi _collectionsApi;
     private readonly UICustomizationService _uiCustomizationService;
-    private readonly SemaphoreSlim _sortPreferenceGate = new(1, 1);
     private int _sortPreferenceGeneration;
     private Task _sortPreferenceWrite = Task.CompletedTask;
+    private bool _sortConfirmed;
+    // "Default (sort)" is an action, never the selected value: the menu shows the sort that applies.
+    private const string CollectionDefaultSort = "__collection_default";
+    // The creator's sort, shown from the moment Default is chosen until the server's answer says what applies.
+    private bool _resetPending;
 
     /// <summary>Parameter passed via NavigationService.Navigate.</summary>
     public sealed class NavArgs
@@ -45,6 +49,8 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     }
 
     private QueryDefinition _browseQuery = new();
+    private (string Field, string Order) _filterOpeningSort;
+    private CancellationTokenSource? _filterOptionsCts;
     private NavArgs? _currentArgs;
     public int? CurrentLibraryId => _currentArgs?.LibraryId;
     private readonly ObservableCollection<MediaItem> _items = [];
@@ -52,7 +58,8 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private string? _sort;
     private string? _order;
     private string? _mediaScope;
-    private bool _explicitSourceOrder;
+    // An effective sort is for display, not an override on the next catalog request.
+    private bool _useServerSort = true;
     private int _total;
     private bool _hasMore;
     private bool _isLoadingMore;
@@ -245,7 +252,9 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
                 && !loadCts.IsCancellationRequested && _apiClient.IsCurrentContext(context)
                 && _currentArgs == args && _sort == sort && _order == order && _mediaScope == scope
                 && query == JsonSerializer.Serialize(_browseQuery);
-            if (_explicitSourceOrder) await _sortPreferenceWrite.WaitAsync(loadCts.Token);
+            // Without a sort of its own the read takes the saved one, so a save or reset goes first.
+            if (_useServerSort || sort == null)
+                await _collectionsApi.WaitForCollectionSortAsync(identity, args.IsUserCollection ? "user" : "library", args.CollectionId, loadCts.Token);
             async Task<CatalogResponse> ReadWindowAsync(int offset, int limit, string? snapshot)
             {
                 if (!Current()) throw new OperationCanceledException();
@@ -272,7 +281,7 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
                 if (!Current()) return;
             } while (retainWindow && revision != MutationRevision());
             if (!CheckCollectionAccess(args, context, accessRevision)) return;
-            if (sort == null && !_explicitSourceOrder && IsUnavailableSort(response.EffectiveSort?.Field))
+            if (_useServerSort && IsUnavailableSort(response.EffectiveSort?.Field))
             {
                 UseSupportedSort();
                 await LoadFirstPageAsync(retainWindow);
@@ -318,8 +327,8 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
             throw new InvalidOperationException("Collection navigation details are unavailable.");
         return _catalogApi.GetCatalogAsync(
             libraryId: null,
-            sort: _sort,
-            order: _order,
+            sort: _useServerSort ? null : _sort,
+            order: _useServerSort ? null : _order,
             type: _mediaScope,
             queryGroups: _browseQuery.Groups,
             queryGroupsMatch: _browseQuery.Match,
@@ -408,12 +417,11 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private async void SortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_isNavigated || _suppressSortEvents || CollectionText.Relabeling || _currentArgs == null) return;
+        if (SortCombo.SelectedItem is ComboBoxItem { Tag: CollectionDefaultSort }) { await SaveSortAndReloadAsync(reset: true); return; }
         _sort = SortCombo.SelectedItem is ComboBoxItem { Tag: string value } && !string.IsNullOrWhiteSpace(value)
             ? value
             : null;
-        _explicitSourceOrder = _sort == null;
         _order = _sort == null ? null : DefaultSortOrder(_sort);
-        UpdateOrderChoice();
         await SaveSortAndReloadAsync();
     }
 
@@ -426,15 +434,22 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
 
     private void ApplyServerEffectiveSort(CatalogResponse response)
     {
-        if (_sort != null || _explicitSourceOrder || string.IsNullOrWhiteSpace(response.EffectiveSort?.Field)
-            || !_sortChoices.Any(choice => choice.Value == response.EffectiveSort.Field)) return;
-
-        _sort = response.EffectiveSort.Field;
-        _order = response.EffectiveSort.Order is "asc" or "desc"
-            ? response.EffectiveSort.Order
-            : DefaultSortOrder(_sort);
+        if (!_useServerSort) return;
+        _resetPending = false;
+        var field = CatalogSortField(response.EffectiveSort?.Field);
+        _sort = !string.IsNullOrEmpty(field) && _sortChoices.Any(choice => choice.Value == field) ? field : null;
+        _order = _sort == null ? null : response.EffectiveSort?.Order is "asc" or "desc"
+            ? response.EffectiveSort.Order : DefaultSortOrder(_sort);
         RefreshSortChoices();
     }
+
+    // Synced collection defaults use the editor's names; the catalog and Advanced use these tags.
+    private static string? CatalogSortField(string? field) => field switch
+    {
+        "last_watched_at" => "date_viewed",
+        "play_count" => "plays",
+        _ => field,
+    };
 
     private bool IsUnavailableSort(string? field) => _ratingSourcesKnown && field != null
         && !CatalogRatingSortPolicy.IsAvailable(field, _shownRatingSources);
@@ -444,47 +459,68 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         // Omitting sort would ask the server for the same unavailable saved preference.
         _sort = "title";
         _order = "asc";
-        _explicitSourceOrder = false;
+        _useServerSort = _resetPending = _sortConfirmed = false;
         _kept.MarkStale();
         RefreshSortChoices();
     }
 
-    private async Task SaveSortAndReloadAsync()
+    private async Task SaveSortAndReloadAsync(bool reset = false)
     {
         if (!_isNavigated || _currentArgs is not { } args) return;
         var context = _apiClient.CaptureContext();
         var visit = _navigationGeneration;
         var owner = _loadCts;
+        var restore = reset && _sortConfirmed;
+        var saved = (_sort, _order);
+        if (reset)
+        {
+            if (CatalogSortField(_header.DefaultSortField) is not { } field) return;
+            _sort = field;
+            _order = _header.DefaultSortOrder is "asc" or "desc" ? _header.DefaultSortOrder : DefaultSortOrder(field);
+        }
+        _useServerSort = _resetPending = reset;
+        _sortConfirmed = false;
+        RefreshSortChoices();
         _kept.MarkStale();
         _retainedRefreshPending = true;
         owner?.Cancel();
         var generation = ++_sortPreferenceGeneration;
-        await (_sortPreferenceWrite = RememberCollectionSortAsync(args, context, visit, generation, _sort, _order));
-        if (_isNavigated && visit == _navigationGeneration && _currentArgs == args && _loadCts == owner
-            && generation == _sortPreferenceGeneration && _apiClient.IsCurrentContext(context))
-            await LoadFirstPageAsync();
+        var write = WriteCollectionSortAsync(args, context, visit, generation, reset);
+        _sortPreferenceWrite = write;
+        var succeeded = await write;
+        if (!_isNavigated || visit != _navigationGeneration || _currentArgs != args || generation != _sortPreferenceGeneration
+            || !_apiClient.IsCurrentContext(context)) return;
+        _sortConfirmed = !reset && succeeded;
+        // Never restore an optimistic pick: a queued PUT may have been superseded. In that
+        // case the unsorted request reads back whichever preference actually reached the server.
+        if (!succeeded && restore)
+        {
+            (_sort, _order) = saved;
+            _useServerSort = _resetPending = false;
+            _sortConfirmed = true;
+            RefreshSortChoices();
+        }
+        if (_loadCts == owner || (!succeeded && restore)) await LoadFirstPageAsync();
     }
 
-    private async Task RememberCollectionSortAsync(NavArgs args, ApiRequestContext context, int visit, int generation, string? field, string? order)
+    private async Task<bool> WriteCollectionSortAsync(NavArgs args, ApiRequestContext context, int visit, int generation, bool reset)
     {
-        await _sortPreferenceGate.WaitAsync();
+        if (!_apiClient.IsCurrentContext(context)) return false;
+        var kind = args.IsUserCollection ? "user" : "library";
         try
         {
-            if (generation != _sortPreferenceGeneration || !_apiClient.IsCurrentContext(context)) return;
-            await _collectionsApi.SetCollectionSortPreferenceAsync(
-                args.IsUserCollection ? "user" : "library",
-                args.CollectionId,
-                field ?? "",
-                field == null ? "" : (order ?? DefaultSortOrder(field)));
+            if (reset) await _collectionsApi.ClearCollectionSortPreferenceAsync(kind, args.CollectionId);
+            else await _collectionsApi.SetCollectionSortPreferenceAsync(kind, args.CollectionId,
+                _sort ?? "", _sort == null ? "" : (_order ?? DefaultSortOrder(_sort)));
+            return true;
         }
         catch (Exception ex)
         {
-            if (_isNavigated && visit == _navigationGeneration && _apiClient.IsCurrentContext(context))
-                App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not remember collection sort: {ex.Message}");
-        }
-        finally
-        {
-            _sortPreferenceGate.Release();
+            if (_isNavigated && visit == _navigationGeneration && generation == _sortPreferenceGeneration && _apiClient.IsCurrentContext(context))
+                App.Services.GetRequiredService<ToastService>().Error(ex, reset
+                    ? CollectionText.Get("web.collections.toast.resetSortFailed", "Couldn't switch to the default sort")
+                    : $"Could not remember collection sort: {ex.Message}");
+            return false;
         }
     }
 
@@ -509,19 +545,29 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         _suppressSortEvents = true;
         try
         {
-            CatalogSortChoices.Apply(SortCombo, _sortChoices, _shownRatingSources,
+            var selected = CatalogSortChoices.Apply(SortCombo, SortChoices(), _shownRatingSources,
                 null, _sort ?? "", keepSavedEditorSort: !_ratingSourcesKnown, preserveItems: true);
+            if (selected == CollectionDefaultSort) SortCombo.SelectedIndex = -1;
             UpdateOrderChoice();
         }
         finally { _suppressSortEvents = suppressed; }
         LocalizeSortChoices();
     }
 
+    /// <summary>The sort rows, led by "Default (sort)" when the collection's own default is one of the offered sorts.</summary>
+    private IReadOnlyList<CatalogSortChoices.Choice> SortChoices()
+    {
+        var field = CatalogSortField(_header.DefaultSortField);
+        if (string.IsNullOrEmpty(field) || !_sortChoices.Any(choice => choice.Value == field)
+            || !CatalogRatingSortPolicy.IsAvailable(field, _shownRatingSources)) return _sortChoices;
+        return [new(DefaultSortLabel(field), CollectionDefaultSort), .. _sortChoices];
+    }
+
     private void UpdateOrderChoice()
     {
         var suppressed = _suppressSortEvents;
         _suppressSortEvents = true;
-        OrderCombo.IsEnabled = _sort != null;
+        OrderCombo.IsEnabled = _sort != null && !_resetPending;
         SelectComboTag(OrderCombo, _order ?? "desc");
         _suppressSortEvents = suppressed;
     }
@@ -541,20 +587,26 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
 
     private async void FiltersButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!_isNavigated || _currentArgs is not { } args) return;
         CollectionQueryFilters.ConfigureSort();
         var draft = QueryEditing.Clone(_browseQuery);
-        draft.Sort = new() { Field = _sort ?? "added_at", Order = _order ?? "desc" };
-        CollectionQueryFilters.Load(draft, _mediaScope, _currentArgs?.LibraryId);
+        _filterOpeningSort = (_sort ?? "added_at", _order ?? "desc");
+        draft.Sort = new() { Field = _filterOpeningSort.Field, Order = _filterOpeningSort.Order };
+        CollectionQueryFilters.Load(draft, _mediaScope, args.LibraryId);
         FiltersSheet.IsOpen = true;
-        if (_currentArgs is not {} args) return;
+        // A sort write cancels the catalog read, not the sheet's suggestions.
+        _filterOptionsCts?.Cancel();
+        using var owner = _filterOptionsCts = new CancellationTokenSource();
+        bool Current() => !owner.IsCancellationRequested && _currentArgs == args && FiltersSheet.IsOpen
+            && ReferenceEquals(CollectionQueryFilters.Query, draft);
         try
         {
-            var filters = await _catalogApi.GetFiltersAsync(libraryId: args.LibraryId, source: args.IsUserCollection ? "user_collection" : "library_collection", collectionId: args.CollectionId, type: _mediaScope, ct: _loadCts?.Token ?? CancellationToken.None);
-            if (_currentArgs == args && ReferenceEquals(CollectionQueryFilters.Query, draft))
-                CollectionQueryFilters.UpdateOptions(filters);
+            var filters = await _catalogApi.GetFiltersAsync(libraryId: args.LibraryId, source: args.IsUserCollection ? "user_collection" : "library_collection", collectionId: args.CollectionId, type: _mediaScope, ct: owner.Token);
+            if (Current()) CollectionQueryFilters.UpdateOptions(filters);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { App.Services.GetRequiredService<ToastService>().Error(ex); }
+        catch (Exception ex) { if (Current()) App.Services.GetRequiredService<ToastService>().Error(ex); }
+        finally { if (_filterOptionsCts == owner) _filterOptionsCts = null; }
     }
 
     private async void ApplyFilters_Click(object sender, RoutedEventArgs e)
@@ -562,12 +614,12 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         if (!_isNavigated || _currentArgs == null || !CollectionQueryFilters.IsValid) return;
         _browseQuery = QueryEditing.Clone(CollectionQueryFilters.Query);
         FiltersSheet.IsOpen = false;
+        _filterOptionsCts?.Cancel();
         UpdateActiveFilterBadge();
-        if (_browseQuery.Sort is {} sort && (sort.Field != (_sort ?? "added_at") || sort.Order != (_order ?? "desc")))
+        if (_browseQuery.Sort is {} sort && (sort.Field, sort.Order) != _filterOpeningSort)
         {
-            _sort = sort.Field; _order = sort.Order; _explicitSourceOrder = false;
+            _sort = sort.Field; _order = sort.Order;
             if (IsUnavailableSort(_sort)) UseSupportedSort();
-            else RefreshSortChoices();
             await SaveSortAndReloadAsync();
         }
         else await LoadFirstPageAsync();
@@ -704,6 +756,7 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     {
         // A read cut short here, or an edit of this collection, rereads in place if Back returns.
         if (_isLoadingMore || _retainedRefreshPending || e.SourcePageType == typeof(CollectionEditorPage)) _kept.MarkStale();
+        _filterOptionsCts?.Cancel();
         _shuffleLaunch?.Cancel();
         _headerCts?.Cancel(); _headerCts?.Dispose(); _headerCts = null;
         ClearHeroActions();

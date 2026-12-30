@@ -101,7 +101,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         _context.TextScale = App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
         var model = new LiveViewModel(_reads, _pageSettings, _settings, Post, _client.BaseUrl, profile, _host.KnownSettings, _dockedChannelId);
         // A rebuild keeps the current selection (even All), but takes preferences from the new model.
-        model.Open(browse, exact ? model.Choices : entry?.TakeChoices(model.Choices));
+        model.Open(browse, entry?.TakeChoices(), exact: exact || entry != null);
         // The guide's artwork is asked for before its first read.
         AskForArtwork();
         var view = MakeView(model);
@@ -165,7 +165,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 
     /// <summary>Goes to an address on this page.</summary>
-    internal void Open(LiveBrowse browse, LiveDockEntry? entry = null) => _model.Open(browse, entry?.TakeChoices(_model.Choices));
+    internal void Open(LiveBrowse browse, LiveDockEntry? entry = null) => _model.Open(browse, entry?.TakeChoices(), exact: entry != null);
 
     internal Task CatchUpAfterReconnectAsync() => _model.CatchUpAfterReconnectAsync();
 

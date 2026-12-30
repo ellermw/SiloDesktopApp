@@ -77,6 +77,7 @@ public sealed partial class HomePage : Page
             if (!_pageActive || activation != _activationGeneration) return;
             _isRefreshingLayout = false;
             SynchronizeContent("page-load-render");
+            OfferWrapped();
         }
         catch (Exception ex)
         {
@@ -562,6 +563,7 @@ public sealed partial class HomePage : Page
         ViewModel.SetActive(false);
         DetachRealtimeEvents();
         DeactivateOnNow();
+        _wrapped?.Stop();
 
         if (_eventsAttached)
         {

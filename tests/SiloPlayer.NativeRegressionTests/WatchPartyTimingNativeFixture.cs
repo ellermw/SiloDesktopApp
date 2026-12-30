@@ -38,12 +38,16 @@ internal static class WatchPartyTimingNativeFixture
         Property(player, "ContentId", "timing-movie"); Property(player, "IsPaused", false);
         using var room = new WatchTogetherRoomViewModel(playback, api)
         {
+            RoomId = "timing-room", RoomToken = "fixture-proof",
             Room = new() { RoomId = "timing-room", Phase = "playing", PlaybackState = "playing",
                 SelectionRevision = 3, SelectedContentId = "timing-movie", SelfCanManageRoom = true },
             ConnectionState = "connected",
         };
         Field(room, "_ws", socket);
         using var cts = new CancellationTokenSource(); Field(room, "_wsCts", cts);
+        var ownerType = room.GetType().GetNestedType("RoomOwner", BindingFlags.NonPublic)!;
+        Field(room, "_roomOwner", Activator.CreateInstance(ownerType,
+            api.CaptureIdentityContext(), room.RoomId, room.RoomToken, cts.Token));
         var coordinator = new WatchTogetherCoordinator(player);
         coordinator.PlaybackStartRequested += _ => { };
         try
@@ -164,6 +168,7 @@ internal static class WatchPartyTimingNativeFixture
         finally
         {
             coordinator.ClearActiveRoom(); Field(player, "_mpv", null);
+            Field(room, "_roomOwner", null);
             Field(room, "_ws", null); Field(room, "_wsCts", null);
         }
     }

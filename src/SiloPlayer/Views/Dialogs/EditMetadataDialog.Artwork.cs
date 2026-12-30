@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -6,7 +5,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
-using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
@@ -225,35 +223,40 @@ public sealed partial class EditMetadataDialog
         RefreshWriteControls();
         try
         {
+            var shown = _item;
             int[]? writtenLocks = null;
             var detail = await RunOwnedWriteAsync(async ct =>
             {
-                var catalog = App.Services.GetRequiredService<CatalogApi>();
-                var current = await catalog.GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
-                if (current.ContentId != _item.ContentId || current.Type != _item.Type)
-                    throw new InvalidOperationException(ArtworkLoadFailed());
-                if (field != ItemArtworkUpload.AllImagesLock)
-                {
-                    var parentLocked = false;
-                    if (_workspaceHost is { } host)
-                    {
-                        var parent = await catalog.GetItemDetailAsync(_identityOwner, host._item.ContentId, LibraryId, ct);
-                        parentLocked = parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
-                    }
-                    if (parentLocked || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))
-                        throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
-                }
-                var locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
-                var saved = await _api.UpdateMetadataAsync(_item.ContentId, new Dictionary<string, object?> { ["locked_fields"] = locks }, ct);
-                writtenLocks = saved?.LockedFields.ToArray() ?? locks;
+                writtenLocks = await WriteArtworkLockAsync(shown.ContentId, shown.Type, _workspaceHost, field, locked, ct);
             });
             if (!CurrentOwner) return;
-            if (detail != null) RebaseItem(detail);
-            else if (writtenLocks != null) _item.LockedFields = [.. writtenLocks];
+            ReconcileWrittenLocks(shown, detail, writtenLocks);
         }
         catch (OperationCanceledException) when (!CurrentOwner) { }
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
         finally { _pending = false; RefreshWriteControls(); }
+    }
+
+    private async Task<int[]> WriteArtworkLockAsync(string id, string type, EditMetadataDialog? parent, int field, bool locked, CancellationToken ct)
+    {
+        async Task<MediaItemDetail> ReadTargetAsync(CancellationToken token)
+        {
+            var target = parent == null ? await CurrentItemAsync(token) : await parent.ReadWorkspaceChildAsync(id, type, token);
+            if (field != ItemArtworkUpload.AllImagesLock && (target.LockedFields.Contains(ItemArtworkUpload.AllImagesLock)
+                || parent != null && (await parent.CurrentItemAsync(token)).LockedFields.Contains(ItemArtworkUpload.AllImagesLock)))
+                throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
+            return target;
+        }
+
+        var current = await ReadTargetAsync(ct);
+        var locks = MetadataLockChange.One(field, locked);
+        var saved = await _api.UpdateMetadataAsync(id, new Dictionary<string, object?>(), locks, async token =>
+        {
+            // A legacy replacement must use the locks and inheritance in effect after the rejection.
+            current = await ReadTargetAsync(token);
+            return current.LockedFields;
+        }, ct);
+        return StoredLocks(saved, current, locks);
     }
 
     private void ReflowArtwork()

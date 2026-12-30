@@ -8,6 +8,7 @@ public sealed class MetadataEditState
     public Dictionary<string, object?> Fields { get; } = [];
     private readonly Dictionary<string, object?> _original;
     private readonly Dictionary<int, bool> _overrides = [];
+    private HashSet<int> _storedLocks;
     public IReadOnlyDictionary<string, int> FieldLockMap { get; }
     private static readonly IReadOnlyDictionary<string, int> SeasonLockMap = new Dictionary<string, int> { ["title"] = 0, ["overview"] = 1, ["air_date"] = 13 };
     private static readonly IReadOnlyDictionary<string, int> EpisodeLockMap = new Dictionary<string, int> { ["title"] = 0, ["overview"] = 1, ["air_date"] = 13, ["runtime"] = 7 };
@@ -20,6 +21,7 @@ public sealed class MetadataEditState
     };
     public MetadataEditState(MediaItemDetail item)
     {
+        _storedLocks = [.. item.LockedFields];
         FieldLockMap = item.Type switch { "movie" or "series" or "audiobook" => LockMap, "season" => SeasonLockMap, "episode" => EpisodeLockMap, _ => new Dictionary<string, int>() };
         var serialized = JsonSerializer.SerializeToElement(item, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower });
         foreach (var key in new[] { "title","sort_title","original_title","overview","tagline","content_rating","year","runtime","genres","studios","networks","countries","release_date","first_air_date","last_air_date","air_time","air_timezone","air_date","rating_imdb","rating_tmdb","rating_rt_critic","rating_rt_audience","imdb_id","tmdb_id","tvdb_id","season_number","episode_number" })
@@ -47,6 +49,7 @@ public sealed class MetadataEditState
     public void Rebase(MediaItemDetail item)
     {
         var fresh = new MetadataEditState(item);
+        RebaseLocks(fresh._storedLocks);
         if (item.CustomTags == null)
         {
             Fields.Remove("custom_tags");
@@ -60,6 +63,17 @@ public sealed class MetadataEditState
             _original[key] = value;
         }
     }
+    public void RebaseLocks(IReadOnlyCollection<int> locks)
+    {
+        // A reverted toggle belongs to the old baseline, not to the incoming detail.
+        foreach (var (field, locked) in _overrides.ToArray())
+            if (_storedLocks.Contains(field) == locked && !(locked && Edited(field))) _overrides.Remove(field);
+        _storedLocks = [.. locks];
+    }
+
+    private bool Edited(int field) => FieldLockMap.Any(entry => entry.Value == field
+        && Fields.TryGetValue(entry.Key, out var value) && !ValuesEqual(value, _original[entry.Key]));
+
     public void SetLock(int field, bool locked)
     {
         if (FieldLockMap.Values.Contains(field) || field == 10 && FieldLockMap.Count > 0) _overrides[field] = locked;
@@ -68,6 +82,7 @@ public sealed class MetadataEditState
     public void AcceptChanges()
     {
         foreach (var (key, value) in Fields) _original[key] = value;
+        _storedLocks = EffectiveLocks(_storedLocks);
         _overrides.Clear();
     }
 
@@ -90,7 +105,21 @@ public sealed class MetadataEditState
         foreach (var (field, locked) in _overrides) { if (locked) locks.Add(field); else locks.Remove(field); }
         return locks;
     }
-    public Dictionary<string, object?> Changes(IReadOnlyCollection<int> currentLocks)
+
+    /// <summary>
+    /// What a save does to the locks: sets those shown locked that are not stored, or whose value it changes, and clears the stored ones shown unlocked. A
+    /// lock put back to what is stored is no change, so it does not undo what someone else has done since.
+    /// </summary>
+    /// <param name="shownLocks">The item's locks as this editor last read them.</param>
+    public MetadataLockChange LockChange(IReadOnlyCollection<int> shownLocks)
+    {
+        return FieldLockMap.Count == 0 ? MetadataLockChange.None : new(
+            [.. _overrides.Where(entry => entry.Value && (!shownLocks.Contains(entry.Key) || Edited(entry.Key))).Select(entry => entry.Key).Order()],
+            [.. _overrides.Where(entry => !entry.Value && shownLocks.Contains(entry.Key)).Select(entry => entry.Key).Order()]);
+    }
+
+    /// <summary>The edited values alone, as a save sends them beside <see cref="LockChange"/>.</summary>
+    public Dictionary<string, object?> ValueChanges()
     {
         var result = new Dictionary<string, object?>();
         foreach (var (key, value) in Fields)
@@ -98,6 +127,13 @@ public sealed class MetadataEditState
             if (ValuesEqual(value, _original[key])) continue;
             result[key] = key is "release_date" or "first_air_date" or "last_air_date" or "air_time" or "air_date" && value is "" ? null : value;
         }
+        return result;
+    }
+
+    /// <summary>The edited values and the full list of locks they lead to: what a save comes to, whatever way it is sent.</summary>
+    public Dictionary<string, object?> Changes(IReadOnlyCollection<int> currentLocks)
+    {
+        var result = ValueChanges();
         var locks = EffectiveLocks(currentLocks).Order().ToArray();
         if (FieldLockMap.Count > 0 && !locks.SequenceEqual(currentLocks.Order())) result["locked_fields"] = locks;
         return result;

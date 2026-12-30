@@ -27,7 +27,8 @@ internal static class AdminIntegrationsNativeFixture
     {
         internal readonly Dictionary<string, string> Values = AdminIntegrationsSettings.AllKeys.ToDictionary(key => key, _ => "");
         internal readonly List<string> Writes = [];
-        internal TaskCompletionSource? ReadGate, WriteGate;
+        internal TaskCompletionSource? ReadGate, WriteGate, LimitedModelGate;
+        internal int OwnModelReads, LimitedModelReads;
         /// <summary>The settings read (<c>/settings/effective</c>) answers 503; the other reads stay as they are.</summary>
         internal bool FailSettingsRead;
         /// <summary>The provider list read (<c>/admin/ai/providers</c>) answers 503; the other reads stay as they are.</summary>
@@ -119,6 +120,17 @@ internal static class AdminIntegrationsNativeFixture
             }
             if (FailSettingsRead && path == "/api/v2/admin/settings/effective") return Json(new { }, HttpStatusCode.ServiceUnavailable);
             if (FailProviderList && path == "/api/v2/admin/ai/providers") return Json(new { }, HttpStatusCode.ServiceUnavailable);
+            if (path == "/api/v2/admin/ai/capabilities")
+            {
+                var query = request.RequestUri!.Query;
+                if (query == "?model=own-model") OwnModelReads++;
+                if (query == "?model=limited-model")
+                {
+                    LimitedModelReads++;
+                    if (LimitedModelGate is { } held) await held.Task;
+                    return Tagged(new { reasoning_levels = new[] { "minimal" }, openai_service_tiers = Array.Empty<string>(), chatgpt_sign_in = ChatGptSignIn });
+                }
+            }
             object bodyValue = path switch
             {
                 "/api/v2/admin/settings/effective" => Values,
@@ -256,6 +268,7 @@ internal static class AdminIntegrationsNativeFixture
             const string textModelWithRecaps = "Translates subtitles and descriptions, writes recaps, and answers viewers' questions";
             bool Says(string value) => Descendants(page).OfType<TextBlock>().Any(text => text.Text == value && IsVisibleInTree(text));
             Check(Says(textModelBefore) && !Says(textModelWithRecaps), "a server without Watch Companion keeps the text model's sentence");
+            Check(!IsVisibleInTree(Find<ToggleSwitch>(page, "AdminIntegration-understory.enabled")) && !IsVisibleInTree(Find<Expander>(page, "AdminIntegrationUnderstoryModel")), "a server without Understory's settings shows neither its switch nor its model");
             // A later failed re-read keeps the form and its drafts.
             var loadedController = (AdminIntegrationSettingsController)Field(page, "_controller")!;
             loadedController.Set("ai.chat_model", "drafted-model"); await Idle(page);
@@ -267,7 +280,7 @@ internal static class AdminIntegrationsNativeFixture
             await CaptureBoth(window, outer, "integrations-ai-reread-failed");
             handler.FailSettingsRead = false;
             await Unload(outer, page);
-            handler.Companion = true;
+            handler.Companion = true; handler.Values["understory.enabled"] = "false";
             page = await Open(outer, "/admin/settings/ai");
             await Until(() => Enabled(page, "AdminAiProviderAdd"), "provider load");
             Check(Says(textModelWithRecaps) && !Says(textModelBefore), "with Watch Companion the text model says it writes recaps and answers questions");
@@ -292,7 +305,12 @@ internal static class AdminIntegrationsNativeFixture
             await CaptureBoth(window, outer, "integrations-ai-tier-draft");
             draft.Discard();
             await Idle(page);
+            await UnderstoryAsync(window, outer, page, handler, Says, textModelBefore, textModelWithRecaps);
             await SelectionKeepsControl(page, handler, textProvider, "a text provider");
+            draft.Set("understory.chat_model", "own-model"); draft.Set("understory.reasoning_effort", "high"); draft.Set("understory.service_tier", "priority");
+            await Refresh(page); await Idle(page);
+            Invoke(Find<Button>(page, "AdminIntegrationsSave")); await Idle(page);
+            Check(handler.Values["understory.chat_model"] == "own-model" && handler.Values["understory.reasoning_effort"] == "high" && handler.Values["understory.service_tier"] == "priority", "the original provider has its own saved Understory settings");
             textProvider.SelectedItem = textProvider.Items.OfType<ComboBoxItem>().First(item => item.Tag?.ToString() == "__add");
             var key = Find<PasswordBox>(page, "AdminAiProviderKey"); key.Password = "fixture-private-key";
             Invoke(Find<Button>(page, "AdminAiProviderTest"));
@@ -305,7 +323,13 @@ internal static class AdminIntegrationsNativeFixture
             handler.FailProviderAction = false; key.Password = "fixture-created-key"; Invoke(Find<Button>(page, "AdminAiProviderSave")); await Idle(page);
             Check(handler.Writes.Count(entry => entry == "POST /api/v2/admin/ai/providers") == 2, "failed and successful provider saves are explicit one-shot actions");
             Check(((AdminIntegrationSettingsController)Field(page, "_controller")!).State.Values["ai.text_provider_id"] == "created", "created provider ID is selected in the ordinary model workflow");
+            Check(AdminIntegrationsSettings.UnderstoryModelKeys.All(name => draft.State.DirtyKeys.Contains(name) && draft.State.Values[name] == ""), "creating a text provider stages all three Understory clears");
             Invoke(Find<Button>(page, "AdminIntegrationsSave")); await Idle(page);
+            using (var saved = JsonDocument.Parse(handler.LastBody))
+            {
+                var values = saved.RootElement.GetProperty("values");
+                Check(values.GetProperty("ai.text_provider_id").GetString() == "created" && AdminIntegrationsSettings.UnderstoryModelKeys.All(name => values.GetProperty(name).GetString() == ""), "the new provider and Understory clears are saved together");
+            }
             Invoke(Find<Button>(page, "AdminAiProviderAdd"));
             Invoke(Find<Button>(page, "AdminAiProviderCancel"));
             handler.FirstConnection = true;
@@ -813,6 +837,76 @@ internal static class AdminIntegrationsNativeFixture
         if (!condition) ReviewFailures.Add(label);
     }
     /// <summary>Changes a provider selection, holds the read it starts, then restores the saved selection.</summary>
+    /// <summary>Understory's switch and its own model, as the official AI Services page has them.</summary>
+    private static async Task UnderstoryAsync(Window window, Frame outer, AdminIntegrationsPage page, Server handler, Func<string, bool> says, string textModelBefore, string textModelWithRecaps)
+    {
+        const string modelId = "AdminIntegration-understory.chat_model";
+        var controller = (AdminIntegrationSettingsController)Field(page, "_controller")!;
+        var expander = Find<Expander>(page, "AdminIntegrationUnderstoryModel"); var toggle = Find<ToggleSwitch>(page, "AdminIntegration-understory.enabled");
+        Check(IsVisibleInTree(toggle) && toggle is { IsOn: false, IsEnabled: true } && IsVisibleInTree(expander) && !expander.IsExpanded, "Understory has a switch, and its model stays folded while none is set");
+        expander.IsExpanded = true;
+        await Until(() => Descendants(page).OfType<TextBox>().Any(box => AutomationProperties.GetAutomationId(box) == modelId && box.ActualWidth > 0), "Understory's model field");
+        var model = Find<TextBox>(page, modelId); var test = Find<Button>(page, "AdminIntegrationUnderstoryTest");
+        Check(model.Text == "" && model.PlaceholderText == "Text model (gpt-test)" && !IsVisibleInTree(test), "without a model of its own Understory names the text model and has nothing to test");
+        model.Text = " own-model "; await Until(() => controller.State.Values["understory.chat_model"] == "own-model", "Understory's model edit"); await Idle(page);
+        Check(handler.OwnModelReads > 0, "capabilities use the trimmed Understory model");
+        await Until(() => IsVisibleInTree(test) && test.IsEnabled && says(textModelBefore) && !says(textModelWithRecaps), "a model of its own shows the test, and the text model no longer says it writes recaps");
+        Check(IsVisibleInTree(Find<ComboBox>(page, "AdminIntegration-understory.reasoning_effort")) && IsVisibleInTree(Find<FrameworkElement>(page, "AdminIntegrationUnderstoryTierRow")), "a model of its own has its reasoning level and service tier");
+        var reasoning = Find<ComboBox>(page, "AdminIntegration-understory.reasoning_effort");
+        reasoning.SelectedItem = reasoning.Items.OfType<ComboBoxItem>().Single(item => item.Tag?.ToString() == "high");
+        toggle.IsOn = true; await Idle(page);
+        expander.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .7 }); await Task.Delay(300);
+        await CaptureBoth(window, outer, "integrations-ai-understory");
+        Invoke(test); await Idle(page);
+        using (var check = JsonDocument.Parse(handler.LastBody))
+        {
+            var values = check.RootElement.GetProperty("values");
+            Check(handler.Writes[^1] == "POST /api/v2/admin/settings/check/ai_chat" && values.GetProperty("ai.chat_model").GetString() == "own-model" && values.GetProperty("ai.reasoning_effort").GetString() == "high"
+                && values.GetProperty("ai.text_provider_id").GetString() == "openai" && check.RootElement.GetProperty("dirty_keys").EnumerateArray().Any(key => key.GetString() == "ai.chat_model"), "the test asks Understory's model at the text provider");
+        }
+        Invoke(Find<Button>(page, "AdminIntegrationsSave")); await Idle(page);
+        using (var saved = JsonDocument.Parse(handler.LastBody))
+        {
+            Check(saved.RootElement.GetProperty("values").EnumerateObject().Select(value => value.Name).Order().SequenceEqual(["understory.chat_model", "understory.enabled", "understory.reasoning_effort"]), "a save writes only what was changed for Understory");
+            Check(saved.RootElement.GetProperty("values").GetProperty("understory.chat_model").GetString() == "own-model", "save uses the same trimmed model as capabilities and test");
+        }
+
+        var tierRow = Find<FrameworkElement>(page, "AdminIntegrationUnderstoryTierRow");
+        foreach (var delayed in new[] { false, true })
+        {
+            var reads = handler.LimitedModelReads;
+            handler.LimitedModelGate = delayed ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            model.Text = "limited-model";
+            await Until(() => handler.LimitedModelReads > reads, "read the edited model's capabilities");
+            if (!delayed)
+            {
+                await Idle(page);
+                Check(!IsVisibleInTree(tierRow), "the limited model offers no service tiers");
+            }
+            var ownReads = handler.OwnModelReads;
+            Invoke(Find<Button>(page, "AdminIntegrationsDiscard"));
+            await Until(() => model.Text == "own-model", "discard restores the saved model");
+            handler.LimitedModelGate?.SetResult(); handler.LimitedModelGate = null;
+            await Until(() => handler.OwnModelReads > ownReads, "discard refreshes the saved model's capabilities");
+            await Idle(page);
+            Check(IsVisibleInTree(tierRow) && (reasoning.SelectedItem as ComboBoxItem)?.Content?.ToString() == "high", "discard restores the saved model's tiers and reasoning even after a delayed response");
+        }
+
+        var provider = Find<ComboBox>(page, "AdminIntegration-ai.text_provider_id");
+        provider.SelectedItem = provider.Items.OfType<ComboBoxItem>().Single(item => item.Tag?.ToString() == "__chatgpt"); await Idle(page);
+        var plan = Find<ComboBox>(page, modelId + "-Models");
+        await Until(() => (plan.SelectedItem as ComboBoxItem)?.Content?.ToString() == "Text model (gpt-test)", "ChatGPT's model list");
+        Check(controller.State.Values["understory.chat_model"] == "" && !IsVisibleInTree(model) && plan.Items.OfType<ComboBoxItem>().Select(item => item.Tag?.ToString()).SequenceEqual(["", "gpt-test"]), "another text provider clears Understory's model, and the ChatGPT plan offers its account's models");
+        expander.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .7 }); await Task.Delay(300);
+        await CaptureBoth(window, outer, "integrations-ai-understory-plan");
+        provider.SelectedItem = provider.Items.OfType<ComboBoxItem>().Single(item => item.Tag?.ToString() == "openai"); await Idle(page);
+        Check(controller.State.DirtyKeys.Count == 0 && controller.State.Values["understory.chat_model"] == "own-model" && IsVisibleInTree(model), "the saved text provider brings Understory's model back");
+        model.Text = "   "; await Until(() => controller.State.Values["understory.chat_model"] == "", "whitespace clears the override");
+        controller.Set("understory.reasoning_effort", ""); controller.Set("understory.enabled", "false");
+        await Idle(page); Invoke(Find<Button>(page, "AdminIntegrationsSave")); await Idle(page);
+        Check(handler.Values["understory.chat_model"] == "", "whitespace saves an empty Understory model");
+        await Until(() => says(textModelWithRecaps) && !IsVisibleInTree(test), "without its own model Understory uses the text model again");
+    }
     private static async Task SelectionKeepsControl(AdminIntegrationsPage page, Server handler, ComboBox combo, string label)
     {
         await Idle(page);
