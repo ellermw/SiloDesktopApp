@@ -238,6 +238,7 @@ public sealed class AdminPlaybackAdministrationApi(SiloApiClient client)
     private static bool ValidHardware(AdminPlaybackHardware hardware) =>
         (hardware.RenderDevices == null || hardware.RenderDevices.Length <= 64 && hardware.RenderDevices.All(path => !string.IsNullOrWhiteSpace(path)))
         && (hardware.RenderDeviceDetails == null || hardware.RenderDeviceDetails.Length <= 64 && hardware.RenderDeviceDetails.All(device => device != null && !string.IsNullOrWhiteSpace(device.Path)))
+        && (hardware.HostGpus == null || hardware.HostGpus.Length <= 64 && hardware.HostGpus.All(card => card != null && card.Vendor != null))
         && (hardware.DetectedBackends == null || hardware.DetectedBackends.Length <= 64 && hardware.DetectedBackends.All(backend => backend != null && backend.Backend != null))
         && (hardware.Nodes == null || hardware.Nodes.Length <= 1600 && hardware.Nodes.All(node => node != null && node.NodeName != null && node.NodeUrl != null && (node.RenderDevices == null || node.RenderDevices.All(path => !string.IsNullOrWhiteSpace(path)))));
     public async Task RunMarkerTaskAsync(MonitorAuthorityLease owner, string key, CancellationToken ct)

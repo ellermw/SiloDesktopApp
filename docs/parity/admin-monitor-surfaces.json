@@ -856,6 +856,7 @@
     "src/SiloPlayer/Views/Admin/AdminUserResourcesRegistration.cs",
     "src/SiloPlayer.Core/Api/AdminHomeOnNowApi.cs",
     "src/SiloPlayer.Core/Services/Admin/AdminHomeOnNowRows.cs",
+    "src/SiloPlayer.Core/Services/Admin/AdminGraphicsCard.cs",
     "src/SiloPlayer/Views/Admin/AdminHomeOnNowSourcePicker.cs",
     "src/SiloPlayer/Views/Admin/AdminHomeSectionsPage.OnNow.cs",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Accounts.cs",
