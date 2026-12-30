@@ -101,6 +101,38 @@ internal static partial class AdminDashboardNativeFixture
             await CellsAsync("span12-1024", 6, expectScroller: false, wholeValues: false);
             await CaptureAsync(WidgetFrame(page, DashboardRegistry.HealthStrip), "health-strip-span12-1024.png");
 
+            // Official #6425: where the cells stack, the strip is as tall while it loads, and with its message after a failure, as when it is loaded.
+            foreach (var width in new[] { 800, 560 })
+            {
+                window.Content = null;
+                await Task.Delay(300);
+                // What an earlier visit read would show at once: this one starts with nothing.
+                var visits = typeof(DashboardDataStore).Assembly.GetType("SiloPlayer.Core.Services.Admin.DashboardQueryCache")!.GetField("Caches", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+                visits.GetType().GetMethod("Clear")!.Invoke(visits, null);
+                server.HoldStatus = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                ResizeLogical(width, 900);
+                (_, page) = OpenDashboard(window);
+                page.ViewportWidthOverride = width;
+                await Until(() => page.LayoutSync?.IsLoaded == true && page.PlacedWidgets().Any(w => w.Id == "health-strip"));
+                await Task.Delay(600);
+                double Height() => WidgetFrame(page, DashboardRegistry.HealthStrip).ActualHeight;
+                var loading = Height();
+                Check(!Descendants(WidgetFrame(page, DashboardRegistry.HealthStrip)).OfType<TextBlock>().Any(text => text.Text == version), $"health-strip at {width}px is still loading");
+                await CaptureAsync(WidgetFrame(page, DashboardRegistry.HealthStrip), $"health-strip-loading-{width}.png");
+                server.HoldStatus.TrySetResult(); server.HoldStatus = null;
+                await Until(() => Descendants(WidgetFrame(page, DashboardRegistry.HealthStrip)).OfType<TextBlock>().Any(text => text.Text == version));
+                await Task.Delay(400);
+                var loaded = Height();
+                server.FailStatus = true;
+                await (page.Store?.RefreshDashboardAsync(manual: true) ?? Task.CompletedTask);
+                await Until(() => Descendants(WidgetFrame(page, DashboardRegistry.HealthStrip)).OfType<TextBlock>().Any(text => text.Text == DashboardText.T("web.admin.dashboard.widgets.healthStrip.loadFailed")));
+                await Task.Delay(400);
+                var failed = Height();
+                await CaptureAsync(WidgetFrame(page, DashboardRegistry.HealthStrip), $"health-strip-failed-{width}.png");
+                server.FailStatus = false;
+                Check(loaded > 100 && Math.Abs(loading - loaded) < 1 && Math.Abs(failed - loaded) < 1, $"health-strip at {width}px keeps its height: loading {loading:0.#}, loaded {loaded:0.#}, failed {failed:0.#}");
+            }
+
             ResizeLogical(1440, 900);
             page.ViewportWidthOverride = 1440;
             window.Content = null;
@@ -108,6 +140,7 @@ internal static partial class AdminDashboardNativeFixture
         }
         finally
         {
+            server.HoldStatus?.TrySetResult(); server.HoldStatus = null; server.FailStatus = false;
             cache.Clear(DashboardLayoutSync.Scope("https://fixture.invalid", "1"));
             server.PersistLayout = false;
             server.StoredLayout = null;

@@ -83,6 +83,8 @@ internal static partial class AdminDashboardNativeFixture
     {
         public int Sessions;
         public bool RestartRequired;
+        public TaskCompletionSource? HoldStatus;
+        public bool FailStatus;
         public bool IncludeMethodSplit;
         /// <summary>The capability read's <c>streams_by_method</c>; follows <see cref="IncludeMethodSplit"/> unless set, so a case can advertise the split while the points carry none.</summary>
         public bool? AdvertiseMethodSplit;
@@ -174,6 +176,11 @@ internal static partial class AdminDashboardNativeFixture
             if (widgetQuery && HoldWidgetReads is { } hold) await hold.Task.WaitAsync(cancellationToken);
             if (widgetQuery && VisualPreset == "loading") await Task.Delay(Timeout.Infinite, cancellationToken);
             if (widgetQuery && VisualPreset == "error") return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+            if (path == "/api/v2/admin/server/status")
+            {
+                if (HoldStatus is { } statusHold) await statusHold.Task.WaitAsync(cancellationToken);
+                if (FailStatus) return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+            }
             var body = Body(path, request.RequestUri.Query);
             if (path == "/api/v2/admin/stats/timeseries" && IncludeMethodSplit)
             {
