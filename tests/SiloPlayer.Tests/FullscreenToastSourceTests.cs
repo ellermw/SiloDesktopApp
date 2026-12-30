@@ -33,7 +33,7 @@ public sealed class FullscreenToastSourceTests
         Assert.Contains("overlay.Root.Children.Remove(container)", host);
         Assert.Contains("RestoreShell(container)", host);
         Assert.Contains("overlay.Dispose()", host);
-        Assert.Contains("_surface?.Hwnd == IntPtr.Zero", host);
+        Assert.Contains("_surface?.IsRetiring == true", host);
         Assert.Contains("SurfaceChanged -= OnSurfaceChanged", host);
         Assert.Contains("ToastsChanged -= OnToastsChanged", host);
         Assert.DoesNotContain("new ToastContainer", host);
