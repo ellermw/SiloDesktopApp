@@ -3,6 +3,8 @@ using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Controls;
 using Windows.Foundation;
 
+using Path = Microsoft.UI.Xaml.Shapes.Path;
+
 namespace SiloPlayer.Views.Wrapped;
 
 /// <summary>The film reel (official <c>WrappedReel.tsx</c>), drawn on 600 units: only the spool turns, once, after the scene has settled.</summary>

@@ -67,6 +67,8 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddTransient<CollectionEditorViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             serviceCollection.AddSingleton<PeopleApi>().AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
+        if (WrappedNativeFixture.ShellSelected)
+            serviceCollection.AddSingleton(new SiloPlayer.Core.Services.Wrapped.WrappedInvitations(WrappedApi.For(client), () => WrappedNativeFixture.Season, () => "America/New_York"));
         if (ViewAsShellNativeFixture.Selected)
             serviceCollection.AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
@@ -101,6 +103,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             {
                 await HistoryAsync(window, auth, navigation, wire);
+                return;
+            }
+            if (WrappedNativeFixture.ShellSelected)
+            {
+                await WrappedNativeFixture.RunShellAsync(window, provider);
                 return;
             }
             if (ViewAsShellNativeFixture.Selected)
@@ -665,7 +672,8 @@ internal static class ProfileMenuNavigationNativeFixture
             return ProfilePictureProbe.Answer(request)!;
         }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
-            ViewAsShellNativeFixture.Selected && await ViewAsShellNativeFixture.RespondAsync(request) is { } answer ? answer : await RespondAsync(request, ct);
+            ViewAsShellNativeFixture.Selected && await ViewAsShellNativeFixture.RespondAsync(request) is { } answer ? answer
+                : WrappedNativeFixture.ShellSelected && await WrappedNativeFixture.ShellWire.AnswerAsync(request) is { } wrapped ? wrapped : await RespondAsync(request, ct);
         private Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.Host != "profile-menu.fixture.invalid") throw new InvalidOperationException("External network access blocked.");

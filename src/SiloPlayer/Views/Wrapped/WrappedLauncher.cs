@@ -67,9 +67,15 @@ public sealed partial class WrappedLauncher : Button
     {
         if (_access is not { IsCurrent: true } access || XamlRoot == null || Overlay?.IsOpen == true) return;
         var client = App.Services.GetRequiredService<SiloApiClient>();
-        var season = WrappedInvitations.For(client).Season;
+        var season = WrappedSeasonal.For(client).Season;
         // Whoever opens the recap in its season needs no invitation any more.
-        if (season is { } year && _invitations) _ = WrappedInvitations.For(client).DismissAsync(access, server: false, year);
+        if (season is { } year && _invitations) _ = WrappedSeasonal.For(client).DismissAsync(access, server: false, year);
         Overlay = WrappedOverlay.OpenStory(XamlRoot, new PersonalWrappedSource(WrappedApi.For(client), access), client, access, season ?? DateTime.Now.Year, () => this);
     }
+}
+
+/// <summary>The app's own invitations; a fixture brings ones with a date of their own.</summary>
+internal static class WrappedSeasonal
+{
+    internal static WrappedInvitations For(SiloApiClient client) => App.Services.GetService<WrappedInvitations>() ?? WrappedInvitations.For(client);
 }

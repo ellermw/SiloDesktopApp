@@ -54,7 +54,7 @@ public sealed class WrappedInvitationHost
     {
         Stop();
         if (App.Services.GetService<SiloApiClient>() is not { } client) return;
-        _invitations = WrappedInvitations.For(client);
+        _invitations = WrappedSeasonal.For(client);
         var visit = _visit = new();
         if (_invitations.Season is not { } year)
         {

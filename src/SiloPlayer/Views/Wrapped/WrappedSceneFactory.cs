@@ -7,6 +7,8 @@ using SiloPlayer.Core.Services.Wrapped;
 using Windows.System;
 using static SiloPlayer.Views.Wrapped.WrappedUi;
 
+using Path = Microsoft.UI.Xaml.Shapes.Path;
+
 namespace SiloPlayer.Views.Wrapped;
 
 /// <summary>What the story keeps for a scene while it is open: a resize or another language draws it again as it was.</summary>

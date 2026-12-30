@@ -11,6 +11,8 @@ using Windows.Foundation;
 using Windows.UI;
 using Windows.UI.Text;
 
+using Path = Microsoft.UI.Xaml.Shapes.Path;
+
 namespace SiloPlayer.Views.Wrapped;
 
 /// <summary>The story's colours, text and controls (official <c>wrappedBrand.css</c>): the mark's three colours, over the app's own theme.</summary>
