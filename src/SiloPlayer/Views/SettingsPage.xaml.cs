@@ -1252,7 +1252,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             Width = 40, Height = 40, CornerRadius = new CornerRadius(12), Background = (Brush)Application.Current.Resources["SurfaceBrush"],
             VerticalAlignment = VerticalAlignment.Center,
-            Child = tag == "Accessibility" ? WebUiIcon.Create("eye", 18) : WebUiIcon.Navigation(tag switch { "Playback" => "play", "Subtitles" => "subtitles", "Devices" or "Sessions" => "monitor-smartphone", "Interface" => "panel-top", "CardOverlays" => "layers", "TitlePages" => "clapperboard", "HomeScreen" => "layout-dashboard", "Personalize" => "sparkles", "Requests" => "bookmark", "Libraries" => "library", "ConnectApps" => "cast", "ApiKeys" => "key-round", "WatchProviders" => "cloud", "WebhookSync" => "server", "Import" => "clock", "Account" => "key-round", "Profiles" => "users-round", "Notifications" => "bell", _ => "settings" }, 18),
+            Child = tag == "Accessibility" ? WebUiIcon.Create("eye", 18) : WebUiIcon.Navigation(tag switch { "Playback" => "play", "Subtitles" => "subtitles", "Devices" or "Sessions" => "monitor-smartphone", "Interface" => "panel-top", "CardOverlays" => "layers", "TitlePages" => "clapperboard", "HomeScreen" => "layout-dashboard", "Personalize" => "sparkles", "Requests" => "bookmark", "Libraries" => "library", "ConnectApps" => "plug", "ApiKeys" => "key-round", "WatchProviders" => "cloud", "WebhookSync" => "server", "Import" => "clock", "Account" => "key-round", "Profiles" => "users-round", "Notifications" => "bell", _ => "settings" }, 18),
         });
         Grid.SetColumn(text, 1);
         content.Children.Add(text);
