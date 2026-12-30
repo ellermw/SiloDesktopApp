@@ -70,7 +70,7 @@ internal static partial class CollectionsPresentationNativeFixture
                     await Task.Delay(250);
                     Check(wire.SortWrites.Count == 1, "The new pick waits for the reset.");
                     wire.SortResetGate.SetResult(true);
-                    await Until(() => wire.SortWrites.Count == 2 && wire.LastCatalogQuery.Contains("sort=year") && posters.TryGetElement(0) != null);
+                    await Until(() => wire.SortWrites.Count == 2 && wire.LastCatalogQuery.Contains("sort=-year") && posters.TryGetElement(0) != null);
                     Check(wire.SortWrites[0] == clear && wire.SortWrites[1].StartsWith("PUT ") && wire.SortWrites[1].Contains("\"field\":\"year\"") && Shown(sort) == "year",
                         "The pick is saved after the reset: " + string.Join(" | ", wire.SortWrites));
                 }
