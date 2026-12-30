@@ -505,6 +505,47 @@ public class BufferingQualityTests
         Assert.Equal(5600, c.KeptEstimateKbps);
     }
 
+    [Fact]
+    public void SlowPlaybackSampleDoesNotTeachALimitDuringAnUnmeasuredHlsStall()
+    {
+        var c = Controller();
+        c.Observe(new(10000, false, false, false, false, false, 2, 3000));
+        c.Observe(new(11000, true, false, false, false, false, 0, null));
+        var outage = NativeBufferingSignalPolicy.IsOutage(true, false, 7001, segmented: true);
+        var action = c.Observe(new(17001, true, false, false, outage, false, 0, null));
+        Assert.Equal(5600, action?.Replan?.BandwidthEstimateKbps);
+        Assert.Null(action?.Replan?.BandwidthEstimateSource);
+        Assert.Null(action?.Replan?.ObservedThroughputKbps);
+        Assert.Equal(3000, c.Summary.ThroughputKbps);
+    }
+
+    [Theory] [InlineData(3000)] [InlineData(null)]
+    public void FastResumeDoesNotReplaceThroughputFromTwoShortStalls(int? secondRate)
+    {
+        var c = Controller();
+        c.Observe(new(11000, true, false, false, false, false, 0, 3000));
+        c.Observe(new(12500, false, false, false, false, false, 2, 12000));
+        c.Observe(new(13000, true, false, false, false, false, 0, secondRate));
+        var action = c.Observe(new(14500, false, false, false, false, false, 2, 12000));
+        Assert.Equal("observed_rebuffer", action?.Replan?.BandwidthEstimateSource);
+        Assert.Equal(3000, action?.Replan?.ObservedThroughputKbps);
+        Assert.Equal(12000, c.Summary.ThroughputKbps);
+    }
+
+    [Theory] [InlineData(12000, 3000, null)] [InlineData(3000, 12000, 3000)]
+    public void AcceptUsesThroughputAtPromptNotSubsequentPlayback(int stallRate, int playbackRate, int? expectedRate)
+    {
+        var c = Controller("ask");
+        c.Observe(new(11000, true, false, false, false, false, 0, stallRate));
+        Assert.Equal("prompt", c.Observe(new(17001, true, false, false, false, false, 0, null))?.Kind);
+        c.Observe(new(18000, false, false, false, false, false, 2, playbackRate));
+        var action = c.Accept(19000);
+        Assert.Equal(5600, action?.Replan?.BandwidthEstimateKbps);
+        Assert.Equal(expectedRate == null ? null : "observed_rebuffer", action?.Replan?.BandwidthEstimateSource);
+        Assert.Equal(expectedRate, action?.Replan?.ObservedThroughputKbps);
+        Assert.Equal(playbackRate, c.Summary.ThroughputKbps);
+    }
+
     [Theory] [InlineData("ask", "auto")] [InlineData("always", "1080p")]
     public void ConsentRequiredForAskOrFixedQuality(string mode, string quality)
     {
