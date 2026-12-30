@@ -141,6 +141,7 @@ internal static class AdminLibrariesUi
         "search" => "M21 21l-4.34-4.34 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
         "eye-off" => "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49 M14.084 14.158a3 3 0 0 1-4.242-4.242 M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143 M2 2l20 20",
         "undo-2" => "M9 14L4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11",
+        "file-question" => "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3 M12 17h.01",
         "unlink" => "M18.84 12.25l1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71 M5.17 11.75l-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71 M8 2v3 M2 8h3 M16 22v-3 M22 16h-3",
         "image" => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M11 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21",
         "x" => "M18 6L6 18 M6 6l12 12",
@@ -536,7 +537,7 @@ internal static class AdminLibrariesUi
             var heading = Text(title, 14); heading.FontWeight = FontWeights.SemiBold; heading.CharacterSpacing = 25;
             AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
             titles.Children.Add(heading);
-            var help = Text(description, 12, true); help.LineHeight = 18;
+            var help = Text(AdminLibrariesText.Plain(description), 12, true); help.LineHeight = 18;
             titles.Children.Add(help);
             Grid.SetColumn(titles, 1); row.Children.Add(titles);
             Grid.SetColumn(_count, 2); row.Children.Add(_count);
@@ -550,7 +551,13 @@ internal static class AdminLibrariesUi
             _header.Click += (_, _) => Toggled?.Invoke(!IsOpen);
             var embeddedTitle = Text(title, 14); embeddedTitle.FontWeight = FontWeights.SemiBold;
             AutomationProperties.SetHeadingLevel(embeddedTitle, AutomationHeadingLevel.Level2);
-            var embeddedHelp = Text(description, 12, true);
+            var embeddedHelp = Text("", 12, true);
+            foreach (var (part, tag) in AdminLibrariesText.Segments(description))
+            {
+                var run = new Microsoft.UI.Xaml.Documents.Run { Text = part };
+                if (tag == "code") run.FontFamily = new FontFamily("Consolas");
+                embeddedHelp.Inlines.Add(run);
+            }
             _embeddedHeading.Children.Add(embeddedTitle); _embeddedHeading.Children.Add(embeddedHelp);
             AutomationProperties.SetAutomationId(_embeddedHeading, "LibrariesSectionHeading_" + key);
             Children.Add(_header);

@@ -310,6 +310,7 @@ public sealed partial class AdminLibrariesPage : Page, IAdminNavigationGuard, IA
         _content.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         if (state.Owner == null) { CloseTransientUi(); return; }
         if (!ready) return;
+        FollowTiles(state);
         RenderHeader(state);
         RenderAlerts(state);
         var groups = AdminLibrariesController.ScanGroups(state);
@@ -430,9 +431,9 @@ public sealed partial class AdminLibrariesPage : Page, IAdminNavigationGuard, IA
         return null;
     }
 
-    private void OpenItem(string contentId, LibraryUiOwner owner)
+    private void OpenItem(string contentId, LibraryUiOwner owner, int? libraryId = null)
     {
         if (!owner.IsCurrent) return;
-        App.Services.GetService<NavigationService>()?.Navigate<ItemDetailPage>(contentId);
+        App.Services.GetService<NavigationService>()?.Navigate<ItemDetailPage>(libraryId == null ? contentId : new ItemDetailNavigationArgs(contentId, libraryId));
     }
 }

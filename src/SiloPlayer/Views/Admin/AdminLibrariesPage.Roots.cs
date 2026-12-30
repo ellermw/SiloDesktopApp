@@ -8,6 +8,7 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using static SiloPlayer.Views.Admin.AdminLibrariesUi;
 using P = SiloPlayer.Core.Services.Admin.AdminLibraryPresentation;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace SiloPlayer.Views.Admin;
 
@@ -76,6 +77,119 @@ public sealed partial class AdminLibrariesPage
             failure.Children.Add(CardMessage(state.Error ?? "", true));
             failure.Children.Add(RetryButton(key + "Retry", () => _ = List.ReloadAsync()));
             Rows.Content = failure;
+        }
+    }
+
+    // ── Unlinked episode files ───────────────────────────────────────────
+
+    /// <summary>Files that belong to a series but to no episode, so no season lists them (official <c>UnlinkedEpisodeFilesSection</c>).</summary>
+    private sealed class UnlinkedView : AppendView<AdminUnlinkedEpisodeFile>
+    {
+        internal UnlinkedView(AdminLibrariesPage page, AdminAppendList<AdminUnlinkedEpisodeFile> list)
+            : base(page, list, "Unlinked", T("web.admin.libraries.unlinkedEpisodeFiles.title"), T("web.admin.libraries.unlinkedEpisodeFiles.description"), T("web.admin.libraries.unlinkedEpisodeFiles.filterPlaceholder"))
+        {
+            Section.SetIcon("file-question", Amber);
+            BodyStack.Children.Add(SearchHost);
+            BodyStack.Children.Add(Rows);
+            BodyStack.Children.Add(Footer);
+            Render();
+        }
+
+        internal override void Render()
+        {
+            var state = List.State;
+            if (state.Error != null) state = state with { Error = T("web.admin.libraries.unlinkedEpisodeFiles.loadFailed") };
+            Section.SetOpen(state.Open);
+            Section.SetCount(state.Total, error: state.LoadFailed);
+            if (!state.Open) return;
+            Touch(Search);
+            KeepFocus(BodyStack, () =>
+            {
+                Footer.Children.Clear();
+                if (state.Error != null && state.Items.Count == 0) { ShowFailure("Unlinked", state); return; }
+                if (state.Items.Count == 0)
+                {
+                    Rows.Content = CardMessage(T(state.Total == null ? "common.loading"
+                        : state.Search.Trim().Length > 0 ? "web.admin.libraries.unlinkedEpisodeFiles.noMatches" : "web.admin.libraries.unlinkedEpisodeFiles.empty"));
+                    return;
+                }
+                var files = Slice(state, state.Items);
+                if (WideTable)
+                {
+                    var cells = files.Select(file => (IReadOnlyList<UIElement>)new UIElement[] { Series(file), Library(file), FilePath(file) }).ToArray();
+                    var grid = GridTable([(T("web.admin.libraries.column.title"), new(1, GridUnitType.Star), false), (T("web.admin.libraries.column.library"), GridLength.Auto, false),
+                        (T("web.admin.libraries.column.filePath"), new(2, GridUnitType.Star), false)], cells, null);
+                    AutomationProperties.SetName(grid, T("web.admin.libraries.unlinkedEpisodeFiles.title"));
+                    // Titles and paths wrap in the width there is, instead of making the table scroll sideways.
+                    var frame = TableFrame(grid);
+                    var scroller = (ScrollViewer)frame.Child;
+                    scroller.HorizontalScrollMode = ScrollMode.Disabled; scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                    Rows.Content = frame;
+                }
+                else
+                {
+                    var list = new StackPanel { Spacing = 12 };
+                    foreach (var file in files)
+                        list.Children.Add(Card(new StackPanel { Spacing = 12, Children = { Series(file), FilePath(file), Fields((T("web.admin.libraries.column.library"), Text(file.LibraryName, 12))) } }));
+                    Rows.Content = list;
+                }
+                AddPager("Unlinked", state, state.Items.Count);
+                AddLoadMore("Unlinked", state, T("web.admin.libraries.unlinkedEpisodeFiles.showing", AdminLibrariesText.Count(state.Items.Count)));
+            });
+        }
+
+        private UIElement Series(AdminUnlinkedEpisodeFile file)
+        {
+            var row = new LogsWrapPanel { Spacing = 4, RowSpacing = 0, CenterItemsVertically = true };
+            var title = Strong(file.Title); title.TextWrapping = TextWrapping.Wrap;
+            // ItemDetailViewModel accepts only Int32 scopes. Never fall back to another library's copy of the series.
+            if (int.TryParse(file.LibraryId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var library) && library > 0)
+            {
+                var link = new HyperlinkButton { Content = title, Padding = new(0), MinHeight = 0 };
+                AutomationProperties.SetName(link, file.Title);
+                AutomationProperties.SetAutomationId(link, "UnlinkedSeries_" + file.FileId);
+                link.Click += (_, _) => Page.OpenItem(file.ContentId, UiOwner, library);
+                row.Children.Add(link);
+            }
+            else
+            {
+                row.Children.Add(title);
+                row.Children.Add(Text(T("admin.native.libraries.seriesScopeUnavailable", ("id", file.LibraryId)), 12, true));
+            }
+            if (file.Year > 0) { var year = Text(T("web.admin.libraries.unmatched.year", ("year", file.Year)), 12, true); year.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(year); }
+            return row;
+        }
+
+        private static TextBlock Library(AdminUnlinkedEpisodeFile file)
+        {
+            var name = Text(file.LibraryName, 14);
+            name.TextWrapping = TextWrapping.Wrap; name.MaxWidth = 220;
+            return name;
+        }
+
+        /// <summary>Only plain paths are directly selectable; directional marks belong to the display, never the clipboard.</summary>
+        private UIElement FilePath(AdminUnlinkedEpisodeFile file)
+        {
+            var raw = file.FilePath ?? "";
+            var display = raw.All(char.IsAscii) ? raw : AdminPathText.Isolate(raw);
+            var path = Mono(display, 12, false);
+            path.TextWrapping = TextWrapping.Wrap;
+            path.IsTextSelectionEnabled = display == raw;
+            if (path.IsTextSelectionEnabled) return path;
+            var copy = Action(T("admin.native.libraries.copyPath"), "UnlinkedCopy_" + file.FileId);
+            copy.CommandParameter = raw;
+            copy.Click += (_, _) =>
+            {
+                if (!UiOwner.IsCurrent) return;
+                try
+                {
+                    var data = new DataPackage();
+                    data.SetText((string)copy.CommandParameter);
+                    Clipboard.SetContent(data);
+                }
+                catch (Exception) { Page._feedback.Show(T("admin.native.libraries.copyPathFailed"), null); }
+            };
+            return new StackPanel { Spacing = 4, Children = { path, copy } };
         }
     }
 

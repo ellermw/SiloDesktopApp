@@ -112,6 +112,8 @@ internal static partial class AdminLibrariesNativeFixture
     /// <summary>A queue path whose last segment has no break opportunity: it must wrap inside the table, not widen it (official #5228).</summary>
     private const string LongMatcherPath = "/media/movies/Incoming/Some.Extremely.Long.Release.Name.With.No.Spaces.Anywhere.2024.2160p.UHD.BluRay.REMUX.HDR10Plus.DV.TrueHD.Atmos.7.1.HEVC-GROUPNAMEWITHOUTBREAKS.mkv";
 
+    private const string RtlUnlinkedPath = "/media/مسلسلات/الموسم/file.mkv";
+
     /// <summary>A synthetic library server: stateful order, jobs, diagnostics and directory tree.</summary>
     private sealed class Server : HttpMessageHandler
     {
@@ -129,6 +131,10 @@ internal static partial class AdminLibrariesNativeFixture
         public bool Sidecars;
         /// <summary>The Watch Companion capability answer (official #6930); null is a server without it (404).</summary>
         public string? Companion;
+        /// <summary>The server lists unlinked episode files (0.24.0): their number; null is an older server.</summary>
+        public int? Unlinked;
+        public bool UnlinkedReadFails;
+        public TaskCompletionSource? CapabilitiesGate;
         /// <summary>The Movies library already has dialogue processing turned on.</summary>
         public bool DialogueSaved;
         public bool RefreshJobCanceling;
@@ -153,6 +159,7 @@ internal static partial class AdminLibrariesNativeFixture
             var line = $"{request.Method} {request.RequestUri.PathAndQuery}";
             Requests.Enqueue(line);
             if (request.Content != null) Bodies[line] = await request.Content.ReadAsStringAsync(cancellationToken);
+            if (path == "/api/v2/libraries/capabilities" && CapabilitiesGate is { } capabilitiesGate) await capabilitiesGate.Task.WaitAsync(cancellationToken);
             if (path == "/api/v2/admin/jobs" && JobsGate is { } jobsGate) await jobsGate.Task.WaitAsync(cancellationToken);
             if (path == "/api/v2/scan" && request.Method == HttpMethod.Post && ScanGate is { } scanGate) await scanGate.Task.WaitAsync(cancellationToken);
             lock (_gate) return Route(request.Method, path, query, line);
@@ -190,7 +197,7 @@ internal static partial class AdminLibrariesNativeFixture
                     return Json("{\"providers\":[{\"id\":\"writer\",\"type\":\"openai\",\"name\":\"Synthetic Writer\",\"base_url\":\"https://example.invalid/v1\",\"has_api_key\":true,\"capabilities\":[\"chat\"],\"used_by\":[\"text\"]}],\"types\":[]}");
                 case "/api/v2/libraries/capabilities":
                     return Json("{\"allowed\":true,\"box_sets\":true,\"ignore_unmatched\":true,\"realtime_monitoring\":true,\"revision\":\"r1\",\"state\":\"available\",\"trickplay\":true,\"trickplay_supported\":true" +
-                        (OmitEpisodeOrderingCapability ? "" : ",\"episode_ordering\":true") + (Sidecars ? ",\"trickplay_sidecars\":true" : "") + "}");
+                        (Unlinked == null ? "" : ",\"unlinked_episode_files\":true") + (OmitEpisodeOrderingCapability ? "" : ",\"episode_ordering\":true") + (Sidecars ? ",\"trickplay_sidecars\":true" : "") + "}");
                 case "/api/v2/libraries/realtime-monitoring":
                     return Json("{\"server_enabled\":true,\"libraries\":[{\"library_id\":\"1\",\"enabled\":true,\"state\":\"limit_reached\",\"backend\":\"inotify\",\"detail\":\"inotify watch limit reached\",\"directories\":1200},{\"library_id\":\"2\",\"enabled\":true,\"state\":\"monitoring\",\"backend\":\"inotify\",\"detail\":\"\",\"directories\":12}]}");
                 case "/api/v2/admin/trickplay/libraries" when Sidecars:
@@ -243,6 +250,16 @@ internal static partial class AdminLibrariesNativeFixture
                 case "/api/v2/libraries/skipped-roots":
                     return Json("{\"items\":[" + string.Join(',', new[] { ("/media/movies/Extras", "no media files", 0), ("/media/shows/Specials", "unsupported layout", 4), ("/media/movies/Samples", "sample files only", 2) }
                         .Select(row => "{\"library_id\":\"1\",\"library_name\":\"Movies\",\"root_path\":\"" + row.Item1 + "\",\"reason\":\"" + row.Item2 + "\",\"file_count\":" + row.Item3 + ",\"sample_file_path\":\"" + row.Item1 + "/a.mkv\",\"first_seen_at\":\"2026-11-1" + row.Item3 + "T10:00:00Z\",\"last_seen_at\":\"2026-11-15T10:00:00Z\"}")) + "],\"page\":{\"has_more\":false},\"total\":3}");
+                case "/api/v2/libraries/unlinked-episode-files":
+                {
+                    if (UnlinkedReadFails) return Json("{\"title\":\"Service unavailable\",\"status\":503}", HttpStatusCode.ServiceUnavailable);
+                    var files = Enumerable.Range(1, Unlinked ?? 0).Select(i => (Id: i, Path: i == 61 ? RtlUnlinkedPath : i == 2 ? "/media/shows/Long/" + string.Concat(Enumerable.Repeat("An_unbroken_folder_name_", 8)) + "/E00.mkv" : "/media/shows/Lost (2004)/Season 02/Lost - S02E00 part " + i + ".mkv"))
+                        .Where(file => !query.TryGetValue("q", out var text) || file.Path.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
+                    var start = query.TryGetValue("cursor", out var from) ? int.Parse(from[1..]) : 0;
+                    var end = start + int.Parse(query["limit"]);
+                    return Json("{\"items\":[" + string.Join(',', files.Skip(start).Take(end - start).Select(file => "{\"file_id\":\"" + file.Id + "\",\"content_id\":\"series-lost\",\"title\":\"" + (file.Id == 2 ? "A Series With a Title Long Enough to Need a Second Line in Its Column" : "Lost") + "\",\"year\":" + (file.Id == 3 ? 0 : 2004) + ",\"library_id\":\"" + (file.Id == 61 ? "2147483648" : "2") + "\",\"library_name\":\"Shows\",\"file_path\":\"" + file.Path + "\"}")) +
+                        "],\"page\":{\"has_more\":" + (end < files.Count ? "true,\"next_cursor\":\"o" + end + "\"" : "false") + "},\"total\":" + files.Count + "}");
+                }
                 case "/api/v2/libraries/stale-ids":
                     if (DiagnosticMatchApplied) return Json("{\"items\":[],\"page\":{\"has_more\":false},\"total\":0}");
                     return Json("{\"items\":[{\"content_id\":\"st1\",\"content_type\":\"movie\",\"library_id\":\"1\",\"library_name\":\"Movies\",\"provider\":\"tmdb\",\"provider_id\":\"1234\",\"title\":\"Old Film\",\"year\":1987,\"first_seen_at\":\"2026-11-10T10:00:00Z\",\"last_seen_at\":\"2026-11-15T10:00:00Z\"}],\"page\":{\"has_more\":false},\"total\":1}");
@@ -708,6 +725,7 @@ internal static partial class AdminLibrariesNativeFixture
             Check(Find<Button>(shell, "StaleMatch_" + Uri.EscapeDataString("st1:tmdb")) != null, "stale identifiers offer Match");
             await CaptureAsync(outer, "libraries-diagnostics-1440x900.png");
             await CheckDiagnosticsLayoutAsync(window, outer, shell, page);
+            await CheckUnlinkedFilesAsync(window, outer, shell, page, server, realtime);
             await InvokeAsync(Find<Button>(shell, "LibrariesTab_Libraries"));
             await Until(() => page.SelectedTab == AdminLibrariesTab.Libraries && Shown(Find<FrameworkElement>(shell, "LibrariesTable")));
 
@@ -1237,6 +1255,108 @@ internal static partial class AdminLibrariesNativeFixture
         }
         Resize(window, 1440, 900);
         await Task.Delay(500);
+    }
+
+    /// <summary>Unlinked Episode Files (0.24.0): the tile with its total before it is chosen, the table and cards, filter, paging, and a scan that reads it again.</summary>
+    private static async Task CheckUnlinkedFilesAsync(Window window, FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page, Server server, Realtime realtime)
+    {
+        int Reads() => server.Requests.Count(line => line.Contains("unlinked-episode-files", StringComparison.Ordinal));
+        string[] Tiles() => [.. Descendants(shell).OfType<Button>().Where(Shown).Select(AutomationProperties.GetAutomationId).Where(id => id.StartsWith("LibrariesTile_", StringComparison.Ordinal))];
+        int FirstRow()
+        {
+            var tiles = Descendants(shell).OfType<Button>().Where(button => AutomationProperties.GetAutomationId(button).StartsWith("LibrariesTile_", StringComparison.Ordinal) && Shown(button)).ToArray();
+            return tiles.Count(tile => Math.Abs(tile.TransformToVisual(outer).TransformPoint(default).Y - tiles[0].TransformToVisual(outer).TransformPoint(default).Y) < 2);
+        }
+        string Count() => AutomationProperties.GetName(Find<Button>(shell, "LibrariesTile_Unlinked")!);
+        bool Table() => Texts(shell).Contains("File path");
+        // The capabilities answer after the page is up, as on a slow server.
+        Task Capabilities(int? files)
+        {
+            server.Unlinked = files;
+            return (Task)typeof(AdminLibrariesController).GetMethod("LoadCapabilitiesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Controller, [page.Controller!.State.Owner])!;
+        }
+        Check(Tiles().Length == 5 && FirstRow() == 5 && Reads() == 0, "a server without the list keeps five tiles and is not asked for unlinked files");
+
+        await Capabilities(63);
+        await Until(() => Tiles().Length == 6 && FirstRow() == 6 && Count().StartsWith("63 ", StringComparison.Ordinal));
+        Check(Tiles()[1] == "LibrariesTile_Unlinked" && FirstRow() == 6 && page.SelectedHealthSection == AdminHealthSection.Stale && Reads() == 1, "Unlinked Episode Files is the second of six tiles in one row and shows its total before it is chosen");
+        await OpenHealthTileAsync(shell, page, "Unlinked");
+        await Until(() => Table() && Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 1.mkv"));
+        Check(Reads() == 1 && new[] { "Title", "Library", "File path", "(2004)" }.All(Texts(shell).Contains), "the chosen tile shows what was read, in a table");
+        var help = Descendants(shell).OfType<TextBlock>().First(text => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Any(run => run.Text == "S01E02"));
+        Check(help.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Where(run => run.FontFamily.Source == "Consolas").Select(run => run.Text).SequenceEqual(["S01E02", "S00E05", "E00"]) && !help.Text.Contains('<'), "the description sets the file names' codes in a fixed-width font");
+        Check(Descendants(shell).OfType<TextBlock>().First(text => text.Text.EndsWith("part 1.mkv", StringComparison.Ordinal)).IsTextSelectionEnabled, "a path can be selected and copied");
+        Check(Texts(shell).Contains("Showing 50 files"), "the footer says how many are loaded");
+        await InvokeAsync(Find<Button>(shell, "UnlinkedLoadMore"));
+        await Until(() => Texts(shell).Any(text => text.Contains("63", StringComparison.Ordinal)) && Find<Button>(shell, "UnlinkedLoadMore") == null);
+        await InvokeAsync(Find<Button>(shell, "UnlinkedLast"));
+        await Until(() => Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 63.mkv"));
+
+        Check(Find<HyperlinkButton>(shell, "UnlinkedSeries_62") != null && Find<HyperlinkButton>(shell, "UnlinkedSeries_61") == null &&
+            Texts(shell).Contains(AdminLibrariesText.T("admin.native.libraries.seriesScopeUnavailable", ("id", "2147483648"))), "an oversized library ID explains why the series cannot open instead of offering an unscoped link");
+        Check(Descendants(shell).OfType<TextBlock>().Any(text => text.Text == AdminPathText.Isolate(RtlUnlinkedPath) && !text.IsTextSelectionEnabled) &&
+            Find<Button>(shell, "UnlinkedCopy_61")?.CommandParameter as string == RtlUnlinkedPath, "adjacent RTL folders are isolated for display and Copy path receives the original string");
+
+        void ScanCompleted() => realtime.Event("scans", "scan.completed", "{\"id\":\"unlinked\",\"library_id\":2,\"mode\":\"library\",\"status\":\"completed\"}");
+        server.Unlinked = 62;
+        ScanCompleted();
+        await Until(() => Count().StartsWith("62 ", StringComparison.Ordinal) && !Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 63.mkv"));
+        Check(Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 62.mkv"), "a completed scan reads the loaded files again and keeps the page");
+
+        var search = Find<TextBox>(shell, "UnlinkedSearch")!;
+        search.Text = "part 7.mkv";
+        await Until(() => Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 7.mkv") && !Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 62.mkv"));
+        Check(Count().StartsWith("62 ", StringComparison.Ordinal), "a filter does not change the tile's total");
+        server.Unlinked = 61;
+        var beforeScan = Reads();
+        ScanCompleted();
+        await Until(() => Count().StartsWith("61 ", StringComparison.Ordinal) && Reads() >= beforeScan + 2);
+        Check(Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 7.mkv"), "a scan updates the catalog total without losing the filter");
+        search.Text = "nothing like this";
+        await Until(() => Texts(shell).Contains("No unlinked episode files match your filter."));
+        search.Text = "";
+        await Until(() => Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 1.mkv"));
+        foreach (var (width, table, columns) in new[] { (1440, true, 6), (1280, true, 6), (1279, false, 3), (1100, false, 3), (560, false, 2) })
+        {
+            Resize(window, width, 900);
+            await Task.Delay(500);
+            ((ScrollViewer)Field(page, "_scroll")!).ChangeView(null, 0, null, true);
+            await Until(() => Table() == table && FirstRow() == columns);
+            var path = Descendants(shell).OfType<TextBlock>().First(text => text.Text.EndsWith("/E00.mkv", StringComparison.Ordinal));
+            var card = (FrameworkElement)Field(page, "_healthBody")!;
+            Check(RightOf(path, card) <= card.ActualWidth - 8, $"[{width}] a long path wraps inside the list ({RightOf(path, card):0} of {card.ActualWidth:0})");
+            Check(((ScrollViewer)Field(page, "_scroll")!).ScrollableWidth < 1 && !Descendants(shell).OfType<ScrollViewer>().Any(scroller => scroller.ScrollableWidth > 1 && Shown(scroller) && scroller.Content is Grid), $"[{width}] {columns} tiles in a row, {(table ? "the table" : "cards")}, nothing scrolls sideways");
+            if (width is 1440 or 1100 or 560) await CaptureAsync(outer, $"libraries-unlinked-{width}x900.png");
+        }
+        Resize(window, 1440, 900);
+        await Task.Delay(500);
+        server.Unlinked = 0;
+        ScanCompleted();
+        await Until(() => Texts(shell).Contains("No unlinked episode files."));
+        server.UnlinkedReadFails = true;
+        ScanCompleted();
+        await Until(() => Find<Button>(shell, "UnlinkedRetry") != null && page.TileStatus(AdminHealthSection.Unlinked).Error);
+        Check(Texts(shell).Contains("Couldn't load unlinked episode files.") && !Texts(shell).Contains("No unlinked episode files."), "a failed refresh does not claim the list is empty");
+        server.UnlinkedReadFails = false;
+        server.Unlinked = 3;
+        await InvokeAsync(Find<Button>(shell, "UnlinkedRetry"));
+        await Until(() => Count().StartsWith("3 ", StringComparison.Ordinal) && Table());
+        await Capabilities(null);
+        await Until(() => Tiles().Length == 5 && page.SelectedHealthSection == AdminHealthSection.Unmatched);
+
+        await Capabilities(3);
+        await Until(() => Tiles().Length == 6 && Count().StartsWith("3 ", StringComparison.Ordinal));
+        var owner = page.Controller!.State.Owner;
+        var beforeRetire = Reads();
+        server.Unlinked = null;
+        var gate = server.CapabilitiesGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        typeof(AdminLibrariesController).GetMethod("OnRetired", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Controller, null);
+        await Until(() => page.Controller!.State is { Loaded: true, Owner: { } current, Capabilities: null } && !ReferenceEquals(current, owner) && Tiles().Length == 5);
+        Check(Reads() == beforeRetire && page.TileStatus(AdminHealthSection.Unlinked).Count == null, "pending capabilities inherit neither the previous owner's count nor permission to read");
+        gate.SetResult();
+        server.CapabilitiesGate = null;
+        await Until(() => page.Controller!.State.Capabilities != null);
+        Check(Tiles().Length == 5 && Reads() == beforeRetire, "the new unsupported owner never requests unlinked files");
     }
 
     private static async Task CheckScaledDiagnosticsLayoutAsync(Window window, FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page)

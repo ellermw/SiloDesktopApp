@@ -63,6 +63,7 @@ public sealed class AdminLibraryCapabilities
     public bool Trickplay { get; set; }
     public bool TrickplaySupported { get; set; }
     public bool TrickplaySidecars { get; set; }
+    public bool UnlinkedEpisodeFiles { get; set; }
 }
 
 /// <summary>v2 <c>LibraryRealtimeMonitoring</c>.</summary>
@@ -291,6 +292,20 @@ public sealed class AdminSkippedRoot
     public string SampleFilePath { get; set; } = "";
     public DateTimeOffset FirstSeenAt { get; set; }
     public DateTimeOffset LastSeenAt { get; set; }
+}
+
+/// <summary>v2 <c>UnlinkedEpisodeFile</c>: a file that belongs to a series but to no episode, so no season lists it.</summary>
+public sealed class AdminUnlinkedEpisodeFile
+{
+    public string FileId { get; set; } = "";
+    /// <summary>The series.</summary>
+    public string ContentId { get; set; } = "";
+    public string Title { get; set; } = "";
+    /// <summary>0 when unknown.</summary>
+    public int Year { get; set; }
+    public string LibraryId { get; set; } = "";
+    public string LibraryName { get; set; } = "";
+    public string FilePath { get; set; } = "";
 }
 
 /// <summary>v2 <c>StaleMediaID</c>.</summary>
