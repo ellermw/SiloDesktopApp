@@ -98,7 +98,8 @@ window.runReaderChecks = async function(fixtureRoot) {
     await reader.chapter(0);const pdfOk=await reader.go(pdf.location);await settle();check(reader.snapshot().index===2,'PDF bookmark restores page three '+JSON.stringify({pdf,pdfOk,current:reader.snapshot()}));
     reader.close();await reader.open({url:fixtureRoot+'/four-pages.pdf',format:'pdf',location:pdf.location,settings:{spread:'none'}});await settle();check(reader.snapshot().index===2,'PDF reopen resumes page three');
     // Highlights are drawn when a section's overlay appears, and only in the format they were made in.
-    const marks=index=>view().renderer.getContents().find(item=>item.index===index)?.overlayer?.element.children.length??-1;
+    // The rectangles painted: an overlay's definitions and an empty highlight group show nothing.
+    const marks=index=>view().renderer.getContents().find(item=>item.index===index)?.overlayer?.element.querySelectorAll('g[fill="#facc15"] > *').length??-1;
     const highlighted=async metadata=>{
         await reader.open({...options,fileFormat:'epub',annotations:metadata===undefined?[]:[{kind:'highlight',cfiRange:annotation.cfi,color:'#facc15',metadata}]});
         await reader.chapter(0);await settle();await reader.chapter(1);await settle();

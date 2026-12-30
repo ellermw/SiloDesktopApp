@@ -552,7 +552,7 @@ internal static class ReaderInteropFixture
                 throw new InvalidOperationException("The other file did not open at the saved fraction.");
             if (await SaveAsync() != 0) throw new InvalidOperationException("Switching files without moving saved progress.");
 
-            await web.ExecuteScriptAsync("(()=>{const {doc}=document.querySelector('foliate-view').renderer.getContents().find(item=>item.index===1);const range=doc.createRange();range.selectNodeContents(doc.getElementById('p50'));const selection=doc.getSelection();selection.removeAllRanges();selection.addRange(range);})()");
+            await web.ExecuteScriptAsync("(()=>{const {doc}=document.querySelector('foliate-view').renderer.getContents().find(item=>item.index===1);const range=doc.createRange();const text=doc.getElementById('p50').firstChild;range.setStart(text,0);range.setEnd(text,60);const selection=doc.getSelection();selection.removeAllRanges();selection.addRange(range);})()");
             Call(page, "Highlight_Click", null, new RoutedEventArgs());
             await WaitAsync(() => handler.Highlights.Count == 1, "The highlight was not sent.");
             using (var sent = JsonDocument.Parse(handler.Highlights[0]))
@@ -568,7 +568,7 @@ internal static class ReaderInteropFixture
                 await Task.Delay(50);
                 drawn = await web.ExecuteScriptAsync("!!" + overlay + "?.querySelector('g[fill=\\'#facc15\\'] rect, g[fill=\\'#facc15\\'] path')") == "true";
             }
-            if (!drawn) throw new InvalidOperationException("The saved highlight was not drawn: " + await web.ExecuteScriptAsync(overlay + "?.outerHTML.slice(0,900)"));
+            if (!drawn) throw new InvalidOperationException("The saved highlight was not drawn: " + handler.Highlights[0] + " " + await web.ExecuteScriptAsync(overlay + "?.outerHTML.slice(0,900)"));
             await web.ExecuteScriptAsync("document.querySelector('foliate-view').renderer.getContents().forEach(({doc})=>doc.getSelection().removeAllRanges())");
             await Task.Delay(200);
             using (var preview = File.Create(Path.Combine(Program.ResultDirectory, "media-reader-place-highlight.png")))
