@@ -57,6 +57,7 @@ public sealed class WatchCompanionTextTests
         Assert.Equal("Writing up to 20:00…", WatchCompanionText.SoFarNotice(State(SoFarBody.Events, writing: 1200)));
         Assert.Equal("Couldn’t write a recap. Try again later.", WatchCompanionText.SoFarNotice(State(SoFarBody.Events, refused: true)));
         Assert.Null(WatchCompanionText.SoFarNotice(State(SoFarBody.Events)));
+        Assert.Equal("No text subtitles for this video.", WatchCompanionText.SoFarNotice(State(SoFarBody.Empty) with { Section = new() { State = "empty", Reason = "no_subtitles" } }));
         Assert.Equal(["Available after 2:00.", "Pause for a moment to summarize what’s happened so far.", "Nothing to recap yet."],
             new[] { SoFarBody.TooEarly, SoFarBody.NotStarted, SoFarBody.Empty }.Select(body => WatchCompanionText.SoFarNotice(State(body))));
     }

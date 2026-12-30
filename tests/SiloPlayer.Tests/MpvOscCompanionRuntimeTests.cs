@@ -185,6 +185,31 @@ public sealed partial class MpvOscRuntimeTests
             """, 860, 700));
     }
 
+    // The panel is a window above the picture and would cover the pill: it stands beside the panel, or above it where the panel is a sheet.
+    [Theory]
+    [InlineData(1920, 1080, 1, "24:same|396:same")]
+    [InlineData(1920, 1080, 1.5, "24:same|594:same")]
+    [InlineData(860, 480, 1, "24:same|396:same")]
+    [InlineData(600, 480, 1, "24:same|342:same")]
+    [InlineData(600, 900, 1, "24:same|24:478")]
+    public void TheSkipPillStandsClearOfTheOpenPanel(int width, int height, double scale, string expected)
+    {
+        Assert.Equal(expected, RunCompanion($$"""
+            local s = osc_test_state
+            local function pill(open)
+                companion_start(s, '{"button":true,"open":' .. open .. ',"scale":{{scale.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}')
+                s.intro_start, s.intro_end, s.intro_mode, s.time_pos = 20, 60, 'ask', 30
+                osc_test_tick()
+                return s.skip_rect
+            end
+            local closed = pill('false')
+            local y = closed.y
+            local first = (s.osd_width - closed.x - closed.w) .. ':same'
+            local r = pill('true')
+            mp.set_property('user-data/companion', first .. '|' .. (s.osd_width - r.x - r.w) .. ':' .. (r.y == y and 'same' or tostring(s.osd_height - r.y - r.h)))
+            """, width, height));
+    }
+
     // A viewer who asked for a line inside an intro or a recap hears it: neither is skipped on its own, once.
     [Theory]
     [InlineData("'48213','25',''", "0:0:true")]

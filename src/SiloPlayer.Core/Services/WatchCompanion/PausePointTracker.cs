@@ -7,6 +7,10 @@ namespace SiloPlayer.Core.Services.WatchCompanion;
 /// of its own progress report, once the server has accepted that report and the pause has lasted two seconds. A late receipt of
 /// another pause and the later reports of the same one (a seek while paused, the periodic report) never move it. The point
 /// outlives the pause, so what the viewer was shown stays until they pause somewhere else.
+///
+/// The end of the media is not a pause, though the video pauses itself there. Going back before the point drops the point and the
+/// pause (see <see cref="CompanionPlayhead"/>): what was shown for it tells of things after the new playhead. Minimizing the player,
+/// or a wait of the Watch Party, drops a pause that has no point yet. The number of a dropped pause is spent.
 /// </summary>
 internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock)
 {
@@ -17,6 +21,8 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
     {
         /// <summary>The number the player gave the pause; null until the player says.</summary>
         public long? Owner;
+        /// <summary>Where the playhead was when the pause began, until its report says where the video paused.</summary>
+        public double From;
         /// <summary>Where the pause's own report said the video paused: the first such report, never a later one.</summary>
         public double? Anchor;
         public bool Held;
@@ -30,6 +36,7 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
     private long _lastOwner;
     private (long PauseNumber, double Position)? _receipt;
     private Pause? _pause;
+    private CompanionPlayhead _playhead;
 
     /// <summary>Whole seconds from the start of the video; null before the first sustained pause.</summary>
     public int? Point { get; private set; }
@@ -41,20 +48,23 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
     /// <summary>Another file is another timeline.</summary>
     public void Reset()
     {
-        _pause?.Timer?.Dispose();
-        _pause = null;
+        Drop();
         Point = null;
         _lastOwner = _number;
+        _playhead = default;
     }
 
-    public void Observe(bool paused, long pauseNumber)
+    /// <param name="now">The playhead.</param>
+    /// <param name="ended">Playback stands at the end of the media, where the video pauses itself.</param>
+    public void Observe(bool paused, long pauseNumber, double now, bool ended = false)
     {
         if (paused != _paused)
         {
             _paused = paused;
-            _pause?.Timer?.Dispose();
-            _pause = paused ? Begin() : null;
+            Drop();
+            if (paused && !ended) _pause = Begin(now);
         }
+        if (ended) Drop();
         _number = pauseNumber;
         if (_pause is { Owner: null } pause && pauseNumber > _lastOwner) pause.Owner = _lastOwner = pauseNumber;
         Advance();
@@ -72,9 +82,32 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
         if (_pause != null) _pause.Dismissed = true;
     }
 
-    private Pause Begin()
+    /// <summary>Checks the pause and the point against the playhead and the player's last seek.</summary>
+    /// <param name="enabled">False while nothing is shown for a pause (the player is minimized) or the video pauses by itself (a Watch Party waits).</param>
+    public void Follow(double now, PlayerSeek? seek, bool inRoom, bool enabled)
     {
-        var pause = new Pause();
+        // The place of what is shown, or about to be: the pause's own report may still be out.
+        var pausedAt = _pause is { } held ? held.Anchor ?? held.From : 0;
+        (_playhead, var behind) = _playhead.Follow(Math.Max(Point ?? 0, pausedAt), now, seek, inRoom);
+        if (behind)
+        {
+            // The last point can still be behind the playhead when a later pause is not.
+            if (pausedAt > _playhead.Seen) Drop();
+            if (Point > _playhead.Seen) Point = null;
+        }
+        if (!enabled && !Holding) Drop();
+        if (_pause == null && (_paused || !enabled) && _number > _lastOwner) _lastOwner = _number;
+    }
+
+    private void Drop()
+    {
+        _pause?.Timer?.Dispose();
+        _pause = null;
+    }
+
+    private Pause Begin(double now)
+    {
+        var pause = new Pause { From = now };
         pause.Timer = clock.CreateTimer(_ => store.Mutate(() =>
         {
             if (!ReferenceEquals(_pause, pause)) return;

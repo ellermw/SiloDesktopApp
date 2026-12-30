@@ -43,7 +43,8 @@ public sealed class WatchCompanionSession : IDisposable
     private WatchCompanionPlay? _play;
     private bool _enabled = true;
     private bool _canSeek = true;
-    private bool _inRoom;
+    private bool _inRoom, _roomWaiting;
+    private PlayerSeek? _seek;
     private bool _overlayShowing;
     private double _position;
     private string? _language;
@@ -65,7 +66,9 @@ public sealed class WatchCompanionSession : IDisposable
     // What the viewer opened.
     private bool _open;
     private CompanionTab _tab = CompanionTab.JustSaid;
+    // The place "Just said" is for. It moves back with the playhead: its lines would be ones to come.
     private int _point;
+    private CompanionPlayhead _said;
     private bool _lastSeasonOpen;
     private CompanionTab? _shownTab;
     private bool _originalPreviously, _originalLastSeason, _originalSoFar;
@@ -137,7 +140,8 @@ public sealed class WatchCompanionSession : IDisposable
     });
 
     /// <summary>False for a Watch Party guest, who cannot seek. <paramref name="inRoom"/> is true in any room, hosting or not.</summary>
-    public void SetRoom(bool inRoom, bool canSeek) => Change(() => (_inRoom, _canSeek) = (inRoom, canSeek));
+    /// <param name="waiting">The room holds everyone paused until all are ready: that is no pause of the viewer's.</param>
+    public void SetRoom(bool inRoom, bool canSeek, bool waiting = false) => Change(() => (_inRoom, _canSeek, _roomWaiting) = (inRoom, canSeek, inRoom && waiting));
 
     /// <summary>True while a skip pill, the marker editor or post-roll shows: the start chip waits.</summary>
     public void SetOverlayShowing(bool showing) => Change(() => _overlayShowing = showing);
@@ -153,9 +157,9 @@ public sealed class WatchCompanionSession : IDisposable
 
     /// <summary>
     /// Whether the viewer sees the video paused, with <see cref="PlaybackManager.PauseNumber"/> of that moment. A freeze of the
-    /// player's own (a reload, a seek) is not a pause.
+    /// player's own (a reload, a seek) is not a pause, and neither is the end of the file, which pauses the video by itself.
     /// </summary>
-    public void SetPaused(bool paused, long pauseNumber) => Change(() => _pause.Observe(paused, pauseNumber));
+    public void SetPaused(bool paused, long pauseNumber, bool ended = false) => Change(() => _pause.Observe(paused, pauseNumber, _position, ended));
 
     /// <summary>A progress report the server accepted (<see cref="PlaybackManager.ProgressAccepted"/>).</summary>
     public void NoteProgressAccepted(AcceptedProgressReport report) => Change(() =>
@@ -166,8 +170,11 @@ public sealed class WatchCompanionSession : IDisposable
         FeedPause();
     });
 
-    /// <summary>A seek the viewer made, this session's own included, with the position asked for. Automatic skips and room commands are not.</summary>
-    public void NoteViewerSeek(double seconds) => Change(() => _ask.NoteSeek(seconds));
+    /// <summary>
+    /// A seek the viewer made, with the position asked for. Automatic skips and room commands are not. One of this session's own
+    /// (<see cref="IWatchCompanionHost.Seek"/>) is a replay: it plays what is shown, so it takes nothing away.
+    /// </summary>
+    public void NoteViewerSeek(double seconds, bool replay = false) => Change(() => _ask.NoteSeek(_seek = new(seconds, replay)));
 
     /// <summary>The events connection reported that the account's access changed: nothing read or answered before it stays.</summary>
     public void AccessChanged() => Change(() =>
@@ -199,7 +206,7 @@ public sealed class WatchCompanionSession : IDisposable
     /// <summary>The control-bar button. Opening never changes play state.</summary>
     public void Toggle() => Change(() =>
     {
-        if (!_open) _point = Now;
+        if (!_open) SetPoint(Now);
         _open = !_open;
     });
 
@@ -207,7 +214,7 @@ public sealed class WatchCompanionSession : IDisposable
 
     public void SelectTab(CompanionTab tab) => Change(() =>
     {
-        if (tab == CompanionTab.JustSaid && _tab != CompanionTab.JustSaid) _point = Now;
+        if (tab == CompanionTab.JustSaid && _tab != CompanionTab.JustSaid) SetPoint(Now);
         _tab = tab;
     });
 
@@ -311,9 +318,11 @@ public sealed class WatchCompanionSession : IDisposable
     private static bool InFile(WatchAnswerSource source, WatchCompanionPlay play) =>
         source.FileId == play.FileId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+    private void SetPoint(int at) => (_point, _said) = (at, CompanionPlayhead.At(at, _seek));
+
     private void OpenAt(int point, CompanionTab tab, bool lastSeason)
     {
-        _point = point;
+        SetPoint(point);
         _tab = tab;
         if (lastSeason) _lastSeasonOpen = true;
         _open = true;
@@ -365,9 +374,19 @@ public sealed class WatchCompanionSession : IDisposable
         return true;
     }
 
+    // Nothing shown is from after the playhead: when it goes back before the point of a pause, or before the lines of "Just said",
+    // the point goes and the lines are read again at the new place.
+    private void FollowPlayhead()
+    {
+        _pause.Follow(_position, _seek, _inRoom, _enabled && !_roomWaiting);
+        (_said, var behind) = _said.Follow(_point, _position, _seek, _inRoom);
+        if (behind) _point = (int)Math.Floor(_said.Seen);
+    }
+
     private void Follow()
     {
         var play = _play;
+        FollowPlayhead();
         // The sections of the file say whether the library is on, so they are read once without anything open. They are read again
         // while the chip, the card or the panel waits for them.
         var offered = Live && (_capability!.Recaps || _capability.Ask == true);
@@ -424,7 +443,8 @@ public sealed class WatchCompanionSession : IDisposable
 
     // Asks for the recaps of the file playing, once per attempt and kind, after the first accepted report of play. A recap the
     // server holds, is writing or has refused is not asked for again. A ready one in another language than the interface's is
-    // asked for once more, to have it translated.
+    // asked for once more, to have it translated. One that is not started any more in the language it was asked in, because the
+    // server could not read the subtitles it meant to use, is another recap and is asked for in its turn.
     private void FollowRecapStart()
     {
         if (!Recaps || !PlayStarted || _play is not { AttemptId.Length: > 0 } play || _sections?.Data is not { } data) return;
@@ -436,7 +456,7 @@ public sealed class WatchCompanionSession : IDisposable
 
         void AskFor(string kind, WatchRecapSection section)
         {
-            var name = RecapKey(play, kind);
+            var name = InLanguage(RecapKey(play, kind), section);
             if (section.State != WatchCompanionStates.NotStarted || !_requested.Add(name)) return;
             RequestRecap(play, kind, null, name, ReadSections);
         }
@@ -484,9 +504,11 @@ public sealed class WatchCompanionSession : IDisposable
         var point = _pause.Point;
         var usable = Recaps && point >= SoFarFloorSeconds;
         var key = point?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        // A point the viewer comes back to is read again: its answer may be from before its recap was asked for.
+        if (point == null) Retire(ref _soFar);
         if (usable) Keep(ref _soFar, key, () => SectionsRead(play!, at: point));
         // A failed post-acceptance GET can leave the pre-request not_started answer in the cache.
-        var pendingRead = SoFarStep is { } requested && _accepted.TryGetValue(requested, out var accepted) && _soFar?.DataOrder < accepted;
+        var pendingRead = SoFarStep is { } requested && _accepted.TryGetValue(InLanguage(requested, _soFar?.Data?.SoFar), out var accepted) && _soFar?.DataOrder < accepted;
         _soFar?.Drive(usable, _open || CardShowing, pendingRead);
 
         var original = usable && _originalSoFar && _shownTab == CompanionTab.SoFar;
@@ -495,8 +517,9 @@ public sealed class WatchCompanionSession : IDisposable
         _soFarOriginal?.Drive(original, true);
 
         if (!usable || _soFar?.Data?.SoFar is not { } section || SoFarStep is not { } step) return;
-        if (section.State == WatchCompanionStates.NotStarted && _requested.Add(step))
-            RequestRecap(play!, WatchRecapRequest.SoFar, point, step, AfterSoFar);
+        var wanted = InLanguage(step, section);
+        if (section.State == WatchCompanionStates.NotStarted && _requested.Add(wanted))
+            RequestRecap(play!, WatchRecapRequest.SoFar, point, wanted, AfterSoFar);
         if (TranslationWanted(section, step)) RequestTranslation(play!, WatchRecapRequest.SoFar, point, AfterSoFar);
 
         // Two pauses in one step share its request, so its answer is for both, and the read of the later pause is the one to make
@@ -571,6 +594,8 @@ public sealed class WatchCompanionSession : IDisposable
     }
 
     private static string RecapKey(WatchCompanionPlay play, string kind) => $"{play.AttemptId}:{play.FileId}:{kind}";
+    /// <summary>What a recap was asked for as, refused as and accepted as. The request for its translation is named apart.</summary>
+    private static string InLanguage(string recap, WatchRecapSection? section) => $"{recap}:in:{section?.Language}";
 
     private bool TranslationWanted(WatchRecapSection section, string key) =>
         section is { State: WatchCompanionStates.Ready, Translation: { State: WatchCompanionStates.NotStarted } translation } &&
@@ -724,8 +749,12 @@ public sealed class WatchCompanionSession : IDisposable
     private bool Unwritable(WatchRecapSection? section, long readOrder, string? key) => key != null &&
         (_refused.Contains(key) || (section?.State == WatchCompanionStates.NotStarted && _accepted.TryGetValue(key, out var accepted) && readOrder >= accepted));
 
-    private bool Unwritable(string kind, Func<WatchCompanionSections, WatchRecapSection> part) => _sections is { } read && _play is { } play &&
-        Unwritable(read.Data is { } data ? part(data) : null, read.DataOrder, RecapKey(play, kind));
+    private bool Unwritable(string kind, Func<WatchCompanionSections, WatchRecapSection> part)
+    {
+        if (_sections is not { } read || _play is not { } play) return false;
+        var section = read.Data is { } data ? part(data) : null;
+        return Unwritable(section, read.DataOrder, InLanguage(RecapKey(play, kind), section));
+    }
 
     private static RecapNotice NoticeFor(WatchRecapSection section, bool lastSeason, bool refused) => section.State switch
     {
@@ -788,7 +817,7 @@ public sealed class WatchCompanionSession : IDisposable
     private (bool Writing, bool Refused) SoFarProgress(WatchRecapSection? section)
     {
         var refused = section?.State == WatchCompanionStates.NotStarted &&
-            (Unwritable(section, _soFar!.DataOrder, SoFarStep) || _soFar is { Failed: true, TransientFailure: false });
+            (Unwritable(section, _soFar!.DataOrder, SoFarStep is { } step ? InLanguage(step, section) : null) || _soFar is { Failed: true, TransientFailure: false });
         return (section?.State == WatchCompanionStates.Preparing || (section?.State == WatchCompanionStates.NotStarted && SoFarStep != null && !refused), refused);
     }
 
@@ -800,8 +829,8 @@ public sealed class WatchCompanionSession : IDisposable
         var section = _originalSoFar && _soFarOriginal?.Data?.SoFar is { } original ? original : translated;
         var (writing, refused) = SoFarProgress(translated);
         if (section?.Events is { Count: > 0 })
-            return new(point, SoFarBody.Events, section, section.UpToSeconds ?? point, writing ? point - point % PointStepSeconds : null, refused,
-                TranslationOf(translated, _originalSoFar, _soFarOriginal, read => read.SoFar));
+            return new(point, SoFarBody.Events, section, section.UpToSeconds ?? point, writing ? point - point % PointStepSeconds : null,
+                refused || section.State == WatchCompanionStates.Failed, TranslationOf(translated, _originalSoFar, _soFarOriginal, read => read.SoFar));
         var body = writing ? SoFarBody.Writing
             : _soFar?.Data == null && _soFar?.Failed != true ? SoFarBody.Loading
             : _soFar?.Data == null || refused || section?.State == WatchCompanionStates.Failed ? SoFarBody.Failed

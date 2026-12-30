@@ -24,7 +24,7 @@ public partial class PlayerService : IWatchCompanionHost
     private ApiIdentityContext _companionOwner;
     private PlaybackStartResponse? _companionPlaying;
     private double _companionPosition = double.NaN;
-    private (bool InRoom, bool CanSeek) _companionRoom = (false, true);
+    private (bool InRoom, bool CanSeek, bool Waiting) _companionRoom = (false, true, false);
     private int _companionViewQueued;
     private bool _companionDisposed;
 
@@ -110,7 +110,7 @@ public partial class PlayerService : IWatchCompanionHost
             }
             companion.SetEnabled(enabled);
             companion.SetOverlayShowing(_markersShown);
-            companion.SetRoom(_companionRoom.InRoom || IsWatchTogetherPlayback, !(_companionRoom.InRoom || IsWatchTogetherPlayback) || _companionRoom.CanSeek);
+            companion.SetRoom(_companionRoom.InRoom || IsWatchTogetherPlayback, !(_companionRoom.InRoom || IsWatchTogetherPlayback) || _companionRoom.CanSeek, _companionRoom.Waiting);
             companion.SetSubtitleLanguage(_executedSubtitleTrack is { } track && _executedSubtitleFileId == session.MediaFileId &&
                 !IsBurnedInSubtitle(session, track) && !SubtitleAutoSelect.IsBitmapCodec(track.Codec) ? track.Language : null);
             companion.SetPosition(_companionPosition);
@@ -132,8 +132,7 @@ public partial class PlayerService : IWatchCompanionHost
     {
         if (_switchingContent || IsLoading || TransportReloadPauseIntent.HasValue || _subtitleReplanPauseIntent.HasValue || _liveSubtitleResumeCts != null) return;
         var paused = IsPaused;
-        if (paused && _mpv?.GetPropertyFlag("eof-reached") == true) return;
-        companion.SetPaused(paused, manager.PauseNumber);
+        companion.SetPaused(paused, manager.PauseNumber, ended: paused && _mpv?.GetPropertyFlag("eof-reached") == true);
     }
 
     private ApiIdentityContext FollowCompanionReports(PlaybackManager? manager)
@@ -169,7 +168,7 @@ public partial class PlayerService : IWatchCompanionHost
 
     private void SetCompanionRoom(WatchTogetherRoomSnapshot? room, string connectionState)
     {
-        _companionRoom = room == null ? (false, true) : (true, room.CanSeek && connectionState == "connected");
+        _companionRoom = room == null ? (false, true, false) : (true, room.CanSeek && connectionState == "connected", room.PlaybackState == "waiting");
         SyncCompanion();
     }
 
@@ -199,7 +198,7 @@ public partial class PlayerService : IWatchCompanionHost
         // Before the seek, so the controls know the line when the playhead arrives in the intro or recap that holds it.
         _companionReplayLine = line;
         SendCompanionHold();
-        companion.NoteViewerSeek(seconds);
+        companion.NoteViewerSeek(seconds, replay: true);
         if (IsWatchTogetherPlayback) RoomTransportRequested?.Invoke("seek", seconds, IsPaused);
         // Exact, as the official player's: a keyframe can lie seconds before the line.
         else SeekCore(seconds, fast: false, forceResume: !mpv.IsPaused);
