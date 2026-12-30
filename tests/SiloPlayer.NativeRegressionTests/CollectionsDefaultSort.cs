@@ -91,12 +91,17 @@ internal static partial class CollectionsPresentationNativeFixture
             Log("PASS: collection default sort: named first choice, delete then read, failure restores the saved sort, a pick during the reset is saved after it, no entry without a default.");
         }
 
-        private static async Task CaptureDropDown(ComboBox combo, string name)
+        private async Task CaptureDropDown(ComboBox combo, string name)
         {
             combo.IsDropDownOpen = true;
             await Task.Delay(350);
-            var popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(combo.XamlRoot).First(open => open.Child is FrameworkElement { ActualHeight: > 0 });
-            await Capture((FrameworkElement)popup.Child, name);
+            // The list itself, not the popup's transparent light-dismiss layer.
+            var row = (ComboBoxItem)combo.Items[0];
+            await Until(() => row.ActualHeight > 0);
+            DependencyObject? list = row;
+            while (list is not null and not Border { Name: "PopupBorder" }) list = VisualTreeHelper.GetParent(list);
+            Check(list is FrameworkElement, "The open sort list has no surface to capture.");
+            await Capture((FrameworkElement)list!, name);
             combo.IsDropDownOpen = false;
             await Task.Delay(200);
         }
