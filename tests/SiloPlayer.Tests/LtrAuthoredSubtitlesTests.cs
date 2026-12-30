@@ -46,6 +46,7 @@ public sealed class LtrAuthoredSubtitlesTests
 
     [Theory]
     [InlineData("\u200f" + Hebrew + ".")]
+    [InlineData(Hebrew + ".\u200f")]
     [InlineData("\u061c- " + Arabic)]
     [InlineData("\u2067" + Hebrew + ".\u2069")]
     public void ExplicitRtlCountsAgainstMarkingContinuationLines(string logical)

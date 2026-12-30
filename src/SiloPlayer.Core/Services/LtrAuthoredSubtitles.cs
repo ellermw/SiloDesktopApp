@@ -67,8 +67,7 @@ public static partial class LtrAuthoredSubtitles
             if (!FirstStrongIsRtl(visible, out var directed)) continue;
 
             // Explicit RTL can confirm logical authoring but never needs an LTR mark.
-            var content = visible.AsSpan();
-            if (directed) content = content.Trim("\u200f\u061c\u202b\u202e\u2067\u202c\u2069").Trim();
+            var content = visible.AsSpan().Trim("\u200f\u061c\u202b\u202e\u2067\u202c\u2069").Trim();
             if (content[0] == '-' || SentencePunctuation(content[^1])) logical++;
             if (directed) continue;
             if (SentencePunctuation(content[0]) || content[^1] == '-') moved++;
