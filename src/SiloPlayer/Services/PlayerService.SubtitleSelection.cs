@@ -16,6 +16,7 @@ public partial class PlayerService
         public int? SourceFile { get; set; }
         public long PlayRequest { get; set; }
         public string? Content { get; set; }
+        public bool PreflightPending { get; set; } = true;
         public bool Accepted { get; set; }
         public int PreferenceClaimed;
         public SubtitleSelectionOperation() => Token = source.Token;
@@ -23,6 +24,23 @@ public partial class PlayerService
         public void Dispose() => source.Dispose();
     }
     private SubtitleSelectionOperation? _subtitleSelectionOperation;
+
+    // A refused pick still owns its choice epoch, but no longer needs the read slot.
+    // Cover every pre-acceptance exit, including a restore during preflight.
+    private readonly struct SubtitlePreflight(PlayerService player, SubtitleSelectionOperation choice) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (player._subtitleTrackStateLock)
+            {
+                if (!choice.PreflightPending) return;
+                choice.PreflightPending = false;
+                if (player.IsCurrentSubtitleChoice(choice) && player._executedSubtitleTrack is { } retained)
+                    player.RequestDirectionalSubtitleUpgrade(retained);
+            }
+        }
+    }
+
     private sealed record PreparedSubtitleReload(SubtitleSelectionOperation? Owner, string SessionId, int MediaFileId, int Index,
         string? TrackId, string? SyncKey, long? Id, string Path, long PlayRequest, string? Content,
         SiloPlayer.Core.Api.ApiRequestContext Context);

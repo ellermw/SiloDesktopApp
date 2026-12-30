@@ -218,10 +218,11 @@ public sealed class SubtitleReviewRegressionTests
     {
         var prefetch = Between(Read("PlayerService.cs"), "private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForOwnerAsync(",
             "private int ResolveNativeEmbeddedSid(");
-        var bitmap = prefetch.IndexOf("if (SubtitleSidecarFile.DownloadExtension(null, url, track.Codec) == \".sup\")", StringComparison.Ordinal);
+        var bitmap = prefetch.IndexOf("if (!native && SubtitleSidecarFile.DownloadExtension(null, url, track.Codec) == \".sup\")", StringComparison.Ordinal);
+        Assert.True(bitmap >= 0);
         var download = prefetch.IndexOf("return await ReadUrlFallbackAsync();", bitmap, StringComparison.Ordinal);
         var text = prefetch.IndexOf("var read = await SubtitleSidecarReader.ReadAsync(", StringComparison.Ordinal);
-        Assert.True(bitmap >= 0 && download > bitmap && text > download);
+        Assert.True(download > bitmap && text > download);
         var fallback = Between(prefetch, "async Task<SubtitlePrefetchOutcome> ReadUrlFallbackAsync()", "        try\n        {");
         Assert.Contains("await PlaybackDeliveryHttp.SendSidecarAsync(SubtitleSidecarDownloadClient, url, serverOrigin, fallbackBudget.Token)", fallback);
         var delivery = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer.Core", "Services", "PlaybackDeliveryHttp.cs"));
@@ -384,7 +385,8 @@ public sealed class SubtitleReviewRegressionTests
         Assert.Contains("if (response.Content.Headers.ContentLength > maxBytes) return limitOutcome;", prefetch);
         Assert.Contains("if (total + read > maxBytes) return limitOutcome;", prefetch);
         Assert.Contains("read.Failure == SubtitleSidecarReadFailure.Timeout ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Error", prefetch);
-        Assert.Contains("return CurrentOwner() ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Retired;", prefetch);
+        Assert.Contains("if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;", prefetch);
+        Assert.Contains("return native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.TimedOut;", prefetch);
         Assert.Contains("fallbackError is OperationCanceledException ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Error", prefetch);
         var manual = Between(service, "private async Task<bool> TrySetSubtitleTrackAndPersistAsync(", "private bool MatchesSubtitlePreference(");
         Assert.Contains("var readOutcome = await PrefetchSubtitleSidecarForSelectionAsync(track, CurrentReadChoice);", manual);

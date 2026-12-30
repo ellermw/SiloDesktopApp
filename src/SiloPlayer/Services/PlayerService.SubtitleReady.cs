@@ -279,6 +279,14 @@ public partial class PlayerService
             var executed = _executedSubtitleTrack;
             _executedSubtitleTrack = Rebind(executed);
             if (executed != null && _executedSubtitleTrack == null && _liveSubtitleSid <= 0) _mpv?.SetSubtitleTrack(0);
+            // The original response no longer owns its optional read. The exact
+            // native SID stays selected while the rebound row supplies fresh cues.
+            if (executed != null && _directionalSubtitleAttempts.Remove(executed, out var pending) &&
+                _executedSubtitleTrack is { } rebound && PrefersDirectionalSubtitleSidecar(rebound))
+            {
+                if (pending == null && cacheIndices.ContainsKey(executed.Index)) _directionalSubtitleAttempts[rebound] = null;
+                else if (pending?.Invoke() == true) RequestDirectionalSubtitleUpgrade(rebound);
+            }
         }
         if (_pendingInitialSubtitleFileId == next.MediaFileId)
         {

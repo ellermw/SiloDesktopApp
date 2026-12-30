@@ -1954,7 +1954,8 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("ReferenceEquals(session, manager?.CurrentSession)", readOwner);
         Assert.Contains("authority.ApiClient.IsCurrentContext(context)", readOwner);
         Assert.Contains("ReferenceEquals(selection, Volatile.Read(ref _subtitleReadOperation)) && !selection.Token.IsCancellationRequested", readOwner);
-        Assert.Contains("return CurrentOwner() ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Retired;", source);
+        Assert.Contains("if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;", source);
+        Assert.Contains("return native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.TimedOut;", source);
         Assert.Contains("fallbackError is OperationCanceledException ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Error", source);
         Assert.Contains("if (path != null) try { File.Delete(path); } catch { }", source);
         Assert.DoesNotContain("mpv.AddSubtitle", fallback);
