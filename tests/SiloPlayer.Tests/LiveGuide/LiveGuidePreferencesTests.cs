@@ -14,14 +14,28 @@ public sealed class LiveGuidePreferencesTests
         => LiveGuidePreferences.Set(settings, server, profile, choices);
 
     [Fact]
-    public void TheFirstVisitIsOnNowWithThePanelOpenAndTheLayoutByTheLineupsSize()
+    public void TheFirstVisitIsTheGuideWithThePanelOpenAndTheLayoutByTheLineupsSize()
     {
         var choices = Get(new());
         Assert.Equal(new LiveGuideChoices(), choices);
-        Assert.Equal((LiveView.OnNow, false, true, GuideColorBy.Type), (choices.View, choices.CompactRows, choices.DetailsPanel, choices.ColorBy));
+        Assert.Equal((LiveView.Guide, false, true, GuideColorBy.Type), (choices.View, choices.CompactRows, choices.DetailsPanel, choices.ColorBy));
         Assert.Null(choices.Layout);
         Assert.Equal(OnNowLayout.Cards, LiveGuidePreferences.DefaultLayout(40));
         Assert.Equal(OnNowLayout.Shelves, LiveGuidePreferences.DefaultLayout(41));
+    }
+
+    // Official #7108: both views are choices to remember now. A record from before, when On Now was not written down, opens on the guide.
+    [Fact]
+    public void OnNowIsRememberedOnceTheViewerPicksIt()
+    {
+        var settings = new AppSettings();
+        Assert.True(Set(settings, new() { View = LiveView.OnNow }));
+        var restarted = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
+        Assert.Equal(LiveView.OnNow, Get(restarted).View);
+        Assert.True(Set(restarted, new() { View = LiveView.Guide }));
+        Assert.Equal(LiveView.Guide, Get(restarted).View);
+        restarted.LiveGuideProfiles.Single().View = null;
+        Assert.Equal(LiveView.Guide, Get(restarted).View);
     }
 
     [Fact]
@@ -48,7 +62,7 @@ public sealed class LiveGuidePreferencesTests
     {
         var settings = new AppSettings();
         for (var n = 0; n < 12; n++) Set(settings, new() { CompactRows = true }, $"p{n}");
-        Set(settings, new() { CompactRows = true, View = LiveView.Guide }, "p0");
+        Set(settings, new() { CompactRows = true, View = LiveView.OnNow }, "p0");
         Set(settings, new() { CompactRows = true }, "p12");
         Assert.Equal(12, settings.LiveGuideProfiles.Count);
         Assert.True(Get(settings, "p0").CompactRows);
