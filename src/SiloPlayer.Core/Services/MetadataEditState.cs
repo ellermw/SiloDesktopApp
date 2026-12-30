@@ -67,7 +67,7 @@ public sealed class MetadataEditState
     {
         // A reverted toggle belongs to the old baseline, not to the incoming detail.
         foreach (var (field, locked) in _overrides.ToArray())
-            if (_storedLocks.Contains(field) == locked && !Edited(field)) _overrides.Remove(field);
+            if (_storedLocks.Contains(field) == locked && !(locked && Edited(field))) _overrides.Remove(field);
         _storedLocks = [.. locks];
     }
 

@@ -46,6 +46,21 @@ public sealed class MetadataLockChangeTests
     }
 
     [Fact]
+    public void RevertedAutoLockDoesNotClearAnotherCuratorsLockAfterRebase()
+    {
+        var state = Movie();
+        state.Set("title", "After");
+        state.SetLock(0, false);
+        Assert.True(state.LockChange([]).IsEmpty);
+
+        var refreshed = new MediaItemDetail { Type = "movie", Title = "Before", LockedFields = [0] };
+        state.Rebase(refreshed);
+        Assert.Contains(0, state.EffectiveLocks(refreshed.LockedFields));
+        Assert.True(state.LockChange(refreshed.LockedFields).IsEmpty);
+        Assert.Equal("After", state.ValueChanges()["title"]);
+    }
+
+    [Fact]
     public void RebaseKeepsEditedValuesAndGenuineLockChanges()
     {
         var state = Movie(0, 3);
