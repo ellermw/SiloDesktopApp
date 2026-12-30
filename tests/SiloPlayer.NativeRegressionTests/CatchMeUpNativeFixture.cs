@@ -151,6 +151,8 @@ internal static class CatchMeUpNativeFixture
         var tag = animations ? "motion" : "still";
         try
         {
+            // The capability a title page already read is what keeps the line's place on the next one.
+            await TitleRecapApi.For(scope.Api).GetCapabilityAsync(scope.Api.CaptureContext());
             var page = scope.Open("series-cu");
             var line = (Button)page.FindName("CatchUpLine");
             await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1, "The series page has no offer line.");
@@ -257,6 +259,7 @@ internal static class CatchMeUpNativeFixture
     // Lost subtitles, and events of an earlier point under which the new one is written or has failed.
     private static async Task StatesAsync(Scope scope, Window window, Grid root)
     {
+        await TitleRecapApi.For(scope.Api).GetCapabilityAsync(scope.Api.CaptureContext());
         var lost = scope.Open("movie-lost");
         var line = (Button)lost.FindName("CatchUpLine");
         await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1, "The movie has no offer line.");
