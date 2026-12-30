@@ -203,8 +203,8 @@ public sealed class CollectionPageHeaderTests
         const string collection = """{"id":"c1","title":"One","sort_config":{"field":"release_date","order":"asc"}}""";
         using var wire = new Wire();
         wire.Tab[7] = grouped
-            ? $$"""{"library_id":7,"collections":[],"groups":[{"id":"g1","collections":[{{collection}}]}]}"""
-            : $$"""{"library_id":7,"collections":[{{collection}}],"groups":[]}""";
+            ? "{\"library_id\":7,\"collections\":[],\"groups\":[{\"id\":\"g1\",\"collections\":[" + collection + "]}]}"
+            : "{\"library_id\":7,\"collections\":[" + collection + "],\"groups\":[]}";
         var header = await Load(wire, "c1", false, 7);
         Assert.Equal("release_date", header.DefaultSortField);
         Assert.Equal("asc", header.DefaultSortOrder);
@@ -218,7 +218,7 @@ public sealed class CollectionPageHeaderTests
     public async Task ServerCollectionWithoutADefaultSortNamesNone(string sortConfig)
     {
         using var wire = new Wire();
-        wire.Tab[7] = $$"""{"library_id":7,"collections":[{"id":"c1","title":"One","sort_config":{{sortConfig}}}],"groups":[]}""";
+        wire.Tab[7] = """{"library_id":7,"collections":[{"id":"c1","title":"One","sort_config":SORT}],"groups":[]}""".Replace("SORT", sortConfig);
         var header = await Load(wire, "c1", false, 7);
         Assert.Null(header.DefaultSortField);
         Assert.False(header.ReadFailed);
@@ -229,12 +229,12 @@ public sealed class CollectionPageHeaderTests
     [InlineData("owner")]
     public async Task PersonalCollectionCarriesItsDefaultSortForItsOwnerAndForOthers(string creator)
     {
-        using var wire = new Wire { Personal = $$"""{"id":"p1","creator_profile_id":"{{creator}}","name":"Mine","sort_config":{"field":"title","order":"desc"}}""" };
+        using var wire = new Wire { Personal = """{"id":"p1","creator_profile_id":"CREATOR","name":"Mine","sort_config":{"field":"title","order":"desc"}}""".Replace("CREATOR", creator) };
         var header = await Load(wire, "p1", true, null, profile: "me");
         Assert.Equal("title", header.DefaultSortField);
         Assert.Equal("desc", header.DefaultSortOrder);
 
-        using var unset = new Wire { Personal = $$"""{"id":"p1","creator_profile_id":"{{creator}}","name":"Mine","sort_config":{}}""" };
+        using var unset = new Wire { Personal = """{"id":"p1","creator_profile_id":"CREATOR","name":"Mine","sort_config":{}}""".Replace("CREATOR", creator) };
         Assert.Null((await Load(unset, "p1", true, null, profile: "me")).DefaultSortField);
     }
 
