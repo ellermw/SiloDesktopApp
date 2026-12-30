@@ -122,10 +122,12 @@ internal static partial class LiveTvPlaybackNativeFixture
             }
             window.AppWindow.ResizeClient(new(1440, 900));
             await screen.Until(state => state.Width > 1200, "The video did not follow the window back.");
-            Press(0x4E);
-            await Task.Delay(300);
-            Require(service.State == PlayerState.Expanded, "A channel was minimized.");
-            Program.Log("PASS: a program has the library's controls with the channel's head, card and way to live around them, and no markers, versions, speed, next title or minimized player.");
+            Press(NKey);
+            await DockedAsync();
+            await PictureRuns();
+            Invoke(Back);
+            await ExpandedAsync("The scheduled program did not return from the dock.");
+            Program.Log("PASS: a program has the library's controls with the channel's head, card and way to live around them, hides the library minimize button, and docks and returns with the channel's shortcut.");
         }
 
         private async Task NothingGoesPastTheChannel()
