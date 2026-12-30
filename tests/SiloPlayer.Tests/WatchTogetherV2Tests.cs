@@ -47,6 +47,35 @@ public sealed class WatchTogetherV2Tests
         Assert.Equal("silo.room.v2", second.Protocol);
     }
 
+    // Official #7004: the room belongs to the account and profile, not to one state of their permissions.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARoomTicketOutlivesAPermissionChangeAndNotAProfileSwitch(bool switchProfile)
+    {
+        using var handler = new RoomHandler { HoldMutation = true };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test"); client.SetProfile("viewer");
+        var pending = new PlaybackApi(client).CreateRoomControlTicketAsync("room", "proof");
+        await handler.MutationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (switchProfile) client.SetProfile("someone-else"); else client.InvalidateAccessContext();
+        handler.ReleaseMutation.TrySetResult();
+        if (switchProfile) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        else Assert.StartsWith("ticket-", (await pending).Ticket);
+    }
+
+    [Theory]
+    [InlineData(401, true, false)]
+    [InlineData(401, false, true)]
+    [InlineData(403, true, true)]
+    [InlineData(404, true, true)]
+    [InlineData(409, true, true)]
+    [InlineData(410, true, true)]
+    [InlineData(429, true, false)]
+    [InlineData(503, true, false)]
+    public void APartyEndsOnARefusalAndNotOnARenewalThatGotNoAnswer(int status, bool signedIn, bool ends) =>
+        Assert.Equal(ends, SiloPlayer.Core.Services.WatchPartyReconnect.Ends(status, signedIn));
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(false, true)]

@@ -513,7 +513,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     {
         var ws = expectedSocket ?? _ws;
         var ct = _wsCts?.Token ?? CancellationToken.None;
-        var authority = _apiClient.CaptureContext();
+        var authority = _apiClient.CaptureIdentityContext();
         if (ws == null || ws.State != WebSocketState.Open) return false;
         var entered = false;
         try
@@ -521,7 +521,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
             await _wsSendGate.WaitAsync(ct);
             entered = true;
             if (!ReferenceEquals(ws, _ws) || ws.State != WebSocketState.Open || _disposed ||
-                !_apiClient.IsCurrentContext(authority)) return false;
+                !_apiClient.IsCurrentIdentityContext(authority)) return false;
             if (body.TryGetValue("session_id", out var session) && session is string sessionId &&
                 sessionId != AttachedSessionId) return false;
             var json = JsonSerializer.Serialize(body);
@@ -596,8 +596,11 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     private async Task WebSocketRunLoopAsync(CancellationToken ct)
     {
         var backoffMs = 500;
-        var authority = _apiClient.CaptureContext();
-        while (!ct.IsCancellationRequested && _apiClient.IsCurrentContext(authority))
+        // The account and the profile are what this connection stands on (official #7004). A renewed token, a permission change or a catch-up of the event
+        // connection leaves both as they are, so the party goes on.
+        var identity = _apiClient.CaptureIdentityContext();
+        var room = RoomId;
+        while (!ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(identity))
         {
             long? connectedAt = null;
             int? closeCode = null;
@@ -605,8 +608,9 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
             {
                 closeCode = await ConnectAndRunOnceAsync(ct, () => connectedAt = System.Diagnostics.Stopwatch.GetTimestamp());
             }
-            catch (OperationCanceledException) { return; }
-            catch (ApiException ex) when (ex.StatusCode is 401 or 403 or 404 or 409 or 410) { return; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested || !_apiClient.IsCurrentIdentityContext(identity) || RoomId != room) { return; }
+            // A 401 outlasts the token renewal only when the server refused it, which signs this account out, or could not answer it just now.
+            catch (ApiException ex) when (SiloPlayer.Core.Services.WatchPartyReconnect.Ends(ex.StatusCode, _apiClient.GetAccessTokenForIdentity(identity) != null)) { return; }
             catch { /* swallow; reconnect with backoff */ }
             // 4002 credential_invalid: the sign-in, account or profile behind this room connection is
             // gone, so it must not mint another ticket with it (official socket_close.go).
@@ -640,11 +644,11 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
             .Replace("http://", "ws://", StringComparison.OrdinalIgnoreCase)
             .TrimEnd('/');
         wsUrl += $"/api/v2/watch-together/rooms/{Uri.EscapeDataString(RoomId)}/ws";
-        var authority = _apiClient.CaptureContext();
+        var authority = _apiClient.CaptureIdentityContext();
         var roomId = RoomId;
         var roomToken = RoomToken;
         var ticket = await _playbackApi.CreateRoomControlTicketAsync(roomId, roomToken, ct);
-        if (!_apiClient.IsCurrentContext(authority) || RoomId != roomId || RoomToken != roomToken)
+        if (!_apiClient.IsCurrentIdentityContext(authority) || RoomId != roomId || RoomToken != roomToken)
             throw new OperationCanceledException("Room authority changed.", ct);
         await RunOnUiThreadAsync(() => ConnectionState = "connecting");
         var ws = new ClientWebSocket();
@@ -655,7 +659,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         try
         {
             await ws.ConnectAsync(new Uri(wsUrl), ct);
-            if (_disposed || !_apiClient.IsCurrentContext(authority) || RoomId != roomId ||
+            if (_disposed || !_apiClient.IsCurrentIdentityContext(authority) || RoomId != roomId ||
                 RoomToken != roomToken || !ReferenceEquals(_ws, ws)) return null;
             if (ws.SubProtocol != ticket.Protocol) throw new InvalidOperationException("Room socket protocol was not negotiated.");
             onConnected?.Invoke();
@@ -687,10 +691,10 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
                 var json = Encoding.UTF8.GetString(message.GetBuffer(), 0, checked((int)message.Length));
                 message.SetLength(0);
 
-                if (!_apiClient.IsCurrentContext(authority) || RoomId != roomId || RoomToken != roomToken) return null;
+                if (!_apiClient.IsCurrentIdentityContext(authority) || RoomId != roomId || RoomToken != roomToken) return null;
                 await RunOnUiThreadAsync(() =>
                 {
-                    if (ReferenceEquals(_ws, ws) && _apiClient.IsCurrentContext(authority) && RoomId == roomId && RoomToken == roomToken)
+                    if (ReferenceEquals(_ws, ws) && _apiClient.IsCurrentIdentityContext(authority) && RoomId == roomId && RoomToken == roomToken)
                         HandleFrameAt(json, receivedAt);
                 });
             }

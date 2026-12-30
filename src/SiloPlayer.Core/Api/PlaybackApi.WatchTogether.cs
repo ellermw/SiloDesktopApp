@@ -174,7 +174,8 @@ public partial class PlaybackApi
 
     public async Task<PlaybackControlTicket> CreateRoomControlTicketAsync(string roomId, string roomToken, CancellationToken ct = default)
     {
-        var authority = client.CaptureContext();
+        // The room belongs to the account and profile. A permission change or a catch-up of the event connection does not end it.
+        var authority = client.CaptureIdentityContext();
         var ticket = await client.SendRequestAsync<PlaybackControlTicket>(HttpMethod.Post, RoomPath(roomId) + "/ws-ticket", null, RoomProof(roomToken), ct).ConfigureAwait(false);
         EnsureAuthority(authority);
         if (ticket.Protocol != "silo.room.v2" || string.IsNullOrWhiteSpace(ticket.Ticket))
