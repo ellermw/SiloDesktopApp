@@ -221,7 +221,7 @@ internal static partial class AdminUsersNativeFixture
               ",\"groups\":[],\"groups_seen_at\":null,\"expected_access_group_id\":\"g1\",\"reason\":\"" + GroupReason + "\"}" : "") + "}";
         internal bool LongSessionLabel;
         private string? _invitationText;
-        private string InvitationText() => _invitationText ??= "{\"id\":\"inv1\",\"email\":\"newperson@example.test\",\"delivery\":\"email_sent\",\"role\":\"user\",\"status\":\"pending\",\"expires_at\":\"" + Ago(TimeSpan.FromDays(-5)) + "\",\"invited_by_name\":\"Owner\",\"created_at\":\"" + Ago(TimeSpan.FromDays(2)) + "\"}," +
+        private string InvitationText() => _invitationText ??= "{\"id\":\"inv1\",\"email\":\"newperson@example.test\",\"access_group_id\":\"g2\",\"delivery\":\"email_sent\",\"role\":\"user\",\"status\":\"pending\",\"expires_at\":\"" + Ago(TimeSpan.FromDays(-5)) + "\",\"invited_by_name\":\"Owner\",\"created_at\":\"" + Ago(TimeSpan.FromDays(2)) + "\"}," +
                     "{\"id\":\"inv2\",\"email\":\"\",\"delivery\":\"link\",\"role\":\"user\",\"status\":\"pending\",\"note\":\"For the neighbours\",\"expires_at\":\"" + Ago(TimeSpan.FromDays(-3)) + "\",\"invited_by_name\":\"Owner\",\"created_at\":\"" + Ago(TimeSpan.FromDays(4)) + "\"}," +
                     "{\"id\":\"inv3\",\"email\":\"joined@example.test\",\"delivery\":\"email_unconfirmed\",\"role\":\"admin\",\"status\":\"accepted\",\"invited_by_name\":\"Owner\",\"created_at\":\"" + Ago(TimeSpan.FromDays(30)) + "\"}," +
                     "{\"id\":\"inv4\",\"email\":\"old@example.test\",\"delivery\":\"email_sent\",\"role\":\"user\",\"status\":\"expired\",\"created_at\":\"" + Ago(TimeSpan.FromDays(60)) + "\"}";
@@ -1471,7 +1471,10 @@ internal static partial class AdminUsersNativeFixture
             server.MoreUsers = false;
             server.EmptyUsers = true; await Show(null, "users"); await Shot("users-list-empty", 1440, 900); server.EmptyUsers = false;
             server.FailUsers = true; await Show(null, "users"); await Shot("users-list-error", 1440, 900); server.FailUsers = false;
-            await Show(null, "invitations"); await Shot("users-invitations", 1440, 900); await Shot("users-invitations", 560, 900);
+            await Show(null, "invitations"); await Shot("users-invitations", 1440, 900);
+            Check(Descendants(body).OfType<TextBlock>().Any(text => text.Text == "Access group") && Descendants(body).OfType<TextBlock>().Any(text => text.Text == "Guests"), "the invitations table names each invitation's access group");
+            await Shot("users-invitations", 1100, 900); await Shot("users-invitations", 560, 900);
+            Check(Descendants(body).OfType<TextBlock>().Any(text => text.Text == "Guests"), "an invitation's card names its access group");
             await Show(null, "invite-codes"); await Shot("users-invite-codes", 1440, 900); await Shot("users-invite-codes", 560, 900);
             foreach (var tab in new[] { "overview", "profiles", "access", "sign-in", "activity", "downloads", "preferences" })
             {
