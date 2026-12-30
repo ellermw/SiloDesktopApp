@@ -529,6 +529,16 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ActualTransportReloadNativeFixture.VerifyAbandonedHlsRequestAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-first-picture")
+            {
+                await LiveTvFirstPictureNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-direct")
+            {
+                await LiveTvPlaybackNativeFixture.RunDirectAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-playback")
             {
                 await LiveTvPlaybackNativeFixture.RunAsync();
@@ -927,6 +937,16 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "app-updates")
             {
                 Environment.SetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES", "1");
+                await ProfileMenuNavigationNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "wrapped")
+            {
+                await WrappedNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "wrapped-shell")
+            {
                 await ProfileMenuNavigationNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }

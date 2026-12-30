@@ -109,6 +109,39 @@ public sealed class AdminLiveActivityPresentationTests
         static string Rate(double mbps) => mbps.ToString("0.0", AppStrings.FormatCulture) + " Mbps";
     }
 
+    // Official #7174.
+    [Fact]
+    public void AStreamPassedOnIsCountedAtTheRateItArrivesAndKeepsItsTags()
+    {
+        var direct = Playback("""
+            {"method":"copy","source":{"video_codec":"hevc","width":3840,"height":2160,"interlaced":false,"audio_codec":"eac3","audio_channels":6,"bitrate_kbps":15400,"input":"ts","dynamic_range":"hlg","bit_depth":10},
+             "video":{"action":"copy","codec":"hevc"},"audio":{"action":"copy"},"reasons":[],"health":{"epochs":0,"redials":0}}
+            """);
+        Assert.Equal(15400, L.DeliveredKbps(direct));
+        Assert.Equal((15.4).ToString("0.0", AppStrings.FormatCulture) + " Mbps", L.CardBitrate(Entry("direct", direct)).Delivered);
+        Assert.Equal(["HLG", "10-bit"], L.SourceTags(direct));
+        Assert.Equal(("3840×2160 HEVC", "HLG|10-bit"), (L.DetailedVideo(direct).Source, string.Join("|", L.DetailedVideo(direct).Tags)));
+        // Converted, the same tags tell of the source alone; and a rate that is not known is not the source's.
+        var converted = direct with { Method = "transcode", Video = new() { Action = "transcode", Codec = "h264", Scaled = true } };
+        Assert.Equal(AppStrings.JoinList("3840×2160 HEVC", "HLG", "10-bit"), L.DetailedVideo(converted).Source);
+        Assert.Equal(["scaled down"], L.DetailedVideo(converted).Tags);
+        Assert.Null(L.DeliveredKbps(converted));
+        Assert.Null(L.DeliveredKbps(null));
+        // An ordinary picture has none.
+        Assert.Empty(L.SourceTags(direct with { Source = direct.Source! with { DynamicRange = null, BitDepth = 8 } }));
+    }
+
+    [Fact]
+    public void AViewersOwnFactsAreSaidOnlyWhereTheServerTellsThem()
+    {
+        AdminLiveViewer viewer = new() { Delivery = "direct", StartupMs = 1400, StartBufferMs = 8000, StallCount = 2, StalledMs = 3500 };
+        string N(double value) => value.ToString("0.0", AppStrings.FormatCulture);
+        Assert.Equal(("Transport stream", $"{N(1.4)} s", $"2 times ({N(3.5)} s)"), (L.Container(viewer), L.Seconds(viewer.StartupMs.Value), L.Stalls(viewer)));
+        Assert.Equal($"1 time ({N(0)} s)", L.Stalls(viewer with { StallCount = 1, StalledMs = null }));
+        Assert.Equal(("HLS", ""), (L.Container(new()), L.Stalls(new())));
+        Assert.Equal(("Time to start", "Buffer at start", "Playback stalls"), (L.StartupLabel, L.StartBufferLabel, L.StallsLabel));
+    }
+
     [Fact]
     public void AnUntouchedStreamSaysItsSourceOnceAndOneBitrate()
     {

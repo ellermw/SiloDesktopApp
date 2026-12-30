@@ -15,6 +15,7 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
 
     // Servers, per sign-in, that refused the refresh's library_id.
     private readonly ConcurrentDictionary<(string Server, long Authentication), bool> _serversWithoutRefreshLibrary = new();
+    private readonly ConcurrentDictionary<(string Server, long Authentication), bool> _serversWithoutLockChanges = new();
 
     public Task<MetadataRefreshReceipt> ResetToProviderAsync(string itemId, CancellationToken ct = default)
         => ResetToProviderAsync(itemId, Array.Empty<int>(), ct);
@@ -221,6 +222,34 @@ public sealed class MediaMaintenanceApi(SiloApiClient client)
         return client.SendRequestWithoutRefreshAsync<SiloPlayer.Core.Models.Catalog.MediaItemDetail>(
             client.CaptureContext(), HttpMethod.Patch,
             $"/api/v2/admin/items/{Uri.EscapeDataString(itemId)}/metadata", changes, ct);
+    }
+
+    /// <summary>
+    /// Sends edited values and the locks this edit sets and clears, and nothing about the item's other locks (official #6848). A server from before it
+    /// refuses the members with 422 and changes nothing; only an administrator could have asked it first. The edit is then sent once with the full list,
+    /// made from the locks the item has now, and later edits on that server and sign-in go that way at once.
+    /// </summary>
+    /// <param name="currentLocks">Reads the item's locks; asked only for such a server.</param>
+    public async Task<SiloPlayer.Core.Models.Catalog.MediaItemDetail> UpdateMetadataAsync(string itemId, IReadOnlyDictionary<string, object?> values,
+        Services.MetadataLockChange locks, Func<CancellationToken, Task<IReadOnlyCollection<int>>> currentLocks, CancellationToken ct = default)
+    {
+        if (locks.IsEmpty) return await UpdateMetadataAsync(itemId, values, ct).ConfigureAwait(false);
+        var context = client.CaptureContext();
+        var server = (context.BaseUrl, context.AuthenticationGeneration);
+        if (!_serversWithoutLockChanges.ContainsKey(server))
+        {
+            var body = new Dictionary<string, object?>(values);
+            if (locks.Lock.Count > 0) body["lock_fields"] = locks.Lock.ToArray();
+            if (locks.Unlock.Count > 0) body["unlock_fields"] = locks.Unlock.ToArray();
+            try { return await UpdateMetadataAsync(itemId, body, ct).ConfigureAwait(false); }
+            catch (ApiException ex) when (ex.StatusCode == 422
+                && ex.FieldErrors.Any(error => error is { Location: "body.lock_fields" or "body.unlock_fields", Code: "unknown_field" }))
+            {
+                _serversWithoutLockChanges[server] = true;
+            }
+        }
+        var whole = new Dictionary<string, object?>(values) { ["locked_fields"] = locks.ApplyTo(await currentLocks(ct).ConfigureAwait(false)) };
+        return await UpdateMetadataAsync(itemId, whole, ct).ConfigureAwait(false);
     }
 
     public Task<JsonElement> GetMetadataAiCapabilityAsync(CancellationToken ct = default)

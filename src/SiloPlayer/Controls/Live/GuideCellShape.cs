@@ -63,8 +63,6 @@ internal sealed class GuideCellShape : Panel
 {
     internal const double Pad = 10;
     private const double SmallPad = 4, Gap = 6, StackSize = 28, StackGap = 10;
-    /// <summary>What the selected cell's picture and the gap after it take.</summary>
-    internal const double PictureWidth = 78, PictureTakes = 88;
     /// <summary>The kind's color goes as far under the cell's own ground as its corners are round, and no further.</summary>
     private const double StripeWidth = 14;
     private const double Hidden = -10_000;
@@ -113,7 +111,6 @@ internal sealed class GuideCellShape : Panel
     internal double End => Start + Span;
     /// <summary>How much of the cell the channel column covers.</summary>
     internal double Shift => _shift;
-    internal bool HasPicture => _body.Picture;
     internal bool OnNow { get; private set; }
     internal bool Past { get; private set; }
     internal string Label => Text?.Label(OnNow) ?? "";
@@ -166,7 +163,7 @@ internal sealed class GuideCellShape : Panel
         var left = _drawing.Left;
         var shift = left > Start && left < End ? left - Start : 0;
         // The picture is another element's, over the lanes: none for a cell that is out of view, whose text stays drawn.
-        var body = text.At(Span - shift, _drawing.Compact, _drawing.Wide && _drawing.SelectedKey == cell.Key && End > left);
+        var body = text.At(Span - shift, _drawing.Compact);
         if (!_drawing.Wide && body.Stack) body = body with { Stack = false };
         var mark = body.Marked ? LiveMarks.Of(cell.Program, OnNow) : LiveMark.None;
         if (!force && body == _body && mark == _mark)
@@ -362,7 +359,6 @@ internal sealed class GuideCellShape : Panel
     {
         var x = Pad;
         var room = Math.Max(0, width - _shift - 2 * Pad);
-        if (_body.Picture) (x, room) = (x + PictureTakes, Math.Max(0, room - PictureTakes));
         if (_body.Stack)
         {
             _stack!.Measure(Whole);

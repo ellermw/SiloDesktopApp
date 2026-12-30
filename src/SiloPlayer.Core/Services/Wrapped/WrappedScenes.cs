@@ -65,6 +65,13 @@ public static class WrappedScenes
 
     public static IReadOnlyList<WrappedScene> For(WrappedReport report, int year, WrappedDates dates)
     {
+        // JSON arrays may contain nulls even when their element types are non-nullable. No
+        // deferred scene (including read-ahead) should encounter those entries.
+        report.Imports?.RemoveAll(item => item is null);
+        report.TopMovies?.RemoveAll(item => item is null);
+        report.TopSeries?.RemoveAll(item => item is null);
+        report.MonthlyWinners?.RemoveAll(item => item is null);
+        report.ActorWorks?.RemoveAll(item => item is null);
         var scenes = new List<WrappedScene>();
         void Add(string id, WrappedBody body, string? backdrop = null) => scenes.Add(new(id, string.IsNullOrWhiteSpace(backdrop) ? null : backdrop, body));
         var watched = report.WatchSeconds > 0;

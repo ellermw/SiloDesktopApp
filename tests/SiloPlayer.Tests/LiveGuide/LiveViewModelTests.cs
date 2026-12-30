@@ -69,6 +69,7 @@ public sealed class LiveViewModelTests
     public void HowTheGuideIsDrawnIsRememberedAndAProgramFoundLaterOpensItWithoutBeingAChoiceOfView()
     {
         using var p = new Page();
+        p.Leave(new() { View = LiveView.OnNow });
         using var page = p.Open("q=news");
         page.SetCompactRows(true);
         page.SetDetailsPanel(false);
@@ -461,6 +462,26 @@ public sealed class LiveViewModelTests
         using var page = p.Open();
         Assert.Null(page.Browse.CollectionId);
         Assert.Null(p.Kept.CollectionId);
+    }
+
+    [Theory]
+    [InlineData("c1", null)]
+    [InlineData("c2", "c2")]
+    public void LosingACollectionBeforeActivationKeepsTheDockLayoutAndTheSavedLayout(string saved, string? remaining)
+    {
+        using var p = new Page();
+        p.Leave(new() { CollectionId = saved, Layout = OnNowLayout.List });
+        using var page = new LiveViewModel(p.H.Reads, new LivePageSettings(new SettingsApi(p.H.Client), p.H.Client), p.Local, p.H.Post, Server, "profile-1");
+        var address = LiveBrowse.Parse("collection=c1&q=film&view=on-now");
+        page.Open(address, new() { CollectionId = "c1", CollectionName = "Kids", Layout = OnNowLayout.Cards });
+        p.Collections = Page.Collection("c2", "News");
+        page.Activate();
+        p.H.Pump();
+
+        Assert.Equal(address.DropList(), page.Browse);
+        Assert.True(page.Choices is { CollectionId: null, CollectionName: null, Layout: OnNowLayout.Cards });
+        Assert.Equal(remaining, p.Kept.CollectionId);
+        Assert.Equal(OnNowLayout.List, p.Kept.Layout);
     }
 
     [Fact]

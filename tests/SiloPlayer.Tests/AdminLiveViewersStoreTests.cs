@@ -85,6 +85,38 @@ public sealed class AdminLiveViewersStoreTests
          "resting":[],"first_to_stop":[],"scratch_bytes":0,"scratch_budget_bytes":0}
         """.Replace("VIEWERS", string.Join(",", ids.Select(id => """{"session_id":"ID","user_id":"7","profile_id":"p","channel_id":"c","channel_name":"News","channel_number":"4.1","ingest_id":"i1","state":"ready","paused":false,"started_at":"2026-12-26T11:00:00.000Z","watched_seconds":12.5}""".Replace("ID", id))));
 
+    // Official #7174: two viewers of one channel can be given it in different forms, and each says its own.
+    [Fact]
+    public async Task AViewersOwnPlaybackCountsBeforeTheChannels()
+    {
+        using var h = new Harness();
+        h.Body = Viewers("one", "two").Replace("\"session_id\":\"two\",", "\"session_id\":\"two\",\"delivery\":\"hls\",\"startup_ms\":2100,\"playback\":{\"method\":\"transcode\",\"video\":{\"action\":\"transcode\"}},");
+        using var reads = h.Store.AcquireReads();
+        await h.Store.EnsureAsync();
+        await h.Until(() => h.Store.Current.Entries.Count == 2);
+        Assert.Equal(["direct", "transcode"], h.Store.Current.Entries.Select(entry => entry.Method));
+        Assert.Equal((null as string, "hls", 2100L), (h.Store.Current.Entries[0].Viewer.Delivery, h.Store.Current.Entries[1].Viewer.Delivery, h.Store.Current.Entries[1].Viewer.StartupMs));
+    }
+
+    [Fact]
+    public async Task AStartingViewerDoesNotInheritAnotherViewersTranscode()
+    {
+        using var h = new Harness();
+        h.Body = """
+            {"ingests":[{"id":"i1","playback":{"method":"transcode"}}],
+             "viewers":[{"session_id":"one","user_id":"7","ingest_id":"i1","state":"ready"},
+                        {"session_id":"two","user_id":"7","ingest_id":"i1","state":"starting"}]}
+            """;
+        using var reads = h.Store.AcquireReads();
+        await h.Until(() => h.Clock.Pending == 1);
+        Assert.Equal(["transcode", "unknown"], h.Store.Current.Entries.Select(entry => entry.Method));
+        Assert.Null(h.Store.Current.Entries[1].Playback);
+
+        h.Body = h.Body.Replace("\"starting\"", "\"ready\",\"delivery\":\"direct\",\"playback\":{\"method\":\"copy\"}");
+        await h.Store.RefreshAsync();
+        Assert.Equal(["transcode", "direct"], h.Store.Current.Entries.Select(entry => entry.Method));
+    }
+
     [Fact]
     public async Task NobodyAsksUntilSomethingShowsItAndTheLastToGoEndsIt()
     {

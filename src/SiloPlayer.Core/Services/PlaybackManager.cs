@@ -190,6 +190,11 @@ public partial class PlaybackManager : IDisposable
         return watchDetail;
     }
 
+    private FileVersion? FindWatchVersion(int fileId)
+        => WatchDetail?.Versions.FirstOrDefault(version => version.FileId == fileId)
+            ?? WatchDetail?.PlaybackVariants.SelectMany(variant => variant.Parts)
+                .SelectMany(part => part.Versions).FirstOrDefault(version => version.FileId == fileId);
+
     public FileVersion? SelectBestVersion(
         List<FileVersion> versions,
         string? qualityPreference = null,
@@ -273,7 +278,7 @@ public partial class PlaybackManager : IDisposable
         if (!_apiClient.IsCurrentIdentityContext(owner) || (preferences.CapabilitySnapshot is { } snapshot
             ? snapshot.Owner != owner : !_apiClient.IsCurrentContext(preferences.Context)))
             throw new OperationCanceledException("Playback quality owner changed.", ct);
-        if (!preserveTrackIntent) ResetLocalTrackIntent();
+        if (!preserveTrackIntent) ResetLocalTrackIntent(fileId, audioTrackIndex);
         disableProgressPersistence |= ForChannel;
         var subtitleRevision = CaptureSubtitleRevision();
         var audioRevision = CaptureAudioRevision();
@@ -310,9 +315,7 @@ public partial class PlaybackManager : IDisposable
             request.ClientFeatures.Add(PlaybackStartRequestV3.MultipartTimelineFeature);
             if (PlaybackPartSequence.IsMultipart(WatchDetail, fileId))
             {
-                var selected = WatchDetail?.Versions.FirstOrDefault(version => version.FileId == fileId)
-                    ?? WatchDetail?.PlaybackVariants.SelectMany(variant => variant.Parts)
-                        .SelectMany(part => part.Versions).FirstOrDefault(version => version.FileId == fileId);
+                var selected = FindWatchVersion(fileId);
                 var firstFileId = DetailVersionRanking.StartVersion(selected,
                     WatchDetail?.PlaybackVariants, request.QualityPreference)?.FileId ?? fileId;
                 request.MultipartStart = intent switch

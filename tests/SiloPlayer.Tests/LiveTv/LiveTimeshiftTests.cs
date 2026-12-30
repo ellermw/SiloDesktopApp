@@ -7,6 +7,116 @@ namespace SiloPlayer.Tests.LiveTv;
 /// <summary>Pause, rewind and the way back to live: the WebUI's <c>LivePlayer.timeline.test.tsx</c> over the fake mpv.</summary>
 public sealed class LiveTimeshiftTests
 {
+    [Fact]
+    public void TheSourceBurstIsBufferAndTheBarGrowsIntoTheWholeAllowance()
+    {
+        var first = new LiveWindow(10, 18, 1, 8, true) { Direct = true };
+        var bar = LiveTimelineView.Of(LivePosition.Of(first, null, 10, 300), true, 300);
+        Assert.Equal(300, bar.Span);
+        Assert.Equal(0, bar.Available);
+        var after = LiveTimelineView.Of(LivePosition.Of(first with { End = 35 }, null, 27, 300), true, 300);
+        Assert.Equal(17, after.Available);
+        Assert.True(after.CanBack);
+    }
+
+    [Fact]
+    public void ADirectSeekAndGoLiveKeepTheSessionAndUseNewDecoderFiles()
+    {
+        var kit = ChannelKit.WithDirect().On("a");
+        var direct = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        kit.Screen.Position = 32;
+        kit.Player.TogglePause();
+        kit.Player.SeekBehind(10);
+        kit.Screen.Position = 22;
+        kit.Show();
+        Assert.True(kit.Screen.Paused);
+        Assert.Equal(22, Assert.Single(direct.Opened));
+        kit.Player.GoLive();
+        kit.Show();
+        Assert.False(kit.Screen.Paused);
+        Assert.True(kit.AtLive);
+        Assert.Null(direct.Opened[1]);
+        Assert.Same(direct, Assert.Single(kit.Relays));
+        Assert.Single(kit.Starts);
+        Assert.DoesNotContain(kit.Screen.Told, command => command.StartsWith("seek "));
+        kit.Rewind = 0;
+        kit.Clock.Advance(15_000);
+        Assert.Equal(0, direct.Allowance);
+        Assert.False(Is(kit, "seekable"));
+    }
+
+    [Fact]
+    public void ADirectRewindNeverShowsTheTransientZeroOfTheNewDecoderFile()
+    {
+        var kit = ChannelKit.WithDirect().On("a");
+        kit.Player.SetControlsShown(true);
+        kit.Screen.Position = 32;
+        kit.Player.TogglePause();
+        kit.Player.SeekBehind(6);
+        kit.Screen.Position = 0;
+        kit.Show();
+        Assert.Equal(6, Of(kit, "behind"));
+        Assert.True(Of(kit, "behind") <= Of(kit, "available"));
+        kit.Screen.Position = 25;
+        kit.Clock.Advance(250);
+        Assert.Equal(7, Of(kit, "behind"));
+    }
+
+    [Fact]
+    public void WithoutRewindTheFirstPictureCanBeLateAndTheSecondStallKeepsItsRefill()
+    {
+        var kit = ChannelKit.WithDirect(rewind: 0);
+        kit.Player.Start("a");
+        kit.Clock.Advance(3000);
+        var direct = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        direct.Window = new(32, 40, 1, 8, true) { Direct = true };
+        kit.Screen.Position = 29;
+        kit.Show();
+        kit.Play(1);
+        Assert.Empty(direct.Opened);
+        kit.Player.OnBuffering(true);
+        kit.Clock.Advance(500);
+        kit.Player.OnBuffering(false);
+        kit.Play(1);
+        kit.Player.OnBuffering(true);
+        kit.Clock.Flush();
+        Assert.Contains("refill 5", kit.Screen.Told);
+        direct.Window = new(39, 47, 1, 8, true) { Direct = true };
+        kit.Clock.Advance(5000);
+        kit.Player.OnBuffering(false);
+        kit.Play(1);
+        Assert.Empty(direct.Opened);
+        Assert.Single(kit.Relays);
+    }
+
+    [Fact]
+    public void AutomaticLiveRedialsAreBoundedWhenDirectKeepsFallingFarBehind()
+    {
+        var kit = ChannelKit.WithDirect(rewind: 0).On("a");
+        var direct = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        for (var i = 0; i < 6; i++)
+        {
+            direct.Window = new(60, 68, 1, 8, true) { Direct = true };
+            kit.Play(0.5);
+            kit.Show();
+        }
+        Assert.Equal(3, direct.Opened.Count);
+    }
+
+    [Fact]
+    public void WithoutRewindDirectResumesAtLiveAndNeverOpensAnEarlierPiece()
+    {
+        var kit = ChannelKit.WithDirect(rewind: 0).On("a");
+        var direct = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        kit.Player.TogglePause();
+        kit.Player.SeekBehind(10);
+        Assert.Empty(direct.Opened);
+        kit.Player.TogglePause();
+        kit.Show();
+        Assert.Null(Assert.Single(direct.Opened));
+        Assert.True(kit.AtLive);
+    }
+
     /// <summary>A channel that plays, with this much rewind, whose playlist holds these seconds.</summary>
     private static ChannelKit On(double rewind = 300, double start = 300, double end = 600, double at = 594)
     {

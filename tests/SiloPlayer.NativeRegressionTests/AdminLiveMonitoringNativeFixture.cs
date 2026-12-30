@@ -143,6 +143,7 @@ internal static class AdminLiveMonitoringNativeFixture
     }
 
     private const string Copy = """{"method":"copy","source":{"video_codec":"h264","width":1920,"height":1080,"frame_rate":29.97,"interlaced":true,"audio_codec":"aac","audio_channels":2,"audio_sample_rate":48000,"bitrate_kbps":8000,"input":"hls"},"video":{"action":"copy","codec":"h264","deinterlaced":false,"scaled":false},"audio":{"action":"copy"},"reasons":[],"health":{"epochs":1,"redials":0,"output_bitrate_kbps":8100,"speed":1.01}}""";
+    private const string Passed = """{"method":"copy","source":{"video_codec":"hevc","width":3840,"height":2160,"frame_rate":50,"interlaced":false,"audio_codec":"eac3","audio_channels":6,"audio_sample_rate":48000,"bitrate_kbps":15400,"input":"ts","dynamic_range":"hlg","bit_depth":10},"video":{"action":"copy","codec":"hevc","deinterlaced":false,"scaled":false},"audio":{"action":"copy"},"reasons":[],"health":{"epochs":0,"redials":0}}""";
     private const string Converted = """{"method":"transcode","source":{"video_codec":"mpeg2video","video_profile":"main","width":1920,"height":1080,"frame_rate":29.97,"interlaced":true,"audio_codec":"ac3","audio_channels":6,"audio_sample_rate":48000,"bitrate_kbps":14200,"input":"ts"},"video":{"action":"transcode","codec":"h264","width":1280,"height":720,"deinterlaced":true,"scaled":true},"audio":{"action":"transcode","codec":"aac","channels":2},"reasons":[{"code":"video_codec_not_h264","value":"mpeg2video"},{"code":"interlaced"},{"code":"audio_codec","value":"ac3"}],"health":{"epochs":2,"redials":1,"output_bitrate_kbps":5800,"speed":1.02},"replanned":{"from":"copy","reason":"copy_unsafe","at":"2026-12-26T11:05:00.000Z"}}""";
     private const string AudioOnly = """{"method":"direct_stream","source":{"video_codec":"h264","height":720,"interlaced":false,"audio_codec":"eac3","audio_channels":6,"bitrate_kbps":6100},"video":{"action":"copy","codec":"h264"},"audio":{"action":"transcode","codec":"aac","channels":2},"reasons":[{"code":"audio_codec","value":"eac3"}],"health":{"epochs":1,"redials":0,"output_bitrate_kbps":5900}}""";
 
@@ -309,6 +310,21 @@ internal static class AdminLiveMonitoringNativeFixture
             await Store().RefreshAsync();
             await Task.Delay(300);
             await CaptureAsync(host, "live-details-560.png");
+
+            // The HEVC label stays the same, but its explanation changes while the panel is open.
+            var playback = server.Ingests[1]!["playback"]!;
+            playback["source"]!["video_codec"] = "hevc";
+            var reason = playback["reasons"]![0]!;
+            reason["code"] = "hevc_not_given";
+            foreach (var value in new[] { "too_large", "too_fast" })
+            {
+                reason["value"] = value;
+                await Store().RefreshAsync();
+                var sentence = AdminLiveActivityPresentation.Parts(new() { Code = "hevc_not_given", Value = value }).Sentence;
+                await Until(() => Visuals(sheet).OfType<TextBlock>().Select(line => ToolTipService.GetToolTip(line))
+                    .Any(tip => Equals(tip is ToolTip toolTip ? toolTip.Content : tip, sentence)), "the HEVC reason tooltip for " + value);
+            }
+
             await ResizeAsync(window, host, 1440);
             server.Viewers.RemoveAt(1);
             await Store().RefreshAsync();
@@ -318,6 +334,29 @@ internal static class AdminLiveMonitoringNativeFixture
             FourViewers(server);
             await Store().RefreshAsync();
             await Until(() => page.RenderedLiveIds.Count == 4, "four again");
+
+            // Official #7174: a viewer who is passed the channel's own stream, on a channel another is given as a playlist.
+            var passed = server.Viewers[0]!;
+            (passed["delivery"], passed["startup_ms"], passed["start_buffer_ms"], passed["stall_count"], passed["stalled_ms"]) = ("direct", 1400, 8000, 2, 3500);
+            passed["playback"] = JsonNode.Parse(Passed);
+            await Store().RefreshAsync();
+            await Until(() => AllText(Card(page, "live-1")).Contains("15.4 Mbps"), "the rate of the viewer's own stream on the card");
+            Invoke(Find<Button>(page, "AdminActivityLiveOpen:live-1")!);
+            await Until(() => sheet.Visibility == Visibility.Visible && AllText(sheet).Contains("live-1"), "the details of the stream passed on");
+            await Task.Delay(250);
+            details = AllText(sheet);
+            Check(Has(details, "HLG", "10-bit", "Transport stream", "Time to start", "1.4 s", "Buffer at start", "8.0 s", "Playback stalls", "2 times (3.5 s)") && !details.Contains("HLS") && !details.Contains("Stream restarts"),
+                "the details say what this viewer is given and how it started: " + details.Replace('\n', '|'));
+            await CaptureAsync(host, "live-details-direct-1440.png");
+            passed["stall_count"] = 3;
+            await Store().RefreshAsync();
+            await Until(() => AllText(sheet).Contains("3 times"), "another stall, in place");
+            server.Viewers.RemoveAt(0);
+            await Store().RefreshAsync();
+            await Until(() => sheet.Visibility == Visibility.Collapsed, "the details close with the session");
+            FourViewers(server);
+            await Store().RefreshAsync();
+            await Until(() => page.RenderedLiveIds.Count == 4, "and four again");
 
             // The Live filter.
             ClickSegment(page, "Live");

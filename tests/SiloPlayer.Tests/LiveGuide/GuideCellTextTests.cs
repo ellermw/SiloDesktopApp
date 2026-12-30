@@ -17,19 +17,19 @@ public sealed class GuideCellTextTests : IDisposable
     private static GuideCell Of(TvGuideCell cell, TvProgramSummary? summary = null) => GuideCell.Of("c", cell) with { Summary = summary };
 
     /// <summary>"Voyage" from 19:00 to 21:00.</summary>
-    private static GuideCell Film(Func<TvProgram, TvProgram>? change = null, bool picture = false)
+    private static GuideCell Film(Func<TvProgram, TvProgram>? change = null)
     {
         var cell = GuideMade.Program("p", 60, 180);
         var program = cell.Program! with { Title = "Voyage", MediaItemId = "m", Rating = "TV-PG" };
-        return Of(cell with { Program = change?.Invoke(program) ?? program }, new() { Year = 2019, BackdropUrl = picture ? "/b.webp" : null });
+        return Of(cell with { Program = change?.Invoke(program) ?? program }, new() { Year = 2019, BackdropUrl = "/b.webp" });
     }
 
     private static GuideCell Episode() => Film(program => program with { SeasonNumber = 1, EpisodeNumber = 9, Subtitle = "Racing Clouds" });
 
-    private static string Text(GuideCell cell, double width, bool compact = false, bool selected = false)
+    private static string Text(GuideCell cell, double width, bool compact = false)
     {
-        var body = new GuideCellText(cell, Time).At(width, compact, selected);
-        return $"{body.Lines}:{body.Title}|{body.Second}|{body.Tail}{(body.Picture ? " picture" : "")}{(body.Stack ? " stack" : "")}";
+        var body = new GuideCellText(cell, Time).At(width, compact);
+        return $"{body.Lines}:{body.Title}|{body.Second}|{body.Tail}{(body.Stack ? " stack" : "")}";
     }
 
     [Theory]
@@ -48,16 +48,9 @@ public sealed class GuideCellTextTests : IDisposable
     [InlineData(260, "Two:Voyage (2019)|S1:E9 \u00b7 Racing Clouds| \u00b7 19:00 \u2013 21:00")]
     public void AnEpisodeHasItsNumberAndNameThenItsTimes(double width, string expected) => Assert.Equal(expected, Text(Episode(), width));
 
+    // Official #7094: no cell holds a picture, the selected one either, so its text has the whole width.
     [Fact]
-    public void OnlyTheSelectedCellShowsAPictureAndItsTextGivesWay()
-    {
-        Assert.Equal("Two:Voyage|19:00| picture", Text(Film(picture: true), 196, selected: true));
-        Assert.DoesNotContain("picture", Text(Film(picture: true), 195, selected: true));
-        Assert.DoesNotContain("picture", Text(Film(picture: true), 400));
-        Assert.DoesNotContain("picture", Text(Film(picture: true), 400, compact: true, selected: true));
-        Assert.DoesNotContain("picture", Text(Film(), 400, selected: true));
-        Assert.Equal($"Two:Voyage (2019)|{Range}| \u00b7 TV-PG picture", Text(Film(picture: true), 268, selected: true));
-    }
+    public void AFilmWithAPictureHasTheWholeCellForItsText() => Assert.Equal($"Two:Voyage (2019)|{Range}| \u00b7 TV-PG", Text(Film(), 196));
 
     [Fact]
     public void ACompactRowSaysNoTimesAndOffersThemInTheLabel()

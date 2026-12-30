@@ -256,8 +256,8 @@ internal static partial class ConditionalEditorsNativeFixture
             Check(!dialog.IsPrimaryButtonEnabled && dialog.PrimaryButtonText == "Saving...", "metadata save remains enabled while pending");
             var payload = wire.Writes[0].Body;
             Check(payload.GetProperty("title").GetString() == "Changed Movie" && payload.GetProperty("release_date").ValueKind == JsonValueKind.Null, "metadata title/date payload incorrect");
-            Check(payload.EnumerateObject().Select(value => value.Name).Order().SequenceEqual(new[] { "locked_fields", "release_date", "title" }), "metadata save includes unchanged fields");
-            Check(payload.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 3, 13 }), "metadata save lost inherited or automatic locks");
+            Check(payload.EnumerateObject().Select(value => value.Name).Order().SequenceEqual(new[] { "lock_fields", "release_date", "title" }), "metadata save includes unchanged fields");
+            Check(payload.GetProperty("lock_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 13 }), "metadata save lost the automatic locks or named one it does not change");
             await CaptureAsync(dialog, "edit-metadata-pending.png");
             wire.PatchGate.SetResult(Response(HttpStatusCode.UnprocessableEntity, "{\"error\":\"validation_failed\",\"message\":\"Fixture rejection\"}"));
             await UntilAsync(() => dialog.IsPrimaryButtonEnabled, () => "metadata rejection: writes=" + wire.Writes.Count + ", primary=" + dialog.IsPrimaryButtonEnabled + ", text=" + dialog.PrimaryButtonText); Program.Log("TRACE metadata rejected and draft restored"); Check(showing.Status == Windows.Foundation.AsyncStatus.Started, "metadata rejection closed the dialog");
@@ -303,7 +303,8 @@ internal static partial class ConditionalEditorsNativeFixture
             if (saveMetadata)
             {
                 Save(dialog); await showing; var payload = wire.Writes.Last().Body;
-                Check(payload.GetProperty("title").GetString() == "Image and Title" && payload.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 3, 10 }), "metadata save did not merge current image lock");
+                Check(payload.GetProperty("title").GetString() == "Image and Title" && payload.GetProperty("lock_fields").EnumerateArray().Select(value => value.GetInt32()).ToArray() is [0] or [0, 10]
+                    && !payload.TryGetProperty("unlock_fields", out _) && !payload.TryGetProperty("locked_fields", out _), "metadata save undid the image lock or named a lock it does not change");
             }
             else { Close(dialog); await showing; Check(wire.Writes.Count == 1, "Cancel wrote metadata or rolled back immediate image"); }
         }
@@ -519,10 +520,10 @@ internal static partial class ConditionalEditorsNativeFixture
             Save(dialog); await UntilAsync(() => wire.Writes.Count == 1 && dialog.HasSaved); await showing;
             var write = wire.Writes.Single();
             Check(write.Path == "/api/v2/admin/items/fixture-audiobook/metadata", "audiobook saved to the wrong item");
-            Check(write.Body.EnumerateObject().Select(value => value.Name).Order().SequenceEqual(new[] { "genres", "locked_fields", "release_date", "title", "year" }), "audiobook save includes hidden or unchanged fields");
+            Check(write.Body.EnumerateObject().Select(value => value.Name).Order().SequenceEqual(new[] { "genres", "lock_fields", "release_date", "title", "year" }), "audiobook save includes hidden or unchanged fields");
             Check(write.Body.GetProperty("title").GetString() == "Edited Book" && write.Body.GetProperty("year").GetInt32() == 2001 && write.Body.GetProperty("release_date").ValueKind == JsonValueKind.Null, "audiobook edits did not reach the PATCH");
             Check(write.Body.GetProperty("genres").EnumerateArray().Select(value => value.GetString()).SequenceEqual(new[] { "Fiction", "Fantasy" }), "audiobook tag edit did not reach the PATCH");
-            Check(write.Body.GetProperty("locked_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 2, 10, 13, 42 }), "audiobook save lost automatic or foreign locks");
+            Check(write.Body.GetProperty("lock_fields").EnumerateArray().Select(value => value.GetInt32()).SequenceEqual(new[] { 0, 2, 13 }), "audiobook save lost the automatic locks or named a foreign one");
         }
         finally { dialog.Hide(); await showing; wire.TranslationTotal = null; }
     }

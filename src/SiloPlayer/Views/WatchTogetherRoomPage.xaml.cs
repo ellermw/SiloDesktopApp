@@ -44,7 +44,7 @@ public sealed partial class WatchTogetherRoomPage : Page
     private readonly Dictionary<string, List<StackPanel>> _memberDots = [];
     private List<WatchTogetherRoomMember> _stateMembers = [];
     private string _memberFingerprint = "";
-    private (string? RoomId, string? Proof, string ContentId, int? LibraryId)? _stagedTitleKey;
+    private (string? RoomId, string? Proof, string ContentId, int? LibraryId, SiloPlayer.Core.Api.ApiRequestContext Context)? _stagedTitleKey;
     private readonly Dictionary<string, WatchTogetherRoomMember> _previousMembers = [];
     private string? _previousPhase;
     private string? _previousSelection;
@@ -389,11 +389,12 @@ public sealed partial class WatchTogetherRoomPage : Page
         if (!staged) _stagedTitleKey = null;
         else if (room?.SelectedContentId is { } contentId)
         {
-            var key = (ViewModel.RoomId, ViewModel.RoomToken, contentId, room.SelectedLibraryId);
+            var context = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>().CaptureContext();
+            var key = (ViewModel.RoomId, ViewModel.RoomToken, contentId, room.SelectedLibraryId, context);
             if (_stagedTitleKey != key)
             {
                 _stagedTitleKey = key;
-                _ = ResolveStagedTitleAsync(contentId, room.SelectedLibraryId);
+                _ = ResolveStagedTitleAsync(contentId, room.SelectedLibraryId, context);
             }
         }
         StartStagedButton.Visibility = staged && isHost ? Visibility.Visible : Visibility.Collapsed;
@@ -491,17 +492,20 @@ public sealed partial class WatchTogetherRoomPage : Page
 
     }
 
-    private async Task ResolveStagedTitleAsync(string contentId, int? libraryId)
+    private async Task ResolveStagedTitleAsync(string contentId, int? libraryId, SiloPlayer.Core.Api.ApiRequestContext context)
     {
         var owner = ViewModel;
         var roomId = owner.RoomId;
         var proof = owner.RoomToken;
-        bool Current() => ReferenceEquals(owner, ViewModel) && owner.CanAdoptRoom && owner.RoomId == roomId && owner.RoomToken == proof &&
-            owner.Room is { Phase: "lobby" } room && room.SelectedContentId == contentId && room.SelectedLibraryId == libraryId;
+        var catalog = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>();
+        bool Current() => catalog.IsCurrentContext(context) && ReferenceEquals(owner, ViewModel) && owner.CanAdoptRoom &&
+            owner.RoomId == roomId && owner.RoomToken == proof && owner.Room is { Phase: "lobby" } room &&
+            room.SelectedContentId == contentId && room.SelectedLibraryId == libraryId;
+        if (!Current()) return;
         LocalizeText(StagedTitle, () => T("web.watchTogether.hero.loading", "Loading…"));
         try
         {
-            var item = await App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>().GetItemDetailAsync(contentId, libraryId);
+            var item = await catalog.GetItemDetailAsync(contentId, libraryId);
             if (!Current()) return;
             if (roomId != null && proof != null &&
                 App.Services.GetService<SiloPlayer.Core.Services.AuthService>() is { } auth)

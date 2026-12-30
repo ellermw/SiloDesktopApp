@@ -620,16 +620,39 @@ internal static partial class AdminHomeSectionsNativeFixture
 
             // -- The two request rows (#6137): named, described and drawn in the list and in Add row --
             server.Add("mine", "Your requests", "requested_by_you", true, "home", null, "{}"); server.Add("everyone", "Recently requested", "recently_requested", true, "home", null, "{}");
-            server.Orders["home"].InsertRange(0, ["mine", "everyone"]);
+            // Official #6878: a title of the server's own wraps, on or off; a typed name is cut to one line.
+            const string longLibrary = "Documentaries, Concert Films and Restored Classics from the Family Archive (Second Floor Shelf)";
+            const string libraryPrefix = longLibrary + ", Digital Copy ";
+            foreach (var (id, shown, rowLibrary) in new[] { ("inlibrary", true, libraryPrefix + "A"), ("inlibraryoff", false, libraryPrefix + "B") })
+            {
+                server.Add(id, "Recently Added in " + rowLibrary, "recently_added", shown, "home", null, "{}");
+                server.Rows[id]["title_key"] = "home.section.recentlyAddedIn"; server.Rows[id]["title_args"] = new JsonObject { ["library"] = rowLibrary };
+            }
+            server.Add("typedlong", "A typed name " + longLibrary, "recently_added", true, "home", null, "{}");
+            server.Orders["home"].InsertRange(0, ["mine", "everyone", "inlibrary", "inlibraryoff", "typedlong"]);
             await page.Controller!.ReloadAsync(); await Until(() => Texts(page).Contains("Everyone's requests, now in the library · 20 titles"), "request rows listed");
             Check(Texts(page).Contains("Each viewer's requests, now in the library · 20 titles") && Texts(page).Contains("Your requests") && Texts(page).Contains("Recently requested"), "each request row reads as the official one-line description");
             await CaptureAll(window, "home-sections-request-rows");
+            foreach (var titleWidth in new[] { 1440, 560, 800 })
+            {
+                await Resize(window, titleWidth); await Settled(window);
+                var typedTitle = Tree(page).OfType<TextBlock>().Single(text => text.Text == "A typed name " + longLibrary && text.ActualWidth > 0);
+                foreach (var suffix in new[] { "A", "B" })
+                {
+                    var expectedTitle = "Recently Added in " + libraryPrefix + suffix;
+                    var serverTitle = Tree(page).OfType<TextBlock>().Single(text => text.Text == expectedTitle && text.ActualWidth > 0 && ShownUpTo(text, page));
+                    Check(Within(serverTitle, Ancestor<StackPanel>(serverTitle)!), $"at {titleWidth}px the full title ending in {suffix} fits inside the row's title column");
+                    if (titleWidth == 800) Check(!serverTitle.IsTextTrimmed && serverTitle.ActualHeight > typedTitle.ActualHeight * 1.5,
+                        $"at 800px the server title ending in {suffix} is whole on several lines ({serverTitle.ActualWidth:0}x{serverTitle.ActualHeight:0}, cut {serverTitle.IsTextTrimmed}; typed height {typedTitle.ActualHeight:0})");
+                }
+                if (titleWidth == 800) Check(typedTitle.IsTextTrimmed && typedTitle.MaxLines == 1, "at 800px a long typed name is cut to one line");
+            }
             await Click(page, "HomeSectionsAdd"); await Until(() => Find<Button>(page, "HomeSectionKind_requested_by_you") != null && Find<Button>(page, "HomeSectionKind_recently_requested") != null, "request kinds in Add row");
             Check(AutomationProperties.GetName(Find<Button>(page, "HomeSectionKind_requested_by_you")!) == "Your requests. Each viewer's requests, now in the library.", "Add row names and explains Your requests");
             Check(AutomationProperties.GetName(Find<Button>(page, "HomeSectionKind_recently_requested")!) == "Recently requested. Everyone's requests, now in the library.", "Add row names and explains Recently requested");
             await CaptureAll(window, "home-sections-request-picker");
             await Click(page, "HomeSectionClose"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite, "request picker closed");
-            server.Rows.Remove("mine"); server.Rows.Remove("everyone"); server.Orders["home"].RemoveAll(id => id is "mine" or "everyone");
+            foreach (var id in new[] { "mine", "everyone", "inlibrary", "inlibraryoff", "typedlong" }) { server.Rows.Remove(id); server.Orders["home"].Remove(id); }
             await page.Controller!.ReloadAsync(); await Until(() => !Texts(page).Contains("Your requests"), "request rows gone");
 
             // ── A name that tries to fake a line or flip the text reads as one plain line; select mode counts what is shown ──

@@ -11,6 +11,8 @@ public class ApiException(string errorCode, string message, int statusCode, stri
 {
     public string ErrorCode { get; } = errorCode;
     public int StatusCode { get; } = statusCode;
+    /// <summary>The server returned 401 again on replay with the current refreshed credential.</summary>
+    public bool RefreshReplayRejected { get; init; }
     public string? ErrorLocation { get; } = errorLocation;
     public double? RetryAfterSeconds { get; } = retryAfterSeconds;
     /// <summary>Every delivery of a replan was refused before a replacement could commit.</summary>
@@ -65,6 +67,8 @@ public partial class SiloApiClient
         new("SiloPlayer.AuthenticationGeneration");
     private static readonly HttpRequestOptionsKey<long> RequestContextGenerationOption =
         new("SiloPlayer.RequestContextGeneration");
+    private static readonly HttpRequestOptionsKey<bool> RefreshReplayRejectedOption =
+        new("SiloPlayer.RefreshReplayRejected");
     private static readonly HttpRequestOptionsKey<bool> DeviceBootstrapOption =
         new("SiloPlayer.DeviceBootstrap");
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -1124,6 +1128,9 @@ public partial class SiloApiClient
                 }
                 response.Dispose();
                 response = await SendHttpAttemptAsync(retry, diagnosticId, 2, ct, transport).ConfigureAwait(false);
+                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized &&
+                    GetRequestContextSnapshot() == (retryAuthenticationGeneration, retryRequestContextGeneration, retry.Headers.Authorization?.Parameter))
+                    request.Options.Set(RefreshReplayRejectedOption, true);
             }
         }
 
@@ -1346,7 +1353,10 @@ public partial class SiloApiClient
             {
                 // Problem details are optional. Losing them does not undo a definitive response or Retry-After.
                 var status = new ApiException("unknown", $"HTTP {(int)response.StatusCode}", (int)response.StatusCode,
-                    retryAfterSeconds: ReadRetryAfterSeconds(response));
+                    retryAfterSeconds: ReadRetryAfterSeconds(response))
+                {
+                    RefreshReplayRejected = request.Options.TryGetValue(RefreshReplayRejectedOption, out _),
+                };
                 if (ct.IsCancellationRequested) throw new OperationCanceledException(ex.Message, status, ct);
                 throw status;
             }
@@ -1455,6 +1465,7 @@ public partial class SiloApiClient
         throw new ApiException(code ?? "unknown", detail ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode, location,
             ReadRetryAfterSeconds(response))
         {
+            RefreshReplayRejected = request.Options.TryGetValue(RefreshReplayRejectedOption, out _),
             ProblemType = problemType,
             ProblemReason = problemReason,
             ProblemTitle = problemTitle,

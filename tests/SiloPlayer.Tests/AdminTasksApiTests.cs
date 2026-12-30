@@ -248,6 +248,55 @@ public sealed class AdminTasksApiTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fixture.Api.GetHistoryAsync(lease, "fixture", null, 201));
     }
 
+    // Official #6722: why the server stopped a run, with the limit it reached. Both are left out of every other run and by older servers.
+    [Fact]
+    public async Task HistoryKeepsTheStopReasonAndItsLimit()
+    {
+        const string json = """
+            {"items":[
+              {"task_key":"fixture","started_at":"2026-01-02T03:04:05Z","completed_at":"2026-01-02T05:04:05Z","status":"cancelled","duration_ms":7200000,
+               "error_message":"stopped","id":"9","stop_reason":"max_runtime","max_runtime_ms":7200000},
+              {"task_key":"fixture","started_at":"2026-01-02T03:04:05Z","completed_at":"2026-01-02T03:05:05Z","status":"completed","duration_ms":60000,"id":"8"}],
+             "page":{"has_more":false}}
+            """;
+        using var fixture = new Fixture { Respond = _ => AdminMonitorKit.Json(json) };
+        using var lease = fixture.Lease();
+        var items = (await fixture.Api.GetHistoryAsync(lease, "fixture", null)).Items;
+        Assert.Equal(("max_runtime", 7_200_000L), (items[0].StopReason, items[0].MaxRuntimeMs));
+        Assert.Equal((null as string, null as long?), (items[1].StopReason, items[1].MaxRuntimeMs));
+    }
+
+    [Fact]
+    public async Task MalformedStopMetadataPreservesHistoryAndLastExecutions()
+    {
+        const string history = """
+            {"items":[
+              {"id":"2","task_key":"fixture","started_at":"2026-01-02T03:04:05Z","completed_at":"2026-01-02T03:04:06Z","status":"cancelled","duration_ms":1000,
+               "stop_reason":"max_runtime","max_runtime_ms":1.5,"error_message":"stopped"},
+              {"id":"1","task_key":"fixture","started_at":"2026-01-02T03:04:05Z","completed_at":"2026-01-02T03:04:06Z","status":"cancelled","duration_ms":1000,
+               "stop_reason":"max_runtime","max_runtime_ms":1000}],"page":{"has_more":false}}
+            """;
+        using var fixture = new Fixture { Respond = _ => AdminMonitorKit.Json(history) };
+        using var lease = fixture.Lease();
+        var items = (await fixture.Api.GetHistoryAsync(lease, "fixture", null)).Items;
+        Assert.Null(items[0].MaxRuntimeMs);
+        Assert.Equal("stopped", AdminTasksText.HistoryError(items[0]));
+        Assert.Equal("Stopped after reaching the max runtime of 1 sec", AdminTasksText.HistoryError(items[1]));
+
+        const string list = """
+            {"items":[
+              {"key":"fixture","name":"Fixture","category":"system","state":"idle","progress":0,"triggers":[],"last_execution":{
+               "task_key":"fixture","started_at":"2026-01-02T03:04:05Z","completed_at":"2026-01-02T03:04:06Z","status":"cancelled","duration_ms":1000,
+               "stop_reason":{},"max_runtime_ms":1000,"error_message":"stopped"}},
+              {"key":"other","name":"Other","category":"system","state":"idle","progress":0,"triggers":[]}]}
+            """;
+        fixture.Respond = _ => AdminMonitorKit.Json(list);
+        var tasks = await fixture.Api.ListAsync(lease);
+        Assert.Null(tasks[0].LastExecution!.StopReason);
+        Assert.Equal("stopped", AdminTasksText.StatusDetail(tasks[0].LastExecution!));
+        Assert.Equal("other", tasks[1].Key);
+    }
+
     [Fact]
     public async Task HistoryKeepsTypedResultsAndStepsOnly()
     {

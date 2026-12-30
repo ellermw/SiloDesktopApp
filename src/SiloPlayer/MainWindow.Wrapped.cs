@@ -13,8 +13,9 @@ public sealed partial class MainWindow
     internal bool IsQuietFor(FrameworkElement page)
     {
         if (_windowClosed || !IsShellWindowVisible || page is not { IsLoaded: true, XamlRoot: { } root } || !IsInFrame(page)) return false;
+        if (NavView.IsPaneOpen && NavView.PaneDisplayMode != NavigationViewPaneDisplayMode.Left) return false;
         if (IsPlaybackShown || WrappedOverlay.IsAnyOpen || _activeGlobalSearch != null || _liveOverlayCount > 0) return false;
-        if ((_isNarrowShell && NavView.IsPaneOpen) || ContentFrame.Content is Views.Admin.AdminShellPage { HasOpenMonitorOverlay: true }) return false;
+        if (ContentFrame.Content is Views.Admin.AdminShellPage { HasOpenMonitorOverlay: true }) return false;
         foreach (var layer in new FrameworkElement[] { LoadingOverlay, PlayingNextOverlay, AudiobookNowListeningControl })
             if (layer.Visibility == Visibility.Visible) return false;
         foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))

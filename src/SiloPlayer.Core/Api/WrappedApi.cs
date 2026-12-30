@@ -4,29 +4,47 @@ using SiloPlayer.Core.Services.Wrapped;
 
 namespace SiloPlayer.Core.Api;
 
-/// <summary>
-/// The account, server and profile a recap or an invitation was started for, with the PIN proof it held then. Another profile,
-/// another proof or another server retires it.
-/// </summary>
+public partial class SiloApiClient
+{
+    internal (ApiIdentityContext Identity, long AccessGeneration, string? Proof) CaptureWrappedAuthority()
+    {
+        lock (_authStateGate) return (CaptureIdentityContext(), _accessGeneration, _profileToken);
+    }
+}
+
+/// <summary>The profile, PIN proof and permissions a recap started with, stable across transport reconnects.</summary>
 public sealed class WrappedAccess
 {
     private readonly SiloApiClient _client;
-    private readonly string? _proof;
-    private readonly MonitorAuthorityLease? _authority;
+    private readonly (ApiIdentityContext Identity, long AccessGeneration, string? Proof) _authority;
+    private readonly MonitorAuthorityLease? _lease;
 
     internal WrappedAccess(SiloApiClient client, MonitorAuthorityLease? authority = null)
     {
         _client = client;
-        _authority = authority;
-        // The proof is read between two looks at the identity, so the pair belongs together.
-        do { Identity = client.CaptureIdentityContext(); _proof = client.ProfileToken; }
-        while (!client.IsCurrentIdentityContext(Identity));
+        _lease = authority;
+        _authority = client.CaptureWrappedAuthority();
     }
 
-    public ApiIdentityContext Identity { get; }
+    public ApiIdentityContext Identity => _authority.Identity;
     public bool HasProfile => !string.IsNullOrEmpty(Identity.ProfileId);
-    internal bool IsIdentityAndProofCurrent => _client.IsCurrentIdentityContext(Identity) && string.Equals(_client.ProfileToken, _proof, StringComparison.Ordinal);
-    public bool IsCurrent => _authority?.IsCurrent != false && IsIdentityAndProofCurrent;
+    public bool IsCurrent => _lease?.IsCurrent != false && _client.CaptureWrappedAuthority() == _authority;
+    internal bool SameOwner(WrappedAccess other) => _client == other._client && _authority == other._authority && ReferenceEquals(_lease, other._lease);
+    internal bool SameProfileGrant
+    {
+        get
+        {
+            var current = _client.CaptureWrappedAuthority();
+            return current.Identity == Identity && current.Proof == _authority.Proof;
+        }
+    }
+
+    public event Action? ContextInvalidated
+    {
+        add { _client.ContextInvalidated += value; _client.ServerChanged += value; }
+        remove { _client.ContextInvalidated -= value; _client.ServerChanged -= value; }
+    }
+
     public override string ToString() => nameof(WrappedAccess);
 }
 
@@ -40,8 +58,8 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
 
     private readonly Func<DateTimeOffset> _now = now ?? (() => DateTimeOffset.UtcNow);
     private readonly object _gate = new();
-    private (ApiIdentityContext Owner, WrappedCapabilities Value, DateTimeOffset At)? _capabilities;
-    private (ApiIdentityContext Owner, Task<WrappedCapabilities> Read)? _pending;
+    private (WrappedAccess Owner, WrappedCapabilities Value, DateTimeOffset At)? _capabilities;
+    private (WrappedAccess Owner, Task<WrappedCapabilities> Read)? _pending;
 
     /// <summary>One instance for each client, so Home and History share what was read.</summary>
     public static WrappedApi For(SiloApiClient client) => Instances.GetValue(client, static value => new WrappedApi(value));
@@ -58,10 +76,11 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
         Task<WrappedCapabilities> read;
         lock (_gate)
         {
-            if (_capabilities is { } held && held.Owner == access.Identity && _now() - held.At < CapabilitiesLifetime)
+            if (!access.IsCurrent) return Task.FromResult(new WrappedCapabilities());
+            if (_capabilities is { } held && held.Owner.SameOwner(access) && _now() - held.At < CapabilitiesLifetime)
                 return Task.FromResult(held.Value);
-            if (_pending is { } pending && pending.Owner == access.Identity && !pending.Read.IsCompleted) read = pending.Read;
-            else _pending = (access.Identity, read = ReadCapabilitiesAsync(access));
+            if (_pending is { } pending && pending.Owner.SameOwner(access) && !pending.Read.IsCompleted) read = pending.Read;
+            else _pending = (access, read = ReadCapabilitiesAsync(access));
         }
         return read.WaitAsync(ct);
     }
@@ -72,8 +91,11 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
         try { value = await client.SendIdentityBoundRequestAsync<WrappedCapabilities>(access.Identity, HttpMethod.Get, CapabilitiesPath, null).ConfigureAwait(false) ?? new(); }
         catch (ApiException error) when (error.StatusCode is 404 or 405 or 501) { value = new(); }
         catch (Exception error) when (error is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException or IOException) { return new(); }
-        if (!access.IsCurrent) return new();
-        lock (_gate) _capabilities = (access.Identity, value, _now());
+        lock (_gate)
+        {
+            if (!access.IsCurrent) return new();
+            _capabilities = (access, value, _now());
+        }
         return value;
     }
 
@@ -84,9 +106,7 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
         var path = $"/api/v2/history/wrapped?year={year.ToString(System.Globalization.CultureInfo.InvariantCulture)}&tz={Uri.EscapeDataString(tz)}";
         var report = await client.SendIdentityBoundRequestAsync<WrappedReport>(access.Identity, HttpMethod.Get, path, null, ct).ConfigureAwait(false);
         Require(access);
-        if (report == null) throw new InvalidDataException("Empty Wrapped report");
-        // An omitted year deserializes as zero. Neither it nor a different year can label a ticket.
-        if (report.Year == 0 || report.Year != year) throw new InvalidDataException("Unexpected Wrapped report year");
+        if (report == null || report.Year <= 0 || report.Year != year) throw new InvalidDataException("Missing or unexpected Wrapped year.");
         return report;
     }
 
@@ -107,9 +127,9 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
         Require(access);
         var body = new Dictionary<string, object?> { ["year"] = year, ["tz"] = tz, ["action"] = action };
         var answer = await client.SendIdentityBoundRequestWithoutRefreshAsync<InvitationAnswer>(access.Identity, HttpMethod.Post, path, body).ConfigureAwait(false);
-        // The one-time prompt belongs to the profile, not the visit. Showing it still requires a current lease.
-        if (!access.IsIdentityAndProofCurrent) throw new OperationCanceledException("The profile changed.");
-        return answer?.State;
+        // A permission refresh cannot undo a one-shot claim. Keep only the invitation state for
+        // the same profile grant; a fresh authority must still pass eligibility before presentation.
+        return access.SameProfileGrant ? answer?.State : null;
     }
 
     private static void Require(WrappedAccess access)

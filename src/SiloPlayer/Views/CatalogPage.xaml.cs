@@ -1182,7 +1182,7 @@ public sealed partial class CatalogPage : Page,
         var selected = _items.Where(item => _selectedIds.Contains(item.ContentId)).ToList();
         if (selected.Count == 0) return;
 
-        var isShow = selected.Count == 1 && selected[0].Type is "series" or "season";
+        var isShow = selected.Count == 1 && HistoryRemovalTarget.RemovesShow(selected[0].Type);
         string Description() => AppStrings.Get(selected.Count > 1 ? "web.catalog.history.dialogBodySelected" : isShow ? "web.catalog.history.dialogBodyShow" : "web.catalog.history.dialogBody",
             new Dictionary<string, object?> { ["count"] = selected.Count, ["selected"] = selected.Count.ToString(AppStrings.FormatCulture) });
         var error = new TextBlock
@@ -1206,7 +1206,7 @@ public sealed partial class CatalogPage : Page,
             XamlRoot = XamlRoot,
             Title = selected.Count > 1
                 ? "Remove selected watch data?"
-                : selected[0].Type is "series" or "season" ? "Remove show watch data?" : "Remove watch data?",
+                : isShow ? "Remove show watch data?" : "Remove watch data?",
             Content = content,
             PrimaryButtonText = "Remove",
             PrimaryButtonStyle = (Style)Application.Current.Resources["DestructiveButtonStyle"],
@@ -1224,11 +1224,7 @@ public sealed partial class CatalogPage : Page,
                 dialog.PrimaryButtonText = "Removing...";
                 RemoveSelectedButton.IsEnabled = false;
                 error.Visibility = Visibility.Collapsed;
-                await _api.RemoveHistoryAsync(selected.Select(item => new HistoryRemovalTarget
-                {
-                    ContentId = item.ContentId,
-                    Scope = item.Type is "series" or "season" ? "show" : "item"
-                }));
+                await _api.RemoveHistoryAsync(selected.Select(item => HistoryRemovalTarget.For(item.ContentId, item.Type)));
                 _selectionMode = false;
                 _selectedIds.Clear();
                 await LoadAsync(true);

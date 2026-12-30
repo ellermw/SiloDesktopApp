@@ -973,9 +973,10 @@ public sealed class AdminStorageSettingsControllerTests
     [Fact]
     public async Task DismissHidesOnlyTheCurrentFailedJob()
     {
-        using var h = new Harness { Jobs = """{"items":[{"id":"job-3","kind":"storage_transition","state":"failed","storage_transition_result":{"phase":"failed","failure_category":"copy_failed"}}]}""" };
+        using var h = new Harness { Jobs = """{"items":[{"id":"job-3","kind":"storage_transition","state":"failed","storage_transition_result":{"phase":"failed","failure_category":"copy_failed","failure_reason":"storage_full"}}]}""" };
         await h.OpenAsync();
         Assert.True(h.Controller.State.LatestTransition!.IsFailedOrCancelled);
+        Assert.Equal("storage_full", h.Controller.State.LatestTransition.FailureReason);
         h.Controller.DismissTransition("other");
         Assert.Null(h.Controller.State.DismissedTransitionId);
         h.Controller.DismissTransition("job-3");

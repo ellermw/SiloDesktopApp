@@ -95,7 +95,7 @@ internal static partial class LivePageNativeFixture
         // ---- the first drawing, and what the answers may not move ----------------------------------------------------
         await Part("first drawing", async () =>
         {
-            Leave(new() { Layout = OnNowLayout.Cards });
+            Leave(new() { View = LiveView.OnNow, Layout = OnNowLayout.Cards });
             // The fixture's evening, as an earlier answer of the server would have told: the time does not jump as the page fills.
             provider.GetRequiredService<TvServerClock>().Note(ServerNow - DateTimeOffset.UtcNow);
             await Task.Delay(300);
@@ -281,11 +281,13 @@ internal static partial class LivePageNativeFixture
         await Part("full guide", async () =>
         {
             var page = Page();
+            Check(Bounds(Named<Button>(page, "Full Guide"), page).Left < Bounds(Named<Button>(page, "On Now"), page).Left, "the Full Guide is the first of the two views");
             Press(Named<Button>(page, "Full Guide"));
             await Until(() => GuideCells(page).Count >= 40 && Shows(page, "Arrow keys move through the guide. Enter watches the channel. Space shows details."), "the guide opens on its programs, with the details beside it");
             var grid = Descendants(page).OfType<Control>().First(node => node.GetType().Name == "GuideGridView");
             await Task.Delay(900);
             await CaptureAsync(s_root, "live-guide-1440.png");
+            Check(!Descendants(grid).OfType<FrameworkElement>().Any(node => node.GetType().Name == "ProgramArtworkView"), "no cell of the guide holds a picture, the selected one either");
             Check(!nav.IsPaneOpen, "the guide has the sidebar's room");
             Check(Server.Count("guide?") is > 0 and <= 5, $"a few blocks of the lineup are read, not all of it: {Server.Count("guide?")}");
             Check(GuideCells(page).Count < 700, $"only the programs near the screen are made: {GuideCells(page).Count}");
