@@ -49,6 +49,9 @@ internal static class SeriesScreenNativeFixture
                 "The series hero contains a portrait.");
             await Until(() => ((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S01E01"), "series play target code");
             await Until(() => page.ViewModel.SimilarItems.Count == 1 && page.ViewModel.AlsoIn != null, "series companion rows");
+            Check(Find<EpisodeCardCaption>(repeater, "EpisodeCardCaption") is { } first && first.Presentation.Title.StartsWith("S01E01", StringComparison.Ordinal)
+                && !first.Presentation.Title.Contains("Episode", StringComparison.Ordinal) && !first.Presentation.Title.Contains('·'),
+                "An untitled episode's card is headed by its code alone.");
             var artwork = (BackdropImage)page.FindName("BackdropImage");
             await Until(() => artwork.Source != null, "series backdrop");
             Program.Log("PASS: multi-season route, play code and visible episode still.");
@@ -63,8 +66,8 @@ internal static class SeriesScreenNativeFixture
                 .FirstOrDefault(dialog => Find<TextBox>(dialog, "SeriesEpisodeSearch") != null)), "episode range and search dialog");
             var search = Find<TextBox>(picker!, "SeriesEpisodeSearch")!;
             search.Text = "S01E53";
-            await Until(() => Descendants<Button>(picker!).Any(button => button.Content is string text && text.Contains("Episode 53")),
-                "search matches an episode in a later range");
+            await Until(() => Descendants<Button>(picker!).Any(button => button.Content is string text && text.Contains("S01E53") && !text.Contains("Episode")),
+                "search matches an episode in a later range, and an untitled one shows its code alone");
             await MediaParityNativeFixture.CaptureAsync(picker!, "series-episode-search-wide.png");
             picker!.Hide();
             await Until(() => Field<ContentDialog>(page, "_seriesPicker") == null, "search dismissed");
@@ -748,7 +751,7 @@ internal static class SeriesScreenNativeFixture
         Find<TextBox>(picker, "SeriesEpisodeSearch")!.Text = "S01E51";
         Button? result = null;
         await Until(() => (result = Descendants<Button>(picker).FirstOrDefault(button => button.Content is string text
-            && text.Contains("Episode 51"))) != null, "search after reload");
+            && text.Contains("S01E51") && !text.Contains("Episode"))) != null, "search after reload");
         Invoke(result!);
         await Until(() => page.ViewModel.Item?.ContentId == "e51" && RailItems(page) == 50
             && Find<Border>(repeater, "SelectedSeriesEpisodeOutline") != null, "E51 selected at index 49");
@@ -821,6 +824,10 @@ internal static class SeriesScreenNativeFixture
             var page = (ItemDetailPage)frame.Content;
             void Pick(string season) => Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, season)));
             await Until(() => episodes.Entered.Task.IsCompleted && page.ViewModel.Seasons.Count == 3, "legacy episode list is held");
+            // The server counts Specials as a season; the badge does not.
+            var seasons = (TextBlock)page.FindName("SeasonCountText");
+            await Until(() => seasons.Text == "2 SEASONS" && ((FrameworkElement)page.FindName("SeasonCountBadge")) is { Visibility: Visibility.Visible, Opacity: 1 },
+                "season count without Specials");
             if (choice == "a season")
             {
                 // The season choices appear with the first list. Play then waits when its season is chosen again.
@@ -1363,7 +1370,7 @@ internal static class SeriesScreenNativeFixture
                     season_count = 1, episode_count = 1, overview = "A series about the discoveries that change an expedition.",
                     first_air_date = "2024-05-01", backdrop_url = "https://series-native-fixture.invalid/art/series.png", user_rating = 3 },
                 Catalog + "series-legacy" => new { content_id = "series-legacy", type = "series", title = "An Older Server",
-                    season_count = 2, episode_count = 2, user_rating = 3 },
+                    season_count = 3, episode_count = 2, user_rating = 3 },
                 Catalog + "series-dates" => new { content_id = "series-dates", type = "series", title = "By Air Date",
                     season_count = 1, episode_count = 1, episode_labels = "air_date", user_rating = 3, user_state = userState },
                 Catalog + "dated-e1" => new { content_id = "dated-e1", type = "episode", title = "A dated episode", series_id = "series-dates",
