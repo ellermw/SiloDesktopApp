@@ -6,8 +6,8 @@ namespace SiloPlayer.Core.Services.Admin;
 /// <summary>The Libraries page's three tabs (official <c>LibrariesTab</c> in <c>pages/AdminLibraries.tsx</c>).</summary>
 public enum AdminLibrariesTab { Libraries, Activity, Health }
 
-/// <summary>The Catalog Health tab's five tiles (official <c>HealthSectionId</c>).</summary>
-public enum AdminHealthSection { Unmatched, Matcher, Ambiguous, Skipped, Stale }
+/// <summary>The Catalog Health tab's tiles in their order (official <c>HealthSectionId</c>).</summary>
+public enum AdminHealthSection { Unmatched, Unlinked, Matcher, Ambiguous, Skipped, Stale }
 
 /// <summary>A key that moves between tabs: the arrows follow the strip's direction, Home and End jump.</summary>
 public enum AdminTabKey { Previous, Next, First, Last }
@@ -56,12 +56,21 @@ public static class AdminLibraryTabs
     /// <summary><c>parseHealthSectionId</c>: unknown values fall back to Unmatched.</summary>
     public static AdminHealthSection ParseHealth(string? value) => value switch
     {
+        "unlinked" => AdminHealthSection.Unlinked,
         "matcher" => AdminHealthSection.Matcher,
         "ambiguous" => AdminHealthSection.Ambiguous,
         "skipped" => AdminHealthSection.Skipped,
         "stale" => AdminHealthSection.Stale,
         _ => AdminHealthSection.Unmatched,
     };
+
+    /// <summary>The tiles for a server: Unlinked Episode Files only on one that can list them; until its capabilities are read it has no tile and is not asked.</summary>
+    public static IReadOnlyList<AdminHealthSection> Tiles(AdminLibraryCapabilities? capabilities) =>
+        capabilities is { Allowed: true, State: "available", UnlinkedEpisodeFiles: true }
+            ? Enum.GetValues<AdminHealthSection>() : Enum.GetValues<AdminHealthSection>().Where(section => section != AdminHealthSection.Unlinked).ToArray();
+
+    /// <summary>The tile grid's columns: 2 on a phone and 3 above it; five tiles stand in one row from the 1024 px breakpoint, six from the 1280 px one.</summary>
+    public static int TileColumns(int tiles, bool phone, bool wide, bool wideTable) => phone ? 2 : (tiles > 5 ? wideTable : wide) ? tiles : 3;
 
     /// <summary>The roving tab target for an arrow, Home or End (Radix tabs loop at the ends).</summary>
     public static int Navigate(int count, int current, AdminTabKey key)

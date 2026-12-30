@@ -43,6 +43,7 @@ public sealed class AdminLibrariesTabsTests
     }
 
     [Theory]
+    [InlineData("unlinked", AdminHealthSection.Unlinked)]
     [InlineData("matcher", AdminHealthSection.Matcher)]
     [InlineData("ambiguous", AdminHealthSection.Ambiguous)]
     [InlineData("skipped", AdminHealthSection.Skipped)]
@@ -50,6 +51,28 @@ public sealed class AdminLibrariesTabsTests
     [InlineData("unmatched", AdminHealthSection.Unmatched)]
     [InlineData("nope", AdminHealthSection.Unmatched)]
     public void AnUnknownHealthTileFallsBackToUnmatched(string value, AdminHealthSection expected) => Assert.Equal(expected, AdminLibraryTabs.ParseHealth(value));
+
+    [Fact]
+    public void UnlinkedEpisodeFilesIsTheSecondTileOfAServerThatListsThem()
+    {
+        AdminHealthSection[] five = [AdminHealthSection.Unmatched, AdminHealthSection.Matcher, AdminHealthSection.Ambiguous, AdminHealthSection.Skipped, AdminHealthSection.Stale];
+        Assert.Equal(five, AdminLibraryTabs.Tiles(null));
+        foreach (var without in new AdminLibraryCapabilities[]
+                 {
+                     new() { Allowed = true, State = "available" }, new() { Allowed = false, State = "available", UnlinkedEpisodeFiles = true }, new() { Allowed = true, State = "disabled", UnlinkedEpisodeFiles = true },
+                 })
+            Assert.Equal(five, AdminLibraryTabs.Tiles(without));
+        Assert.Equal([AdminHealthSection.Unmatched, AdminHealthSection.Unlinked, .. five[1..]], AdminLibraryTabs.Tiles(new() { Allowed = true, State = "available", UnlinkedEpisodeFiles = true }));
+    }
+
+    [Theory]
+    [InlineData(5, true, false, false, 2)]
+    [InlineData(5, false, false, false, 3)]
+    [InlineData(5, false, true, false, 5)]
+    [InlineData(6, true, false, false, 2)]
+    [InlineData(6, false, true, false, 3)]
+    [InlineData(6, false, true, true, 6)]
+    public void TheTilesStandInOneRowFromTheirBreakpoint(int tiles, bool phone, bool wide, bool wideTable, int columns) => Assert.Equal(columns, AdminLibraryTabs.TileColumns(tiles, phone, wide, wideTable));
 
     [Fact]
     public void ArrowsLoopAndHomeAndEndJump()

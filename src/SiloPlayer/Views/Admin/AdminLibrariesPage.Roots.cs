@@ -79,6 +79,93 @@ public sealed partial class AdminLibrariesPage
         }
     }
 
+    // ── Unlinked episode files ───────────────────────────────────────────
+
+    /// <summary>Files that belong to a series but to no episode, so no season lists them (official <c>UnlinkedEpisodeFilesSection</c>).</summary>
+    private sealed class UnlinkedView : AppendView<AdminUnlinkedEpisodeFile>
+    {
+        internal UnlinkedView(AdminLibrariesPage page, AdminAppendList<AdminUnlinkedEpisodeFile> list)
+            : base(page, list, "Unlinked", T("web.admin.libraries.unlinkedEpisodeFiles.title"), T("web.admin.libraries.unlinkedEpisodeFiles.description"), T("web.admin.libraries.unlinkedEpisodeFiles.filterPlaceholder"))
+        {
+            Section.SetIcon("file-question", Amber);
+            BodyStack.Children.Add(SearchHost);
+            BodyStack.Children.Add(Rows);
+            BodyStack.Children.Add(Footer);
+            Render();
+        }
+
+        internal override void Render()
+        {
+            var state = List.State;
+            if (state.Error != null) state = state with { Error = T("web.admin.libraries.unlinkedEpisodeFiles.loadFailed") };
+            Section.SetOpen(state.Open);
+            Section.SetCount(state.Total, error: state.LoadFailed);
+            if (!state.Open) return;
+            Touch(Search);
+            KeepFocus(BodyStack, () =>
+            {
+                Footer.Children.Clear();
+                if (state.LoadFailed) { ShowFailure("Unlinked", state); return; }
+                if (state.Items.Count == 0)
+                {
+                    Rows.Content = CardMessage(T(state.Total == null ? "common.loading"
+                        : state.Search.Trim().Length > 0 ? "web.admin.libraries.unlinkedEpisodeFiles.noMatches" : "web.admin.libraries.unlinkedEpisodeFiles.empty"));
+                    return;
+                }
+                var files = Slice(state, state.Items);
+                if (WideTable)
+                {
+                    var cells = files.Select(file => (IReadOnlyList<UIElement>)new UIElement[] { Series(file), Library(file), FilePath(file) }).ToArray();
+                    var grid = GridTable([(T("web.admin.libraries.column.title"), new(1, GridUnitType.Star), false), (T("web.admin.libraries.column.library"), GridLength.Auto, false),
+                        (T("web.admin.libraries.column.filePath"), new(2, GridUnitType.Star), false)], cells, null);
+                    AutomationProperties.SetName(grid, T("web.admin.libraries.unlinkedEpisodeFiles.title"));
+                    // Titles and paths wrap in the width there is, instead of making the table scroll sideways.
+                    var frame = TableFrame(grid);
+                    var scroller = (ScrollViewer)frame.Child;
+                    scroller.HorizontalScrollMode = ScrollMode.Disabled; scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                    Rows.Content = frame;
+                }
+                else
+                {
+                    var list = new StackPanel { Spacing = 12 };
+                    foreach (var file in files)
+                        list.Children.Add(Card(new StackPanel { Spacing = 12, Children = { Series(file), FilePath(file), Fields((T("web.admin.libraries.column.library"), Text(file.LibraryName, 12))) } }));
+                    Rows.Content = list;
+                }
+                AddPager("Unlinked", state, state.Items.Count);
+                AddLoadMore("Unlinked", state, T("web.admin.libraries.unlinkedEpisodeFiles.showing", AdminLibrariesText.Count(state.Items.Count)));
+            });
+        }
+
+        private UIElement Series(AdminUnlinkedEpisodeFile file)
+        {
+            var row = new LogsWrapPanel { Spacing = 4, RowSpacing = 0, CenterItemsVertically = true };
+            var title = Strong(file.Title); title.TextWrapping = TextWrapping.Wrap;
+            var link = new HyperlinkButton { Content = title, Padding = new(0), MinHeight = 0 };
+            AutomationProperties.SetName(link, file.Title);
+            AutomationProperties.SetAutomationId(link, "UnlinkedSeries_" + file.FileId);
+            link.Click += (_, _) => Page.OpenItem(file.ContentId, UiOwner, int.TryParse(file.LibraryId, out var library) ? library : null);
+            row.Children.Add(link);
+            if (file.Year > 0) { var year = Text(T("web.admin.libraries.unmatched.year", ("year", file.Year)), 12, true); year.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(year); }
+            return row;
+        }
+
+        private static TextBlock Library(AdminUnlinkedEpisodeFile file)
+        {
+            var name = Text(file.LibraryName, 14);
+            name.TextWrapping = TextWrapping.Wrap; name.MaxWidth = 220;
+            return name;
+        }
+
+        /// <summary>The path as it is, so that what is selected and copied is the path.</summary>
+        private static TextBlock FilePath(AdminUnlinkedEpisodeFile file)
+        {
+            var path = Mono(file.FilePath, 12, false);
+            path.TextWrapping = TextWrapping.Wrap; path.IsTextSelectionEnabled = true; path.FlowDirection = FlowDirection.LeftToRight;
+            return path;
+        }
+    }
+
     // ── Ambiguous roots ──────────────────────────────────────────────────
 
     private sealed class AmbiguousView : AppendView<AdminLibraryRoot>

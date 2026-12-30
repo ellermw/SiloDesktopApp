@@ -812,6 +812,51 @@ public sealed partial class AdminLibrariesControllerTests
     }
 
     [Fact]
+    public async Task UnlinkedFilesAreReadAgainInPlaceAsFarAsTheyWereLoaded()
+    {
+        var (kit, authority, controller, server, _, _) = Create();
+        using (kit) using (authority) using (controller)
+        {
+            await controller.OpenAsync();
+            var total = 120;
+            var failing = false;
+            server.Override = request =>
+            {
+                if (request.RequestUri!.AbsolutePath != "/api/v2/libraries/unlinked-episode-files") return null;
+                if (failing) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                var query = request.RequestUri.Query;
+                var offset = query.Contains("cursor=o") ? int.Parse(query[(query.IndexOf("cursor=o", StringComparison.Ordinal) + 8)..].Split('&')[0]) : 0;
+                var items = string.Join(',', Enumerable.Range(offset, Math.Min(50, total - offset)).Select(i => "{\"file_id\":\"" + i + "\",\"content_id\":\"s\",\"title\":\"Lost\",\"year\":0,\"library_id\":\"2\",\"library_name\":\"TV\",\"file_path\":\"/tv/" + i + ".mkv\"}"));
+                return AdminMonitorKit.Json("{\"items\":[" + items + "],\"page\":{\"has_more\":" + (offset + 50 < total ? "true,\"next_cursor\":\"o" + (offset + 50) + "\"" : "false") + "},\"total\":" + total + "}");
+            };
+            int Reads() => kit.Http.Requests.Count(request => request.Contains("unlinked-episode-files"));
+            using var list = new AdminAppendList<AdminUnlinkedEpisodeFile>(controller, (lease, _, search, cursor, ct) => controller.Api.ListUnlinkedEpisodeFilesAsync(lease, search, cursor, ct), file => file.FileId);
+            await list.RefreshAsync();
+            Assert.Equal(0, Reads());
+            await list.SetOpenAsync(true);
+            Assert.Equal("GET /api/v2/libraries/unlinked-episode-files?limit=50", kit.Http.Requests.Last());
+            await list.LoadMoreAsync();
+            list.SetPage(7);
+            Assert.Equal((100, 120L, 7), (list.State.Items.Count, list.State.Total, list.State.PageIndex));
+
+            total = 119;
+            var counts = new List<int>();
+            list.Changed += () => counts.Add(list.State.Items.Count);
+            await list.RefreshAsync();
+            Assert.Equal((100, 119L, 7), (list.State.Items.Count, list.State.Total, list.State.PageIndex));
+            Assert.All(counts, count => Assert.Equal(100, count));
+            Assert.Equal(4, Reads());
+            await list.LoadMoreAsync();
+            Assert.Equal((119, false), (list.State.Items.Count, list.State.HasMore));
+
+            failing = true;
+            await list.RefreshAsync();
+            Assert.Equal((119, false), (list.State.Items.Count, list.State.LoadFailed));
+            Assert.NotNull(list.State.Error);
+        }
+    }
+
+    [Fact]
     public async Task MatcherDetailPollsOnlyWhileOpenAndExpanded()
     {
         var (kit, authority, controller, server, _, scheduler) = Create();

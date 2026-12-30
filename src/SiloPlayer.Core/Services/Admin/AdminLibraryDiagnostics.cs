@@ -141,6 +141,24 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
         return LoadAsync(append: false);
     }
 
+    /// <summary>
+    /// Reads again what is loaded, after a change elsewhere, and shows it until the answer is there (WebUI query invalidation). It replaces a read under way,
+    /// which may be from before the change. A closed list forgets its rows and reads when it opens.
+    /// </summary>
+    public Task RefreshAsync()
+    {
+        int pages;
+        lock (Gate)
+        {
+            if (Disposed) return Task.CompletedTask;
+            pages = Math.Max(1, _pages);
+            if (!_state.Open) { ResetLocked(); pages = 0; }
+        }
+        if (pages > 0) return LoadAsync(append: false, pages);
+        RaiseChanged();
+        return Task.CompletedTask;
+    }
+
     public void SetPage(int index)
     {
         lock (Gate)
@@ -162,7 +180,7 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
         _state = _state with { Items = [], Total = null, HasMore = false, Capped = false, Loading = false, LoadingMore = false, Error = null, LoadFailed = false, PageIndex = 0 };
     }
 
-    private async Task LoadAsync(bool append)
+    private async Task LoadAsync(bool append, int pages = 1)
     {
         long sequence;
         string? cursor, scope;
@@ -185,6 +203,12 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
         try
         {
             var page = await _fetch(Lease, scope, search, cursor, token).ConfigureAwait(false);
+            var read = 1;
+            for (; read < pages && page.NextCursor is { } following; read++)
+            {
+                var more = await _fetch(Lease, scope, search, following, token).ConfigureAwait(false);
+                page = more with { Items = [.. page.Items, .. more.Items] };
+            }
             lock (Gate)
             {
                 if (Disposed || sequence != _sequence || !Owner.IsActionCurrent(Lease)) return;
@@ -201,7 +225,7 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
                 _identities.UnionWith(identities);
                 if (!append) _continuations.Clear();
                 if (page.NextCursor is { } continuation) _continuations.Add(continuation);
-                _pages = append ? _pages + 1 : 1;
+                _pages = append ? _pages + 1 : read;
                 _next = page.NextCursor;
                 var capped = page.HasMore && _pages >= MaxPages;
                 _state = _state with
