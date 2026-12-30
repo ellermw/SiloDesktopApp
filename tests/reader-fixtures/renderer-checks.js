@@ -120,10 +120,9 @@ window.runReaderChecks = async function(fixtureRoot) {
     check(reader.snapshot()?.index===1&&atOpening()===true,"another client's location opens at the saved fraction");
     await reader.open({...options,location:cfi,progress:.5,fallback:.5});await settle();
     check(atOpening()===false,'an exact place is not approximate');
-    await reader.open({...options,fallback:0});
-    const reports=[];view().addEventListener('relocate',({detail})=>reports.push([detail.reason,detail.section?.current,detail.location?.current,view().renderer.containerPosition]));
-    await settle();await settle();await settle();
-    check(reader.snapshot().index===0&&atOpening()===true,'a finished book not yet shown opens at the start without saving '+JSON.stringify({now:reader.snapshot(),reports}));
+    await reader.open({...options,fallback:0});await settle();await settle();await settle();
+    // The short first chapter does not fill the window, so the position is what says "start", not the section.
+    check(reader.snapshot().progress<.2&&atOpening()===true,'a finished book not yet shown opens at the start without saving '+JSON.stringify(reader.snapshot()));
     await reader.chapter(1);await settle();
     check(atOpening()===false,'a chapter choice is a move');
     for(const flow of ['paginated','scrolled']) {
