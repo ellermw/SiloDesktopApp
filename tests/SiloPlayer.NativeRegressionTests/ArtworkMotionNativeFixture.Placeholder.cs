@@ -12,6 +12,62 @@ internal static partial class ArtworkMotionNativeFixture
     // The ThumbHash project's published sample; ThumbhashSampleTests checks it decodes.
     internal const string SampleThumbhash = "1QcSHQRnh493V4dIh4eXh1h4kJUI";
 
+    private static async Task RelativeArtworkAsync(StackPanel parent, Wire wire, int width)
+    {
+        var hero = new HeroCarousel();
+        var home = new PosterCard();
+        home.SetCatalogGridLayout(185);
+        var library = new LibraryGridCard();
+        library.SetLayout(185, 277.5, 350);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { home, library } };
+        var host = new StackPanel { Width = width, Spacing = 12, Children = { hero, row } };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poster = $"/art/large-poster-relative-{width}";
+        var backdrop = $"/art/large-poster-backdrop-{width}";
+        wire.Gates[poster] = wire.Gates[backdrop] = gate;
+        wire.LargePoster = await ScrollOffscreenImages.EncodeAsync(7, 500, 750);
+        var item = new MediaItem
+        {
+            ContentId = $"relative-{width}", Type = "movie", Title = "Mountain Lake",
+            PosterUrl = poster + "?sig=poster", PosterThumbhash = SampleThumbhash,
+            BackdropUrl = backdrop + "?sig=backdrop", BackdropThumbhash = SampleThumbhash,
+        };
+        Windows.Foundation.Rect Bounds(FrameworkElement element) =>
+            element.TransformToVisual(host).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+        static bool Loaded(Image image) => image is { Source: BitmapImage { PixelWidth: > 1 }, Opacity: >= 1 };
+        var layers = new[] { (BackdropImage)hero.FindName("BackdropImageA"), (BackdropImage)hero.FindName("BackdropImageB") };
+        parent.Children.Insert(0, host);
+        try
+        {
+            await Until(() => hero.IsLoaded && home.IsLoaded && library.IsLoaded);
+            hero.ItemsSource = [item];
+            home.MediaItem = item;
+            library.Bind(item, "title");
+            await Until(() => wire.Requests.ContainsKey(poster) && wire.Requests.ContainsKey(backdrop));
+            var before = (Bounds(hero), Bounds(home), Bounds(library));
+            gate.TrySetResult();
+            await Until(() => Loaded(CardImage(home)) && Loaded(CardImage(library)) &&
+                layers.Any(layer => layer is { Source: BitmapImage { PixelWidth: > 1 }, Opacity: >= 1 }));
+            Check(before.Equals((Bounds(hero), Bounds(home), Bounds(library))) && wire.Requests[poster] == 1,
+                $"At {width}px, relative Home and Library posters share one read and reveal in place with the hero backdrop");
+            await MediaParityNativeFixture.CaptureAsync(host, $"relative-artwork-{width}.png");
+        }
+        finally
+        {
+            gate.TrySetResult();
+            wire.LargePoster = null;
+            // WinUI clears IsLoaded before the cards unsubscribe from the fixture's services.
+            var detached = 0;
+            foreach (FrameworkElement child in new FrameworkElement[] { home, library, hero })
+            {
+                if (!child.IsLoaded) detached++;
+                else child.Unloaded += (_, _) => detached++;
+            }
+            parent.Children.Remove(host);
+            await Until(() => detached == 3);
+        }
+    }
+
     // Library cards show their blurred poster while the poster loads, fade a late poster in over it, and a
     // recycled card clears its old poster at once and shows a cached blur in the same frame.
     private static async Task LibraryPlaceholderCasesAsync(StackPanel parent, Wire wire)

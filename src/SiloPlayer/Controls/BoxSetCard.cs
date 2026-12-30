@@ -17,6 +17,7 @@ public sealed class BoxSetCard : Button
     private Image? _poster;
     private DefaultArtwork? _fallback;
     private string? _artworkUrl, _thumbhash;
+    private ArtworkBindingOwner? _artworkOwner;
     private CancellationTokenSource? _artworkLoad;
     public BoxSetSummary? Summary { get; private set; }
     public event Action<BoxSetSummary>? Invoked;
@@ -49,7 +50,11 @@ public sealed class BoxSetCard : Button
     {
         var callerPoster = !string.IsNullOrWhiteSpace(posterUrl);
         var summaryPoster = !string.IsNullOrWhiteSpace(set.PosterUrl);
+        // Bind the destination before the dwell and throttle, including for a later reload.
+        var owner = ArtworkBindingOwner.Capture();
         var artworkUrl = callerPoster ? posterUrl : summaryPoster ? set.PosterUrl : set.BackdropUrl;
+        if (artworkUrl?.StartsWith('/') == true)
+            artworkUrl = App.Services.GetRequiredService<ImageService>().ArtworkAddress(artworkUrl);
         // A placeholder belongs to its image. A caller can borrow the summary
         // poster hash only when it selected that exact URL; URL-less artwork
         // keeps the existing best-available placeholder fallback.
@@ -57,7 +62,8 @@ public sealed class BoxSetCard : Button
             : summaryPoster ? set.PosterThumbhash
             : !string.IsNullOrWhiteSpace(set.BackdropUrl) ? set.BackdropThumbhash
             : posterThumbhash ?? set.PosterThumbhash ?? set.BackdropThumbhash;
-        var identityChanged = Summary?.Id != set.Id || Summary?.LibraryId != set.LibraryId;
+        var identityChanged = Summary?.Id != set.Id || Summary?.LibraryId != set.LibraryId || _artworkOwner != owner;
+        _artworkOwner = owner;
         var artworkChanged = _panel is null || identityChanged || !LibraryPosterBinding.HasSameArtworkUrl(_artworkUrl, artworkUrl);
         Summary = set;
         if (_panel is null) BuildContent();
@@ -131,14 +137,19 @@ public sealed class BoxSetCard : Button
     }
     private async Task LoadArtworkAsync(BoxSetSummary set, string url, CancellationTokenSource pending, CancellationToken ct)
     {
-        bool Current() => !ct.IsCancellationRequested && ReferenceEquals(_artworkLoad, pending);
+        var owner = _artworkOwner;
+        bool Current() => !ct.IsCancellationRequested && ReferenceEquals(_artworkLoad, pending) && owner?.IsCurrent != false;
         try
         {
             await Task.Delay(25, ct);
+            if (!Current()) return;
             var service = App.Services.GetRequiredService<ImageService>();
             var http = App.Services.GetRequiredService<HttpClient>();
-            var artwork = await LibraryGridCard.ImageLoadThrottle.RunAsync(
-                token => service.GetImageDiskPathOrBytesAsync($"box_set:{set.LibraryId}:{set.Id}", "poster", url, http, token), ct);
+            var artwork = await LibraryGridCard.ImageLoadThrottle.RunAsync(token =>
+            {
+                if (!Current()) throw new OperationCanceledException();
+                return service.GetImageDiskPathOrBytesAsync($"box_set:{set.LibraryId}:{set.Id}", "poster", url, http, token);
+            }, ct);
             if (!Current()) return;
             if (artwork is (null, null)) { await _fallback!.ShowThumbhashAsync(); return; }
             await LibraryGridCard.BitmapCreateLock.WaitAsync(ct);

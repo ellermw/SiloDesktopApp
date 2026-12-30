@@ -140,6 +140,25 @@ internal static partial class ArtworkMotionNativeFixture
             await Until(() => wire.Requests.ContainsKey(new Uri(Address("hero-first", "w500")).AbsolutePath) &&
                 !ReferenceEquals(Active().Source, previous) && Settled());
             Check(ReferenceEquals(first, single[0]), "a wider link recovers the same slide after its first backdrop failed");
+
+            const string relative = "/api/v2/artwork/backdrops/hero-renewal.jpg";
+            MediaItem Slide(string query) => new() { ContentId = "hero-renewal", Title = "Renewal", Type = "movie", BackdropUrl = relative + query };
+            var slide = Slide("?exp=1&sig=expired");
+            var pending = new ObservableCollection<MediaItem>([slide]);
+            var expired = wire.Gates[relative] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            previous = Active().Source;
+            try
+            {
+                hero.ItemsSource = pending;
+                await Until(() => wire.Requests.ContainsKey(relative));
+                MediaItemCollectionReconciler.Apply(pending, [Slide("?exp=2&sig=fresh")]);
+            }
+            finally { expired.TrySetResult(); }
+            await Until(() => wire.Requests[relative] >= 2 && !ReferenceEquals(Active().Source, previous) && Settled());
+            var decoded = Active().Source;
+            MediaItemCollectionReconciler.Apply(pending, [Slide("?exp=3&sig=renewed")]);
+            Check(ReferenceEquals(slide, pending[0]) && ReferenceEquals(decoded, Active().Source) && wire.Requests[relative] == 2,
+                "a pending hero retries the renewed relative link after a 404 and keeps the decoded backdrop on later renewal");
         }
 
         static string Address(string kind, string size) => $"https://artwork-motion.invalid/art/large-poster-wider-{kind}/{size}.r1.webp";

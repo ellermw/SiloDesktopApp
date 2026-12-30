@@ -454,7 +454,8 @@ public partial class App : Application
             new EventChannelAdminRealtime(sp.GetRequiredService<EventChannelClient>()), new SystemAdminScheduler()));
 
         // Image service
-        services.AddSingleton(_ => new ImageService(imageCacheDir));
+        services.AddSingleton(sp => new ImageService(imageCacheDir,
+            resolveServerUrl: sp.GetRequiredService<SiloApiClient>().ResolveServerUrl));
 
         // Theme service
         services.AddSingleton<ThemeService>();

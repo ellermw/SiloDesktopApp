@@ -436,9 +436,11 @@ public partial class SiloApiClient
 
         if (!Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var origin))
             return null;
-        // Farm image_url and avatar_url are relative to the Silo deployment, not the host root.
-        if (trimmed.StartsWith('/') && Services.FarmAvatars.IsPresetPath(trimmed.Split('?', 2)[0]))
-            return Uri.TryCreate(origin, trimmed[1..], out var preset) ? preset.AbsoluteUri : null;
+        // Bare Silo artwork and farm avatar routes belong to the deployment. Already-prefixed
+        // paths and other host-root assets keep their leading slash.
+        if (trimmed.StartsWith("/api/v2/artwork/", StringComparison.Ordinal) ||
+            (trimmed.StartsWith('/') && Services.FarmAvatars.IsPresetPath(trimmed.Split('?', 2)[0])))
+            return Uri.TryCreate(origin, trimmed[1..], out var asset) ? asset.AbsoluteUri : null;
         return Uri.TryCreate(origin, trimmed, out var resolved) ? resolved.ToString() : null;
     }
 

@@ -31,7 +31,7 @@ internal static partial class ArtworkMotionNativeFixture
         var catalog = new CatalogApi(client); var settings = new SettingsApi(client);
         using var spoilers = new EpisodeSpoilerPreferences(settings);
         using var events = new EventChannelClient(client, auth);
-        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "images"));
+        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "images"), resolveServerUrl: client.ResolveServerUrl);
         var navigation = new NavigationService();
         field.SetValue(null, new Services(previous, new()
         {
@@ -55,6 +55,11 @@ internal static partial class ArtworkMotionNativeFixture
             {
                 await WiderRefreshAsync(parent, wire);
                 await FirstMountCasesAsync(parent, wire, client, spoilers);
+                window.AppWindow.ResizeClient(new(1440, 900));
+                await RelativeArtworkAsync(parent, wire, 1440);
+                window.AppWindow.ResizeClient(new(600, 900));
+                await RelativeArtworkAsync(parent, wire, 600);
+                await RelativeCardsAcrossServersAsync(parent, wire, client);
                 if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
                 return;
             }
@@ -198,6 +203,7 @@ internal static partial class ArtworkMotionNativeFixture
             await BlurStageCasesAsync(parent, client, spoilers);
             await WiderRefreshAsync(parent, wire);
             await FirstMountCasesAsync(parent, wire, client, spoilers);
+            await RelativeCardsAcrossServersAsync(parent, wire, client);
             if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
         }
         finally
@@ -206,6 +212,52 @@ internal static partial class ArtworkMotionNativeFixture
             field.SetValue(null, previous);
         }
     }
+    private static async Task RelativeCardsAcrossServersAsync(StackPanel parent, Wire wire, SiloApiClient client)
+    {
+        const string poster = "/api/v2/artwork/posters/recommended.jpg";
+        const string boxPoster = "/api/v2/artwork/posters/queued-box.jpg";
+        var original = client.BaseUrl;
+        var box = new BoxSetCard();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Children = { box } };
+        Image Recommend()
+        {
+            var card = new RecommendationPosterCard(new MediaItem { ContentId = "similar", Type = "movie", Title = "Similar", PosterUrl = poster + "?sig=a" });
+            card.SetLayout(160);
+            row.Children.Add(card);
+            return ((Grid)card.Children[0]).Children.OfType<Image>().Single();
+        }
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var pending = typeof(BoxSetCard).GetField("_artworkLoad", hidden)!;
+        var throttle = (AsyncWorkThrottle)typeof(LibraryGridCard).GetProperty("ImageLoadThrottle", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        parent.Children.Insert(0, row);
+        try
+        {
+            var first = Recommend();
+            await Until(() => box.IsLoaded && first.Source is BitmapImage { PixelWidth: > 0 });
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var held = Enumerable.Range(0, 8).Select(_ => throttle.RunAsync(token => release.Task)).ToArray();
+            try
+            {
+                box.SetSummary(new() { Id = "queued", LibraryId = "11", Title = "Queued", PosterUrl = boxPoster + "?sig=old" });
+                await Task.Delay(100); // Past the box-set dwell, with every throttle slot held.
+                Check(pending.GetValue(box) != null && !wire.Requests.ContainsKey(boxPoster), "box-set poster waits for a slot");
+                client.SetBaseUrl("https://other-artwork.invalid");
+            }
+            finally { release.TrySetResult(); await Task.WhenAll(held); }
+            await Until(() => pending.GetValue(box) == null);
+            var image = (Image)typeof(BoxSetCard).GetField("_poster", hidden)!.GetValue(box)!;
+            Check(image.Source == null && !wire.Requests.ContainsKey(boxPoster), "a retired box-set bind neither requests nor presents its signed path");
+            box.SetSummary(new() { Id = "queued", LibraryId = "11", Title = "Queued", PosterUrl = boxPoster + "?sig=new" });
+            await Until(() => image.Source is BitmapImage { PixelWidth: > 0 });
+            Check(wire.Requests[boxPoster] == 1, "a fresh box-set bind loads on the new server");
+            var second = Recommend();
+            await Until(() => second.Source is BitmapImage { PixelWidth: > 0 });
+            Check(!ReferenceEquals(first.Source, second.Source) && wire.Requests[poster] == 2,
+                "the same relative recommendation poster loads separately for each server");
+        }
+        finally { parent.Children.Remove(row); client.SetBaseUrl(original); }
+    }
+
     private static async Task Until(Func<bool> ready)
     {
         for (var i = 0; i < 200; i++) { if (ready()) return; await Task.Delay(25); }
@@ -547,6 +599,8 @@ internal static partial class ArtworkMotionNativeFixture
             {
                 Interlocked.Increment(ref ImageRequests);
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
+                if (request.RequestUri.Query == "?exp=1&sig=expired")
+                    return CompleteImageAsync(new HttpResponseMessage(HttpStatusCode.NotFound), Gates[path]);
                 if (request.RequestUri.Query == "?sig=expired")
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
                 if (path.StartsWith("/art/library-refresh-", StringComparison.Ordinal))

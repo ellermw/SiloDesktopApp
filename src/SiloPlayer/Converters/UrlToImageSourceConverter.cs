@@ -10,7 +10,7 @@ using SiloPlayer.Core.Services;
 namespace SiloPlayer.Converters;
 
 /// <summary>
-/// Converts an absolute artwork URL into the ImageSource type expected by
+/// Converts an absolute or server-relative artwork URL into the ImageSource type expected by
 /// WinUI. Compiled x:Bind cannot safely coerce a nullable string directly to
 /// Image.Source and throws while a recycled template is being realized.
 /// </summary>
@@ -27,12 +27,9 @@ public sealed class UrlToImageSourceConverter : IValueConverter
 
     public object Convert(object value, Type targetType, object parameter, string language)
     {
-        if (value is not string url ||
-            string.IsNullOrWhiteSpace(url) ||
-            !Uri.TryCreate(url, UriKind.Absolute, out var uri))
-        {
-            return null!;
-        }
+        if (value is not string input || string.IsNullOrWhiteSpace(input)) return null!;
+        var url = input.StartsWith('/') ? App.Services.GetRequiredService<ImageService>().ArtworkAddress(input) : input;
+        if (url == null || !Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null!;
 
         var cacheKey = StableIdentity(uri);
         var dimRequestPoster = parameter is "request-dim";
