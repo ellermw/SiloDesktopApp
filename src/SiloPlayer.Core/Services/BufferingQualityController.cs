@@ -175,8 +175,8 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         }
         else
         {
-            // A later resume can confirm the last waiting interval, but its own rate is playback data.
-            if (measured != null && previous is { Waiting: true } && previous.AtMs < now &&
+            // A fast resume can follow a partly silent burst, so only a slow resume confirms the last waiting interval.
+            if (measured < Plan?.DeliveredKbps && previous is { Waiting: true } && previous.AtMs < now &&
                 _candidateThroughputKbps is int confirmed) _stallThroughputKbps = confirmed;
             FinishStall(now, true); _waiting = _rendererWait = false; _played = true;
         }
