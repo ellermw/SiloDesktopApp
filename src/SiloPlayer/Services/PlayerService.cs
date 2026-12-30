@@ -3700,9 +3700,9 @@ public partial class PlayerService : IDisposable
                 scheduledVersion = inventory.FirstOrDefault(version => version.FileId == fileId)
                     ?? throw new PlaybackPlanTerminalException("source_unavailable", null, retryable: false);
                 tvProgram.ScheduledVersion = scheduledVersion;
-                _playbackManager.SourceVersionPinned = PlaybackPartSequence.IsMultipart(watchDetail, scheduledVersion.FileId);
-                candidateVersion = DetailVersionRanking.SelectChannelVersion(scheduledVersion.FileId, watchDetail.Versions,
-                    watchDetail.PlaybackVariants, qualityPreferences.Quality) ?? scheduledVersion;
+                var channelVersions = DetailVersionRanking.ChannelVersions(scheduledVersion.FileId, watchDetail.Versions, watchDetail.PlaybackVariants);
+                _playbackManager.SourceVersionPinned = channelVersions.All(version => version.FileId == scheduledVersion.FileId);
+                candidateVersion = DetailVersionRanking.Rank(channelVersions, qualityPreferences.Quality) ?? scheduledVersion;
                 var fourK = DetailVersionRanking.ResolutionScore("2160p");
                 tvProgram.Only4K = inventory.All(version => DetailVersionRanking.ResolutionScore(version.Resolution) >= fourK);
                 Versions = [candidateVersion];
@@ -3752,6 +3752,17 @@ public partial class PlayerService : IDisposable
                     videoStartIntent: videoStartIntent);
             }
 
+            Task<PlaybackStartResponse> StartPinnedProgramAsync(FileVersion scheduled)
+            {
+                EnsureCurrentOwner();
+                _playbackManager.SourceVersionPinned = true;
+                candidateVersion = scheduled;
+                Resolution = candidateVersion.Resolution;
+                _requestedMediaFileId = candidateVersion.FileId;
+                Versions = [candidateVersion];
+                return StartChosenFileAsync();
+            }
+
             PlaybackStartResponse session;
             try
             {
@@ -3761,13 +3772,7 @@ public partial class PlayerService : IDisposable
                         PlaybackPlanTerminalException { Reason: "source_unavailable", Retryable: false })
                 {
                     // A vanished candidate must not be picked again by the planner.
-                    EnsureCurrentOwner();
-                    _playbackManager.SourceVersionPinned = true;
-                    candidateVersion = scheduledVersion;
-                    Resolution = candidateVersion.Resolution;
-                    _requestedMediaFileId = candidateVersion.FileId;
-                    Versions = [candidateVersion];
-                    session = await StartChosenFileAsync();
+                    session = await StartPinnedProgramAsync(scheduledVersion);
                 }
             }
             catch (Exception ex) when (
@@ -3784,6 +3789,7 @@ public partial class PlayerService : IDisposable
                 session = await StartChosenFileAsync();
             }
             EnsureCurrentOwner();
+            Exception? inventoryFailure = null;
             if ((_playbackManager.SupportsMultipartTimeline || tvProgram != null) &&
                 !GetVideoVersions(watchDetail).Any(version => version.FileId == session.MediaFileId))
             {
@@ -3809,7 +3815,26 @@ public partial class PlayerService : IDisposable
                     if (!authority.ApiClient.IsCurrentIdentityContext(progressIdentity))
                         throw new OperationCanceledException("Playback owner changed.", requestToken);
                     LogToFile("state_trace.txt", "The accepted playback source inventory could not be refreshed.");
+                    if (tvProgram != null && ScheduledChannel.FailureOf(ex) == ProgramFailure.Passing)
+                        inventoryFailure = ex;
                 }
+            }
+            if (scheduledVersion != null && DetailVersionRanking.ResolveChannelVersion(scheduledVersion, watchDetail, session) == null)
+            {
+                if (_playbackManager.SourceVersionPinned)
+                    throw new PlaybackPlanTerminalException("source_unavailable", null, retryable: inventoryFailure != null);
+
+                // This plan already owns a stream slot. Release it without reporting a picture we never showed.
+                var released = await _playbackManager.TryRetireSessionAsync(finalPosition: double.NaN);
+                EnsureCurrentOwner();
+                if (!released) throw new PlaybackPlanTerminalException("source_unavailable", null, retryable: true);
+                try { session = await StartPinnedProgramAsync(scheduledVersion); }
+                catch (Exception error) when (inventoryFailure != null && ScheduledChannel.FailureOf(error) == ProgramFailure.Refused)
+                {
+                    // The original plan may still be playable once its inventory can be read.
+                    throw new HttpRequestException("Could not verify the channel's alternate version.", inventoryFailure);
+                }
+                EnsureCurrentOwner();
             }
             RecordLimitedPlaybackConnection();
             var bestVersion = AdoptVideoSource(watchDetail, session);

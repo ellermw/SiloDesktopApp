@@ -145,7 +145,7 @@ public static class DetailVersionRanking
     private static bool SameRuntime(FileVersion scheduled, double duration) =>
         scheduled.Duration > 0 && duration > 0 && Math.Abs(duration - scheduled.Duration) <= 5;
 
-    private static IReadOnlyList<FileVersion> ChannelVersions(int scheduledFileId, IReadOnlyList<FileVersion> files,
+    public static IReadOnlyList<FileVersion> ChannelVersions(int scheduledFileId, IReadOnlyList<FileVersion> files,
         IReadOnlyList<PlaybackVariant>? variants)
     {
         var edition = Editions(files, variants)

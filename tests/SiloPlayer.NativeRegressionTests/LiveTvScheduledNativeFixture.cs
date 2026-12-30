@@ -46,7 +46,8 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, TheEdgeFollowsTheOwnedVersion,
-                    AVanishedAlternateFallsBackToTheScheduledFile, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
+                    AnIncompatiblePlanReleasesItsSlotBeforeThePinnedStart, AVanishedAlternateFallsBackToTheScheduledFile,
+                    AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
                     TheCloakedListSuspendsProgramCounters, TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
@@ -192,6 +193,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             var dark = frames.Count(frame => frame.Light < 20);
             Require(dark == 0, $"{dark} of {frames.Count} frames were dark between the programs, down to {frames.Min(frame => frame.Light):0}.");
             Require(server.PlayStarts.Count == starts + 1 && server.PlayStarts.Last().GetProperty("file_id").GetString() == "42", "The next program was not started once.");
+            Require(!server.PlayStarts.Last().GetProperty("allow_alternate_versions").GetBoolean(), "A single version was not pinned at the boundary.");
             Require(server.Count("GET", "/api/v2/watch/film-42") == watchReads + 1, "The single version's watch detail was read again at the boundary.");
             Require(!server.Overlapped && server.Playing == 1, "The next program was started before the one before it was stopped.");
             Require(Math.Abs(Channel - Position) < 6 || Position < 6, $"The next program was not joined at its start: {Position:0.0}.");
@@ -224,6 +226,24 @@ internal static partial class LiveTvPlaybackNativeFixture
                 "The app kept the scheduled file's inventory or it disagreed with the live edge.");
             await screen.CaptureAsync("scheduled-alternate.png");
             Program.Log("PASS: the server's shorter version plays to the slot's end and the live edge and source inventory follow its file.");
+        }
+
+        private async Task AnIncompatiblePlanReleasesItsSlotBeforeThePinnedStart()
+        {
+            var before = server.PlayStarts.Count;
+            var now = DateTimeOffset.UtcNow;
+            // The scheduled 296s copy has a compatible 300s sibling, but the planner sends a 120s cut.
+            server.UseAlternateForNextStart = 43;
+            Show(new LiveTvPlaybackServer.Showing("wrong-cut", 1041, "The Original Crossing", now.AddSeconds(-30), now.AddSeconds(266)));
+            await ProgramPlays("The Original Crossing");
+            var starts = server.PlayStarts.Skip(before).ToArray();
+            Require(starts.Length == 2 && starts[0].GetProperty("file_id").GetString() == "41"
+                && starts[0].GetProperty("allow_alternate_versions").GetBoolean()
+                && starts[1].GetProperty("file_id").GetString() == "1041"
+                && !starts[1].GetProperty("allow_alternate_versions").GetBoolean(),
+                "The incompatible plan did not fall back once to the pinned scheduled file.");
+            Require(!server.Overlapped && server.Playing == 1 && service.Versions.Single().FileId == 1041,
+                "The incompatible session was not released before the scheduled file played.");
         }
 
         private async Task AVanishedAlternateFallsBackToTheScheduledFile()

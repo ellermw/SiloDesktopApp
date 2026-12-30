@@ -1139,9 +1139,21 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("PlaybackFailureDescription.IsAccountLimitReason(terminal.Reason, includeTranscode: retiringTranscode)", filter);
         var beforeRetirementGuard = method[firstStart..guard];
         Assert.Contains("when (scheduledVersion != null && candidateVersion.FileId != scheduledVersion.FileId &&", beforeRetirementGuard);
-        Assert.Contains("candidateVersion = scheduledVersion;", beforeRetirementGuard);
-        Assert.Equal(2, beforeRetirementGuard.Split(StartChosenFile, StringSplitOptions.None).Length - 1);
-        Assert.Equal(3, method.Split(StartChosenFile, StringSplitOptions.None).Length - 1);
+        const string PinnedStart = "session = await StartPinnedProgramAsync(scheduledVersion);";
+        var pin = method.IndexOf("Task<PlaybackStartResponse> StartPinnedProgramAsync(FileVersion scheduled)", StringComparison.Ordinal);
+        Assert.True(pin > delegatedStart && pin < firstStart);
+        Assert.Contains("EnsureCurrentOwner();", method[pin..firstStart]);
+        Assert.Contains("_playbackManager.SourceVersionPinned = true;", method[pin..firstStart]);
+        Assert.Contains("candidateVersion = scheduled;", method[pin..firstStart]);
+        Assert.Contains("return StartChosenFileAsync();", method[pin..firstStart]);
+        Assert.Equal(1, beforeRetirementGuard.Split(PinnedStart, StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, method.Split(StartChosenFile, StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, method.Split(PinnedStart, StringSplitOptions.None).Length - 1);
+        var release = method.IndexOf("await _playbackManager.TryRetireSessionAsync(", retry, StringComparison.Ordinal);
+        var checkedRelease = method.IndexOf("if (!released) throw", release, StringComparison.Ordinal);
+        var fallback = method.IndexOf(PinnedStart, checkedRelease, StringComparison.Ordinal);
+        Assert.True(release > retry && checkedRelease > release && fallback > checkedRelease);
+        Assert.Contains("EnsureCurrentOwner();", method[release..fallback]);
         Assert.DoesNotContain("while (", method[firstStart..retry]);
         Assert.DoesNotContain("for (", method[firstStart..retry]);
     }

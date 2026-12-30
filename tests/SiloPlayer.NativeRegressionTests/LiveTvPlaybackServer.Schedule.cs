@@ -68,7 +68,7 @@ internal sealed partial class LiveTvPlaybackServer
                 content_id = item, type = "movie", title = "A Title Of The Library", year = 1987, effective_subtitle_mode = "off", effective_subtitle_language = "",
                 user_data = new { position_seconds = 7, duration_seconds = _films[file].Seconds, played = false },
                 // When the shorter copy is scheduled, prefer its lower-resolution sibling first.
-                versions = file == 1041 ? new[] { Version(41, _films[41].Seconds), Version(file, _films[file].Seconds) }
+                versions = file == 1041 ? new[] { Version(41, _films[41].Seconds), Version(file, _films[file].Seconds), Version(43, _films[43].Seconds) }
                     : file == SingleVersionFile ? new[] { Version(file, _films[file].Seconds) }
                     : new[] { Version(file, _films[file].Seconds), Version(file + 1000, _films.TryGetValue(file + 1000, out var alternate)
                         ? alternate.Seconds : _films[file].Seconds) },
