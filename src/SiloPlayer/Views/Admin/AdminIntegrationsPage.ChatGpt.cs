@@ -71,13 +71,15 @@ public sealed partial class AdminIntegrationsPage
         _domainParts.Add(group);
     }
     private const string ChatGptSignInId = "AdminChatGptSignIn";
+    private bool CanChooseChatGpt => _capabilities?.ChatGptSignIn == true &&
+        (Value("ai.auth_mode") == "chatgpt" || _controller?.State.ManagedByEnvironment.Contains("ai.auth_mode") == false);
     /// <summary>
     /// Official <c>openChatGPTSetup</c>, behind Manage, Connect and the Add provider choice: the plan's sign-in serves the text model
     /// only, so its switch to the plan is staged (saved only on Save) and the sign-in comes into view.
     /// </summary>
     private void OpenChatGptSetup(bool fromEditor = false)
     {
-        if (!Ready || _capabilities?.ChatGptSignIn != true) return;
+        if (!Ready || !CanChooseChatGpt) return;
         if (fromEditor) ClearProviderEditor();
         _chatGptSetupOpen = true;
         if (_controller != null && Value("ai.auth_mode") != "chatgpt")

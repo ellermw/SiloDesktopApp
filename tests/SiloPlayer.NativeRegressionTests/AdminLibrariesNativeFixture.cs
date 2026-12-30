@@ -953,7 +953,7 @@ internal static partial class AdminLibrariesNativeFixture
         await Until(() => !Badge("sidecars only") && Find<Button>(shell, "LibrariesEdit_1") is { IsLoaded: true, IsEnabled: true });
     }
 
-    /// <summary>Official #6930/#6941: the "Process dialogue" consent card, its provider states and a server without it.</summary>
+    /// <summary>Official #6930/#6941: the Understory consent card, its provider states and a server without it.</summary>
     private static async Task CheckDialogueCardAsync(Window window, FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page, Server server)
     {
         ToggleSwitch? Consent() => Find<ToggleSwitch>(shell, "LibraryEditorDialogue");
@@ -983,13 +983,13 @@ internal static partial class AdminLibrariesNativeFixture
         const string nothingSent = "No text provider is set, so nothing is sent. Set one up in AI Services.";
 
         await OpenAsync();
-        Check(Consent() == null, "a server without the Watch Companion capability shows no Process dialogue card");
+        Check(Consent() == null, "a server without the Watch Companion capability shows no Understory card");
         await CloseAsync();
 
         server.Companion = "{\"state\":\"available\",\"text_provider\":\"set\"}";
         Stale(); await OpenAsync();
         await Until(() => Consent() is { IsLoaded: true });
-        Check(Says("Process dialogue") && Says("(now Synthetic Writer)") && Says("Just said works without this."), "the consent card states what is sent and names the text provider");
+        Check(Says("Understory") && Says("and their questions to Synthetic Writer."), "the consent card states what is sent and names the text provider");
         var intro = Find<ToggleSwitch>(shell, "LibraryEditorIntroDetection")!;
         Check(Consent()!.TransformToVisual(outer).TransformPoint(default).Y > intro.TransformToVisual(outer).TransformPoint(default).Y, "the card is last in Advanced");
         Check(Consent() is { IsOn: false, IsEnabled: true } && !Says(unavailable), "consent is off and can be turned on");
@@ -1004,7 +1004,7 @@ internal static partial class AdminLibrariesNativeFixture
         server.Companion = "{\"state\":\"available\",\"text_provider\":\"none\"}";
         Stale(); await OpenAsync();
         await Until(() => Consent() is { IsLoaded: true } && Says(unavailable));
-        Check(Consent() is { IsOn: false, IsEnabled: false } && !Says("(now "), "without a text provider consent cannot be turned on");
+        Check(Consent() is { IsOn: false, IsEnabled: false } && !Says("Synthetic Writer"), "without a text provider consent cannot be turned on");
         await CaptureCardAsync("admin-library-dialogue-no-provider.png");
         await CloseAsync();
 
