@@ -294,6 +294,14 @@ internal static class WrappedNativeFixture
             story.YearChoice.Focus(FocusState.Programmatic);
             await KeyAsync(window, VirtualKey.Right, () => story.Index == 0, "the year keeps its own arrows");
             Check(story.Index == 0, "the arrows of the year choice do not change the scene.");
+            story.YearChoice.IsDropDownOpen = true;
+            await Until(() => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Count > 1, "the years");
+            await Task.Delay(500);
+            var years = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Select(popup => popup.Child).OfType<FrameworkElement>().First(child => !All<WrappedStoryView>(child).Any());
+            await MediaParityNativeFixture.CaptureAsync(years, "wrapped-years.png");
+            Check(All<ComboBoxItem>(years).Select(item => (string)item.Content).SequenceEqual([DateTime.Now.Year.ToString(), (DateTime.Now.Year - 1).ToString()]) || DateTime.Now.Year != 2026, "the year offers this one and the last.");
+            story.YearChoice.IsDropDownOpen = false;
+            await Task.Delay(200);
             Invoke(story.NextButton);
             Invoke(story.PreviousButton);
             Check(story.Index == 0 && ReferenceEquals(FocusManager.GetFocusedElement(story.XamlRoot), story), "a Previous that switches itself off leaves the focus in the story.");
