@@ -231,8 +231,11 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                                 delay = TimeSpan.FromMilliseconds(Math.Min(wait.TotalMilliseconds, LiveSessionRules.UnavailableGiveUpMs));
                                 Interlocked.Exchange(ref _retryAtMs, utc.Add(delay).ToUnixTimeMilliseconds());
                             }
-                            // A new local input must not shorten a server-directed wait.
+                            // A server-directed wait survives a new input and doesn't spend the retry budget.
+                            var waitStarted = _time.GetTimestamp();
                             await Task.Delay(delay, _time, ct).ConfigureAwait(false);
+                            if (asked > TimeSpan.Zero && failingSince != null)
+                                failingSince += _time.GetTimestamp() - waitStarted;
                             continue;
                         case HttpStatusCode.OK: opened = true; break;
                         default:
@@ -331,12 +334,13 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                     while (ends.TryPeek(out var at) && _time.GetElapsedTime(at, now).TotalSeconds >= 60) ends.Dequeue();
                     ends.Enqueue(now);
                 }
-                if (interrupted) failingSince ??= lastProgress;
                 if (ends.Count >= 3 || failingSince is { } since && _time.GetElapsedTime(since, now).TotalSeconds >= 15)
                 {
                     Raise(LiveRelayEvent.NoPicture);
                     return;
                 }
+                // Always redial once, even if the first timeout alone exceeded the failure window.
+                if (interrupted) failingSince ??= lastProgress;
                 await Task.Delay(interrupted ? Backoff() : TimeSpan.FromMilliseconds(500), _time, ct).ConfigureAwait(false);
             }
         }

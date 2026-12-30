@@ -41,7 +41,8 @@ public sealed class LiveDirectRelayTests
     }
 
     /// <summary>A body which stays open after sending these packets, like a tuner on the air.</summary>
-    private sealed class Broadcast(byte[] bytes, Action? read = null, int block = 64 * 1024, bool breaks = false) : MemoryStream(bytes)
+    private sealed class Broadcast(byte[] bytes, Action? read = null, int block = 64 * 1024, bool breaks = false,
+        Action? onEmpty = null) : MemoryStream(bytes)
     {
         public bool Closed { get; private set; }
         public TaskCompletionSource Drained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,6 +55,7 @@ public sealed class LiveDirectRelayTests
                 return count;
             }
             Drained.TrySetResult();
+            onEmpty?.Invoke();
             if (breaks) throw new IOException("Broadcast interrupted");
             await Task.Delay(Timeout.Infinite, ct);
             return 0;
@@ -163,9 +165,68 @@ public sealed class LiveDirectRelayTests
         Assert.Equal(5, kit.Server.Requests.Count);
     }
 
+    [Fact]
+    public async Task FirstDialTimeoutRedialsBeforeGivingUp()
+    {
+        var clock = new Clock();
+        var sample = Sample();
+        await using var kit = new Kit(number =>
+        {
+            if (number != 1) return Body(new Broadcast(sample));
+            clock.Pass(20_000);
+            throw new OperationCanceledException();
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(25, Read(await ReadAsync(stream, sample.Length)).Of(Video).Length);
+        Assert.Equal(2, kit.Server.Requests.Count);
+        Assert.Equal(20_500, clock.GetTimestamp());
+    }
+
+    [Theory]
+    [InlineData(20_000)]
+    [InlineData(60_000)]
+    public async Task IdleTimeoutOrSleepAfterHealthyPlaybackKeepsTheTimeline(int gapMs)
+    {
+        var clock = new Clock();
+        var first = Sample(12);
+        var next = Sample();
+        var air = new Broadcast(first, () => clock.Pass(1000), first.Length / 12, onEmpty: () =>
+        {
+            clock.Pass(gapMs);
+            if (gapMs == 20_000) throw new OperationCanceledException();
+            throw new IOException("Socket lost during sleep");
+        });
+        await using var kit = new Kit(number => Body(number == 1 ? air : new Broadcast(next)), time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        var times = Read(await ReadAsync(stream, first.Length + next.Length));
+        Assert.Equal(Enumerable.Range(0, 325).Select(i => 900_000 + 3600L * i), times.Of(Video));
+        Assert.Equal(2, kit.Server.Requests.Count);
+        Assert.Equal(10, kit.Relay.Window!.Start, 4);
+    }
+
+    [Fact]
+    public async Task RetryAfterDoesNotSpendTheConnectionFailureBudget()
+    {
+        var clock = new Clock();
+        var sample = Sample();
+        await using var kit = new Kit(number =>
+        {
+            if (number is 1 or 3) throw new HttpRequestException("Connection refused");
+            if (number != 2) return Body(new Broadcast(sample));
+            var answer = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            answer.Headers.RetryAfter = new(TimeSpan.FromSeconds(20));
+            return answer;
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(25, Read(await ReadAsync(stream, sample.Length)).Of(Video).Length);
+        Assert.Equal([0.5, 20, 2], clock.Waits.Select(delay => delay.TotalSeconds));
+        Assert.Equal(4, kit.Server.Requests.Count);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(10_000)]
+    [InlineData(20_000)]
     public async Task PersistentConnectionFailuresRequestHlsBeforeThePlayerWatchdog(int dialMs)
     {
         var clock = new Clock();
