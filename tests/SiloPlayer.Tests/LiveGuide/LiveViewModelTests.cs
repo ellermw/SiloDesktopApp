@@ -69,6 +69,7 @@ public sealed class LiveViewModelTests
     public void HowTheGuideIsDrawnIsRememberedAndAProgramFoundLaterOpensItWithoutBeingAChoiceOfView()
     {
         using var p = new Page();
+        p.Leave(new() { View = LiveView.OnNow });
         using var page = p.Open("q=news");
         page.SetCompactRows(true);
         page.SetDetailsPanel(false);

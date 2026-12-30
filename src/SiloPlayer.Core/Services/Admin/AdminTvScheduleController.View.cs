@@ -52,6 +52,7 @@ public sealed partial class AdminTvScheduleController
     public string? SourcesRefusal => _refusals.GetValueOrDefault("sources.library_collection_ids") ?? _refusals.GetValueOrDefault("sources.series_ids")
         ?? _refusals.GetValueOrDefault("sources.match") ?? _refusals.GetValueOrDefault("sources") ?? (IsEmptied ? Text.T("builder.save.needsPick") : null);
     public string? RulesRefusal => RefusalOf("filter");
+    public string? VersionsRefusal => RefusalOf("versions");
     public string? EpisodesRefusal => RefusalOf("episodes");
 
     // --- The rules -----------------------------------------------------------------------------------------------------------------

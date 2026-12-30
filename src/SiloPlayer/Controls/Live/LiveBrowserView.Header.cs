@@ -15,8 +15,8 @@ namespace SiloPlayer.Controls.Live;
 // The page's controls: the header, the filters, and the dialogs they open.
 internal sealed partial class LiveBrowserView
 {
-    // The views there are to switch between.
-    private static readonly LiveView[] Views = [LiveView.OnNow, LiveView.Guide];
+    // The views there are to switch between, the one the page opens in first (official #7108).
+    private static readonly LiveView[] Views = [LiveView.Guide, LiveView.OnNow];
 
     private readonly PageHeaderPanel _header = new();
     private readonly LiveFilterRow _filters = new();

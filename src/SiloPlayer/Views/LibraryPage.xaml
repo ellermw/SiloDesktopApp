@@ -345,12 +345,10 @@
                 </ScrollViewer>
             </Border>
 
-            <!-- Outside the pixel canvas: reserve a column for quick navigation. -->
+            <!-- Outside the pixel canvas: reserve a column for quick navigation. The letters stand alone, without a panel (official #6452). -->
             <Border x:Name="LibraryLetterRail" Grid.Column="1" Visibility="Collapsed"
-                    VerticalAlignment="Center" Margin="0,8,8,64" Padding="4,6"
-                    Background="{StaticResource SurfaceBrush}"
-                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
-                    CornerRadius="18" AutomationProperties.Name="Jump to letter" loc:Localized.Name="web.catalog.letters.toolbar">
+                    VerticalAlignment="Center" Margin="0,8,8,64" Padding="5,7"
+                    AutomationProperties.Name="Jump to letter" loc:Localized.Name="web.catalog.letters.toolbar">
                 <!-- Shown greyed while the index loads; a failed index keeps the rail with a Retry. -->
                 <Grid RowSpacing="4">
                     <Grid.RowDefinitions>

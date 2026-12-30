@@ -163,7 +163,8 @@ internal sealed partial class AdminPlaybackSettingsPanel
     }
     private static string Detection(AdminPlaybackHardware hardware, AdminPlaybackBackend? backend)
     {
-        if (hardware.Resolved == "none") return P("hwAccel.noneFound");
+        if (hardware.Resolved == "none")
+            return AdminGraphicsCard.OutOfReach(hardware) is { } vendor ? T("web.admin.settings.playback.hwAccel.outOfReach", new { vendor }) : P("hwAccel.noneFound");
         var label = AdminNodesPage.HardwareOptions().FirstOrDefault(option => option.Value == hardware.Resolved).Label ?? hardware.Resolved;
         var node = hardware.Source == "transcode_node" ? "Node" : "";
         var device = backend?.Device ?? hardware.RenderDevices?.FirstOrDefault();

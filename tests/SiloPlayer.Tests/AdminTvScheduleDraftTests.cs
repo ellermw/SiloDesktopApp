@@ -50,6 +50,28 @@ public sealed class AdminTvScheduleDraftTests
         Assert.True((draft with { Seed = 5 }).Changes(stored));
     }
 
+    // Official #7156.
+    [Fact]
+    public void AvailableVersionsGoToTheServerOnlyWhenTheyLeaveSomethingOut()
+    {
+        var stored = Rule();
+        var draft = Draft.Of(stored);
+        Assert.Equal(Draft.AnyVersion, draft.Versions);
+        Assert.Null(draft.WriteBody(stored, 99)["versions"]);
+        var skipping = draft with { Versions = Draft.Skip4KOnly };
+        Assert.True(skipping.Changes(stored));
+        Assert.Equal("skip_4k_only", skipping.WriteBody(stored, 99)["versions"]!.GetValue<string>());
+        Assert.Equal("skip_4k_only", skipping.PreviewBody(stored, 1, 0, false, null)["versions"]!.GetValue<string>());
+        var only = Rule("""{"versions":"has_4k"}""");
+        Assert.Equal(Draft.Has4K, Draft.Of(only).Versions);
+        Assert.False(Draft.Of(only).Changes(only));
+        Assert.Null((Draft.Of(only) with { Versions = Draft.AnyVersion }).WriteBody(only, 99)["versions"]);
+        // It narrows what is chosen and chooses nothing itself.
+        Assert.True((new Draft { Versions = Draft.Has4K }).SelectsNothing);
+        // A value a newer server stores goes back as it came.
+        Assert.Equal("eight_k", Draft.Of(Rule("""{"versions":"eight_k"}""")).WriteBody(null, 99)["versions"]!.GetValue<string>());
+    }
+
     [Fact]
     public void ARuleInTheEarlierShapeBecomesSourcesAndFilterAndNeverASelector()
     {

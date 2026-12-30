@@ -179,6 +179,9 @@ internal static class HomeRowsCollectionsNativeFixture
 
     // ── Settings > Home Screen: the row list ──────────────────────────────────────────────────────────────────────────────
 
+    private const string LongLibrary = "Documentaries, Concert Films and Restored Classics from the Family Archive (Second Floor Shelf, Digitized Copies)";
+    private const string LongTyped = "My very long shelf name that nobody would ever type but somebody did, with enough words to run past the end of any row in this list";
+
     private static async Task SettingsRowsAsync(StackPanel parent, int width)
     {
         var page = new SettingsPage { Width = 400, Height = 100, Opacity = 0 };
@@ -197,18 +200,50 @@ internal static class HomeRowsCollectionsNativeFixture
                 new SettingsSectionEntry { Id = "s2", SectionType = "recently_added", Title = "Recently Added", ItemLimit = 20, Position = 1, Config = [] },
                 new SettingsSectionEntry { Id = "own-1", SectionType = "collection_posters", Title = "My shelves", ItemLimit = 20, IsCustom = true, Customized = true, Position = 2, Config = Refs("mcu", "pixar", "ghibli") },
                 new SettingsSectionEntry { Id = "own-2", SectionType = "collection", Title = "Pixar picks", ItemLimit = 20, IsCustom = true, Customized = true, Position = 3, Config = new() { ["library_collection_id"] = "pixar" } },
+                // Official #6878: the server's title differs from its neighbours only at the end, so it wraps; a typed name is cut.
+                new SettingsSectionEntry { Id = "s3", SectionType = "recently_added", Title = "Recently Added in " + LongLibrary, TitleKey = "home.section.recentlyAddedIn", TitleArgs = new() { ["library"] = LongLibrary }, ItemLimit = 20, Position = 4, Config = [] },
+                new SettingsSectionEntry { Id = "own-3", SectionType = "collection", Title = LongTyped, ItemLimit = 20, IsCustom = true, Customized = true, Position = 5, Config = new() { ["library_collection_id"] = "pixar" } },
             };
             foreach (var entry in entries) list.Children.Add((Border)build.Invoke(page, [entry])!);
             await Task.Delay(300); surface.UpdateLayout();
             var texts = All<TextBlock>(list).Select(text => text.Text).ToList();
-            Check(texts.Count(text => text == "Server") == 2, "the server's own rows were not tagged Server: " + string.Join("|", texts));
-            Check(texts.Count(text => text == "Yours") == 2, "the profile's own rows were not tagged Yours");
+            Check(texts.Count(text => text == "Server") == 3, "the server's own rows were not tagged Server: " + string.Join("|", texts));
+            Check(texts.Count(text => text == "Yours") == 3, "the profile's own rows were not tagged Yours");
             Check(texts.Contains("3 collections") && !texts.Any(text => text.StartsWith("3 collections ·")), "a row of collections named a title limit or did not count its collections");
             Check(texts.Contains("A collection · 20 titles"), "an ordinary row lost its title limit");
+            var longServer = All<TextBlock>(list).Single(text => text.Text == "Recently Added in " + LongLibrary); var longTyped = All<TextBlock>(list).Single(text => text.Text == LongTyped);
+            Check(!longServer.IsTextTrimmed && longServer.ActualHeight > longTyped.ActualHeight * 1.5, $"at {width} the server's long title is not shown in full on several lines ({longServer.ActualHeight:0} against {longTyped.ActualHeight:0})");
+            Check(longTyped.IsTextTrimmed && longTyped.MaxLines == 1, $"at {width} a long typed name is not cut to one line");
             await Capture(surface, $"settings-home-rows-origin-{width}.png");
+
+            // Hiding a row must not change how its title is cut, even if a rename left the original key in place.
+            var renamed = new SettingsSectionEntry { Id = "renamed", SectionType = "recently_added", Title = "Renamed " + LongTyped,
+                TitleKey = "home.section.recentlyAddedMovies", KeyedTitle = "Recently Added Movies", Config = [] };
+            list.Children.Clear();
+            foreach (var entry in new[] { entries[^2], entries[^1], renamed })
+            {
+                entry.Hidden = true;
+                list.Children.Add((Border)build.Invoke(page, [entry])!);
+            }
+            await Task.Delay(300); surface.UpdateLayout();
+            var hiddenServer = All<TextBlock>(list).Single(text => text.Text == "Recently Added in " + LongLibrary);
+            var hiddenTyped = All<TextBlock>(list).Single(text => text.Text == LongTyped);
+            var hiddenRenamed = All<TextBlock>(list).Single(text => text.Text == renamed.Title);
+            Check(hiddenServer.TextWrapping == TextWrapping.Wrap && hiddenServer.MaxLines == SiloPlayer.Core.Localization.SectionTitles.WrappedLines &&
+                !hiddenServer.IsTextTrimmed && hiddenServer.ActualHeight > hiddenTyped.ActualHeight * 1.5, $"at {width} the hidden server title wraps in full");
+            foreach (var name in new[] { hiddenTyped, hiddenRenamed })
+                Check(name.IsTextTrimmed && name.MaxLines == 1 && name.TextWrapping == TextWrapping.NoWrap,
+                    $"at {width} the hidden typed or renamed title is cut to one line: {name.Text}");
+            foreach (var name in new[] { hiddenServer, hiddenTyped, hiddenRenamed })
+                Check(name.Parent is WrapPanel panel && panel.Children[1] is TextBlock status && !string.IsNullOrWhiteSpace(status.Text) &&
+                    status.ActualHeight > 0 && !status.IsTextTrimmed, $"at {width} the hidden status is readable beside or below {name.Text}");
         }
         finally { parent.Children.Remove(surface); parent.Children.Remove(page); }
     }
+
+    private static bool HasHiddenHeading(DependencyObject root, string title, string sentence) => All<WrapPanel>(root).Any(panel =>
+        panel.Children.Count >= 2 && panel.Children[0] is TextBlock name && name.Text == title &&
+        panel.Children[1] is TextBlock status && status.Text == sentence && status.TextWrapping == TextWrapping.Wrap && !status.IsTextTrimmed);
 
     // Official #7062: each row's line comes from the catalog in the interface language, and a rule's value control stops at 448px.
     private static async Task RowTextAsync(StackPanel parent, int width, SettingsApi settingsApi)
@@ -257,9 +292,8 @@ internal static class HomeRowsCollectionsNativeFixture
                             surface.UpdateLayout();
                             var sentence = SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.describe.collapsedProfile",
                                 new Dictionary<string, object?> { ["page_kind"] = kind, ["page"] = label });
-                            Check(!sentence.StartsWith("web.") && All<TextBlock>(row).Any(text =>
-                                string.Concat(text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(run => run.Text)) == hidden.DisplayTitle + " " + sentence),
-                                $"the hidden {language} row on {label} did not combine its title and localized sentence");
+                            Check(!sentence.StartsWith("web.") && HasHiddenHeading(row, hidden.DisplayTitle, sentence),
+                                $"the hidden {language} row on {label} did not show its title and localized sentence together");
                         }
                     }
                     finally { page.ViewModel.SelectedScope = scope; page.ViewModel.LibraryCards.Remove(library); }
@@ -291,8 +325,7 @@ internal static class HomeRowsCollectionsNativeFixture
                 var hidden = new SettingsSectionEntry { Id = "hidden", SectionType = "favorites", Title = "Kino", Hidden = true, Config = [] };
                 page.ViewModel.HomeSections.Add(hidden);
                 content.UpdateLayout();
-                Check(All<TextBlock>(content).Any(text => string.Concat(text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(run => run.Text))
-                    == hidden.DisplayTitle + " " + expected), $"standalone Customize did not show the hidden row status: {expected}");
+                Check(HasHiddenHeading(content, hidden.DisplayTitle, expected), $"standalone Customize did not show the hidden row status: {expected}");
             }
 
             CheckHiddenRow(SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.describe.collapsedProfile",

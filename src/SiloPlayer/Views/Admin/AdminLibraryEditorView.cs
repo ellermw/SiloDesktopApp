@@ -755,11 +755,14 @@ internal sealed class AdminLibraryEditorView : Grid
         var entry = MonitoringEntry(state);
         var unsaved = state.RealtimeMonitoring != (state.Library?.RealtimeMonitoring ?? true);
         UIElement? footer = null;
+        string? footerHelp = null;
         if (serverOff)
         {
             var text = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Brush("SecondaryTextBrush") };
             var settings = new AdminRouteRequest(AdminRoute.LibrarySettings);
-            foreach (var (segment, tag) in AdminLibrariesText.Segments(T("web.admin.common.libraryEditor.monitoring.serverOff")))
+            var message = T("web.admin.common.libraryEditor.monitoring.serverOff");
+            footerHelp = AdminLibrariesText.Plain(message);
+            foreach (var (segment, tag) in AdminLibrariesText.Segments(message))
             {
                 if (tag == "link" && AdminShellPage.CanOpen(settings))
                 {
@@ -783,7 +786,7 @@ internal sealed class AdminLibraryEditorView : Grid
         var toggle = Switch(T("web.admin.common.libraryEditor.monitoring.title"), "LibraryEditorMonitoring", state.RealtimeMonitoring);
         toggle.IsEnabled = !serverOff && state.CanSave;
         toggle.Toggled += (_, _) => Session.SetRealtimeMonitoring(toggle.IsOn);
-        return SettingCard(T("web.admin.common.libraryEditor.monitoring.title"), T("web.admin.common.libraryEditor.monitoring.description"), toggle, footer);
+        return SettingCard(T("web.admin.common.libraryEditor.monitoring.title"), T("web.admin.common.libraryEditor.monitoring.description"), toggle, footer, footerHelp);
     }
 
     /// <summary>One folder path: the input with its inline completion (Tab accepts) and a remove button.</summary>
@@ -938,6 +941,7 @@ internal sealed class AdminLibraryEditorView : Grid
         text.Children.Add(Strong(title, 14));
         text.Children.Add(Text(help, 12, true));
         grid.Children.Add(text);
+        Explain(control, help);
         Grid.SetColumn(control, 1); grid.Children.Add(control);
         return grid;
     }
@@ -1224,27 +1228,34 @@ internal sealed class AdminLibraryEditorView : Grid
     private Border ProviderRow(AdminLibraryEditorState state, string level, IReadOnlyList<AdminProviderChainItem> items, int index)
     {
         var item = items[index];
+        var name = P.ProviderName(item.ProviderSlug);
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var check = new CheckBox { IsChecked = item.Enabled, IsEnabled = state.CanSave, MinHeight = _phone ? 44 : 28, Content = Mono(item.ProviderSlug, 12, !item.Enabled) };
-        AutomationProperties.SetName(check, item.ProviderSlug);
+        var check = new CheckBox { IsChecked = item.Enabled, IsEnabled = state.CanSave, MinHeight = _phone ? 44 : 28, Content = Mono(name, 12, !item.Enabled) };
+        AutomationProperties.SetName(check, name);
         AutomationProperties.SetAutomationId(check, "LibraryEditorProvider_" + level + "_" + index);
         var position = index;
         check.Click += (_, _) => Session.ToggleProvider(level, position);
         grid.Children.Add(check);
         var moves = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        var size = _phone ? 44 : 20;
-        var up = IconButton("arrow-up", Core.Localization.AppStrings.Get("web.settings.interface.moveUp", new Dictionary<string, object?> { ["label"] = item.ProviderSlug }, "Move " + item.ProviderSlug + " up"),
+        var size = _phone ? 44 : 24;
+        void Move(int by, string direction)
+        {
+            if (Session.MoveProvider(level, position, by, item) is not { } move) return;
+            _page.Announce(T("web.common.sortable.over", ("name", P.ProviderName(move.Provider.ProviderSlug)), ("position", move.Index + 1), ("total", move.Total)));
+            FocusAfterMove(level, move.Index, direction);
+        }
+        var up = IconButton("arrow-up", Core.Localization.AppStrings.Get("web.settings.interface.moveUp", new Dictionary<string, object?> { ["label"] = name }, "Move " + name + " up"),
             "LibraryEditorProviderUp_" + level + "_" + index, size, _phone ? 16 : 10);
         up.IsEnabled = index > 0 && state.CanSave;
-        up.Click += (_, _) => { Session.MoveProvider(level, position, -1); FocusAfterMove(level, position - 1, "Up"); };
-        var down = IconButton("arrow-down", Core.Localization.AppStrings.Get("web.settings.interface.moveDown", new Dictionary<string, object?> { ["label"] = item.ProviderSlug }, "Move " + item.ProviderSlug + " down"),
+        up.Click += (_, _) => Move(-1, "Up");
+        var down = IconButton("arrow-down", Core.Localization.AppStrings.Get("web.settings.interface.moveDown", new Dictionary<string, object?> { ["label"] = name }, "Move " + name + " down"),
             "LibraryEditorProviderDown_" + level + "_" + index, size, _phone ? 16 : 10);
         down.IsEnabled = index < items.Count - 1 && state.CanSave;
-        down.Click += (_, _) => { Session.MoveProvider(level, position, 1); FocusAfterMove(level, position + 1, "Down"); };
+        down.Click += (_, _) => Move(1, "Down");
         moves.Children.Add(up); moves.Children.Add(down);
         Grid.SetColumn(moves, 1); grid.Children.Add(moves);
-        var number = Mono((index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), 10); number.VerticalAlignment = VerticalAlignment.Center;
+        var number = Text((index + 1).ToString(Core.Localization.AppStrings.FormatCulture), 12, true); number.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(number, 2); grid.Children.Add(number);
         return new Border
         {

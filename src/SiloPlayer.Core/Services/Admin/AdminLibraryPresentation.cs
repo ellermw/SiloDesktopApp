@@ -142,6 +142,9 @@ public static class AdminLibraryPresentation
         _ => [],
     };
 
+    /// <summary>TVDB and TMDB by the names the rest of the interface has for them; any other provider as its plugin calls it (official #7220).</summary>
+    public static string ProviderName(string slug) => slug is "tvdb" or "tmdb" ? slug.ToUpperInvariant() : slug;
+
     /// <summary>A content level's name; an unknown level is spelled from its id ("Podcast Episode").</summary>
     public static string ContentLevelLabel(string level)
     {

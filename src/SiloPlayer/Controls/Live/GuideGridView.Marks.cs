@@ -5,13 +5,11 @@ using Windows.Foundation;
 
 namespace SiloPlayer.Controls.Live;
 
-// What is laid over the rows: the selected program and the keyboard's place, the selected program's picture, and what the lanes say
+// What is laid over the rows: the selected program and the keyboard's place, and what the lanes say
 // of time that is on its way or could not be read.
 internal sealed partial class GuideGridView
 {
     private readonly Border _ring = Ring(), _headRing = Ring();
-    private readonly Border _pictureFrame = new() { Width = GuideCellShape.PictureWidth, Height = 44, CornerRadius = new(6), Visibility = Visibility.Collapsed, IsHitTestVisible = false };
-    private readonly ProgramArtworkView _picture = new();
     private readonly Border _fullName = new()
     {
         Background = LiveUi.Resource("PopoverBrush"), BorderBrush = LiveUi.Resource("BorderBrush"), BorderThickness = new(1), CornerRadius = new(8), Padding = new(10, 6, 10, 6), MaxWidth = 320,
@@ -24,7 +22,6 @@ internal sealed partial class GuideGridView
     private readonly LiveSkeleton _places = new();
     private bool _placesShown;
     private (int Rows, double Height, double Width, double Left, double Top) _placesFor;
-    private (GuideSticky Sticky, Microsoft.UI.Composition.CompositionPropertySet Place)? _pictureHeld;
     // The keyboard's place shows once a key brought the viewer to it, not for a press.
     private bool _keyboard;
     private bool _nameAway;
@@ -33,9 +30,7 @@ internal sealed partial class GuideGridView
 
     private void BuildMarks()
     {
-        _pictureFrame.Child = _picture;
         _fullName.Child = _fullNameText;
-        _marks.Children.Add(_pictureFrame);
         _marks.Children.Add(_ring);
         _headRing.BorderBrush = LiveUi.Resource("RingBrush");
         _headMarks.Children.Add(_headRing);
@@ -66,7 +61,7 @@ internal sealed partial class GuideGridView
         PlaceMarks();
     }
 
-    /// <summary>Puts the rings and the picture where their cells are now. One whose row is not drawn has none.</summary>
+    /// <summary>Puts the rings where their cells are now. One whose row is not drawn has none.</summary>
     private void PlaceMarks()
     {
         var active = _keyboard && HasFocus ? _walk.Active : null;
@@ -86,7 +81,6 @@ internal sealed partial class GuideGridView
             if (!ReferenceEquals(_ring.BorderBrush, brush)) _ring.BorderBrush = brush;
             Put(_ring, new(cell.Start - 1, row!.Index * _layout.RowHeight + _drawing.Inset - 2, cell.DrawnWidth + 4, _drawing.CellHeight + 4));
         }
-        PlacePicture();
 
         var head = active is { Stop: not GuideStop.Cell } at ? RowOf(at.ChannelId) : null;
         _headRing.Show(head != null);
@@ -102,24 +96,6 @@ internal sealed partial class GuideGridView
         _fullNameText.Set(LiveProgramText.ChannelName(head!.Header.Channel!));
         Canvas.SetLeft(_fullName, _drawing.ColumnWidth + 4);
         Canvas.SetTop(_fullName, head.Index * _layout.RowHeight + 4);
-    }
-
-    /// <summary>Only the selected program shows its picture, where there is room beside its text.</summary>
-    private void PlacePicture()
-    {
-        GuideCellShape? cell = null;
-        var row = _model.Selected is { } selected ? RowOf(selected.Row.Channel.Id) : null;
-        if (row?.Lane.CellOf(_drawing.SelectedKey) is { HasPicture: true } shape) cell = shape;
-        _pictureFrame.Show(cell != null);
-        if (cell == null) return;
-        _picture.Show(cell.Cell!.Summary, cell.Cell.Program, row!.Row!.Channel, GuideCellShape.PictureWidth);
-        Canvas.SetLeft(_pictureFrame, cell.Start + 1 + GuideCellShape.Pad);
-        Canvas.SetTop(_pictureFrame, row.Index * _layout.RowHeight + _drawing.Inset + Math.Round((_drawing.CellHeight - 44) / 2));
-        // It leaves the view with the end of its cell, and is never over the next one.
-        var most = Math.Max(0, cell.DrawnWidth - 2 * GuideCellShape.Pad - GuideCellShape.PictureWidth);
-        if (_drawing.Sticky is not { } sticky) return;
-        if (_pictureHeld is { } held && ReferenceEquals(held.Sticky, sticky)) GuideSticky.Place(held.Place, cell.Start, most);
-        else _pictureHeld = (sticky, sticky.ToStart(_pictureFrame, cell.Start, most));
     }
 
     private static void Put(FrameworkElement element, Rect at)

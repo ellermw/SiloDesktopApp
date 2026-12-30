@@ -192,7 +192,7 @@ public sealed partial class MainWindow
         "Playback" => "play", "Subtitles" => "subtitles", "Devices" => "monitor-smartphone",
         "Interface" => "panel-top", "TitlePages" => "clapperboard", "Accessibility" => "eye",
         "HomeScreen" => "layout-dashboard", "Libraries" => "library", "Personalize" => "sparkles",
-        "Requests" => "send", "ConnectApps" => "cast", "WatchProviders" => "cloud",
+        "Requests" => "send", "ConnectApps" => "plug", "WatchProviders" => "cloud",
         "WebhookSync" => "server", "HistoryImport" => "clock", "Sessions" => "shield-check",
         "Account" => "key-round", "Profiles" => "users", "NotificationsSettings" => "bell",
         _ => "settings",

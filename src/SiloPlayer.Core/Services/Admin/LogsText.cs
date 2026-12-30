@@ -6,6 +6,7 @@ public static class LogsText
 {
     private static readonly IReadOnlyDictionary<string, string> English = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["web.admin.common.diagnosticsSection.countNotLoaded"] = "Count not loaded",
         ["web.admin.common.units.megabytes"] = "MB",
         ["web.common.format.size.bytes"] = "{size} B",
         ["web.common.format.size.gb"] = "{size} GB",

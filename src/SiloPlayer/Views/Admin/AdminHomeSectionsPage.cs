@@ -112,7 +112,6 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             if (snapshot != null && !_dragIds.SequenceEqual(ids)) await ReorderRowsAsync(snapshot, ids);
             if (_active) Render();
         };
-        _list.SizeChanged += (_, _) => { if (_active && Math.Abs(_list.ActualWidth - _lastListWidth) > 8) { _lastListWidth = _list.ActualWidth; Render(); } };
         // The list's panel: surface-panel, rounded-[26px], p-1.5. Select all sits at its top in select mode; the reorder hint at its foot.
         _selectionHeader.BorderBrush = AdminMonitorUi.Solid(AdminMonitorUi.Border, .75);
         _reorderRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _reorderRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -135,7 +134,6 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         Loaded += (_, _) => { ApplyLayout(); Activate(); }; Unloaded += (_, _) => Close(); SizeChanged += (_, _) => Fit();
         KeyDown += (_, args) => { if (args.Key == Windows.System.VirtualKey.Escape && _selectMode && _editor == null && _dialog == null) { ExitSelectMode(); args.Handled = true; } };
     }
-    private double _lastListWidth;
     private bool _headerBuilt;
 
     /// <summary>The page's two breakpoints, read from the window like the official media queries: under 1024px the buttons move to a docked bar, under 640px rows drop their tags and the row art shrinks.</summary>
@@ -256,13 +254,12 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         var fresh = new List<RowView>();
         var existing = _rows.ToDictionary(view => view.Row.Id, StringComparer.Ordinal);
         var banner = rows.FirstOrDefault(row => row.Featured && row.Enabled)?.Id;
-        var titleRoom = Math.Max(120, (_lastListWidth > 0 ? _lastListWidth : 700) - (_phone ? 48 : 74) - 28 - 44 - 100);
         for (var index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
             var view = existing.TryGetValue(row.Id, out var known) ? known : new RowView();
             view.Update(row, _selectMode, _selection.Contains(row.Id), canWrite && (!IsOnNow(row.Id) || OnNowWritable), row.Id == banner, DescribeRow(row),
-                new(index, index > 0 && rows[index - 1].Enabled, _narrow, _phone, row.Featured && !_phone ? titleRoom - 130 : titleRoom)); fresh.Add(view);
+                new(index, index > 0 && rows[index - 1].Enabled, _narrow, _phone)); fresh.Add(view);
         }
         // Rows keep their views, so bindings refresh in place and every switch and name shows the saved value after any outcome.
         foreach (var gone in _rows.Where(view => !fresh.Contains(view)).ToArray()) _rows.Remove(gone);
@@ -514,8 +511,10 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         finally { if (ReferenceEquals(_dialog, dialog)) _dialog = null; }
     }
 
+    private static string TranslatedTitle(AdminHomeSection row) => SiloPlayer.Core.Localization.AppStrings.ServerText(row.TitleKey, row.TitleArgs, row.Title);
+
     /// <summary>A row's name as one plain bounded line: it reaches dialog titles and confirmations, where a line break or a direction control must not pass through.</summary>
-    private static string RowTitle(AdminHomeSection row) => AdminHomeSectionsText.OneLine(SiloPlayer.Core.Localization.AppStrings.ServerText(row.TitleKey, row.TitleArgs, row.Title));
+    private static string RowTitle(AdminHomeSection row) => AdminHomeSectionsText.OneLine(TranslatedTitle(row));
 
     public async Task<bool> CanLeaveAsync()
     {
@@ -561,7 +560,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
     }
 
     /// <summary>The layout facts one row needs from the page: its place in the list and the window's breakpoints.</summary>
-    public readonly record struct RowLayout(int Index, bool PreviousOn, bool Narrow, bool Phone, double TitleRoom);
+    public readonly record struct RowLayout(int Index, bool PreviousOn, bool Narrow, bool Phone);
 
     /// <summary>One list row: the data its template binds to. One view per row id; Update raises a full refresh so every binding follows the saved row.</summary>
     [Microsoft.UI.Xaml.Data.Bindable]
@@ -618,7 +617,8 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             }
             finally { Programmatic = before; }
         }
-        public string Title => RowTitle(Row);
+        // Sanitize server titles too, but let the list's line limit decide where to cut them.
+        public string Title => ServerTitle ? AdminHomeSectionsText.OneLine(TranslatedTitle(Row), limit: 0) : RowTitle(Row);
         public bool Shown => Row.Enabled;
         public string ShownAccessibleLabel => AdminHomeSectionsDescription.SwitchLabel(Title, Row.Enabled);
         public string MenuLabel => T("web.home.rows.page.rowMenu", new { row = Title });
@@ -634,7 +634,10 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         public Thickness RowPadding => Row.Enabled ? new(8, 11, 12, 11) : new(8, 5, 12, 5);
         public Thickness RowMargin => Row.Enabled ? new(0) : new(0, 6, 0, 6);
         public double MenuWidth => Layout.Narrow ? 44 : 36;
-        public double TitleMaxWidth => Layout.TitleRoom;
+        /// <summary>The server's own titles differ at the end, so they wrap; a name someone typed is cut (official #6878).</summary>
+        private bool ServerTitle => !string.IsNullOrEmpty(Row.TitleKey);
+        public TextWrapping TitleWrapping => ServerTitle ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        public int TitleMaxLines => ServerTitle ? SiloPlayer.Core.Localization.SectionTitles.WrappedLines : 1;
         private string TitleCountSuffix => AdminHomeSectionsKinds.HoldsCollections(Row.SectionType) || Row.ItemLimit <= 0 ? ""
             // An On Now row shows channels, at most one read's worth.
             : Row.SectionType == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind ? AdminHomeSectionsDescription.ChannelCount(Math.Min(Row.ItemLimit, SiloPlayer.Core.Services.HomeOnNow.HomeOnNowSource.MostShown))
@@ -649,7 +652,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         private void FillCollapsed(Border host)
         {
             if (Row.Enabled) { host.Child = null; _collapsedKey = null; return; }
-            var typed = string.IsNullOrEmpty(Row.TitleKey);
+            var typed = !ServerTitle;
             var words = AdminHomeSectionsDescription.CollapsedText();
             var key = (typed, Title, words);
             if (key == _collapsedKey && host.Child != null) return;
@@ -658,6 +661,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             var name = Part(Title);
             name.FontWeight = FontWeights.SemiBold; name.Foreground = AdminHomeSectionsUi.Solid(AdminMonitorUi.Foreground, .8);
             if (typed) name.TextReadingOrder = TextReadingOrder.DetectFromContent;
+            else { name.TextWrapping = TextWrapping.Wrap; name.MaxLines = SiloPlayer.Core.Localization.SectionTitles.WrappedLines; }
             var rest = Part(words); rest.Foreground = AdminHomeSectionsUi.Themed("SecondaryTextBrush");
             var line = new AdminPriorityLine(name, rest, firstKept: true);
             AutomationProperties.SetName(line, Title + words);

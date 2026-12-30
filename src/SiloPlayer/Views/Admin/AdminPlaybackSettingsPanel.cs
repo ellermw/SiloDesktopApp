@@ -282,6 +282,16 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         _restart.Text = state.RestartRequired ? "These settings were saved. A server restart is required." : "";
         _fields.Visibility = current && state.Loaded ? Visibility.Visible : Visibility.Collapsed;
         _syncing = true;
+        try { SyncEditors(state, current); }
+        finally { _syncing = false; }
+        foreach (var group in _groups.Values) group.RefreshRules();
+        SaveBar.State(current ? state.DirtyKeys.Count : 0, state.Saving, current && state.Loaded && !state.Loading && !state.NeedsReview && state.Errors.Count == 0 && !_confirming);
+        SaveBar.SetAvailableWidth(_host.ActualWidth);
+        _supportReload.IsEnabled = current && state.Loaded && !state.Saving && !state.Loading;
+        if (!current) { _support = null; _nodeWindow = null; _tasks.Children.Clear(); _devices.Children.Clear(); _uncertainTasks.Clear(); _deviceSignature = ""; _dialog?.Hide(); }
+    }
+    private void SyncEditors(AdminPlaybackSettingsState state, bool current)
+    {
         foreach (var (key, editor) in _editors)
         {
             var raw = current ? state.Values.GetValueOrDefault(key, "") : "";
@@ -309,12 +319,6 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
             RenderPlayback(state);
             RenderNewProfileSubtitles(state, current);
         }
-        _syncing = false;
-        foreach (var group in _groups.Values) group.RefreshRules();
-        SaveBar.State(current ? state.DirtyKeys.Count : 0, state.Saving, current && state.Loaded && !state.Loading && !state.NeedsReview && state.Errors.Count == 0 && !_confirming);
-        SaveBar.SetAvailableWidth(_host.ActualWidth);
-        _supportReload.IsEnabled = current && state.Loaded && !state.Saving && !state.Loading;
-        if (!current) { _support = null; _nodeWindow = null; _tasks.Children.Clear(); _devices.Children.Clear(); _uncertainTasks.Clear(); _deviceSignature = ""; _dialog?.Hide(); }
     }
     private async Task Save()
     {
