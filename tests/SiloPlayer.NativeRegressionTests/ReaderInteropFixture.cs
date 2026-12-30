@@ -560,13 +560,15 @@ internal static class ReaderInteropFixture
                     throw new InvalidOperationException("The highlight did not record its format: " + handler.Highlights[0]);
 
             // The saved highlight comes back drawn on its passage.
-            var marks = "0";
-            for (var attempt = 0; attempt < 60 && (marks == "0" || marks == "null"); attempt++)
+            // The overlay always holds its definitions: a drawn highlight is a group filled with its colour.
+            const string overlay = "document.querySelector('foliate-view').renderer.getContents().find(item=>item.index===1)?.overlayer?.element";
+            var drawn = false;
+            for (var attempt = 0; attempt < 60 && !drawn; attempt++)
             {
                 await Task.Delay(50);
-                marks = await web.ExecuteScriptAsync("document.querySelector('foliate-view').renderer.getContents().find(item=>item.index===1)?.overlayer?.element.children.length??0");
+                drawn = await web.ExecuteScriptAsync("!!" + overlay + "?.querySelector('g[fill=\\'#facc15\\'] rect, g[fill=\\'#facc15\\'] path')") == "true";
             }
-            if (marks == "0" || marks == "null") throw new InvalidOperationException("The saved highlight was not drawn.");
+            if (!drawn) throw new InvalidOperationException("The saved highlight was not drawn: " + await web.ExecuteScriptAsync(overlay + "?.outerHTML.slice(0,900)"));
             await web.ExecuteScriptAsync("document.querySelector('foliate-view').renderer.getContents().forEach(({doc})=>doc.getSelection().removeAllRanges())");
             await Task.Delay(200);
             using (var preview = File.Create(Path.Combine(Program.ResultDirectory, "media-reader-place-highlight.png")))
