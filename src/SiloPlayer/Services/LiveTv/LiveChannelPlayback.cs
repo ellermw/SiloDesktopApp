@@ -4,8 +4,8 @@ using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
-using SiloPlayer.Core.Services.Tv;
 using LiveBrowse = SiloPlayer.Core.Services.Tv.LiveBrowse;
+using LiveTimeText = SiloPlayer.Core.Services.Tv.LiveTimeText;
 
 namespace SiloPlayer.Services.LiveTv;
 
