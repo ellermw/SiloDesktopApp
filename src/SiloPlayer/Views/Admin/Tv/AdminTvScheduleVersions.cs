@@ -74,6 +74,11 @@ internal sealed class AdminTvScheduleVersions
             }, "TvScheduleVersions_" + value, name);
             AutomationProperties.SetHelpText(button, Text.T("builder.versions." + Names[value] + "Help"));
             button.Checked += (_, _) => { if (!_writing) section.SetVersions(value); };
+            button.Click += (_, _) =>
+            {
+                button.IsTabStop = true;
+                button.Focus(FocusState.Pointer);
+            };
             touch.Add(button);
             _choices.Add((value, button));
             row.Children.Add(button);

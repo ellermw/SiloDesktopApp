@@ -478,6 +478,14 @@ internal static partial class AdminTvScheduleNativeFixture
                 section.Call("ShowRefusals", new Dictionary<string, string>());
                 section.Call("Discard");
                 await Until(() => !section.Is("Dirty") && Chosen("any"), "the stored choice is back");
+
+                Get<TextBox>("TvScheduleSearch").Focus(FocusState.Keyboard);
+                await Until(() => FocusedId(root) == "TvScheduleSearch", "focus starts in the search");
+                var skip = Get<RadioButton>("TvScheduleVersions_skip_4k_only");
+                // Exercise the radio's native click path without moving the desktop pointer or focusing it first.
+                typeof(RadioButton).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(skip, null);
+                await Until(() => Chosen("skip_4k_only") && skip.FocusState == FocusState.Pointer, "the clicked choice takes pointer focus");
+                await KeyAsync(window, VirtualKey.Right, () => Chosen("has_4k") && FocusedId(root) == "TvScheduleVersions_has_4k", "the arrow continues from the clicked choice");
             });
 
             await Step("choosing how it plays", async () =>

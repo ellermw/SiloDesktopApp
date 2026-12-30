@@ -601,6 +601,41 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Fact]
+    public void MalformedVersionsKeepTheConflictAndDraftUntilAValidReload()
+    {
+        var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
+        server.Refuse(Server.Rule, 412, "precondition_failed", "stale");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync();
+            var page = bench.Page;
+            var original = page.Channel;
+            var schedule = bench.Schedule!;
+            var draft = JsonNode.Parse(StoredRule)!.AsObject();
+            draft["versions"] = "has_4k";
+            schedule.Choose(draft.ToJsonString());
+            await page.SaveAsync();
+            Assert.True(page.HasConflict);
+
+            server.Answers.Clear();
+            server.Channel = Server.Record("""{"number":"14","etag":"\"theirs\"","schedule_rule":{"versions":false}}""");
+            await page.ReloadAsync();
+            Assert.Same(original, page.Channel);
+            Assert.Equal((true, false, "12"), (page.HasConflict, page.CanSave, page.Details.Number));
+            Assert.NotEmpty(page.WriteError!.Text);
+            Assert.True(JsonNode.DeepEquals(draft, schedule.WriteBody()));
+            Assert.True(schedule.Dirty);
+
+            server.Channel["schedule_rule"] = JsonNode.Parse(OtherRule);
+            await page.ReloadAsync();
+            Assert.Equal((false, null, "14"), (page.HasConflict, page.WriteError, page.Details.Number));
+            await page.SaveAsync();
+            Assert.Equal("\"theirs\"", server.Of(Server.Rule).Last().IfMatch);
+            Assert.True(JsonNode.DeepEquals(draft, server.Of(Server.Rule).Last().Body));
+        }, withSchedule: true);
+    }
+
+    [Fact]
     public void AReloadThatFoundNothingElseSaysSoAndNamesTheScheduleWithTheRest()
     {
         var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
