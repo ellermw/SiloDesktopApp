@@ -438,8 +438,8 @@ public sealed partial class EditMetadataDialog
                     throw new InvalidOperationException(ArtworkLoadFailed());
                 if (parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock) || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))
                     throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
-                var locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
-                await _api.UpdateMetadataAsync(id, new Dictionary<string, object?> { ["locked_fields"] = locks }, ct);
+                await _api.UpdateMetadataAsync(id, new Dictionary<string, object?>(), MetadataLockChange.One(field, locked),
+                    _ => Task.FromResult<IReadOnlyCollection<int>>(current.LockedFields), ct);
             }, id);
             if (!CurrentOwner) return;
             if (detail != null && detail.ContentId == id && detail.Type == type && detail.SeriesId == _item.ContentId)

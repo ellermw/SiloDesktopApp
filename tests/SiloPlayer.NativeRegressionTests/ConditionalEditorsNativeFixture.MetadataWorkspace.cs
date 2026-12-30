@@ -215,7 +215,7 @@ internal static partial class ConditionalEditorsNativeFixture
             var posterLock = Descendants<ToggleButton>(dialog).Single(button => Equals(button.Tag, "lock-poster"));
             Toggle(posterLock);
             await UntilAsync(() => wire.Movie.LockedFields.SequenceEqual([14, 15, 99]) && posterLock.IsEnabled);
-            Check(wire.Writes.Single().Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"]), "a slot lock sent the text draft");
+            Check(wire.Writes.Single().Body.GetRawText() == "{\"lock_fields\":[14]}", "a slot lock sent the text draft or another lock");
             await CaptureAsync(dialog, "metadata-workspace-artwork-wide.png");
 
             Invoke(WorkspaceButton(dialog, "details"));
@@ -301,7 +301,7 @@ internal static partial class ConditionalEditorsNativeFixture
             Toggle(stillLock);
             await UntilAsync(() => stillLock.IsEnabled && stillLock.IsChecked == false && wire.Episode.LockedFields.SequenceEqual([99]));
             Check(wire.Writes.Last().Path.EndsWith("/items/episode/metadata")
-                && wire.Writes.Last().Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"]),
+                && wire.Writes.Last().Body.GetRawText() == "{\"unlock_fields\":[17]}",
                 "still unlock sent another field or targeted a different item");
 
             Invoke(WorkspaceButton(dialog, "artwork"));
@@ -397,7 +397,7 @@ internal static partial class ConditionalEditorsNativeFixture
             Toggle(posterLock);
             await UntilAsync(() => wire.Season.LockedFields.SequenceEqual([14]) && posterLock.IsEnabled);
             Check(wire.Writes[before].Path.EndsWith("/items/season/metadata")
-                && wire.Writes[before].Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"])
+                && wire.Writes[before].Body.GetRawText() == "{\"lock_fields\":[14]}"
                 && wire.Series.LockedFields.Count == 0, "season poster lock wrote another item or another field");
 
             var backdrop = WorkspaceButton(dialog, "artwork-season-backdrop");
@@ -737,9 +737,10 @@ internal static partial class ConditionalEditorsNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Writes.Add(new(path, body.RootElement.Clone()));
-                if (item == Episode && body.RootElement.TryGetProperty("locked_fields", out _) && EpisodeLockGate is { } lockGate)
+                var changesLocks = body.RootElement.TryGetProperty("lock_fields", out var set) | body.RootElement.TryGetProperty("unlock_fields", out var cleared);
+                if (item == Episode && changesLocks && EpisodeLockGate is { } lockGate)
                     return Response(await lockGate.Task.WaitAsync(ct), "{}");
-                if (item == Season && body.RootElement.TryGetProperty("locked_fields", out _) && SeasonLockRecoveryGate != null)
+                if (item == Season && changesLocks && SeasonLockRecoveryGate != null)
                 {
                     Volatile.Write(ref SeasonReadsAfterRejection, 0);
                     return Response(HttpStatusCode.Conflict, "{}");
@@ -747,11 +748,11 @@ internal static partial class ConditionalEditorsNativeFixture
                 if (path.EndsWith("/images/apply"))
                 {
                     var slot = body.RootElement.GetProperty("type").GetString()!;
-                    item.LockedFields = [.. ItemArtworkUpload.UpdateLocks(item.LockedFields, ItemArtworkUpload.SlotLock(slot), true)];
+                    item.LockedFields = [.. MetadataLockChange.One(ItemArtworkUpload.SlotLock(slot), true).ApplyTo(item.LockedFields)];
                     return Ok(new { content_id = item.ContentId, stored_path = "local/current-" + slot });
                 }
-                if (body.RootElement.TryGetProperty("locked_fields", out var locks))
-                    item.LockedFields = locks.EnumerateArray().Select(value => value.GetInt32()).ToList();
+                static int[] Fields(JsonElement list) => list.ValueKind == JsonValueKind.Array ? [.. list.EnumerateArray().Select(value => value.GetInt32())] : [];
+                if (changesLocks) item.LockedFields = [.. new MetadataLockChange(Fields(set), Fields(cleared)).ApplyTo(item.LockedFields)];
                 if (body.RootElement.TryGetProperty("title", out var title)) item.Title = title.GetString()!;
             }
             return Ok(item);

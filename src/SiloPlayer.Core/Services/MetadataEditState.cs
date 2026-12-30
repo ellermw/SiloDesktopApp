@@ -90,7 +90,22 @@ public sealed class MetadataEditState
         foreach (var (field, locked) in _overrides) { if (locked) locks.Add(field); else locks.Remove(field); }
         return locks;
     }
-    public Dictionary<string, object?> Changes(IReadOnlyCollection<int> currentLocks)
+
+    /// <summary>
+    /// What a save does to the locks: sets those shown locked that are not stored, or whose value it changes, and clears the stored ones shown unlocked. A
+    /// lock put back to what is stored is no change, so it does not undo what someone else has done since.
+    /// </summary>
+    /// <param name="shownLocks">The item's locks as this editor last read them.</param>
+    public MetadataLockChange LockChange(IReadOnlyCollection<int> shownLocks)
+    {
+        bool Edited(int field) => FieldLockMap.Any(entry => entry.Value == field && Fields.TryGetValue(entry.Key, out var value) && !ValuesEqual(value, _original[entry.Key]));
+        return FieldLockMap.Count == 0 ? MetadataLockChange.None : new(
+            [.. _overrides.Where(entry => entry.Value && (!shownLocks.Contains(entry.Key) || Edited(entry.Key))).Select(entry => entry.Key).Order()],
+            [.. _overrides.Where(entry => !entry.Value && shownLocks.Contains(entry.Key)).Select(entry => entry.Key).Order()]);
+    }
+
+    /// <summary>The edited values alone, as a save sends them beside <see cref="LockChange"/>.</summary>
+    public Dictionary<string, object?> ValueChanges()
     {
         var result = new Dictionary<string, object?>();
         foreach (var (key, value) in Fields)
@@ -98,6 +113,13 @@ public sealed class MetadataEditState
             if (ValuesEqual(value, _original[key])) continue;
             result[key] = key is "release_date" or "first_air_date" or "last_air_date" or "air_time" or "air_date" && value is "" ? null : value;
         }
+        return result;
+    }
+
+    /// <summary>The edited values and the full list of locks they lead to: what a save comes to, whatever way it is sent.</summary>
+    public Dictionary<string, object?> Changes(IReadOnlyCollection<int> currentLocks)
+    {
+        var result = ValueChanges();
         var locks = EffectiveLocks(currentLocks).Order().ToArray();
         if (FieldLockMap.Count > 0 && !locks.SequenceEqual(currentLocks.Order())) result["locked_fields"] = locks;
         return result;

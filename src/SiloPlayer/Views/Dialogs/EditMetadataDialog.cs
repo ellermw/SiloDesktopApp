@@ -578,28 +578,28 @@ public sealed partial class EditMetadataDialog : ContentDialog
         foreach (var (key, input) in _choiceInputs) CaptureVisibleValue(key, input.SelectedItem as string ?? "");
         foreach (var (key, input) in _tagInputs) { input.CommitPending(); CaptureVisibleValue(key, input.Values); }
         RefreshLocks();
-        var changes = _state.Changes(_item.LockedFields);
+        var changes = _state.ValueChanges();
+        var locks = _state.LockChange(_item.LockedFields);
         foreach (var (key, value) in changes)
             if (key.EndsWith("_date") && value is string date && date.Length > 0 && !DateOnly.TryParseExact(date, "yyyy-MM-dd", out _)) { Toast().Error("Use YYYY-MM-DD for dates."); return; }
-        if (changes.Count == 0) { if (!UsesWorkspace) Hide(); return; }
+        if (changes.Count == 0 && locks.IsEmpty) { if (!UsesWorkspace) Hide(); return; }
         _pending = true; RefreshWriteControls();
         try
         {
+            int[]? writtenLocks = null;
             var refreshed = await RunOwnedWriteAsync(async ct =>
             {
-                if (UsesWorkspace && changes.ContainsKey("locked_fields"))
+                if (UsesWorkspace && !locks.IsEmpty && changes.ContainsKey("custom_tags"))
                 {
-                    var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
-                    if (current.ContentId != _item.ContentId || current.Type != _item.Type)
-                        throw new InvalidOperationException(ArtworkLoadFailed());
-                    if (current.CustomTags == null && changes.ContainsKey("custom_tags"))
+                    var current = await CurrentItemAsync(ct);
+                    if (current.CustomTags == null)
                     {
                         RebaseItem(current, tagSaveRefused: true);
                         throw new InvalidOperationException(CustomTagsUnavailable);
                     }
-                    changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
                 }
-                await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);
+                var saved = await _api.UpdateMetadataAsync(_item.ContentId, changes, locks, async token => (await CurrentItemAsync(token)).LockedFields, ct);
+                writtenLocks = StoredLocks(saved, _item, locks);
                 if (changes.ContainsKey("custom_tags")) _customTagDraftHandled = true;
             });
             // The list of tags in use changed with this title's.
@@ -607,7 +607,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             if (!CurrentOwner) return;
             if (UsesWorkspace)
             {
-                if (changes.TryGetValue("locked_fields", out var locks)) _item.LockedFields = [.. (int[])locks!];
+                if (!locks.IsEmpty && writtenLocks != null) _item.LockedFields = [.. writtenLocks];
                 _state.AcceptChanges();
                 if (refreshed != null) RebaseItem(refreshed);
             }
@@ -617,6 +617,17 @@ public sealed partial class EditMetadataDialog : ContentDialog
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
         finally { _pending = false; RefreshWriteControls(); }
     }
+    /// <summary>The item as it is now, for what must not be decided on what was shown when the editor opened.</summary>
+    private async Task<MediaItemDetail> CurrentItemAsync(CancellationToken ct)
+    {
+        var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
+        return current.ContentId == _item.ContentId && current.Type == _item.Type ? current : throw new InvalidOperationException(ArtworkLoadFailed());
+    }
+
+    /// <summary>The locks the server answered with; without a whole item in the answer, the shown ones with this change.</summary>
+    private static int[] StoredLocks(MediaItemDetail? saved, MediaItemDetail shown, MetadataLockChange locks) =>
+        saved?.ContentId == shown.ContentId ? [.. saved!.LockedFields] : locks.ApplyTo(shown.LockedFields);
+
     private void CaptureVisibleValue(string key, object? value)
     {
         if (JsonSerializer.Serialize(_state.Fields[key]) != JsonSerializer.Serialize(value)) _state.Set(key, value);

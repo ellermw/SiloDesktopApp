@@ -41,10 +41,6 @@ public static class ItemArtworkUpload
         _ => throw new ArgumentOutOfRangeException(nameof(slot)),
     };
 
-    public static int[] UpdateLocks(IEnumerable<int> current, int field, bool locked)
-        => (locked ? current.Append(field) : current.Where(value => value != field))
-            .Distinct().Order().ToArray();
-
     public static bool IsSlot(string slot) => slot is "poster" or "backdrop" or "logo" or "still";
 
     public static string UploadKey(string slot) => slot switch

@@ -243,9 +243,11 @@ public sealed partial class EditMetadataDialog
                     if (parentLocked || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))
                         throw new InvalidOperationException(AppStrings.Get("web.admin.metadata.artwork.allLocked", fallback: "All artwork is locked."));
                 }
-                var locks = ItemArtworkUpload.UpdateLocks(current.LockedFields, field, locked);
-                var saved = await _api.UpdateMetadataAsync(_item.ContentId, new Dictionary<string, object?> { ["locked_fields"] = locks }, ct);
-                writtenLocks = saved?.LockedFields.ToArray() ?? locks;
+                // The pre-read is for the lock over all artwork; the change names this lock alone.
+                var locks = MetadataLockChange.One(field, locked);
+                var saved = await _api.UpdateMetadataAsync(_item.ContentId, new Dictionary<string, object?>(), locks,
+                    _ => Task.FromResult<IReadOnlyCollection<int>>(current.LockedFields), ct);
+                writtenLocks = StoredLocks(saved, current, locks);
             });
             if (!CurrentOwner) return;
             if (detail != null) RebaseItem(detail);
