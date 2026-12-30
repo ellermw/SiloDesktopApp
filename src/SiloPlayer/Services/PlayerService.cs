@@ -5927,10 +5927,9 @@ public partial class PlayerService : IDisposable
             // primary line, followed by "S2 · E10 — Episode title". The
             // previous native-only "Series - S02E10" title made the same
             // episode visibly disagree between WebUI and desktop.
-            Title = watchDetail.SeriesTitle ?? EpisodeLabels.Name(watchDetail.EpisodeNumber, watchDetail.Title);
             _hudEpisode = (watchDetail.SeasonNumber.Value, watchDetail.EpisodeNumber.Value, watchDetail.Title,
-                watchDetail.EpisodeLabels, watchDetail.AirDate);
-            Subtitle = HudEpisodeLine();
+                watchDetail.EpisodeLabels, watchDetail.AirDate, watchDetail.SeriesTitle);
+            UpdateHudEpisodeText();
         }
         else
         {

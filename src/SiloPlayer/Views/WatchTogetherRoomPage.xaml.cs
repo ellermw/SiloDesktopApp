@@ -1361,7 +1361,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         DrillDownPanel.Visibility = Visibility.Collapsed;
         CandidateSpotlight.Visibility = Visibility.Visible;
 
-        CandidateTitle.Text = EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title);
+        LocalizeText(CandidateTitle, () => EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title));
         LocalizeText(CandidateMeta, () => item.Type == "episode" && item.SeasonNumber.HasValue && item.EpisodeNumber.HasValue
             ? PickerEpisodeMeta(item) : $"{item.Year}  ·  {item.Type}");
         CandidatePlayBtn.Tag = item;
@@ -1523,7 +1523,7 @@ public sealed partial class WatchTogetherRoomPage : Page
                     && candidate.SeasonNumber is { } season && candidate.EpisodeNumber is { } episode
                     ? $"{candidate.SeriesTitle} · {EpisodeLabels.PartySubtitle(candidate.EpisodeLabels, candidate.AirDate, season, episode, PickerEpisodeRangeEnd(candidate))}"
                     : CandidateMeta.Text;
-                var result = await playbackApi.CreateWatchTogetherSuggestionAsync(roomId, roomToken!, contentId, contentType, CandidateTitle.Text, subtitle, candidate.PosterUrl);
+                var result = await playbackApi.CreateWatchTogetherSuggestionAsync(roomId, roomToken!, contentId, contentType, candidate.Title ?? "", subtitle, candidate.PosterUrl);
                 if (!Current()) return;
                 ViewModel.Suggestions.Clear();
                 foreach (var suggestion in result.Suggestions) ViewModel.Suggestions.Add(suggestion);

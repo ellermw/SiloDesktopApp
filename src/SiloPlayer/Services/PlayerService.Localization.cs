@@ -35,9 +35,16 @@ public partial class PlayerService
         _playbackLocaleChanged = null;
     }
 
-    // Season/episode numbers and the raw episode title, kept so the HUD line
-    // (Subtitle) re-renders in a newly chosen interface language.
-    private (int Season, int Episode, string? Title, string? Labels, string? AirDate)? _hudEpisode;
+    // Keep the raw inputs for both HUD lines across interface language changes.
+    private (int Season, int Episode, string? Title, string? Labels, string? AirDate, string? SeriesTitle)? _hudEpisode;
+
+    private void UpdateHudEpisodeText()
+    {
+        if (_hudEpisode is not { } episode) return;
+        Title = string.IsNullOrWhiteSpace(episode.SeriesTitle)
+            ? EpisodeLabels.Name(episode.Episode, episode.Title) : episode.SeriesTitle;
+        Subtitle = HudEpisodeLine();
+    }
 
     /// <summary>"S2 · E10 — Title" (VideoPlayer.tsx HUD copy); the episode title stays raw.</summary>
     private string? HudEpisodeLine()
@@ -63,7 +70,7 @@ public partial class PlayerService
         if (_closing) return;
         try
         {
-            if (_hudEpisode != null) Subtitle = HudEpisodeLine();
+            UpdateHudEpisodeText();
             // Reannounce translated headings and labels once after a language change.
             ResetPlaybackInfoAnnouncements();
             var mpv = _mpv;

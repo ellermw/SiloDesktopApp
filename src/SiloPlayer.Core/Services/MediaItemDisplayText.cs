@@ -15,13 +15,18 @@ public static class MediaItemDisplayText
 
     /// <summary>Whether a card heads itself with the series and names the episode beneath (official <c>buildEpisodeCardLabels</c>).</summary>
     public static bool HasEpisodeLines(MediaItem item) => item.UpcomingEvent is null && item.Type == "episode"
-        && item.SeasonNumber.HasValue && item.EpisodeNumber.HasValue && !string.IsNullOrWhiteSpace(item.Title)
-        && !string.IsNullOrWhiteSpace(item.SeriesTitle) && !string.Equals(item.SeriesTitle, item.Title, StringComparison.Ordinal);
+        && !string.IsNullOrWhiteSpace(item.SeriesTitle) && !string.Equals(item.SeriesTitle, item.Title, StringComparison.Ordinal)
+        && (item.EpisodeNumber.HasValue || EpisodeLabels.ParseAirDate(item.EpisodeLabels, item.AirDate).HasValue);
 
     /// <summary>The line under the series: the episode's own title, else its air date or code.</summary>
     public static string? BuildEpisodeTitle(MediaItem item, string? airDateLabel = null)
-        => !HasEpisodeLines(item) ? null : EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title)
-            ?? airDateLabel ?? EpisodeLabels.Code(item.SeasonNumber!.Value, item.EpisodeNumber!.Value);
+    {
+        if (!HasEpisodeLines(item)) return null;
+        return EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title) ?? airDateLabel
+            ?? EpisodeLabels.AirDate(item.EpisodeLabels, item.AirDate, day => day.ToString("d", AppStrings.FormatCulture))
+            ?? (item.SeasonNumber is { } season && item.EpisodeNumber is { } number
+                ? EpisodeLabels.Code(season, number) : EpisodeLabels.Name(item.EpisodeNumber, null));
+    }
 
     public static string FormatUpcomingSubtitle(SectionItemUpcomingEvent upcoming)
         => FormatUpcomingSubtitle(upcoming.Type, upcoming.SeasonNumber, upcoming.EpisodeNumber, upcoming.EpisodeTitle);

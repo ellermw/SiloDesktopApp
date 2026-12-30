@@ -209,7 +209,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         AppLocalization.Register(this, () =>
         {
             if (MediaItem is not { } item) return;
-            if (item.UpcomingEvent is not null) UpdateEpisodeTitle(item);
+            if (item.UpcomingEvent is not null || item.Type == "episode") UpdateTitles(item);
             UpdateQuickActionState(item, refreshArtwork: false);
         });
         SizeChanged += (_, _) => ApplyActionGeometry();
@@ -431,8 +431,10 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         finally { _preserveArtworkOnUpdate = false; }
     }
 
-    private void UpdateEpisodeTitle(MediaItem item)
+    private void UpdateTitles(MediaItem item)
     {
+        TitleText.Text = MediaItemDisplayText.BuildTitle(item);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, TitleText.Text);
         var secondaryTitle = item.UpcomingEvent is { } upcoming
             ? MediaItemCardActions.UpcomingSubtitle(upcoming)
             : MediaItemDisplayText.BuildEpisodeTitle(item, DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate));
@@ -475,9 +477,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         // building ~8 MenuFlyoutItems per card-recycle was the biggest scroll
         // stall in large libraries.
 
-        TitleText.Text = MediaItemDisplayText.BuildTitle(item);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, TitleText.Text);
-        UpdateEpisodeTitle(item);
+        UpdateTitles(item);
 
         // Build subtitle line — sort-driven. When the hosting surface (Library,
         // Search, etc.) has sorted by a specific key, surface that key's value

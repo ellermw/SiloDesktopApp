@@ -26,6 +26,11 @@ public static class EpisodeLabels
             ? AppStrings.Get("web.detail.episodes.numbered", new Dictionary<string, object?> { ["episode"] = number }, $"Episode {number}")
             : "");
 
+    /// <summary>Only omit a numbered name when the detail line already identifies the episode by code or date.</summary>
+    public static string? DetailTitle(string? label, long? episodeNumber, string? title)
+        => !string.IsNullOrWhiteSpace(label) ? OwnTitle(episodeNumber, title)
+            : Name(episodeNumber, title) is { Length: > 0 } name ? name : null;
+
     /// <summary>What a title of any kind is called on screen: an episode by <see cref="Name"/>, anything else as stored.</summary>
     public static string DisplayTitle(string? type, long? episodeNumber, string? title)
         => string.Equals(type, "episode", StringComparison.OrdinalIgnoreCase) ? Name(episodeNumber, title) : title ?? "";
@@ -53,7 +58,7 @@ public static class EpisodeLabels
                 ? FormattableString.Invariant($"S{season} E{episode}–E{end}")
                 : FormattableString.Invariant($"S{season} E{episode}");
 
-    private static DateTime? ParseAirDate(string? mode, string? value)
+    internal static DateTime? ParseAirDate(string? mode, string? value)
         => UsesAirDate(mode) && DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var day) ? day : null;
 }

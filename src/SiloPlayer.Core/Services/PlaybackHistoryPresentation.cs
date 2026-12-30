@@ -21,7 +21,7 @@ public static class PlaybackHistoryPresentation
         {
             var season = Number("season_number"); var episode = Number("episode_number");
             var code = season.HasValue && episode.HasValue ? $"S{season:00}E{episode:00}" : "";
-            var own = media != series ? EpisodeLabels.OwnTitle(episode, media) ?? "" : "";
+            var own = EpisodeLabels.DetailTitle(code, episode, media != series ? media : null) ?? "";
             detail = string.Join(" · ", new[] { code, own }.Where(part => part.Length > 0));
         }
         if (row.TryGetProperty("played_seconds", out var measured) && measured.ValueKind == JsonValueKind.Number && measured.TryGetDouble(out var played) && double.IsFinite(played))

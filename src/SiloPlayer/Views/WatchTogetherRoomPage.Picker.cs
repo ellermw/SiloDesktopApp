@@ -278,7 +278,8 @@ public sealed partial class WatchTogetherRoomPage
         if (!_showingEpisodes || item.Type != "episode") { ShowCandidateSpotlight(item); return; }
         _seriesPicked = item;
         CandidateSpotlight.Visibility = Visibility.Collapsed;
-        CandidatePlayBtn.Tag = item; CandidateTitle.Text = EpisodeLabels.Name(item.EpisodeNumber, item.Title);
+        CandidatePlayBtn.Tag = item;
+        LocalizeText(CandidateTitle, () => EpisodeLabels.Name(item.EpisodeNumber, item.Title));
         LocalizeText(CandidateMeta, () => PickerEpisodeMeta(item));
         var ownTitle = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title);
         LocalizeText(PickerPickTitle, () => DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate) is { } dateLabel
@@ -361,6 +362,12 @@ public sealed partial class WatchTogetherRoomPage
     private void EpisodeStill_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
     {
         if (sender is Border { Tag: MediaItem item }) { ShowSeriesEpisodePick(item); e.Handled = true; }
+    }
+    private void EpisodeTitle_Loaded(object sender, RoutedEventArgs e)
+    {
+        // A repeater can reuse the same text block for a different row without another Loaded event.
+        if (sender is TextBlock text)
+            LocalizeText(text, () => text.Tag is MediaItem item ? EpisodeRowText.Name(item.EpisodeNumber, item.Title) : "", "episodes");
     }
     private void EpisodeNextUp_Loaded(object sender, RoutedEventArgs e)
     {

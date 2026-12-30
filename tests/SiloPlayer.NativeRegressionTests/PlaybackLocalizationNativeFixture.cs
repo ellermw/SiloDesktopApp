@@ -223,6 +223,18 @@ internal static class PlaybackLocalizationNativeFixture
             locales.Apply(Locale("en"));
             var back = await QueryUntil(state => state.GetProperty("language").GetString() == "en", "OSC did not return to English.");
             Require(Geometry(back) == englishGeometry && back.GetProperty("title").GetString() == detail.SeriesTitle && player.Subtitle!.Contains(RawTitle, StringComparison.Ordinal), "Returning to English changed geometry or the raw title.");
+            foreach (var series in new string?[] { null, "", "   " })
+            {
+                locales.Apply(Locale("en"));
+                Call(player, "SetTitleFromWatchDetail", new WatchDetailResponse { Type = "episode", SeriesTitle = series,
+                    Title = "Episode 5", SeasonNumber = 2, EpisodeNumber = 5 });
+                Require(player.Title == "Episode 5", "An absent series heading did not fall back to the episode name.");
+                locales.Apply(Locale("ja"));
+                var expected = EpisodeLabels.Name(5, null);
+                Require(expected != "Episode 5", "Expected a translated episode name.");
+                await QueryUntil(state => state.GetProperty("title").GetString() == expected && player.Title == expected,
+                    "The primary episode name did not follow the interface language in the player and OSC.");
+            }
             Program.Log("PASS: playback-localization native group.");
         }
         finally

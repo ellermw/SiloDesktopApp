@@ -76,7 +76,7 @@ public sealed class AppNotification
                 var code = SeasonNumber.HasValue && EpisodeNumber.HasValue
                     ? $"S{SeasonNumber.Value}E{EpisodeNumber.Value}"
                     : null;
-                var text = string.Join(" — ", new[] { code, SiloPlayer.Core.Services.EpisodeLabels.OwnTitle(EpisodeNumber, EpisodeTitle) }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                var text = string.Join(" — ", new[] { code, SiloPlayer.Core.Services.EpisodeLabels.DetailTitle(code, EpisodeNumber, EpisodeTitle) }.Where(value => !string.IsNullOrWhiteSpace(value)));
                 return string.IsNullOrWhiteSpace(text) ? "New episode available" : text;
             }
             if (Type == "request.fulfilled")

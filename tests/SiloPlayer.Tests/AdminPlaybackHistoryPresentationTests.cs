@@ -30,6 +30,7 @@ public sealed class AdminPlaybackHistoryPresentationTests
         Assert.Equal(("Synthetic Series", "S02E04 · Dune"), P.RowTitle(row));
         Assert.Equal("Synthetic Series · S02E04 · Dune", P.RowLabel(row));
         Assert.Equal(("Synthetic Series", "S02E04"), P.RowTitle(row with { MediaTitle = row.SeriesTitle }));
+        Assert.Equal(("Synthetic Series", "Episode 4"), P.RowTitle(row with { SeasonNumber = null, MediaTitle = "Episode 4" }));
         Assert.Equal(("Dune", ""), P.RowTitle(row with { SeriesTitle = "" }));
         Assert.Equal(("episode-1", ""), P.RowTitle(row with { SeriesTitle = "", MediaTitle = "" }));
         Assert.Equal("episode · session sess-123", P.Meta(row));

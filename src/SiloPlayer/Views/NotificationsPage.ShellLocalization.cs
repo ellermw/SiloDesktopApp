@@ -27,7 +27,7 @@ public sealed partial class NotificationsPage
             var code = item.SeasonNumber.HasValue && item.EpisodeNumber.HasValue
                 ? AppStrings.Get("web.notifications.queries.episodeCode", new Dictionary<string, object?>
                 { ["season"] = item.SeasonNumber.Value.ToString(AppStrings.FormatCulture), ["episode"] = item.EpisodeNumber.Value.ToString(AppStrings.FormatCulture) }) : "";
-            var title = SiloPlayer.Core.Services.EpisodeLabels.OwnTitle(item.EpisodeNumber, item.EpisodeTitle);
+            var title = SiloPlayer.Core.Services.EpisodeLabels.DetailTitle(code, item.EpisodeNumber, item.EpisodeTitle);
             if (code.Length > 0 && title != null)
                 return AppStrings.Get("web.notifications.inbox.episodeLine", new Dictionary<string, object?> { ["code"] = code, ["title"] = title });
             return code.Length > 0 ? code : title ?? AppStrings.Get("web.notifications.inbox.newEpisode");

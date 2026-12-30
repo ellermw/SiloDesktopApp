@@ -19,10 +19,13 @@ public static partial class MediaItemCardActions
         {
             if (restingSubtitle is not null) return restingSubtitle;
             // An untitled episode under its series already has the date on its episode line.
-            if (item.Type == "episode" && EpisodeLabels.UsesAirDate(item.EpisodeLabels) && !string.IsNullOrEmpty(item.Title)
-                && !(MediaItemDisplayText.HasEpisodeLines(item) && EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title) is null)
-                && item.SeasonNumber is { } season && item.EpisodeNumber is { } episode)
-                return DateTimeDisplay.EpisodeLabel(item.EpisodeLabels, item.AirDate, season, episode);
+            if (item.Type == "episode" && EpisodeLabels.UsesAirDate(item.EpisodeLabels)
+                && !(MediaItemDisplayText.HasEpisodeLines(item) && EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title) is null))
+            {
+                if (item.SeasonNumber is { } season && item.EpisodeNumber is { } episode)
+                    return DateTimeDisplay.EpisodeLabel(item.EpisodeLabels, item.AirDate, season, episode);
+                if (DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate) is { } date) return date;
+            }
             if (item.ItemSource == "next_in_series" || item.Type == "episode")
                 return MediaItemDisplayText.BuildSubtitle(item, "title");
             return string.Join("  ·  ", new[] { item.Year > 0 ? item.Year.ToString(AppStrings.FormatCulture) : "",

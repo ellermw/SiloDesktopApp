@@ -83,9 +83,9 @@ public static class LiveProgramText
             var (s, e) = (season.Value.ToString(CultureInfo.InvariantCulture), episode.Value.ToString(CultureInfo.InvariantCulture));
             code = AppStrings.Get("web.player.episode.code", Args(("season", s), ("episode", e)), $"S{s}:E{e}");
         }
-        var name = First(summary?.Type == "episode" ? summary.Title : null, program.Subtitle);
-        // Beside its code an untitled episode needs no "Episode N"; without a code that is what names it.
-        return (code, code.Length > 0 ? EpisodeLabels.OwnTitle(episode, name) ?? "" : EpisodeLabels.Name(episode, name));
+        var name = EpisodeLabels.OwnTitle(episode, summary?.Type == "episode" ? summary.Title : null)
+            ?? EpisodeLabels.DetailTitle(code, episode, program.Subtitle);
+        return (code, name ?? "");
     }
 
     /// <summary>"S2:E6 · The Lighthouse". Empty for a movie. Consecutive episodes share a title; this tells them apart.</summary>

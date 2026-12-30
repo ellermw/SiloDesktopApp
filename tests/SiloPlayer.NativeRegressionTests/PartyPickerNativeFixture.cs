@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
@@ -64,7 +65,7 @@ internal static class PartyPickerNativeFixture
                 throw new InvalidOperationException("Room next-up does not claim each member at their earliest unfinished episode.");
             page.UpdateLayout(); await Task.Delay(100);
             if (Named<TextBlock>(page, "PickerSeriesTitle").Text != "resume-series"
-                || Named<TextBlock>(page, "PickerSeriesMeta").Text != "2024 · TV-14 · Comedy, Drama · 3 seasons"
+                || Named<TextBlock>(page, "PickerSeriesMeta").Text != "2024 · TV-14 · Comedy, Drama · 2 seasons"
                 || Named<TextBlock>(page, "PickerSeriesOverview").Text != "Fresh series overview"
                 || Named<StackPanel>(page, "PickerSeasons").Children.Count != 3
                 || Named<StackPanel>(page, "PickerSeasons").Orientation != Orientation.Vertical
@@ -128,6 +129,7 @@ internal static class PartyPickerNativeFixture
             if (Named<ScrollViewer>(page, "PickerEpisodeScroll").VerticalOffset <= 0
                 || (string?)Field(page, "_pickerScrolledNextId") != "long-series-30")
                 throw new InvalidOperationException("A long season did not center the room's next-up episode in the bounded inner scroll.");
+            await CheckLocalizedSuggestions(page, handler);
 
             handler.HoldDetail("superseded");
             var stale = Select(page, "superseded"); await handler.DetailStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -148,6 +150,59 @@ internal static class PartyPickerNativeFixture
             handler.ReleaseDetail.TrySetResult(); handler.ReleaseMembers.TrySetResult();
             if (page != null) { page.ViewModel.Dispose(); parent.Children.Remove(page); await Task.Delay(100); }
             servicesField.SetValue(null, original);
+        }
+    }
+
+    private static async Task CheckLocalizedSuggestions(WatchTogetherRoomPage page, Handler handler)
+    {
+        var locales = LocaleService.Shared;
+        var before = locales.Current;
+        var room = page.ViewModel.Room!;
+        var mode = room.SelectionMode;
+        var items = Items(page);
+        var rows = Named<ItemsRepeater>(page, "DrillDownItems");
+        var scroll = Named<ScrollViewer>(page, "PickerEpisodeScroll");
+        var button = Named<Button>(page, "CandidatePlayBtn");
+        var heading = Named<TextBlock>(page, "CandidateTitle");
+        TextBlock RowTitle(int index) => (TextBlock)((FrameworkElement)rows.TryGetElement(index)).FindName("EpisodeRowTitle");
+        async Task Suggest(MediaItem item)
+        {
+            handler.SuggestionTitle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Invoke(page, "CandidatePlay_Click", button, new RoutedEventArgs());
+            var sent = await handler.SuggestionTitle.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (sent != item.Title || sent == EpisodeLabels.Name(item.EpisodeNumber, item.Title))
+                throw new InvalidOperationException("A translated heading was sent as the shared suggestion title.");
+            for (var i = 0; i < 200 && page.ViewModel.IsBusy; i++) await Task.Delay(20);
+        }
+        try
+        {
+            room.SelectionMode = "vote";
+            var picked = items[^1];
+            Invoke(page, "ShowSeriesEpisodePick", picked);
+            await (Task)Invoke(page, "LoadCandidateMemberStateAsync", picked)!;
+            page.UpdateLayout(); await Task.Delay(150);
+            var row = RowTitle(items.Count - 1);
+            var offset = scroll.VerticalOffset;
+            locales.Apply(locales.Create(AppLocaleResolution.Resolve("ja", ["en-US"], "en-US")));
+            await Task.Delay(150); page.UpdateLayout();
+            var translated = EpisodeLabels.Name(picked.EpisodeNumber, picked.Title);
+            if (translated == picked.Title || row.Text != translated || heading.Text != translated
+                || !ReferenceEquals(button.Tag, picked) || Math.Abs(scroll.VerticalOffset - offset) > 1)
+                throw new InvalidOperationException("Retained picker labels, selection or scroll position did not survive translation.");
+            scroll.ChangeView(null, 0, null, true); await Task.Delay(150); page.UpdateLayout();
+            if (RowTitle(1).Text != EpisodeLabels.Name(2, null))
+                throw new InvalidOperationException("Recycled picker row did not use the current episode and language.");
+            await Suggest(picked);
+            var direct = items[1];
+            Invoke(page, "ShowCandidateSpotlight", direct);
+            await (Task)Invoke(page, "LoadCandidateMemberStateAsync", direct)!;
+            if (heading.Text != EpisodeLabels.Name(2, null)) throw new InvalidOperationException("Spotlight title did not translate.");
+            await Suggest(direct);
+        }
+        finally
+        {
+            room.SelectionMode = mode;
+            locales.Apply(locales.Create(before.Resolution));
         }
     }
 
@@ -309,6 +364,7 @@ internal static class PartyPickerNativeFixture
         internal TaskCompletionSource DetailStarted = NewSignal(), ReleaseDetail = NewSignal(), MembersStarted = NewSignal(), ReleaseMembers = NewSignal();
         internal bool AllWatched;
         internal TaskCompletionSource<string?> SuggestionSubtitle { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<string?> SuggestionTitle { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private string? _heldDetail;
         private bool _heldMembers;
         internal void HoldDetail(string id) { _heldDetail = id; DetailStarted = NewSignal(); ReleaseDetail = NewSignal(); }
@@ -352,9 +408,11 @@ internal static class PartyPickerNativeFixture
                     new { content_id = series + "-pick", season_number = season, episode_number = 2, title = "Second episode", runtime = 27, air_date = series == "sports" ? "2026-11-20" : null, files = new object[] { new { file_id = 2 } } }
                 } });
             }
+            if (path.EndsWith("/suggestions") && request.Method == HttpMethod.Get) return Reply(new { items = Array.Empty<object>() });
             if (path.EndsWith("/suggestions") && request.Method == HttpMethod.Post)
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                SuggestionTitle.TrySetResult(body.RootElement.GetProperty("title").GetString());
                 SuggestionSubtitle.TrySetResult(body.RootElement.GetProperty("subtitle").GetString());
                 return Reply(new { items = Array.Empty<object>() });
             }
