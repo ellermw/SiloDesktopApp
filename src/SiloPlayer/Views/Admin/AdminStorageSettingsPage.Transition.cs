@@ -147,7 +147,7 @@ public sealed partial class AdminStorageSettingsPage
         {
             var cancelled = job!.Status == "cancelled";
             U.UpdateLiveText(_failedTitle, T(cancelled ? "web.admin.settings.storage.failed.titleCancelled" : "web.admin.settings.storage.failed.titleFailed"));
-            _failedBody.Text = T("web.admin.settings.storage.failed.body", new { reason = cancelled ? T("web.admin.settings.storage.failed.canceledReason") : T(R.FailureKey(job.FailureCategory)) });
+            _failedBody.Text = R.FailureText(job);
             _failedVerified.Text = verified ?? "";
             _failedVerified.Visibility = verified != null ? Visibility.Visible : Visibility.Collapsed;
         }
