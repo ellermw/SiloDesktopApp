@@ -109,6 +109,7 @@ internal static class PartyPickerNativeFixture
             await Select(page, "failed-detail");
             if (handler.EpisodeRoutes.Last() != ("failed-detail", 1))
                 throw new InvalidOperationException("Optional detail failure did not fall back to the first regular season.");
+            await CheckSeasonRowLocalization(page);
 
             // Episode rows can be clicked before their earlier-episode batch
             // returns. The action stays disabled until that evidence arrives.
@@ -151,6 +152,35 @@ internal static class PartyPickerNativeFixture
             if (page != null) { page.ViewModel.Dispose(); parent.Children.Remove(page); await Task.Delay(100); }
             servicesField.SetValue(null, original);
         }
+    }
+
+    private static async Task CheckSeasonRowLocalization(WatchTogetherRoomPage page)
+    {
+        page.UpdateLayout(); await Task.Delay(100);
+        // Model a pooled title that gets a new binding but no second Loaded, even if WinUI allocates fresh rows.
+        var reused = new TextBlock { Tag = Items(page)[0] };
+        Invoke(page, "EpisodeTitle_Loaded", reused, new RoutedEventArgs());
+        await (Task)Invoke(page, "ShowEpisodesAsync", new MediaItem { Type = "season", Year = 6 })!;
+        page.UpdateLayout(); await Task.Delay(100);
+        var episode = Items(page)[1];
+        var rows = Named<ItemsRepeater>(page, "DrillDownItems");
+        var title = (TextBlock)((FrameworkElement)rows.TryGetElement(1)).FindName("EpisodeRowTitle");
+        reused.Tag = episode;
+        reused.Text = EpisodeLabels.Name(episode.EpisodeNumber, episode.Title);
+        if (episode.SeasonNumber != 6 || title.Text != "Episode 2" || reused.Text != title.Text)
+            throw new InvalidOperationException("The new season did not show its untitled episode in English.");
+
+        var locales = LocaleService.Shared;
+        var before = locales.Current;
+        try
+        {
+            locales.Apply(locales.Create(AppLocaleResolution.Resolve("ja", ["en-US"], "en-US")));
+            await Task.Delay(150); page.UpdateLayout();
+            var translated = EpisodeLabels.Name(2, null);
+            if (translated == "Episode 2" || title.Text != translated || reused.Text != translated)
+                throw new InvalidOperationException("Picker titles reused across seasons did not follow the interface language.");
+        }
+        finally { locales.Apply(locales.Create(before.Resolution)); }
     }
 
     private static async Task CheckLocalizedSuggestions(WatchTogetherRoomPage page, Handler handler)
@@ -405,7 +435,7 @@ internal static class PartyPickerNativeFixture
                 {
                     new { content_id = series + "-unavailable", season_number = season, episode_number = 0, title = "Unavailable", runtime = 42, air_date = (string?)null, files = Array.Empty<object>() },
                     new { content_id = series + "-first", season_number = season, episode_number = 1, title = "First episode", runtime = 25, air_date = (string?)null, files = new object[] { new { file_id = 1 } } },
-                    new { content_id = series + "-pick", season_number = season, episode_number = 2, title = "Second episode", runtime = 27, air_date = series == "sports" ? "2026-11-20" : null, files = new object[] { new { file_id = 2 } } }
+                    new { content_id = series + "-pick", season_number = season, episode_number = 2, title = series == "failed-detail" && season == 6 ? "Episode 2" : "Second episode", runtime = 27, air_date = series == "sports" ? "2026-11-20" : null, files = new object[] { new { file_id = 2 } } }
                 } });
             }
             if (path.EndsWith("/suggestions") && request.Method == HttpMethod.Get) return Reply(new { items = Array.Empty<object>() });

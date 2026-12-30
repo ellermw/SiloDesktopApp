@@ -365,9 +365,9 @@ public sealed partial class WatchTogetherRoomPage
     }
     private void EpisodeTitle_Loaded(object sender, RoutedEventArgs e)
     {
-        // A repeater can reuse the same text block for a different row without another Loaded event.
+        // Keep this registration across seasons: the repeater can rebind Tag without another Loaded event.
         if (sender is TextBlock text)
-            LocalizeText(text, () => text.Tag is MediaItem item ? EpisodeRowText.Name(item.EpisodeNumber, item.Title) : "", "episodes");
+            LocalizeText(text, () => text.Tag is MediaItem item ? EpisodeRowText.Name(item.EpisodeNumber, item.Title) : "");
     }
     private void EpisodeNextUp_Loaded(object sender, RoutedEventArgs e)
     {
