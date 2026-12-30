@@ -975,6 +975,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await MarkerDetailsNativeFixture.RunReviewAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-bidi-probe")
+            {
+                await SubtitleFontsNativeFixture.ObservePlainTextDirectionAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-compatibility")
             {
                 await SubtitleIdentityNativeFixture.RunAsync(_window, parent);

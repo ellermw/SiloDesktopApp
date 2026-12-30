@@ -40,6 +40,36 @@ internal static class SubtitleFontsNativeFixture
 
         """;
 
+    internal static async Task ObservePlainTextDirectionAsync(Window owner)
+    {
+        if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
+        owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1280, 720));
+        var clip = Path.Combine(Program.ResultDirectory, "subtitle-bidi.y4m");
+        var track = Path.Combine(Program.ResultDirectory, "subtitle-bidi.srt");
+        var png = Path.Combine(Program.ResultDirectory, "subtitle-bidi-mixed-direction.png");
+        WriteClip(clip);
+        try
+        {
+            // The Latin first line distinguishes cue-wide from line-by-line base direction.
+            await File.WriteAllTextAsync(track, "1\n00:00:00,000 --> 09:00:00,000\nEnglish keeps the period here.\n"
+                + "\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd.\n...\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645\n");
+            await using var rig = await Rig.StartAsync(owner, clip, "bidi-probe");
+            Require(truth("sub-add", track, "select"), "The bidi sample did not load.");
+            await Until(() => rig.Player.GetPropertyText("sub-text")?.Contains("English keeps the period here.", StringComparison.Ordinal) == true,
+                "The mixed-direction cue was not active.");
+            await rig.CaptureAsync(Path.GetFileName(png));
+            Program.Log($"PASS: {rig.Player.GetPropertyText("mpv-version")} drew the unmodified mixed-direction SRT cue with its default bidi setting.");
+
+            bool truth(params string[] args) => typeof(MpvPlayer).GetMethod("Command", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(rig.Player, [(object)args]) is true;
+        }
+        finally
+        {
+            File.Delete(track);
+            File.Delete(clip);
+        }
+    }
+
     internal static async Task RunAsync(Window owner)
     {
         if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
