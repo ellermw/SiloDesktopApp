@@ -574,9 +574,11 @@ internal static class ReaderInteropFixture
 
             Call(page, "Next_Click", page, new RoutedEventArgs());
             await WaitAsync(() => !(bool)Get(page, "_openedApproximately")!, "A page turn was not treated as a move.");
-            if (await SaveAsync() != 1 || handler.Writes[0].FileId != 42)
-                throw new InvalidOperationException("The place was not saved after the reader moved.");
-            var saved = handler.Writes[0].Progress;
+            // The page's own eight-second timer may have saved the move already.
+            var moved = await SaveAsync();
+            if (moved < 1 || handler.Writes.Any(write => write.FileId != 42))
+                throw new InvalidOperationException($"The place was not saved after the reader moved ({moved} writes).");
+            var saved = handler.Writes[^1].Progress;
 
             Choose(43);
             await OpenedAsync(43);
