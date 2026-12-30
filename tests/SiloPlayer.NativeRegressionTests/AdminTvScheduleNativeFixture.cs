@@ -458,6 +458,49 @@ internal static partial class AdminTvScheduleNativeFixture
                 }
             });
 
+            // Official #7156.
+            await Step("choosing which versions play", async () =>
+            {
+                Open(Everything);
+                await SettledAsync();
+                var before = Places("TvSchedulePreview", "TvScheduleWhat", "TvScheduleOrder_ShuffleShows");
+                bool Chosen(string versions) => Get<RadioButton>("TvScheduleVersions_" + versions).IsChecked == true;
+                Check(Chosen("any") && !Body().Contains("versions") && Texts(root).Contains("Schedules every movie and episode that matches, including those only in 4K."), "any version is what a rule without the choice plays");
+                Activate(window);
+                Get<Control>("TvScheduleVersions_any").Focus(FocusState.Keyboard);
+                await KeyAsync(window, VirtualKey.Right, () => Body().Contains("\"versions\":\"skip_4k_only\"") && FocusedId(root) == "TvScheduleVersions_skip_4k_only", "the next choice, with focus on it");
+                await Until(() => LastAsked()?["versions"]?.GetValue<string>() == "skip_4k_only", "the choice is previewed");
+                await SettledAsync();
+                await StayedAsync(before, "another choice of versions");
+                await KeyAsync(window, VirtualKey.Right, () => Body().Contains("\"versions\":\"has_4k\""), "only what has 4K");
+                section!.Call("ShowRefusals", new Dictionary<string, string> { ["versions"] = "Not on this server." });
+                await Until(() => IsShown(Find<FrameworkElement>(root, "TvScheduleVersionsError")), "a refusal stands at the choice");
+                section.Call("ShowRefusals", new Dictionary<string, string>());
+                section.Call("Discard");
+                await Until(() => !section.Is("Dirty") && Chosen("any"), "the stored choice is back");
+
+                var search = Get<TextBox>("TvScheduleSearch");
+                var skip = Get<RadioButton>("TvScheduleVersions_skip_4k_only");
+                // Space raises a real Click. Move focus away during Checked, before Click, so the
+                // radio cannot pass by keeping the keyboard focus it needed to receive Space.
+                var focusedSearch = false;
+                void FocusSearch(object sender, RoutedEventArgs args)
+                {
+                    search.Focus(FocusState.Keyboard);
+                    focusedSearch = FocusedId(root) == "TvScheduleSearch";
+                }
+                skip.IsTabStop = true;
+                skip.Focus(FocusState.Keyboard);
+                await Until(() => FocusedId(root) == "TvScheduleVersions_skip_4k_only", "the radio can receive Space");
+                skip.Checked += FocusSearch;
+                try
+                {
+                    await KeyAsync(window, VirtualKey.Space, () => focusedSearch && Chosen("skip_4k_only") && skip.FocusState == FocusState.Pointer, "the clicked choice takes pointer focus from the search");
+                }
+                finally { skip.Checked -= FocusSearch; }
+                await KeyAsync(window, VirtualKey.Right, () => Chosen("has_4k") && FocusedId(root) == "TvScheduleVersions_has_4k", "the arrow continues from the clicked choice");
+            });
+
             await Step("choosing how it plays", async () =>
             {
                 Open(Everything);

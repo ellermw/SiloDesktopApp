@@ -34,6 +34,7 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
     private readonly AdminTvScheduleTouch _touch = new();
     private readonly AdminTvSchedulePane _pane;
     private readonly AdminTvSchedulePanel _what, _how;
+    private readonly AdminTvScheduleVersions _versions;
     private readonly AdminTvScheduleSources _sources;
     private readonly AdminTvScheduleRules _rules;
     private readonly AdminTvScheduleEpisodes _episodes;
@@ -51,6 +52,7 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
         _zones = App.Services.GetService<LivePageSettings>();
         _section = new(api, context.Owner, context.ChannelId, context.StoredRule, context.Airing, context.Preset, Times());
         _pane = new(_section.Preview, _touch, () => _disposed ? null : _logos);
+        _versions = new(_section, _touch);
         _sources = new(_section, _touch);
         _rules = new(_section, api, context.Owner, _touch);
         _episodes = new(_section, _touch);
@@ -60,7 +62,7 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
         _episodesPart = Part(_episodes.Root);
         _what = new("TvScheduleWhat", new StackPanel
         {
-            Spacing = 16, Children = { AdminTvScheduleUi.Heading(Text.T("builder.what.title"), 16, AutomationHeadingLevel.Level2), Over(_sources.Root), Part(_rules.Root), _episodesPart },
+            Spacing = 16, Children = { AdminTvScheduleUi.Heading(Text.T("builder.what.title"), 16, AutomationHeadingLevel.Level2), _versions.Root, Over(_sources.Root), Part(_rules.Root), _episodesPart },
         });
         _how = new("TvScheduleHow", _order.Root);
         _inputs = new()
@@ -230,6 +232,7 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
     {
         if (_disposed) return;
         Kit.Show(_resave, _section.NeedsResave);
+        _versions.Draw();
         _sources.Draw();
         _rules.Draw();
         Kit.Show(_episodesPart, _section.ShowsEpisodes);

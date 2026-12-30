@@ -140,8 +140,9 @@ public sealed class AdminTvScheduleControllerTests
         Assert.False(section.ShowsEpisodes);
         section.ShowRefusals(new Dictionary<string, string>
         {
-            ["filter.groups[0].rules[1]"] = "Rule.", ["episodes.mentions[0]"] = "Words.", ["rotation.start"] = "Start.",
+            ["filter.groups[0].rules[1]"] = "Rule.", ["episodes.mentions[0]"] = "Words.", ["rotation.start"] = "Start.", ["versions"] = "Versions.",
         });
+        Assert.Equal("Versions.", section.VersionsRefusal);
         Assert.Equal(("Rule.", "Words.", "Start.", null), (section.RulesRefusal, section.EpisodesRefusal, section.Order.Refusal, section.SourcesRefusal));
         // A refused part is shown also where it would not be asked for.
         Assert.True(section.ShowsEpisodes);

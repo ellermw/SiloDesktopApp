@@ -778,6 +778,7 @@
     "src/SiloPlayer/Views/Admin/Tv/AdminTvScheduleSection.cs",
     "src/SiloPlayer/Views/Admin/Tv/AdminTvScheduleSources.cs",
     "src/SiloPlayer/Views/Admin/Tv/AdminTvScheduleUi.cs",
+    "src/SiloPlayer/Views/Admin/Tv/AdminTvScheduleVersions.cs",
     "src/SiloPlayer/Views/Admin/Tv/IAdminTvScheduleSection.cs",
     "src/SiloPlayer.Core/Api/AdminUsersApi.Guards.cs",
     "src/SiloPlayer.Core/Api/AdminUsersApi.cs",

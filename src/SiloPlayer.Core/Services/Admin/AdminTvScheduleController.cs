@@ -180,6 +180,7 @@ public sealed partial class AdminTvScheduleController : IDisposable
     /// <summary>A copy of the rules for the editor, which changes what it is given.</summary>
     public QueryDefinition CopyFilter() => Draft.Copy(Rule.Filter);
 
+    public void SetVersions(string versions) => Edit(Rule with { Versions = versions });
     public void SetMatchesAll(bool all) => Edit(Rule with { MatchesAll = all });
     public void SetSpecials(bool include) => Edit(Rule with { SkipsSpecials = !include });
     public void SetMentions(string typed)
