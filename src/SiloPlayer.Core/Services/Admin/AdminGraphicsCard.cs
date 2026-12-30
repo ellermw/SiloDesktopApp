@@ -17,12 +17,12 @@ public static class AdminGraphicsCard
     {
         var backends = hardware.DetectedBackends ?? [];
         if (hardware.Resolved != "none" || hardware.Source != "local" || backends.Any(backend => backend.Verified)) return null;
-        var cards = hardware.HostGpus ?? [];
+        var cards = hardware.HostGpus?.Where(card => !string.IsNullOrWhiteSpace(card?.Access)).ToArray() ?? [];
         var blocked = cards.Where(card => card.Access != "available").ToArray();
         // A card can fail its check because it was only half handed over: NVIDIA's needs more than its /dev/dri device. What is missing says more
         // then, unless the vendor has another card here that could have been the one.
         bool HalfShared(string? vendor) => vendor != null && blocked.Any(card => card.Vendor == vendor) && !cards.Any(card => card.Vendor == vendor && card.Access == "available");
-        if (backends.Any(backend => !backend.Skipped && !HalfShared(VendorOf(hardware, backend)))) return null;
+        if (backends.Any(backend => !backend.Skipped && !HalfShared(VendorOf(hardware.RenderDeviceDetails, cards, backend)))) return null;
         return blocked.Where(card => VendorOrder.Contains(card.Vendor))
             // An access this build does not know still means Silo cannot use the card.
             .OrderBy(card => Math.Max(0, Array.IndexOf(AccessOrder, card.Access))).ThenBy(card => Array.IndexOf(VendorOrder, card.Vendor))
@@ -30,13 +30,13 @@ public static class AdminGraphicsCard
     }
 
     /// <summary>Whose card a backend runs on, when that is certain.</summary>
-    private static string? VendorOf(AdminPlaybackHardware hardware, AdminPlaybackBackend backend)
+    private static string? VendorOf(AdminPlaybackDevice[]? devices, AdminPlaybackHostGpu[] cards, AdminPlaybackBackend backend)
     {
         if (backend.Backend == "nvenc") return "nvidia";
         if (backend.Backend == "qsv") return "intel";
         if (backend.Backend != "vaapi") return null;
         var path = string.IsNullOrEmpty(backend.Device) ? backend.Devices?.FirstOrDefault() : backend.Device;
-        var address = hardware.RenderDeviceDetails?.FirstOrDefault(device => device.Path == path)?.PciAddress;
-        return string.IsNullOrEmpty(address) ? null : hardware.HostGpus?.FirstOrDefault(card => card.PciAddress == address)?.Vendor;
+        var address = devices?.FirstOrDefault(device => device.Path == path)?.PciAddress;
+        return string.IsNullOrEmpty(address) ? null : cards.FirstOrDefault(card => card.PciAddress == address)?.Vendor;
     }
 }
