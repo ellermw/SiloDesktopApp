@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
@@ -118,10 +119,10 @@ internal static partial class AdminMonitorShellNativeFixture
         await Task.Delay(500);
         Check(failed.Failed && Says(failed, "Couldn\u2019t load Wrapped."), "a failed read says so");
         data.Wrapped.FailPeople = false;
-        var activity = Reads("/activity?");
+        var (activity, people) = (Reads("/activity?"), Reads("/people?"));
         Press(Descendants(failed.Shown!).OfType<Button>().Single());
         await WrappedNativeFixture.SettledAsync(failed);
-        Check(!failed.Failed && Reads("/activity?") == activity && Reads("limit=1") == 2, "Retry reads people again and keeps the activity");
+        Check(!failed.Failed && Reads("/activity?") == activity && Reads("/people?") == people + 1, "Retry reads people again and keeps the activity");
 
         // Another account role ends the story with the page.
         auth.SetCurrentUser(new SiloPlayer.Core.Models.Auth.UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
