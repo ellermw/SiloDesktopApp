@@ -56,7 +56,7 @@ public sealed partial class WrappedStoryView
         words.Margin = new(1.5 * rem);
         words.Visibility = Visibility.Collapsed;
         place.Children.Add(words);
-        var picture = new Border { CornerRadius = new(.9 * rem), Opacity = 0 };
+        var picture = new Border { CornerRadius = new(.9 * rem), Opacity = 0, FlowDirection = FlowDirection.LeftToRight };
         AutomationProperties.SetName(picture, card.Description);
         AutomationProperties.SetAccessibilityView(picture, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content);
         place.Children.Add(picture);

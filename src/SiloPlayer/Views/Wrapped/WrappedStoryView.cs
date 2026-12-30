@@ -442,7 +442,7 @@ public sealed partial class WrappedStoryView : UserControl
         }
         if (before.OfType<FrameworkElement>().LastOrDefault() is { } shown && ReferenceEquals(shown.Tag, picture)) return;
         var layer = new Grid { Width = m.Width, Height = 1.36 * m.Height, Tag = picture };
-        var image = new Border { Background = new ImageBrush { ImageSource = picture.Source, Stretch = Stretch.UniformToFill } };
+        var image = new Border { Background = new ImageBrush { ImageSource = picture.Source, Stretch = Stretch.UniformToFill }, FlowDirection = FlowDirection.LeftToRight };
         layer.Children.Add(image);
         // The side the words stand on is the darker one; a scene that fills the width is shaded evenly.
         layer.Children.Add(new Rectangle { Fill = WrappedMetrics.EvenShade(scene.Id) ? Solid(Fade(Night, .78)) : Gradient(new(0, 0), new(1, 0), (.12, Fade(Night, .94)), (.55, Fade(Night, .72)), (1, Fade(Night, .38))) });

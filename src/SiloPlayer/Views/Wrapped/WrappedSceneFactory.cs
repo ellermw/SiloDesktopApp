@@ -93,14 +93,8 @@ internal sealed partial class WrappedSceneFactory(WrappedMetrics m, WrappedArtwo
     private TextBlock Paragraph(string text, double? size = null, Brush? brush = null, int weight = 550)
         => Text(text, size ?? m.Paragraph, weight, brush ?? Soft, spacing: -.025);
 
-    private TextBlock Note(string text, double top)
-    {
-        var note = Text(text, m.Note, 400, Quiet, line: 1.5);
-        note.MaxWidth = 44 * Ch * m.Note;
-        note.HorizontalAlignment = HorizontalAlignment.Left;
-        note.Margin = new(0, top, 0, 0);
-        return note;
-    }
+    private FrameworkElement Note(string text, double top)
+        => new BalancedText(Text(text, m.Note, 400, Quiet, line: 1.5), 44 * Ch * m.Note, pretty: true) { HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, top, 0, 0) };
 
     /// <summary>The large name of a scene; the title's year goes below it.</summary>
     private StackPanel Stat(string text, double size, int? year = null, bool centered = false, double margin = .25)
@@ -543,8 +537,7 @@ internal sealed partial class WrappedSceneFactory(WrappedMetrics m, WrappedArtwo
             words.Children.Add(Text(habit.Label, m.Clamp(.85, m.Unit, 1.15), 700, Solid(BlueText)));
             if (habit.Figure != null) words.Children.Add(Hidden(Text(habit.Figure, Narrow ? 1.6 * Rem : m.Clamp(2, 4 * m.Unit, 4.75), 800, line: 1.1, spacing: -.045)));
             var line = Text(habit.Line, Narrow ? .95 * Rem : m.Clamp(1, 1.45 * m.Unit, 1.6), 550, line: Narrow ? 1.3 : 1.35, spacing: -.025);
-            line.Margin = new(0, .35 * Rem, 0, 0);
-            words.Children.Add(line);
+            words.Children.Add(new BalancedText(line, pretty: true) { HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, .35 * Rem, 0, 0) });
             if (habit.Item != null && PosterIfAny(habit.Item.PosterUrl, Math.Max(3.75 * Rem, Math.Min(8 * m.Unit, 14 * m.Tall))) is { } poster) { inside.Children.Add(poster); inside.Children.Add(At(words, 1)); }
             else { Grid.SetColumnSpan(words, 2); inside.Children.Add(words); }
             var card = new Border

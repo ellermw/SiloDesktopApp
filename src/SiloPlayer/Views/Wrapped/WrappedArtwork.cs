@@ -70,7 +70,8 @@ internal sealed class WrappedPoster : Grid
         if (picture != null)
         {
             paper.Child.Opacity = 0;
-            var image = new Border { CornerRadius = new(radius), Background = new ImageBrush { ImageSource = picture.Source, Stretch = Stretch.UniformToFill }, Opacity = picture.Ready ? 1 : 0 };
+            // A brush turns over with a right-to-left element; a picture must not.
+            var image = new Border { CornerRadius = new(radius), Background = new ImageBrush { ImageSource = picture.Source, Stretch = Stretch.UniformToFill }, Opacity = picture.Ready ? 1 : 0, FlowDirection = FlowDirection.LeftToRight };
             body.Children.Add(image);
             if (!picture.Ready) _ = RevealAsync(picture, image, paper.Child);
         }

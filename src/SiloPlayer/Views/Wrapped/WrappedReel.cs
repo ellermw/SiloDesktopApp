@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Controls;
-using Windows.Foundation;
 
 using Path = Microsoft.UI.Xaml.Shapes.Path;
 
@@ -20,7 +19,7 @@ internal sealed class WrappedReel : Canvas
         Children.Add(board);
 
         const string film = "M300 560 Q440 560 520 395 T910 250";
-        board.Children.Add(Film(film, Rim(new(300, 250), 610, 310), 44, null));
+        board.Children.Add(Film(film, Rim(), 44, null));
         board.Children.Add(Film(film, WrappedUi.Solid(WrappedUi.Night), 10, [1.1, 1.2]));
 
         var spin = new RotateTransform { CenterX = 300, CenterY = 300 };
@@ -60,12 +59,4 @@ internal sealed class WrappedReel : Canvas
     }
 
     private static LinearGradientBrush Rim() => WrappedUi.Gradient(new(0, 0), new(1, .65), (0, WrappedUi.BlueText), (.38, WrappedUi.Blue), (.72, WrappedUi.Red), (1, WrappedUi.Orange));
-
-    private static LinearGradientBrush Rim(Point at, double width, double height)
-    {
-        var brush = Rim();
-        brush.MappingMode = BrushMappingMode.Absolute;
-        (brush.StartPoint, brush.EndPoint) = (at, new(at.X + width, at.Y + .65 * height));
-        return brush;
-    }
 }

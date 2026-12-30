@@ -100,6 +100,7 @@ internal static class WrappedNativeFixture
             await Pass("the button, the keys and the overlay", () => OverlayAsync(client, auth, wire));
             await Pass("the invitation", () => InvitationAsync(client, auth, wire));
             await Pass("right to left", () => ArabicAsync(client));
+            await Pass("the mark", MarkAsync);
         }
         finally { slot.SetValue(null, original); }
     }
@@ -212,6 +213,14 @@ internal static class WrappedNativeFixture
                 Check((width, height) == (portrait ? (1080, 1350) : (2000, 1125)), $"the {name} {part} ticket is {width} by {height}.");
             }
         }
+    }
+
+    private static async Task MarkAsync()
+    {
+        await Task.Yield();
+        var log = System.IO.Path.Combine(Program.ResultDirectory, "errors.txt");
+        var failures = File.Exists(log) ? File.ReadAllLines(log).Where(line => line.Contains("wrapped_mark_unavailable", StringComparison.Ordinal) || line.Contains("wrapped_ticket_failed", StringComparison.Ordinal)).ToList() : [];
+        Check(failures.Count == 0, "every ticket carries the Silo mark" + (failures.Count == 0 ? "." : ": " + failures[0]));
     }
 
     private static async Task CardsAsync()

@@ -61,7 +61,14 @@ public sealed class WrappedOverlay
         void Settle(object sender, RoutedEventArgs args)
         {
             content.Loaded -= Settle;
-            focus?.Invoke()?.Focus(FocusState.Programmatic);
+            if (focus?.Invoke() is not { } first || first.Focus(FocusState.Programmatic)) return;
+            // The card is loaded before the buttons in it are.
+            void Late(object late, RoutedEventArgs loaded)
+            {
+                first.Loaded -= Late;
+                first.Focus(FocusState.Programmatic);
+            }
+            first.Loaded += Late;
         }
         content.Loaded += Settle;
         try { overlay._popup.IsOpen = true; }

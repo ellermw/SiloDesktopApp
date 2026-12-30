@@ -28,7 +28,7 @@ internal static class WrappedUi
     private const string ReplayIcon = "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5";
     private const string DownloadIcon = "M12 15V3 M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5";
     private const string PlayIcon = "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z";
-    internal const string ClapperIcon = "m12.296 3.464 3.02 3.956 M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z m3.18-5.724 3.1 3.899";
+    internal const string ClapperIcon = "m12.296 3.464 3.02 3.956 M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M6.18 5.276l3.1 3.899";
 
     internal static Color Rgb(uint value, byte alpha = 255) => Color.FromArgb(alpha, (byte)(value >> 16), (byte)(value >> 8), (byte)value);
     internal static Color Fade(Color color, double alpha) => Color.FromArgb((byte)Math.Round(255 * Math.Clamp(alpha, 0, 1)), color.R, color.G, color.B);
@@ -109,7 +109,9 @@ internal static class WrappedUi
         path.Stroke = brush;
         path.StrokeThickness = stroke;
         if (filled) path.Fill = brush;
-        return new Viewbox { Width = size, Height = size, IsHitTestVisible = false, Child = new Canvas { Width = 24, Height = 24, Children = { path } } };
+        // Only what points along the reading turns with it.
+        var direction = name is "left" or "right" or "replay" && AppStrings.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        return new Viewbox { Width = size, Height = size, IsHitTestVisible = false, FlowDirection = direction, Child = new Canvas { Width = 24, Height = 24, Children = { path } } };
     }
 
     /// <summary>A button in the story's own dress; <paramref name="primary"/> takes the theme's colour, as the web's does.</summary>
@@ -212,44 +214,64 @@ internal static class WrappedMotion
 
 /// <summary>
 /// One text whose lines come out about the same length (CSS <c>text-wrap: balance</c>): it takes the narrowest width that needs no
-/// further line.
+/// further line, and no word is ever cut for it. The milder kind (<c>pretty</c>) only keeps the last line from being a stray word.
 /// </summary>
 internal sealed class BalancedText : Panel
 {
     private readonly TextBlock _text;
     private readonly double _max;
-    private Size _asked;
+    private readonly bool _pretty;
+    private double _asked = -1;
     private Size _answer;
 
-    internal BalancedText(TextBlock text, double max = double.PositiveInfinity)
+    internal BalancedText(TextBlock text, double max = double.PositiveInfinity, bool pretty = false)
     {
-        _text = text;
-        _max = max;
+        (_text, _max, _pretty) = (text, max, pretty);
         Children.Add(text);
     }
-
-    internal TextBlock Block => _text;
 
     protected override Size MeasureOverride(Size available)
     {
         var width = Math.Min(available.Width, _max);
-        if (_asked.Width == width && _answer.Width > 0) { _text.Measure(_answer); return _answer; }
+        if (_asked == width) { _text.Measure(_answer); return _answer; }
+        var lines = _text.MaxLines;
+        _text.MaxLines = 0;
         var tall = Try(width);
-        if (!double.IsInfinity(width) && tall > _text.LineHeight * 1.5)
+        var chosen = width;
+        // A text that is cut short fills its lines instead.
+        if (!double.IsInfinity(width) && tall > _text.LineHeight * 1.5 && (lines == 0 || tall <= lines * _text.LineHeight + 1))
         {
-            var (low, high) = (width * .4, Math.Min(width, Math.Ceiling(_text.DesiredSize.Width) + 1));
-            while (high - low > Math.Max(2, _text.FontSize * .1))
-            {
-                var middle = (low + high) / 2;
-                if (Try(middle) > tall) low = middle;
-                else high = middle;
-            }
-            Try(high);
-            _answer = new(high, tall);
+            _text.TextWrapping = TextWrapping.WrapWholeWords;
+            bool Fits(double at) => Try(at) <= tall + .5 && _text.DesiredSize.Width <= at + .5;
+            if (Fits(width)) chosen = _pretty ? Pretty(width, tall, Fits) : Narrowest(width, Fits);
+            _text.TextWrapping = TextWrapping.Wrap;
         }
-        else _answer = _text.DesiredSize;
-        _asked = new(width, 0);
+        _text.MaxLines = lines;
+        Try(chosen);
+        _answer = new(chosen < width ? chosen : _text.DesiredSize.Width, _text.DesiredSize.Height);
+        _asked = width;
         return _answer;
+    }
+
+    private double Narrowest(double width, Func<double, bool> fits)
+    {
+        var (low, high) = (width * .3, width);
+        while (high - low > Math.Max(2, _text.FontSize * .1))
+        {
+            var middle = (low + high) / 2;
+            if (fits(middle)) high = middle;
+            else low = middle;
+        }
+        return Math.Min(width, Math.Ceiling(high) + 1);
+    }
+
+    private double Pretty(double width, double tall, Func<double, bool> fits)
+    {
+        Try(double.PositiveInfinity);
+        var (whole, before) = (_text.DesiredSize.Width, Math.Round(tall / _text.LineHeight) - 1);
+        if (whole - before * width > width / 3) return width;
+        var closer = whole / (before + 1 / 3d);
+        return closer < width && fits(closer) ? closer : width;
     }
 
     private double Try(double width)

@@ -210,12 +210,21 @@ public static class WrappedTicketPicture
     /// <summary>The mark, or null when it cannot be read: the ticket is still a ticket without it.</summary>
     private static CanvasSvgDocument? LoadMark(CanvasDevice device)
     {
-        try { return CanvasSvgDocument.LoadFromXml(device, File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Icons", "silo-mark.svg"))); }
-        catch (Exception error)
+        foreach (var name in new[] { "silo-mark.svg", "silo-mark-flat.svg" })
         {
-            LocalLog.AppendLine("errors.txt", $"wrapped_mark_unavailable | type={error.GetType().Name} | hresult=0x{error.HResult:X8}");
-            return null;
+            try
+            {
+                var svg = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Icons", name));
+                // Direct2D reads the drawing alone: no declaration of an encoding a string no longer has, no words about it.
+                svg = Regex.Replace(svg[svg.IndexOf("<svg", StringComparison.Ordinal)..], "<title>.*?</title>| role=\"[^\"]*\"| aria-label=\"[^\"]*\"", "", RegexOptions.Singleline).TrimEnd();
+                return CanvasSvgDocument.LoadFromXml(device, svg);
+            }
+            catch (Exception error)
+            {
+                LocalLog.AppendLine("errors.txt", $"wrapped_mark_unavailable | mark={name} | type={error.GetType().Name} | hresult=0x{error.HResult:X8}");
+            }
         }
+        return null;
     }
 
     // Win2D takes a font file by its path; without the bundled file Windows' own font stands in.
