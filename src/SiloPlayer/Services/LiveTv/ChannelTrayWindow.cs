@@ -134,7 +134,7 @@ internal sealed class ChannelTrayWindow
     private void OnStageChanged()
     {
         if (_closed) return;
-        if (_stage.Hwnd == IntPtr.Zero)
+        if (_stage.IsRetiring)
         {
             Close();
             return;
@@ -214,7 +214,7 @@ internal sealed class ChannelTrayWindow
         {
             // Back to the controls, which kept the button that opened it; never from under another app.
             var foreground = GetForegroundWindow();
-            if (hadFocus && _stage.Hwnd != IntPtr.Zero && (foreground == IntPtr.Zero || foreground == _hwnd || foreground == _stage.Hwnd || foreground == GetWindow(_stage.Hwnd, 4)))
+            if (hadFocus && !_stage.IsRetiring && _stage.Hwnd != IntPtr.Zero && (foreground == IntPtr.Zero || foreground == _hwnd || foreground == _stage.Hwnd || foreground == GetWindow(_stage.Hwnd, 4)))
                 SetForegroundWindow(_stage.Hwnd);
             Closed?.Invoke();
         }

@@ -366,7 +366,7 @@ public partial class PlayerService : IWatchCompanionHost
     private void OnCompanionVideoChanged()
     {
         if (_companionVideo is not { } video) return;
-        if (video.Hwnd == IntPtr.Zero) { RetireCompanionWindows(); return; }
+        if (video.IsRetiring) { RetireCompanionWindows(); return; }
         if (_companionPanel is { Shown: true } panel) panel.Place();
         if (_companionCard is { Shown: true } card) card.Place();
         // The scale and the frame decide between the card, one button and none. Visibility is known once this message is done.

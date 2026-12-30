@@ -303,7 +303,7 @@ public partial class PlayerService
     private void OnMarkerVideoChanged()
     {
         if (_markerVideo is not { } video) return;
-        if (video.Hwnd == IntPtr.Zero) { RetireMarkerEditor(); return; }
+        if (video.IsRetiring) { RetireMarkerEditor(); return; }
         if (_markerPanel is { Shown: true } panel) panel.Place();
         // Whether the video still shows is known once this message is done.
         if (_markersEdited) QueueMarkerEditor();

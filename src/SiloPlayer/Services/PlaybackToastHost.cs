@@ -41,9 +41,8 @@ internal sealed class PlaybackToastHost : IDisposable
 
     private void OnSurfaceChanged()
     {
-        // Dispose publishes a zero HWND before destroying the owner. Detach the
-        // XAML control and close its owned window before that native destruction.
-        if (_surface?.Hwnd == IntPtr.Zero && _dispatcher.HasThreadAccess)
+        // Detach the XAML control even if the renderer still holds the HWND.
+        if (_surface?.IsRetiring == true && _dispatcher.HasThreadAccess)
         {
             Refresh();
             return;
@@ -60,7 +59,7 @@ internal sealed class PlaybackToastHost : IDisposable
         if (_disposed) return;
         try
         {
-            if (_surface?.Hwnd == IntPtr.Zero)
+            if (_surface?.IsRetiring == true)
             {
                 _surface.SurfaceChanged -= OnSurfaceChanged;
                 _surface = null;

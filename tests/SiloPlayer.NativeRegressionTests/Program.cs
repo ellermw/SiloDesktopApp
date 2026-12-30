@@ -51,6 +51,7 @@ internal static class Program
                     new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
                 new RegressionApp();
             });
+            if (CompanionExitNativeFixture.Selected) CompanionExitNativeFixture.CheckLoopExited();
         }
         catch (Exception ex)
         {
@@ -101,6 +102,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (CompanionExitNativeFixture.Selected)
+        {
+            await CompanionExitNativeFixture.StartAsync();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_OTHER_WINDOW") == "panel")
         {
             try { await AppUpdateNativeFixture.RunPresentationPeerAsync(); }
