@@ -31,7 +31,7 @@ internal static partial class ArtworkMotionNativeFixture
         var catalog = new CatalogApi(client); var settings = new SettingsApi(client);
         using var spoilers = new EpisodeSpoilerPreferences(settings);
         using var events = new EventChannelClient(client, auth);
-        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "images"));
+        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "images"), resolveServerUrl: client.ResolveServerUrl);
         var navigation = new NavigationService();
         field.SetValue(null, new Services(previous, new()
         {
@@ -55,6 +55,10 @@ internal static partial class ArtworkMotionNativeFixture
             {
                 await WiderRefreshAsync(parent, wire);
                 await FirstMountCasesAsync(parent, wire, client, spoilers);
+                window.AppWindow.ResizeClient(new(1440, 900));
+                await RelativeArtworkAsync(parent, wire, 1440);
+                window.AppWindow.ResizeClient(new(600, 900));
+                await RelativeArtworkAsync(parent, wire, 600);
                 if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
                 return;
             }

@@ -21,7 +21,7 @@ public sealed class ImageServiceTests
                 return Task.FromResult(ImageResponse());
             }));
             var client = new SiloApiClient(http);
-            using var service = new ImageService(cacheDir);
+            using var service = new ImageService(cacheDir, resolveServerUrl: client.ResolveServerUrl);
             client.SetBaseUrl(server);
             var path = $"/api/v2/artwork/{kind}s/a.jpg?exp=1&sig=a%2Fb%2Bc";
             if (kind == "poster")
@@ -39,6 +39,60 @@ public sealed class ImageServiceTests
             client.SetBaseUrl("https://second.invalid");
             Assert.NotNull(await service.GetImageAsync("movie", kind, path, http));
             Assert.Equal(new[] { server + path, "https://second.invalid" + path }, requests);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
+    [Fact]
+    public async Task MissingRelativeArtworkIsScopedToItsServerAndExactLink()
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            const string path = "/api/v2/artwork/posters/a.jpg?sig=old";
+            var requests = new List<string>();
+            using var http = new HttpClient(new DelegateHandler((request, _) =>
+            {
+                requests.Add(request.RequestUri!.OriginalString);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }));
+            var client = new SiloApiClient(http);
+            using var service = new ImageService(cacheDir, resolveServerUrl: client.ResolveServerUrl);
+            Assert.Null(await service.GetImageAsync("movie", "poster", path, http));
+            Assert.False(service.IsKnownUnavailable("movie", "poster", path));
+            client.SetBaseUrl("https://first.invalid");
+            Assert.Null(await service.GetImageAsync("movie", "poster", path, http));
+            Assert.True(service.IsKnownUnavailable("movie", "poster", path));
+            Assert.True(service.IsKnownUnavailable("movie", "poster", client.BaseUrl + path));
+            Assert.False(service.IsKnownUnavailable("movie", "poster", path + "2"));
+            client.SetBaseUrl("https://second.invalid");
+            Assert.False(service.IsKnownUnavailable("movie", "poster", path));
+            Assert.Null(await service.GetImageDiskPathAsync("movie", "poster", path, http));
+            Assert.Equal(new[] { "https://first.invalid" + path, "https://second.invalid" + path }, requests);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
+    [Fact]
+    public async Task SignedAbsoluteArtworkBypassesResolutionAndInvalidPathsNeverDownload()
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            const string signed = "https://cdn.invalid/p%20a.jpg?sig=x%2By%2Fz%3D&v=3";
+            var requests = new List<string>();
+            using var http = new HttpClient(new DelegateHandler((request, _) =>
+            {
+                requests.Add(request.RequestUri!.OriginalString);
+                return Task.FromResult(ImageResponse());
+            }));
+            var client = new SiloApiClient(http);
+            client.SetBaseUrl("https://silo.invalid");
+            using var service = new ImageService(cacheDir, resolveServerUrl: client.ResolveServerUrl);
+            foreach (var path in new[] { "//other.invalid/a", @"/\other.invalid/a", "/api/v1/old" })
+                Assert.Null(await service.GetImageAsync("movie", "poster", path, http));
+            Assert.NotNull(await service.GetImageAsync("movie", "poster", signed, http));
+            Assert.Equal(signed, Assert.Single(requests));
         }
         finally { DeleteTempCacheDir(cacheDir); }
     }

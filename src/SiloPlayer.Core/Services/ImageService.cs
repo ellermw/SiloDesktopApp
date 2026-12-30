@@ -15,6 +15,7 @@ public class ImageService : IDisposable
     private readonly int _maxNegativeCacheEntries;
     private readonly long _maxImageBytes;
     private readonly TimeSpan _downloadTimeout;
+    private readonly Func<string?, string?>? _resolveServerUrl;
     private readonly object _memoryGate = new();
     private readonly Dictionary<string, LinkedListNode<(string Key, byte[] Bytes)>> _memoryCache = new();
     private readonly LinkedList<(string Key, byte[] Bytes)> _evictionOrder = new();
@@ -34,10 +35,12 @@ public class ImageService : IDisposable
         long maxDiskCacheBytes = 2L * 1024 * 1024 * 1024,
         int maxNegativeCacheEntries = 2048,
         long maxImageBytes = 64 * 1024 * 1024,
-        TimeSpan? downloadTimeout = null)
+        TimeSpan? downloadTimeout = null,
+        Func<string?, string?>? resolveServerUrl = null)
         : this(diskCacheDir, TimeProvider.System, true, maxMemoryCacheBytes, maxDiskCacheBytes,
             maxNegativeCacheEntries, maxImageBytes, downloadTimeout)
     {
+        _resolveServerUrl = resolveServerUrl;
     }
 
     internal ImageService(string diskCacheDir, TimeProvider clock, bool automaticMaintenance,
@@ -55,6 +58,23 @@ public class ImageService : IDisposable
 
     internal ArtworkDiskCache DiskCache => _diskCache;
 
+    // Resolve once per read, before any cache lookup. A server switch must not change the
+    // destination of a queued download or share a cached picture with the same path elsewhere.
+    private string? ArtworkAddress(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        if (url.StartsWith('/'))
+        {
+            // Only a path on the current server, never a network-path reference to another host.
+            if (url.StartsWith("//", StringComparison.Ordinal) || url.Contains('\\')) return null;
+            url = _resolveServerUrl?.Invoke(url);
+            if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var resolved) || resolved.Scheme is not ("http" or "https"))
+                return null;
+        }
+        // Do not parse and re-emit an absolute signed link.
+        return NativeApiRetirement.IsRetiredResource(url) ? null : url;
+    }
+
     /// <summary>Estimates readable, cache-shaped files outside the active linked cache. Does not verify ownership or change files.</summary>
     internal Task<(string TargetPath, string? ActiveDirectoryName, long CandidateBytes)?> ReviewLegacyArtworkStorageAsync()
         => Task.Run(_diskCache.ReviewLegacyStorage);
@@ -62,8 +82,8 @@ public class ImageService : IDisposable
     /// <summary>Records that artwork appeared in a current Continue Watching or Next Up row.</summary>
     public void ProtectProgressArtwork(string contentId, string imageType, string? url)
     {
-        if (!string.IsNullOrWhiteSpace(url) && !NativeApiRetirement.IsRetiredResource(url))
-            _diskCache.Protect(GetArtworkKey(contentId, imageType, url).FileName);
+        if (ArtworkAddress(url) is { } address)
+            _diskCache.Protect(GetArtworkKey(contentId, imageType, address).FileName);
     }
 
     public Task<byte[]?> GetImageAsync(string contentId, string imageType, string url, HttpClient http, CancellationToken ct = default)
@@ -73,8 +93,8 @@ public class ImageService : IDisposable
     public Task<byte[]?> GetImageAsync(string contentId, string imageType, string url, HttpClient http,
         string? serverBaseUrl, Action? onPresetRejected, CancellationToken ct = default)
     {
-        if (NativeApiRetirement.IsRetiredResource(url)) return Task.FromResult<byte[]?>(null);
-        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url, serverBaseUrl);
+        if (ArtworkAddress(url) is not { } address) return Task.FromResult<byte[]?>(null);
+        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, address, serverBaseUrl);
 
         // 1. Memory cache hit — synchronous fast path. No I/O, safe to run
         //    from any thread including the UI thread.
@@ -105,11 +125,11 @@ public class ImageService : IDisposable
                     }
                 }
 
-                var negativeCacheKey = BuildNegativeCacheKey(cacheKey, url);
+                var negativeCacheKey = BuildNegativeCacheKey(cacheKey, address);
                 if (IsNegativeCacheHit(negativeCacheKey))
                     return null;
 
-                var (downloadedPath, downloadedBytes) = await GetOrStartDownloadAsync(negativeCacheKey, fileName, url, http, ct,
+                var (downloadedPath, downloadedBytes) = await GetOrStartDownloadAsync(negativeCacheKey, fileName, address, http, ct,
                     serverBaseUrl: serverBaseUrl, onPresetRejected: onPresetRejected)
                     .ConfigureAwait(false);
                 if (downloadedBytes == null)
@@ -133,8 +153,8 @@ public class ImageService : IDisposable
 
     public bool IsKnownUnavailable(string contentId, string imageType, string url, string? serverBaseUrl)
     {
-        if (NativeApiRetirement.IsRetiredResource(url)) return true;
-        var key = BuildNegativeCacheKey(GetArtworkKey(contentId, imageType, url, serverBaseUrl).Key, url);
+        if (ArtworkAddress(url) is not { } address) return NativeApiRetirement.IsRetiredResource(url);
+        var key = BuildNegativeCacheKey(GetArtworkKey(contentId, imageType, address, serverBaseUrl).Key, address);
         lock (_negativeCacheSync)
             return IsNegativeCacheHit(key) && _missingImages.Contains(key);
     }
@@ -166,8 +186,8 @@ public class ImageService : IDisposable
     private Task<(string? Path, byte[]? Bytes)> GetImageSourceAsync(string contentId, string imageType, string url,
         HttpClient http, CancellationToken ct, bool waitForSharedDownload, bool allowMemory)
     {
-        if (NativeApiRetirement.IsRetiredResource(url)) return Task.FromResult<(string?, byte[]?)>(default);
-        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url);
+        if (ArtworkAddress(url) is not { } address) return Task.FromResult<(string?, byte[]?)>(default);
+        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, address);
 
         // All sync I/O (File.Exists) goes on the thread pool so the UI thread
         // never blocks on disk ops. Fast-path: if download is already inflight,
@@ -189,12 +209,12 @@ public class ImageService : IDisposable
                         return (Path.Combine(directory.Path, fileName), null);
                 }
 
-                var negativeCacheKey = BuildNegativeCacheKey(cacheKey, url);
+                var negativeCacheKey = BuildNegativeCacheKey(cacheKey, address);
                 if (IsNegativeCacheHit(negativeCacheKey))
                     return default;
 
                 ct.ThrowIfCancellationRequested();
-                var result = await GetOrStartDownloadAsync(negativeCacheKey, fileName, url, http, ct, waitForSharedDownload)
+                var result = await GetOrStartDownloadAsync(negativeCacheKey, fileName, address, http, ct, waitForSharedDownload)
                     .ConfigureAwait(false);
                 if (!allowMemory) return (result.Path, null);
                 if (result.Bytes != null) AddToMemoryCache(cacheKey, result.Bytes);
