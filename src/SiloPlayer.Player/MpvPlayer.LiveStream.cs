@@ -43,6 +43,7 @@ public sealed partial class MpvPlayer
     [
         .. LiveFileOptions.Where(option => option.Name is not ("demuxer-lavf-o" or "demuxer-max-back-bytes" or "sid")),
         ("demuxer-lavf-analyzeduration", "0.25"),
+        ("demuxer-lavf-o", "merge_pmt_versions=1"),
         ("demuxer-max-back-bytes", "0"),
         ("cache-on-disk", "no"),
         ("vid", "1"),

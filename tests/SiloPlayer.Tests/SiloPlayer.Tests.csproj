@@ -41,6 +41,7 @@
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveDirectRelay.cs" Link="Production\LiveDirectRelay.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveDirectRewind.cs" Link="Production\LiveDirectRewind.cs" />
     <Compile Include="..\SiloPlayer.NativeRegressionTests\LiveTvTransportStream.cs" Link="LiveTv\LiveTvTransportStream.cs" />
+    <Compile Include="..\SiloPlayer.NativeRegressionTests\LiveTvTransportStream.Broadcast.cs" Link="LiveTv\LiveTvTransportStream.Broadcast.cs" />
     <Compile Include="..\SiloPlayer.NativeRegressionTests\LiveTvCaptions.cs" Link="LiveTv\LiveTvCaptions.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveHlsProxy.Mp4.cs" Link="Production\LiveHlsProxy.Mp4.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveChannelPlayback.cs" Link="Production\LiveChannelPlayback.cs" />

@@ -12,6 +12,7 @@ namespace SiloPlayer.Services.LiveTv;
 
 public interface ILiveDirectRelay : ILiveRelay
 {
+    Task<string> StartAsync() => Task.FromResult(Start());
     bool HasCaptions { get; }
     void SetWindow(double seconds);
     /// <summary>A new local file at the requested media time. Null asks the server for live again.</summary>
@@ -49,6 +50,8 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
     private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentDictionary<int, Task> _clients = new();
     private TcpListener? _listener;
+    private int _port;
+    private Task _binding = Task.CompletedTask;
     private Task _previous = Task.CompletedTask, _accepting = Task.CompletedTask, _pumping = Task.CompletedTask;
     private Input? _input;
     private int _stopping;
@@ -95,6 +98,13 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
         if (previous is ILiveDirectRelay direct) _previous = direct.Stopped;
     }
 
+    public Task<string> StartAsync()
+    {
+        var start = Task.Run(Start);
+        _binding = start;
+        return start;
+    }
+
     public string Start()
     {
         ObjectDisposedException.ThrowIf(_stopping != 0, this);
@@ -103,6 +113,7 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
         try { listener.Start(); }
         catch { listener.Dispose(); Stop(); throw; }
         _listener = listener;
+        _port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _accepting = Task.Run(() => AcceptAsync(listener, _stop.Token));
         _pumping = Task.Run(() => PumpAsync(_stop.Token));
         return PlayAt(null);
@@ -110,11 +121,10 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
 
     public string PlayAt(double? seconds)
     {
-        var port = ((IPEndPoint)_listener!.LocalEndpoint).Port;
         var input = new Input($"/live/{_load}/stream.ts?k={Convert.ToHexString(RandomNumberGenerator.GetBytes(16))}", seconds);
         var previous = Interlocked.Exchange(ref _input, input);
         if (previous != null) _ = previous.Replaced.CancelAsync();
-        return $"http://127.0.0.1:{port}{input.Path}";
+        return $"http://127.0.0.1:{_port}{input.Path}";
     }
 
     public void SetWindow(double seconds)
@@ -135,11 +145,14 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
     {
         if (Interlocked.Exchange(ref _stopping, 1) != 0) return;
         _ = _stop.CancelAsync();
-        try { _listener?.Dispose(); } catch (SocketException) { }
         _ = Task.Run(async () =>
         {
             try
             {
+                // The viewer may move on before the worker has even bound the loopback socket.
+                try { await _binding.ConfigureAwait(false); }
+                catch (Exception) { /* The caller of StartAsync handles the failure. */ }
+                try { _listener?.Dispose(); } catch (SocketException) { }
                 await Task.WhenAll(_accepting, _pumping).ConfigureAwait(false);
                 await Task.WhenAll(_clients.Values).ConfigureAwait(false);
             }

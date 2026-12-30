@@ -43,6 +43,9 @@ internal static partial class LiveTvPlaybackNativeFixture
             new("f", "Arena Sports", "10", "teal", 170) { Program = "The Final", Refusal = (409, "tv_stream_limit_reached", "source") },
         ], await LogoAsync());
         await WatchAsync(server, viewer => viewer.RunAsync());
+        Require(!server.Calls.Any(call => call.Query.Contains("wait_seconds") || call.Query.Contains("release=")),
+            "A server without the capabilities was sent a new parameter.");
+        await RunDirectAsync();
     }
 
     /// <summary>A viewer signed in to this server, in the real shell.</summary>

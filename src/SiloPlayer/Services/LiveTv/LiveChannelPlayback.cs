@@ -195,7 +195,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         public ILiveRelay Relay { get; } = relay;
         /// <summary>mpv received a whole picture segment and no picture failure explains its loss.</summary>
         public bool PictureDelivered => Relay.PicturesSent > 0 && !Relay.PictureDeliveryFailed;
-        public string Url { get; } = url;
+        public string Url { get; set; } = url;
         /// <summary>It is the source's own HEVC.</summary>
         public bool Hevc { get; set; }
         public bool Direct => Relay is ILiveDirectRelay;
@@ -642,7 +642,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             relay = _deps.Relay(address, ++_loads, session);
             if (previous != null) relay.ContinueFrom(previous);
             relay.Raised += OnRelay;
-            url = relay.Start();
+            url = relay is ILiveDirectRelay ? "" : relay.Start();
         }
         catch (Exception error) when (error is System.Net.Sockets.SocketException or IOException or InvalidOperationException or ArgumentException)
         {
@@ -651,13 +651,17 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         }
         var load = _load = new(_loads, relay, url, _clock.NowMs) { Hevc = session.IsHevc };
         _lastWindow = SessionWindow;
-        AfterHold(() =>
+        void Submit(string local) => AfterHold(() =>
         {
             if (_load != load) return;
+            load.Url = local;
             load.Submitted = true;
             load.LastAdvanceMs = load.LastSampleMs = _clock.NowMs;
-            _surface.Load(url, load.Number, load.Direct);
+            _surface.Load(local, load.Number, load.Direct);
         });
+        if (relay is ILiveDirectRelay opening)
+            _clock.Observe(opening.StartAsync, Submit, _ => { if (_load == load) Fail(load, noPicture: true); });
+        else Submit(url);
         _sampler?.Dispose();
         _sampler = _clock.After(SampleMs, Sample);
         Publish();
@@ -827,7 +831,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private void OfLoad(Action<Loaded> run)
     {
         var load = _load;
-        if (load == null || !_surface.IsCurrentInput(load.Url)) return;
+        if (load is not { Submitted: true } || !_surface.IsCurrentInput(load.Url)) return;
         _clock.Post(() =>
         {
             if (_load == load) run(load);

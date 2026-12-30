@@ -248,6 +248,45 @@ public sealed class LiveDirectRelayTests
     }
 
     [Fact]
+    public void BroadcastProgramChoosesTheFirstPictureAndSoundAndReads608FromMpeg2()
+    {
+        var source = new LiveTvTransportStream(96, 64, 30) { Captions = LiveTvCaptions.Rolling("Weather report") };
+        var transport = new LiveDirectTransport(900_000);
+        var sample = source.Broadcast(900_000);
+        var cuts = transport.Scan(sample);
+        Assert.Equal(new LiveDirectFormat(2, 0x81), transport.Format);
+        Assert.True(transport.HasCaptions);
+        Assert.Equal(10, Assert.Single(cuts).Seconds);
+        Assert.Equal(11, transport.End, 5);
+        Assert.Equal(25, Read(sample).Of(Video).Length);
+    }
+
+    [Fact]
+    public void SplitProgramMapIgnoresDvbSubtitlesAndChoosesOnlyTheFirstAudioCodec()
+    {
+        const long wrap = 1L << 33;
+        var video = new LiveTvTransportStream(96, 64, 30);
+        var transport = new LiveDirectTransport(wrap - 3600);
+        var pat = video.Segment(90_000, 1)[..188];
+        // DVB subtitles, H.264, private AC-3 and AAC, in that order.
+        byte[] pmt = [0x02, 0xb0, 0x23, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0,
+            0x06, 0xe1, 3, 0xf0, 0, 0x1b, 0xe1, 0, 0xf0, 0,
+            0x06, 0xe1, 1, 0xf0, 2, 0x6a, 0, 0x0f, 0xe1, 2, 0xf0, 0, 0, 0, 0, 0];
+        transport.Scan(pat);
+        transport.Scan(Packet(4096, true, [0, .. pmt[..14]]));
+        Assert.Null(transport.Format);
+        transport.Scan(Packet(4096, false, pmt[14..]));
+        Assert.Equal(new LiveDirectFormat(0x1b, 0x81), transport.Format);
+        var first = transport.Scan(Packet(VideoPid, true, Pes(Video, wrap - 3600)));
+        Assert.Equal(188 * 3, Assert.Single(first).Tables.Length);
+        transport.Scan(Packet(VideoPid, true, Pes(Video, 0)));
+        Assert.Equal(wrap + 3600, transport.EndTicks);
+        // IDR without the optional random_access_indicator.
+        var idr = Packet(VideoPid, true, [.. Pes(Video, 90_000, size: 0), 0, 0, 1, 0x65]);
+        Assert.Single(transport.Scan(idr));
+    }
+
+    [Fact]
     public async Task NoWindowCreatesNoCacheEvenWithAnEntireBurst()
     {
         var source = new Broadcast(Sample(8));
@@ -287,7 +326,9 @@ public sealed class LiveDirectRelayTests
             {
                 Add(i);
                 Assert.InRange(store.Bytes, 400, 1000);
-                Assert.Equal(store.Bytes, directory.GetFiles().Sum(file => file.Length));
+                Assert.Equal(store.Bytes, store.LengthOnDisk);
+                Assert.Equal(store.Count, directory.GetFiles().Length);
+                Assert.Equal(400, store.Read(i * 400, bytes));
             }
             Assert.Equal(8, store.Start);
             store.Trim(10, 1);

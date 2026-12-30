@@ -28,6 +28,8 @@ internal sealed class LiveDirectRewind(string directory, long maximumBytes = Liv
     private readonly LinkedList<Piece> _pieces = [];
     private long _space;
     internal long Bytes { get; private set; }
+    // Directory entries on Windows may still report zero bytes until the last open handle closes.
+    internal long LengthOnDisk => _pieces.Sum(piece => RandomAccess.GetLength(piece.File));
     internal int Count => _pieces.Count;
     // The last piece is still open. It is readable on the way back up to the live stream.
     internal double? Start => Count > 1 ? _pieces.First!.Value.Start : null;
