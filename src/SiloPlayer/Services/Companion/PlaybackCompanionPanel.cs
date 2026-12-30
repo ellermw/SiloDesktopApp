@@ -153,6 +153,13 @@ internal sealed class PlaybackCompanionPanel : CompanionSurface
         _shownTab = null;
     }
 
+    // A window that closes does not unload its rows: what moves on them is stopped before it goes.
+    public override void Dispose()
+    {
+        Leave();
+        base.Dispose();
+    }
+
     protected override void OnLaidOut()
     {
         App.Services?.GetService<AccessibilityService>()?.ApplySavedToNew(_root);

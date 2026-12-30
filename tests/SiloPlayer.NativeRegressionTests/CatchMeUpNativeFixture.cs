@@ -311,6 +311,17 @@ internal static class CatchMeUpNativeFixture
         dialog = await DialogAsync(standing);
         await Until(() => Shows(dialog, "Writing up to 30:30…"), "Events of an earlier point do not say where the new one stands: " + string.Join('|', Words(dialog)));
         Check(SentenceText(dialog).Contains("The crew sail into the harbour"), "The stored events are not shown.");
+        // The light over the words is drawn frame by frame: nothing of it goes on once the dialog is closed.
+        var sweeping = Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpStandIn");
+        var motion = (bool)typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Helpers.SystemMotion", true)!
+            .GetProperty("AnimationsEnabled", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        await Task.Delay(200);
+        Check(Running(sweeping) == motion, "The waiting line does not follow the animation setting.");
+        await CloseAsync(standing, dialog);
+        Check(!Running(sweeping), "A closed dialog still draws its waiting line.");
+        Invoke(offer);
+        dialog = await DialogAsync(standing);
+        await Until(() => Shows(dialog, "Writing up to 30:30…"), "The dialog did not show the point again.");
         await Task.Delay(600);
         await MediaParityNativeFixture.CaptureAsync(Surface(dialog), "catch-up-writing-up-to.png");
         await SizeAsync(window, root, 460, 800);
@@ -323,6 +334,12 @@ internal static class CatchMeUpNativeFixture
         await CloseAsync(standing, dialog);
         await scope.LeaveAsync();
         Program.Log("PASS: events of an earlier point say where those of the resume point stand, while written and after a failure.");
+    }
+
+    private static bool Running(object part)
+    {
+        var frames = part.GetType().GetField("_frames", Private)!.GetValue(part)!;
+        return (bool)frames.GetType().GetProperty("Running", Private)!.GetValue(frames)!;
     }
 
     private static List<FrameworkElement> Arrivals(DependencyObject root)

@@ -371,6 +371,20 @@ internal static class WatchCompanionNativeFixture
                 await Until(() => !stage.Panel.Shown, "The panel did not close.");
                 at += 60;
             }
+            // A window that goes while a recap is still being written leaves nothing running behind it.
+            setting.SetValue(null, true);
+            await stage.PlayAtAsync(at);
+            server.Sections = _ => Server.Make(Server.State("preparing"));
+            stage.Session.Reload();
+            await stage.OpenAsync(CompanionTab.Previously);
+            await Until(() => Recap(stage) is { } shown && Flag(shown, "Waiting"), "The wait did not show before the window went.");
+            var left = Recap(stage)!;
+            var frames = Get(left, "_frames")!;
+            await Until(() => Get(frames, "Running") is true, "The waiting rows do not move.");
+            Call(stage.Service, "RetireCompanionWindows");
+            Require(Get(frames, "Running") is false && !Flag(left, "Waiting"), "A closed panel still draws its waiting rows.");
+            stage.Session.Close();
+
             server.Sections = Server.Ready;
             stage.Session.Reload();
             Program.Log("PASS: the panel holds a recap's place while it is written, its rows arrive one by one (and swap with animations off), "
