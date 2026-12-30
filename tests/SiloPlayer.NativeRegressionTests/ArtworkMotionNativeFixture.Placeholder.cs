@@ -56,8 +56,15 @@ internal static partial class ArtworkMotionNativeFixture
         {
             gate.TrySetResult();
             wire.LargePoster = null;
+            // WinUI clears IsLoaded before the cards unsubscribe from the fixture's services.
+            var detached = 0;
+            foreach (FrameworkElement child in new FrameworkElement[] { home, library, hero })
+            {
+                if (!child.IsLoaded) detached++;
+                else child.Unloaded += (_, _) => detached++;
+            }
             parent.Children.Remove(host);
-            await Until(() => !host.IsLoaded);
+            await Until(() => detached == 3);
         }
     }
 
