@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls.Live;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services.LiveTv;
@@ -31,6 +33,7 @@ public sealed partial class MainWindow
     private long _liveDockPaneModeToken;
     private long _liveDockPaneVisibilityToken;
     private int _liveOverlayCount;
+    private long _liveDockPaneRenderingUntil;
 
     private void SyncLiveDock(PlayerState state)
     {
@@ -43,7 +46,7 @@ public sealed partial class MainWindow
         CloseLiveDock();
         var bar = _liveDockBar = new LiveDockBar();
         _liveDockChannel = channel;
-        _liveDockPaneOver = IsLiveDockOverlayPane && NavView.IsPaneOpen;
+        _liveDockPaneOver = NavView.IsPaneOpen && NavView.PaneDisplayMode != NavigationViewPaneDisplayMode.Left;
         bar.PlayPausePressed += _playerService.RequestUserPauseToggle;
         bar.ReturnPressed += _playerService.Expand;
         bar.StopPressed += StopLiveDock;
@@ -54,9 +57,10 @@ public sealed partial class MainWindow
         };
         RootGrid.SizeChanged += OnLiveDockWindowSized;
         NavView.PaneOpening += OnLiveDockPaneOpening;
+        NavView.PaneOpened += OnLiveDockPaneSettled;
         NavView.PaneClosed += OnLiveDockPaneClosed;
         _liveDockPaneModeToken = NavView.RegisterPropertyChangedCallback(NavigationView.PaneDisplayModeProperty, OnLiveDockPaneModeChanged);
-        _liveDockPaneVisibilityToken = NavView.RegisterPropertyChangedCallback(NavigationView.IsPaneVisibleProperty, OnLiveDockPaneModeChanged);
+        _liveDockPaneVisibilityToken = NavView.RegisterPropertyChangedCallback(NavigationView.IsPaneVisibleProperty, (_, _) => FollowLiveDockPaneComposition());
         channel.DockChanged += ShowLiveDock;
         _playerService.PauseChanged += OnLiveDockPauseChanged;
         _liveDockKeys = OnLiveDockKeyDown;
@@ -68,6 +72,7 @@ public sealed partial class MainWindow
         // The keys may still be the video window's, which is a small picture now.
         if (_playerService.IsPlaybackSurfaceForeground) Activate();
         if (_playerService.LiveDockGuide is { } browse) OpenLiveDockGuide(browse);
+        FollowLiveDockPaneComposition();
     }
 
     private void CloseLiveDock()
@@ -78,9 +83,11 @@ public sealed partial class MainWindow
         if (_liveDockChannel is { } channel) channel.DockChanged -= ShowLiveDock;
         _liveDockChannel = null;
         _liveDockPlaced = null;
+        StopFollowingLiveDockPaneComposition();
         bar.LayoutUpdated -= OnLiveDockLayout;
         RootGrid.SizeChanged -= OnLiveDockWindowSized;
         NavView.PaneOpening -= OnLiveDockPaneOpening;
+        NavView.PaneOpened -= OnLiveDockPaneSettled;
         NavView.PaneClosed -= OnLiveDockPaneClosed;
         NavView.UnregisterPropertyChangedCallback(NavigationView.PaneDisplayModeProperty, _liveDockPaneModeToken);
         NavView.UnregisterPropertyChangedCallback(NavigationView.IsPaneVisibleProperty, _liveDockPaneVisibilityToken);
@@ -148,25 +155,49 @@ public sealed partial class MainWindow
 
     private void OnLiveDockPaneModeChanged(DependencyObject sender, DependencyProperty property)
     {
-        // A hidden or desktop pane can no longer cover the slot, even if WinUI omits PaneClosed during the mode change.
-        if (!IsLiveDockOverlayPane) _liveDockPaneOver = false;
+        // Inline needs no PaneClosed. Otherwise keep covering until the closing animation finishes.
+        if (NavView.PaneDisplayMode == NavigationViewPaneDisplayMode.Left) _liveDockPaneOver = false;
         else if (NavView.IsPaneOpen) _liveDockPaneOver = true;
         PlaceLiveDockPicture();
+        FollowLiveDockPaneComposition();
     }
 
-    // The desktop rail settles closed and the expanded desktop pane is inline. Only the mobile pane overlays the slot.
-    private bool IsLiveDockOverlayPane => NavView.IsPaneVisible && NavView.PaneDisplayMode == NavigationViewPaneDisplayMode.LeftMinimal;
+    private void FollowLiveDockPaneComposition()
+    {
+        if (_liveDockBar == null) return;
+        // SplitView moves the content in composition after XAML's last LayoutUpdated.
+        // Follow that short transition too so the separate HWND reaches the final slot.
+        if (_liveDockPaneRenderingUntil == 0) CompositionTarget.Rendering += OnLiveDockPaneRendering;
+        _liveDockPaneRenderingUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+    }
+
+    private void OnLiveDockPaneRendering(object? sender, object args)
+    {
+        PlaceLiveDockPicture();
+        if (Stopwatch.GetTimestamp() >= _liveDockPaneRenderingUntil) StopFollowingLiveDockPaneComposition();
+    }
+
+    private void StopFollowingLiveDockPaneComposition()
+    {
+        if (_liveDockPaneRenderingUntil == 0) return;
+        CompositionTarget.Rendering -= OnLiveDockPaneRendering;
+        _liveDockPaneRenderingUntil = 0;
+    }
 
     private void OnLiveDockPaneOpening(NavigationView sender, object args)
     {
-        _liveDockPaneOver = IsLiveDockOverlayPane;
+        _liveDockPaneOver = sender.PaneDisplayMode != NavigationViewPaneDisplayMode.Left;
         PlaceLiveDockPicture();
+        FollowLiveDockPaneComposition();
     }
+
+    private void OnLiveDockPaneSettled(NavigationView sender, object args) => FollowLiveDockPaneComposition();
 
     private void OnLiveDockPaneClosed(NavigationView sender, object args)
     {
         _liveDockPaneOver = false;
         PlaceLiveDockPicture();
+        FollowLiveDockPaneComposition();
     }
 
     private void OpenLiveDockGuide(string browse)
@@ -217,6 +248,7 @@ public sealed partial class MainWindow
     {
         _liveDockNavigation++;
         CloseLiveDockGuide();
+        FollowLiveDockPaneComposition();
     }
 
     private async void StopLiveDock()
