@@ -183,9 +183,11 @@ public sealed class LiveDirectRelayTests
     }
 
     [Theory]
-    [InlineData(20_000)]
-    [InlineData(60_000)]
-    public async Task IdleTimeoutOrSleepAfterHealthyPlaybackKeepsTheTimeline(int gapMs)
+    [InlineData(20_000, 0)]
+    [InlineData(60_000, 0)]
+    [InlineData(20_000, 3)]
+    [InlineData(60_000, 3)]
+    public async Task IdleTimeoutOrSleepAfterHealthyPlaybackKeepsTheTimeline(int gapMs, int failedRedials)
     {
         var clock = new Clock();
         var first = Sample(12);
@@ -196,11 +198,18 @@ public sealed class LiveDirectRelayTests
             if (gapMs == 20_000) throw new OperationCanceledException();
             throw new IOException("Socket lost during sleep");
         });
-        await using var kit = new Kit(number => Body(number == 1 ? air : new Broadcast(next)), time: clock);
+        await using var kit = new Kit(number =>
+        {
+            if (number == 1) return Body(air);
+            if (number <= 1 + failedRedials) throw new HttpRequestException("Network not ready");
+            return Body(new Broadcast(next));
+        }, time: clock);
         using var stream = await kit.Player.GetStreamAsync(kit.Url);
         var times = Read(await ReadAsync(stream, first.Length + next.Length));
         Assert.Equal(Enumerable.Range(0, 325).Select(i => 900_000 + 3600L * i), times.Of(Video));
-        Assert.Equal(2, kit.Server.Requests.Count);
+        Assert.False(kit.Over.IsCompleted);
+        Assert.Equal(2 + failedRedials, kit.Server.Requests.Count);
+        Assert.Equal(new[] { 500d, 1000, 2000, 2000 }.Take(1 + failedRedials), clock.Waits.Select(delay => delay.TotalMilliseconds));
         Assert.Equal(10, kit.Relay.Window!.Start, 4);
     }
 

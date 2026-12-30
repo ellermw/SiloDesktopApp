@@ -197,9 +197,18 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
             var failures = 0;
             long? failingSince = null;
             TimeSpan Backoff() => TimeSpan.FromMilliseconds(500 << Math.Min(failures++, 2));
+            TimeSpan DialTimeout(long now) => failingSince is { } since
+                ? TimeSpan.FromSeconds(15) - _time.GetElapsedTime(since, now)
+                : TimeSpan.FromSeconds(20);
             while (!ct.IsCancellationRequested)
             {
-                var lastProgress = _time.GetTimestamp();
+                var dialStarted = _time.GetTimestamp();
+                var timeout = DialTimeout(dialStarted);
+                if (timeout <= TimeSpan.Zero)
+                {
+                    Raise(LiveRelayEvent.NoPicture);
+                    return;
+                }
                 var opened = false;
                 var interrupted = false;
                 using var reading = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -208,7 +217,7 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                 {
                     var token = reading.Token;
                     using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    idle.CancelAfter(TimeSpan.FromSeconds(20));
+                    idle.CancelAfter(timeout);
                     using var response = await PlaybackDeliveryHttp.SendAsync(_http, _stream,
                         target => PlaybackDeliveryHttp.CreateRequest(HttpMethod.Get, target, _origin), idle.Token).ConfigureAwait(false);
                     idle.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -298,7 +307,6 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                             {
                                 failures = 0;
                                 failingSince = null;
-                                lastProgress = received;
                             }
                             _ticks = media.EndTicks;
                             if (elapsed <= 10) _holdBack = Math.Max(_holdBack, carried + (_ticks - first) / (double)TicksPerSecond - elapsed);
@@ -334,13 +342,14 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                     while (ends.TryPeek(out var at) && _time.GetElapsedTime(at, now).TotalSeconds >= 60) ends.Dequeue();
                     ends.Enqueue(now);
                 }
-                if (ends.Count >= 3 || failingSince is { } since && _time.GetElapsedTime(since, now).TotalSeconds >= 15)
+                if (ends.Count >= 3 || DialTimeout(now) <= TimeSpan.Zero)
                 {
                     Raise(LiveRelayEvent.NoPicture);
                     return;
                 }
-                // Always redial once, even if the first timeout alone exceeded the failure window.
-                if (interrupted) failingSince ??= lastProgress;
+                // Sleep or an idle read before a broken stream is detected isn't a failed dial.
+                // Count an unsuccessful initial dial, but leave at least ten seconds for retries.
+                if (interrupted) failingSince ??= opened ? now : Math.Max(dialStarted, now - 5 * _time.TimestampFrequency);
                 await Task.Delay(interrupted ? Backoff() : TimeSpan.FromMilliseconds(500), _time, ct).ConfigureAwait(false);
             }
         }
