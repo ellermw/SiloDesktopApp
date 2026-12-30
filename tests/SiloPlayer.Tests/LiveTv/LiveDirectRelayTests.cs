@@ -1,0 +1,333 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Services.LiveTv;
+using static SiloPlayer.Tests.LiveTv.LiveTsFixture;
+
+namespace SiloPlayer.Tests.LiveTv;
+
+public sealed class LiveDirectRelayTests
+{
+    private static readonly Uri Source = new("https://server.test/api/v2/tv/live/s/THE-GRANT/stream.ts");
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
+    private sealed class Clock : TimeProvider
+    {
+        private long _ms;
+        public ConcurrentQueue<TimeSpan> Waits { get; } = new();
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Interlocked.Read(ref _ms);
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(GetTimestamp());
+        public void Pass(long ms) => Interlocked.Add(ref _ms, ms);
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan due, TimeSpan period)
+        {
+            Waits.Enqueue(due);
+            Pass((long)due.TotalMilliseconds);
+            return base.CreateTimer(callback, state, TimeSpan.Zero, period);
+        }
+    }
+
+    private sealed class Server(Func<int, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public ConcurrentQueue<HttpRequestMessage> Requests { get; } = new();
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests.Enqueue(request);
+            var answer = respond(Requests.Count);
+            answer.RequestMessage = request;
+            return Task.FromResult(answer);
+        }
+    }
+
+    /// <summary>A body which stays open after sending these packets, like a tuner on the air.</summary>
+    private sealed class Broadcast(byte[] bytes, Action? read = null, int block = 64 * 1024) : MemoryStream(bytes)
+    {
+        public bool Closed { get; private set; }
+        public TaskCompletionSource Drained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            var count = await base.ReadAsync(buffer[..Math.Min(buffer.Length, block)], ct);
+            if (count != 0)
+            {
+                read?.Invoke();
+                return count;
+            }
+            Drained.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return 0;
+        }
+        protected override void Dispose(bool disposing)
+        {
+            Closed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    private static HttpResponseMessage Body(Stream stream) => new(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+    private static HttpResponseMessage Body(byte[] bytes) => Body(new MemoryStream(bytes));
+    private static byte[] Sample(int count = 1, bool captions = false)
+    {
+        var video = new LiveTvTransportStream(96, 64, 40) { Captions = captions ? LiveTvCaptions.Rolling("At the game") : null };
+        return [.. Enumerable.Range(0, count).SelectMany(i => video.Segment(126_000 + i * 90_000L, 25))];
+    }
+
+    private sealed class Kit : IAsyncDisposable
+    {
+        public readonly Server Server;
+        public readonly LiveDirectRelay Relay;
+        public readonly string Cache = Path.Combine(Path.GetTempPath(), $"silo-direct-{Guid.NewGuid():N}");
+        public readonly string Url;
+        public readonly HttpClient Player = new() { Timeout = Deadline };
+        private readonly TaskCompletionSource<LiveRelayEvent> _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<LiveRelayEvent> Over => _over.Task.WaitAsync(Deadline);
+        public Kit(Func<int, HttpResponseMessage> answer, double seconds = 300, TimeProvider? time = null)
+        {
+            Server = new(answer);
+            Relay = new(Source, 7, seconds, () => Cache, new Uri("https://server.test"), Server, time);
+            Relay.Raised += (_, what) =>
+            {
+                if (what is not (LiveRelayEvent.Advanced or LiveRelayEvent.Captions)) _over.TrySetResult(what);
+            };
+            Url = Relay.Start();
+        }
+        public async ValueTask DisposeAsync()
+        {
+            Relay.Stop();
+            Player.Dispose();
+            await Relay.Stopped.WaitAsync(Deadline);
+            if (Directory.Exists(Cache))
+            {
+                Assert.Empty(Directory.EnumerateFileSystemEntries(Cache));
+                Directory.Delete(Cache);
+            }
+        }
+    }
+
+    private static async Task<byte[]> ReadAsync(Stream stream, int bytes)
+    {
+        var buffer = new byte[bytes];
+        using var until = new CancellationTokenSource(Deadline);
+        await stream.ReadExactlyAsync(buffer, until.Token);
+        return buffer;
+    }
+
+    [Theory]
+    [InlineData(410, LiveRelayEvent.SessionGone)]
+    [InlineData(404, LiveRelayEvent.DirectUnavailable)]
+    [InlineData(405, LiveRelayEvent.DirectUnavailable)]
+    [InlineData(501, LiveRelayEvent.DirectUnavailable)]
+    public async Task ReadsTheReasonOrFallsBackAsTheStreamStatusRequires(int status, LiveRelayEvent expected)
+    {
+        await using var kit = new Kit(_ => new((HttpStatusCode)status));
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(expected, await kit.Over);
+        Assert.Single(kit.Server.Requests);
+    }
+
+    [Fact]
+    public async Task ServiceUnavailableHonorsBothKindsOfRetryAfterWithoutCountingEnds()
+    {
+        var clock = new Clock();
+        await using var kit = new Kit(number =>
+        {
+            if (number == 5) return new(HttpStatusCode.Gone);
+            var answer = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            answer.Headers.RetryAfter = number % 2 == 0
+                ? new RetryConditionHeaderValue(clock.GetUtcNow().AddSeconds(4))
+                : new RetryConditionHeaderValue(TimeSpan.FromSeconds(3));
+            return answer;
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(LiveRelayEvent.SessionGone, await kit.Over);
+        Assert.Equal([3d, 4, 3, 4], clock.Waits.Select(delay => delay.TotalSeconds));
+    }
+
+    [Theory]
+    [InlineData(59_999, 3)]
+    [InlineData(60_001, 5)]
+    public async Task ThreeEndsInARollingMinuteGiveUpOnDirect(long pause, int requests)
+    {
+        var clock = new Clock();
+        await using var kit = new Kit(number =>
+        {
+            if (number == 3) clock.Pass(pause);
+            return Body(Array.Empty<byte>());
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(LiveRelayEvent.NoPicture, await kit.Over);
+        Assert.Equal(requests, kit.Server.Requests.Count);
+    }
+
+    [Fact]
+    public async Task APlainStreamStartsWithTheFirstPacketAndAClockResetDoesNotLoseTimeOrSound()
+    {
+        var sample = Sample(captions: true);
+        var broadcast = new Broadcast(sample, block: 127);
+        await using var kit = new Kit(number => number == 1 ? Body([.. sample, 0x47, 0]) : Body(broadcast));
+        Assert.DoesNotContain("THE-GRANT", kit.Url);
+        using var missing = await kit.Player.GetAsync(kit.Url.Split('?')[0]);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        using var head = await kit.Player.SendAsync(new(HttpMethod.Head, kit.Url));
+        Assert.True(head.IsSuccessStatusCode);
+        Assert.Empty(kit.Server.Requests);
+        using var request = new HttpRequestMessage(HttpMethod.Get, kit.Url);
+        request.Headers.Range = new(200, null);
+        using var response = await kit.Player.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        Assert.Null(response.Content.Headers.ContentLength);
+        using var player = await response.Content.ReadAsStreamAsync();
+        var bytes = await ReadAsync(player, 2 * sample.Length);
+        var times = Read(bytes);
+        Assert.Equal(Enumerable.Range(0, 50).Select(i => 900_000 + 3600L * i), times.Of(Video));
+        Assert.Equal(900_000, times.Of(Audio)[0]);
+        Assert.Equal(855_000, times.Clocks[0].Ticks);
+        Assert.True(kit.Relay.HasCaptions);
+        Assert.Equal(2, kit.Server.Requests.Count);
+        Assert.All(kit.Server.Requests, asked =>
+        {
+            Assert.Equal(HttpMethod.Get, asked.Method);
+            Assert.Equal(Source, asked.RequestUri);
+            Assert.Null(asked.Headers.Range);
+            Assert.Null(asked.Headers.Authorization);
+            Assert.False(asked.Headers.Contains("Cookie"));
+        });
+        Assert.Equal(12, kit.Relay.Window!.End, 4);
+        Assert.True(kit.Relay.PicturesSent > 0);
+    }
+
+    [Theory]
+    [InlineData(12, 0x02)]
+    [InlineData(17, 0x81)]
+    public async Task AChangeOfFirstVideoOrAudioCodecRequiresANewDecoder(int index, byte codec)
+    {
+        var sample = Sample();
+        var changed = sample.ToArray();
+        changed[188 + 5 + index] = codec;
+        await using var kit = new Kit(number => Body(number == 1 ? sample : changed));
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(LiveRelayEvent.EpochRetired, await kit.Over);
+        Assert.Equal(2, kit.Server.Requests.Count);
+    }
+
+    [Fact]
+    public async Task PausedForAMinuteStillReadsAndRewindOpensNoNewUpstreamButLiveDoes()
+    {
+        var clock = new Clock();
+        var air = new Broadcast(Sample(68), () => clock.Pass(1000), 16 * 1024);
+        var next = new Broadcast(Sample(3));
+        var overlapped = false;
+        await using var kit = new Kit(number =>
+        {
+            if (number == 1) return Body(air);
+            overlapped |= !air.Closed;
+            return Body(next);
+        }, seconds: 60, time: clock);
+        using var first = await kit.Player.GetStreamAsync(kit.Url);
+        // The viewer takes no more bytes from the local response.
+        await air.Drained.Task.WaitAsync(Deadline);
+        Assert.True(clock.GetTimestamp() >= 60_000);
+        Assert.Single(kit.Server.Requests);
+        Assert.False(kit.Relay.HasCaptions);
+        var window = Assert.IsType<LiveWindow>(kit.Relay.Window);
+        Assert.Equal(78, window.End, 4);
+        Assert.Equal(18, window.Start, 4);
+        Assert.InRange(Directory.EnumerateFiles(kit.Cache).Count(), 59, 60);
+        using var back = await kit.Player.GetStreamAsync(kit.Relay.PlayAt(38.5));
+        var open = Read(await ReadAsync(back, 188 * 3));
+        Assert.Equal(38 * 90_000, open.Of(Video)[0]);
+        Assert.Single(kit.Server.Requests);
+        using var live = await kit.Player.GetStreamAsync(kit.Relay.PlayAt(null));
+        await next.Drained.Task.WaitAsync(Deadline);
+        Assert.False(overlapped);
+        Assert.Equal(2, kit.Server.Requests.Count);
+        Assert.Equal(78 * 90_000, Read(await ReadAsync(live, 188 * 3)).Of(Video)[0]);
+        kit.Relay.Stop();
+        await kit.Relay.Stopped.WaitAsync(Deadline);
+        Assert.True(next.Closed);
+        Assert.Empty(Directory.EnumerateFiles(kit.Cache));
+    }
+
+    [Fact]
+    public async Task NoWindowCreatesNoCacheEvenWithAnEntireBurst()
+    {
+        var source = new Broadcast(Sample(8));
+        await using var kit = new Kit(_ => Body(source), seconds: 0);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        await source.Drained.Task.WaitAsync(Deadline);
+        Assert.False(Directory.Exists(kit.Cache));
+        Assert.Equal(8, kit.Relay.Window!.HoldBack!.Value, 0);
+        Assert.Equal(10, kit.Relay.Window.Start, 0);
+    }
+
+    [Fact]
+    public async Task RevokingRewindDoesNotWaitForAnotherPacket()
+    {
+        var source = new Broadcast(Sample(8));
+        await using var kit = new Kit(_ => Body(source));
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        await source.Drained.Task.WaitAsync(Deadline);
+        Assert.NotEmpty(Directory.EnumerateFiles(kit.Cache));
+        kit.Relay.SetWindow(0);
+        using var until = new CancellationTokenSource(Deadline);
+        while (Directory.EnumerateFiles(kit.Cache).Any()) await Task.Delay(10, until.Token);
+        Assert.False(source.Closed);
+    }
+
+    [Fact]
+    public void TheStoreHasAbsoluteByteAndTimeLimitsAndCannotFillTheLastSpaceOnDisk()
+    {
+        var directory = Directory.CreateTempSubdirectory("silo-direct-");
+        try
+        {
+            var space = long.MaxValue;
+            using var store = new LiveDirectRewind(directory.FullName, 1000, () => space);
+            byte[] bytes = new byte[400];
+            void Add(int i) => store.Append(i * 400, bytes, [new LiveDirectCut(0, i, [])], i + 1, 60);
+            for (var i = 0; i < 10; i++)
+            {
+                Add(i);
+                Assert.InRange(store.Bytes, 400, 1000);
+                Assert.Equal(store.Bytes, directory.GetFiles().Sum(file => file.Length));
+            }
+            Assert.Equal(8, store.Start);
+            store.Trim(10, 1);
+            Assert.Equal(1, store.Count);
+            Assert.Equal(400, store.Bytes);
+            space = 5_000_000;
+            Add(10);
+            Assert.Equal(0, store.Bytes);
+            Assert.Empty(directory.GetFiles());
+            space = long.MaxValue;
+            Add(11);
+            Assert.Single(directory.GetFiles());
+            store.Trim(12, 0);
+            Assert.Empty(directory.GetFiles());
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void StartupAndExitRemoveOnlyAbandonedRewindFiles()
+    {
+        var directory = Directory.CreateTempSubdirectory("silo-direct-");
+        try
+        {
+            var abandoned = Path.Combine(directory.FullName, Guid.NewGuid().ToString("N") + ".ts");
+            var another = Path.Combine(directory.FullName, "movie.ts");
+            File.WriteAllBytes(abandoned, [1]);
+            File.WriteAllBytes(another, [2]);
+            using (var active = new LiveDirectRewind(directory.FullName))
+            {
+                active.Append(0, [1], [new LiveDirectCut(0, 10, [])], 11, 300);
+                LiveDirectRewind.Clear(directory.FullName);
+                Assert.False(File.Exists(abandoned));
+                Assert.True(File.Exists(another));
+                Assert.Equal(2, directory.GetFiles().Length);
+            }
+            Assert.Equal(another, Assert.Single(directory.GetFiles()).FullName);
+            LiveDirectRewind.Clear(directory.FullName);
+            Assert.True(File.Exists(another));
+        }
+        finally { directory.Delete(true); }
+    }
+}

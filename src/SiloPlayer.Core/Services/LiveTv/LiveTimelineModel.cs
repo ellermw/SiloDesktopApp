@@ -59,8 +59,19 @@ public sealed class LiveEdge
 /// <param name="Delay">How far before the playlist's end "live" is, for this playlist's segments.</param>
 public sealed record LivePosition(double Earliest, double Live, double LiveNow, double End, double At, double Delay)
 {
+    public bool Direct { get; init; }
+
     public static LivePosition Of(LiveWindow list, double? endNow, double at, double windowSeconds)
     {
+        if (list.Direct)
+        {
+            // There is no three-segment safety margin in a plain stream. The initial burst is the
+            // buffer, not rewind time from before the viewer tuned in.
+            var buffer = list.HoldBack ?? 0;
+            var point = Math.Max(list.Start, list.End - buffer);
+            var first = Math.Min(point, Math.Max(list.Start, list.End - Math.Max(0, windowSeconds)));
+            return new(first, point, Math.Max(point, (endNow ?? list.End) - buffer), list.End, at, buffer) { Direct = true };
+        }
         var delay = LiveFollow.For(list.Segment, list.HoldBack).Delay;
         var live = Math.Max(list.Start, list.End - delay);
         // One segment in from the playlist's start, which is the next to go.
@@ -84,10 +95,10 @@ public sealed record LiveTimelineView(bool AtLive, double Behind, double Availab
     // While the picture plays the distance behind live is steady: a reading this far off is a real change.
     private const double SteadySeconds = 1.5;
 
-    public static LiveTimelineView Of(LivePosition? now, bool following, double windowSeconds)
+    public static LiveTimelineView Of(LivePosition? now, bool following, double windowSeconds, bool direct = false)
     {
         var seekable = windowSeconds >= MinWindowSeconds;
-        var span = Math.Max(1, windowSeconds - (now?.Delay ?? LiveFollow.For(2).Delay));
+        var span = Math.Max(1, direct || now?.Direct == true ? windowSeconds : windowSeconds - (now?.Delay ?? LiveFollow.For(2).Delay));
         if (now == null) return new(following, 0, 0, span, seekable, false, false);
         var available = Math.Min(span, Math.Max(0, now.LiveNow - now.Earliest));
         var behind = following ? 0 : Math.Min(span, Math.Max(0, now.LiveNow - now.At));

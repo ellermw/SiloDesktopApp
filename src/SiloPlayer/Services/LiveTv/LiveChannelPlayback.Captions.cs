@@ -15,8 +15,10 @@ public sealed partial class LiveChannelPlayback
     private bool _captionsButtonShown;
 
     /// <summary>The picture carries captions mpv can read. The server may find them only while it plays: a heartbeat then says so.</summary>
-    private bool HasCaptions => _load is { Started: true } && Mine is LivePlaying { Session.Inventory.Captions: { } services }
-        && services.Exists(static service => service?.StartsWith("CC", StringComparison.Ordinal) == true);
+    private bool HasCaptions => _load is { Started: true } load && (load.Relay is ILiveDirectRelay direct
+        ? direct.HasCaptions
+        : Mine is LivePlaying { Session.Inventory.Captions: { } services } &&
+          services.Exists(static service => service?.StartsWith("CC", StringComparison.Ordinal) == true));
 
     private void ToggleCaptions()
     {

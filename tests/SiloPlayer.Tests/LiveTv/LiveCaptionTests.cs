@@ -1,11 +1,51 @@
 using System.Text.Json;
 using SiloPlayer.Core.Models.LiveTv;
+using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Services.LiveTv;
+using static SiloPlayer.Tests.LiveTv.LiveTsFixture;
 
 namespace SiloPlayer.Tests.LiveTv;
 
 /// <summary>A channel's captions: when there is a button, what it and the C key do, and how long the choice lasts.</summary>
 public sealed class LiveCaptionTests
 {
+    [Fact]
+    public void TheDirectButtonComesWithInBand608AtTheNextControlsCycle()
+    {
+        var kit = ChannelKit.WithDirect().On("a");
+        var direct = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        kit.Player.SetControlsShown(true);
+        Assert.Empty(Buttons(kit));
+        direct.HasCaptions = true;
+        direct.Say(LiveRelayEvent.Captions);
+        kit.Clock.Flush();
+        Assert.Empty(Buttons(kit));
+        kit.Player.SetControlsShown(false);
+        kit.Player.SetControlsShown(true);
+        Assert.Equal("captions-off", Icon(kit));
+        Assert.Contains("select captions", kit.Screen.Told);
+        kit.Player.PressExtra("captions");
+        Assert.Equal("true", Drawn(kit));
+    }
+
+    [Theory]
+    [InlineData(256, 0xfc, 0x94, 0x25, 0xff, true)]
+    [InlineData(256, 0xfd, 0x94, 0x25, 0xff, true)]
+    [InlineData(257, 0xfc, 0x94, 0x25, 0xff, false)]
+    [InlineData(256, 0xfc, 0x80, 0x80, 0xff, false)]
+    [InlineData(256, 0xf8, 0x94, 0x25, 0xff, false)]
+    [InlineData(256, 0xfe, 0x94, 0x25, 0xff, false)]
+    [InlineData(256, 0xfc, 0x94, 0x25, 0, false)]
+    public void OnlyRealPairsInTheVideoCountIncludingAcrossPackets(int pid, byte tag, byte a, byte b, byte marker, bool captions)
+    {
+        var reader = new LiveDirectTransport(90_000);
+        reader.Scan(new LiveTvTransportStream(96, 64, 0).Segment(90_000, 1));
+        reader.Scan(Packet(pid, false, [.. "GA9"u8]));
+        Assert.False(reader.HasCaptions);
+        reader.Scan(Packet(pid, false, [(byte)'4', 3, 0xc1, 0xff, tag, a, b, marker]));
+        Assert.Equal(captions, reader.HasCaptions);
+    }
+
     /// <summary>A player of channels whose streams carry these services, by channel.</summary>
     private static ChannelKit Kit(Dictionary<string, List<string>?> services)
     {

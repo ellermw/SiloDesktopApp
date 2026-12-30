@@ -10,7 +10,7 @@ namespace SiloPlayer.Tests.LiveTv;
 /// <summary>The player of channels over a fake server, a fake relay and a fake mpv, with time that moves only when told.</summary>
 internal sealed class ChannelKit
 {
-    internal sealed class Relay(Uri master, long number) : ILiveRelay
+    internal class Relay(Uri master, long number) : ILiveRelay
     {
         public Uri Master { get; } = master;
         public long Number { get; } = number;
@@ -26,6 +26,41 @@ internal sealed class ChannelKit
         public string Start() => Url;
         public void Stop() => Stopped = true;
         public void Say(LiveRelayEvent what) => Raised?.Invoke(this, what);
+    }
+
+    internal sealed class DirectRelay(Uri address, long number) : Relay(address, number), ILiveDirectRelay
+    {
+        public bool HasCaptions { get; set; }
+        public double? Allowance { get; private set; }
+        public List<double?> Opened { get; } = [];
+        public void SetWindow(double seconds) => Allowance = seconds;
+        public string PlayAt(double? seconds)
+        {
+            Opened.Add(seconds);
+            return Url + "?play=" + Opened.Count;
+        }
+        Task ILiveDirectRelay.Stopped => Task.CompletedTask;
+    }
+
+    internal static ChannelKit WithDirect(double rewind = 300)
+    {
+        var kit = new ChannelKit { Capabilities = new DirectCapabilities(), Rewind = rewind };
+        TvPlaySession Direct(string id, string channel) => kit.Session(id, channel) with
+        {
+            MasterUrl = "", StreamUrl = "/live/stream.ts", Delivery = "direct",
+        };
+        kit.OnStart = (channel, body) => Task.FromResult(body.ClientCapabilities.ContainsKey("direct")
+            ? Direct($"s{kit.Starts.Count}", channel) : kit.Session($"s{kit.Starts.Count}", channel));
+        kit.OnBeat = id => Task.FromResult(Direct(id, "a"));
+        kit.CreateRelay = (address, number) =>
+        {
+            Relay relay = address.AbsolutePath.EndsWith("stream.ts", StringComparison.Ordinal)
+                ? new DirectRelay(address, number) { Window = new(10, 40, 1, 8, true) { Direct = true } }
+                : new Relay(address, number);
+            kit.Relays.Add(relay);
+            return relay;
+        };
+        return kit;
     }
 
     internal sealed class Surface : ILivePlayerSurface
@@ -50,7 +85,9 @@ internal sealed class ChannelKit
         public string Title { get; private set; } = "";
         public TvPlayChannel? Shown { get; private set; }
 
-        public void Load(string url, long load) { Told.Add("load " + load); Current = url; }
+        public bool Direct { get; private set; }
+        public void Load(string url, long load, bool direct) { Told.Add("load " + load); Current = url; Direct = direct; }
+        public void SelectLiveCaptions(string url) => Told.Add("select captions");
         public void SetPaused(bool paused) { Told.Add(paused ? "pause" : "play"); Paused = paused; }
         public void Seek(double seconds)
         {
@@ -169,7 +206,7 @@ internal sealed class ChannelKit
             Hidden = hooks.Hidden, Offline = hooks.Offline, OnUnsupported = hooks.OnUnsupported, OnLineupChanged = hooks.OnLineupChanged,
         },
         Resolve = address => new Uri(new Uri("https://silo.example/"), address),
-        Relay = (master, number) =>
+        Relay = (master, number, _) =>
         {
             if (CreateRelay != null) return CreateRelay(master, number);
             var relay = new Relay(master, number);
@@ -234,6 +271,56 @@ internal sealed class ChannelKit
 
 public sealed class LiveChannelPlaybackTests
 {
+    [Theory]
+    [InlineData(LiveRelayEvent.DirectUnavailable)]
+    [InlineData(LiveRelayEvent.NoPicture)]
+    public void AFailedDirectLoadIsReplacedOnceByTheSameChannelOnHls(LiveRelayEvent failure)
+    {
+        var kit = ChannelKit.WithDirect().On("a");
+        var first = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        Assert.Equal("/live/stream.ts", first.Master.AbsolutePath);
+        Assert.True(kit.Screen.Direct);
+        first.Say(failure);
+        kit.Show();
+        Assert.True(first.Stopped);
+        Assert.Equal(["a", "a"], kit.Started);
+        Assert.Equal("s1", kit.Starts[1].Body.ReplaceSessionId);
+        Assert.DoesNotContain("direct", kit.Starts[1].Body.ClientCapabilities.Keys);
+        Assert.False(kit.Screen.Direct);
+        Assert.EndsWith("/master.m3u8", kit.Last.Master.AbsolutePath);
+        first.Say(LiveRelayEvent.SessionGone);
+        kit.Clock.Flush();
+        Assert.Empty(kit.Reads);
+    }
+
+    [Fact]
+    public void DirectSoundWithoutAPictureFallsBackEvenForANonHevcChannel()
+    {
+        var kit = ChannelKit.WithDirect().On("a");
+        kit.Screen.HasVideo = false;
+        kit.Clock.Advance(1000);
+        Assert.Equal("s1", kit.Starts[1].Body.ReplaceSessionId);
+        Assert.False(kit.Screen.Direct);
+    }
+
+    [Fact]
+    public void ADecoderThatNeverShowsDirectPicturesWhileTheyKeepArrivingFallsBack()
+    {
+        var kit = ChannelKit.WithDirect();
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        var direct = kit.Last;
+        kit.Player.OnFileLoaded();
+        for (var i = 0; i < 11; i++)
+        {
+            direct.PicturesSent++;
+            kit.Clock.Advance(1000);
+        }
+        Assert.True(direct.Stopped);
+        Assert.Equal("s1", kit.Starts[1].Body.ReplaceSessionId);
+        Assert.False(kit.Screen.Direct);
+    }
+
     private static JsonElement[] Buttons(ChannelKit kit) => [.. kit.Hud.GetProperty("buttons").EnumerateArray()];
 
     [Fact]

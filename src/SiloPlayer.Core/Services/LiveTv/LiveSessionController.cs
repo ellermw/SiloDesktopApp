@@ -126,7 +126,7 @@ public sealed class LiveSessionController
         // Back on a channel that says what it is: nothing is waiting to be given up.
         Clear(Wait.Away);
         if (_target == channelId && State is not LiveIdle &&
-            !(_held?.ChannelId == channelId && _held.Session.HasEnded)) return;
+            !(State is LivePlaying && _held?.Session.HasEnded == true)) return;
         ReleaseForChange(channelId);
         _withoutDirect = false;
         var now = _clock.NowMs;
@@ -171,7 +171,7 @@ public sealed class LiveSessionController
         if (_target == null) return;
         ReleaseForChange(channelId);
         // Nothing to keep: a channel that was refused is not tried again behind the viewer's back.
-        if (_held != null || _opening != null || _flight != null) LeaveLater();
+        if (Kept != null || State is LivePlaying || _opening != null || _flight != null) LeaveLater();
         else Leave();
     }
 
