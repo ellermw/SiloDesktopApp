@@ -37,6 +37,28 @@ public sealed class MetadataLockChangeTests
         state.SetLock(2, true);
         state.SetLock(2, false);
         Assert.True(state.LockChange([1]).IsEmpty);
+
+        var refreshed = new MediaItemDetail { Type = "movie", LockedFields = [2, 14] };
+        state.Rebase(refreshed);
+        Assert.True(state.EffectiveLocks(refreshed.LockedFields).SetEquals([2, 14]));
+        Assert.True(state.LockChange(refreshed.LockedFields).IsEmpty);
+        Assert.False(state.HasChanges(refreshed.LockedFields));
+    }
+
+    [Fact]
+    public void RebaseKeepsEditedValuesAndGenuineLockChanges()
+    {
+        var state = Movie(0, 3);
+        state.Set("title", "After");
+        state.SetLock(2, true);
+        state.SetLock(2, false);
+        state.SetLock(3, false);
+        state.SetLock(8, true);
+        state.Rebase(new MediaItemDetail { Type = "movie", Title = "Before", LockedFields = [2, 3, 14] });
+        var (set, cleared) = Change(state, 2, 3, 14);
+        Assert.Equal([0, 8], set);
+        Assert.Equal([3], cleared);
+        Assert.Equal("After", state.ValueChanges()["title"]);
     }
 
     [Fact]

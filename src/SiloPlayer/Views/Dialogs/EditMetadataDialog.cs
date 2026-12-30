@@ -578,8 +578,9 @@ public sealed partial class EditMetadataDialog : ContentDialog
         foreach (var (key, input) in _choiceInputs) CaptureVisibleValue(key, input.SelectedItem as string ?? "");
         foreach (var (key, input) in _tagInputs) { input.CommitPending(); CaptureVisibleValue(key, input.Values); }
         RefreshLocks();
+        var shown = _item;
         var changes = _state.ValueChanges();
-        var locks = _state.LockChange(_item.LockedFields);
+        var locks = _state.LockChange(shown.LockedFields);
         foreach (var (key, value) in changes)
             if (key.EndsWith("_date") && value is string date && date.Length > 0 && !DateOnly.TryParseExact(date, "yyyy-MM-dd", out _)) { Toast().Error("Use YYYY-MM-DD for dates."); return; }
         if (changes.Count == 0 && locks.IsEmpty) { if (!UsesWorkspace) Hide(); return; }
@@ -598,8 +599,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
                         throw new InvalidOperationException(CustomTagsUnavailable);
                     }
                 }
-                var saved = await _api.UpdateMetadataAsync(_item.ContentId, changes, locks, async token => (await CurrentItemAsync(token)).LockedFields, ct);
-                writtenLocks = StoredLocks(saved, _item, locks);
+                var saved = await _api.UpdateMetadataAsync(shown.ContentId, changes, locks, async token => (await CurrentItemAsync(token)).LockedFields, ct);
+                if (!locks.IsEmpty) writtenLocks = StoredLocks(saved, shown, locks);
                 if (changes.ContainsKey("custom_tags")) _customTagDraftHandled = true;
             });
             // The list of tags in use changed with this title's.
@@ -607,9 +608,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
             if (!CurrentOwner) return;
             if (UsesWorkspace)
             {
-                if (!locks.IsEmpty && writtenLocks != null) _item.LockedFields = [.. writtenLocks];
                 _state.AcceptChanges();
-                if (refreshed != null) RebaseItem(refreshed);
+                ReconcileWrittenLocks(shown, refreshed, writtenLocks);
             }
             Toast().Success(AppStrings.Get("web.item.toast.metadataSaved"));
             if (!UsesWorkspace) Hide();
@@ -617,6 +617,19 @@ public sealed partial class EditMetadataDialog : ContentDialog
         catch (Exception ex) { if (CurrentOwner) Toast().Error(ex); }
         finally { _pending = false; RefreshWriteControls(); }
     }
+    private void ReconcileWrittenLocks(MediaItemDetail shown, MediaItemDetail? refreshed, int[]? writtenLocks)
+    {
+        // The observer can adopt the shared GET (or its own recovery read) before the writer resumes.
+        if (refreshed != null) RebaseItem(refreshed);
+        else if (!ReferenceEquals(_item, shown)) RebaseItem(_item);
+        else if (writtenLocks != null)
+        {
+            _item = shown.WithLockedFields(writtenLocks);
+            _state.RebaseLocks(writtenLocks);
+            RefreshLocks();
+        }
+    }
+
     /// <summary>The item as it is now, for what must not be decided on what was shown when the editor opened.</summary>
     private async Task<MediaItemDetail> CurrentItemAsync(CancellationToken ct)
     {
