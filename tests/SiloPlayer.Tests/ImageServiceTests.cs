@@ -44,6 +44,43 @@ public sealed class ImageServiceTests
     }
 
     [Fact]
+    public async Task RelativeArtworkKeepsDeploymentPrefixAndIsolatesCachesOnOneHost()
+    {
+        var cacheDir = CreateTempCacheDir();
+        try
+        {
+            const string host = "https://silo.invalid";
+            const string poster = "/api/v2/artwork/posters/a.jpg?exp=1&sig=a%2Fb";
+            const string renewed = "/api/v2/artwork/posters/a.jpg?exp=2&sig=b";
+            const string missing = "/api/v2/artwork/backdrops/missing.jpg?exp=1&sig=c";
+            var requests = new List<string>();
+            using var http = new HttpClient(new DelegateHandler((request, _) =>
+            {
+                requests.Add(request.RequestUri!.OriginalString);
+                return Task.FromResult(request.RequestUri.AbsolutePath.EndsWith("/missing.jpg", StringComparison.Ordinal)
+                    ? new HttpResponseMessage(HttpStatusCode.NotFound) : ImageResponse());
+            }));
+            var client = new SiloApiClient(http);
+            using var service = new ImageService(cacheDir, resolveServerUrl: client.ResolveServerUrl);
+            foreach (var prefix in new[] { "/one", "/two" })
+            {
+                client.SetBaseUrl(host + prefix);
+                Assert.Equal(host + "/static/logo.png", service.ArtworkAddress("/static/logo.png"));
+                Assert.Equal(host + prefix + poster, service.ArtworkAddress(prefix + poster));
+                Assert.NotNull(await service.GetImageAsync("movie", "poster", poster, http));
+                Assert.NotNull(await service.GetImageAsync("movie", "poster", renewed, http));
+                Assert.True(LibraryPosterBinding.HasSameArtworkUrl(prefix + poster, prefix + renewed));
+                Assert.False(service.IsKnownUnavailable("movie", "backdrop", missing));
+                Assert.Null(await service.GetImageAsync("movie", "backdrop", missing, http));
+                Assert.True(service.IsKnownUnavailable("movie", "backdrop", missing));
+            }
+            Assert.Equal(new[] { host + "/one" + poster, host + "/one" + missing,
+                host + "/two" + poster, host + "/two" + missing }, requests);
+        }
+        finally { DeleteTempCacheDir(cacheDir); }
+    }
+
+    [Fact]
     public async Task MissingRelativeArtworkIsScopedToItsServerAndExactLink()
     {
         var cacheDir = CreateTempCacheDir();

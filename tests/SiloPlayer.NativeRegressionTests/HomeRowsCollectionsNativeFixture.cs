@@ -41,6 +41,7 @@ internal static class HomeRowsCollectionsNativeFixture
         var wire = new Wire(posters);
         using var http = new HttpClient(wire);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://home-collections.invalid");
+        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "collection-images"), resolveServerUrl: client.ResolveServerUrl);
         using var auth = new AuthService(client, new AuthApi(client)); auth.SelectProfile("p-me");
         var settingsApi = new SettingsApi(client);
         var navigation = new NavigationService { Frame = new Frame() };
@@ -52,6 +53,7 @@ internal static class HomeRowsCollectionsNativeFixture
         };
         var overrides = new Dictionary<Type, object>
         {
+            [typeof(ImageService)] = images,
             [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(AuthApi)] = new AuthApi(client), [typeof(HttpClient)] = http,
             [typeof(SettingsApi)] = settingsApi, [typeof(NavigationService)] = navigation, [typeof(UICustomizationService)] = new UICustomizationService(settingsApi),
         };
@@ -108,7 +110,7 @@ internal static class HomeRowsCollectionsNativeFixture
         var collections = new HomeSectionWithItems { Id = "shelves", SectionType = "collection_posters", Title = "Collections", ItemLimit = 20, TotalCount = 7, LoadCompleted = true, IsCustom = true,
             Collections =
             [
-                new() { Id = "mcu", Source = "library", Title = "Marvel Cinematic Universe", PosterUrl = "https://posters.fixture/c-mcu", ItemCount = 33, LibraryId = 2 },
+                new() { Id = "mcu", Source = "library", Title = "Marvel Cinematic Universe", PosterUrl = "/c-mcu?sig=collection", ItemCount = 33, LibraryId = 2 },
                 new() { Id = "pixar", Source = "library", Title = "Pixar", PosterUrl = "https://posters.fixture/c-pixar", ItemCount = 24, LibraryId = 2 },
                 new() { Id = "ghibli", Source = "library", Title = "Studio Ghibli, the complete works", PosterUrl = "", ItemCount = 21, LibraryId = 2 },
                 new() { Id = "anime", Source = "library", Title = "Anime nights", PosterUrl = "https://posters.fixture/c-anime", ItemCount = 12, LibraryId = 1 },
@@ -130,6 +132,8 @@ internal static class HomeRowsCollectionsNativeFixture
             await Until(() => All<CollectionPosterCard>(stack).Count() >= 4);
             await Task.Delay(1500); surface.UpdateLayout();
             var row = rows[1];
+            await Until(() => All<CollectionPosterCard>(row).Any(card => card.Card?.Id == "mcu" &&
+                All<Image>(card).Any(image => image.Source is BitmapImage { PixelWidth: > 0 })));
             Check(row.Visibility == Visibility.Visible, "a row of collections was hidden as an empty row");
             Check(((FrameworkElement)row.FindName("ExploreAllBtn")).Visibility == Visibility.Collapsed && ((FrameworkElement)row.FindName("TitleLinkBtn")).Visibility == Visibility.Collapsed,
                 "a row of collections offered Explore all or a title link");
@@ -878,7 +882,7 @@ internal static class HomeRowsCollectionsNativeFixture
             if (uri.AbsolutePath == "/api/v2/user/libraries") return LibrariesAsync(cancellationToken);
             if (uri.AbsolutePath is "/api/v2/profile/sections" or "/api/v2/profile/sections/settings")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""", System.Text.Encoding.UTF8, "application/json") });
-            if (uri.Host == "posters.fixture")
+            if (uri.Host == "posters.fixture" || (uri.Host == "home-collections.invalid" && uri.PathAndQuery == "/c-mcu?sig=collection"))
             {
                 var key = uri.AbsolutePath.Trim('/');
                 return Task.FromResult(posters.TryGetValue(key, out var bytes)

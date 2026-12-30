@@ -913,6 +913,13 @@ public sealed partial class HeroCarousel : UserControl
 
         var url = _requestedBackdropUrl;
         _requestedBackdropUrl = null;
+        // Reconciliation can renew the same size while its old signature is still in flight.
+        // Keep a successful decode, but try the latest link before showing a fallback.
+        if (picture == null && url != null && url != item.BackdropUrl && !string.IsNullOrEmpty(item.BackdropUrl))
+        {
+            ShowSlideBackdrop(item);
+            return;
+        }
         // A failed size upgrade must not replace a usable picture with a placeholder.
         if (picture == null && _shownBackdrop is { } shown && shown.Item.ContentId == item.ContentId
             && shown.Hidden == hidden && ArtworkRungs.IsWider(_lastDisplayedBackdropUrl, url))
