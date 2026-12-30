@@ -87,7 +87,7 @@ internal static class WatchCompanionNativeFixture
             var failures = new List<string>();
             foreach (var (name, run) in new (string, Func<Task>)[]
             {
-                ("start", () => StartAsync(stage)), ("tabs", () => PanelAsync(stage, capabilities)), ("pause", () => PauseAsync(stage)), ("ask", () => AskAsync(stage)),
+                ("start", () => StartAsync(stage)), ("tabs", () => PanelAsync(stage, capabilities)), ("pause", () => PauseAsync(stage)), ("arrival", () => ArrivalAsync(stage)), ("ask", () => AskAsync(stage)),
                 ("party", () => PartyAndReturnAsync(stage)), ("sizes", () => SizesAsync(stage)), ("language", () => LanguageAndTextSizeAsync(stage, locale)),
                 ("foreground", () =>
                 {
@@ -264,6 +264,8 @@ internal static class WatchCompanionNativeFixture
         var second = stage.Card.Buttons.Where(button => Shows(button)).Select(button => stage.Card.Place(button)).ToArray();
         Require(stage.Card.Outline.Equals(outline) && first.Zip(second).All(pair => Near(pair.First, pair.Second)),
             $"The card moved when its words arrived: {string.Join(" ", first)} -> {string.Join(" ", second)}.");
+        // The words that took a bar's place fade in, and stay.
+        await Until(() => stage.Card.Text("Mara reaches the lighthouse")!.Opacity == 1, "The words that arrived on the card did not fade in.");
         await stage.Picture("12-card-ready-1440");
 
         Invoke(stage.Card.Buttons.First(button => AutomationProperties.GetName(button).StartsWith("So far", StringComparison.Ordinal)));
@@ -289,6 +291,153 @@ internal static class WatchCompanionNativeFixture
         stage.Service.SetPaused(false);
         await Until(() => !stage.Card.Shown, "The card stayed after the pause.");
         Program.Log("PASS: the pause card keeps its outline and rows while So far is written, opens the panel, and closes for its own pause alone.");
+    }
+
+    // -- The wait for a recap and its arrival, with Windows animations on and off (official #7246) --
+
+    private static async Task ArrivalAsync(Stage stage)
+    {
+        var motion = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Helpers.SystemMotion", true)!;
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        Require((bool)motion.GetField("s_followsChanges", hidden)!.GetValue(null)!, "The animation setting cannot be set for the check.");
+        var setting = motion.GetField("s_animationsEnabled", hidden)!;
+        var saved = setting.GetValue(null);
+        var server = stage.Server;
+        try
+        {
+            var at = 882;
+            foreach (var animations in new[] { true, false })
+            {
+                setting.SetValue(null, animations);
+                var tag = animations ? "motion" : "still";
+
+                // Previously on: three placeholder rows, then the recap's rows in their place.
+                await stage.PlayAtAsync(at);
+                stage.Session.Close();
+                await Until(() => !stage.Panel.Shown, "The panel did not close.");
+                server.Sections = _ => Server.Make(Server.State("preparing"));
+                stage.Session.Reload();
+                await stage.OpenAsync(CompanionTab.Previously);
+                await Until(() => Recap(stage) is { } shown && Flag(shown, "Waiting") && Amount(shown, "WaitOpacity") > .99, "The wait did not show in the panel.");
+                await stage.Settle();
+                var recap = Recap(stage)!;
+                var bars = Bars(recap);
+                Require(bars.Count == 9 && bars.All(bar => Math.Abs(bar.ActualHeight - 10) < .5), $"The panel's placeholder rows are wrong: {bars.Count} bars.");
+                Require(await PulsesAsync(bars[0]) == animations, animations ? "The panel's bars do not pulse." : "The panel's bars pulse with animations off.");
+                var waiting = stage.Panel.Places("Previously on");
+                await stage.Picture($"50-previously-waiting-{tag}");
+
+                server.Sections = _ => Server.Make(Server.Previously(), earlier: true);
+                stage.Session.Reload();
+                IReadOnlyList<UIElement> Bulleted() => ((Panel)VisualTreeHelper.GetChild(recap, 1)).Children.ToList();
+                await ArriveAsync(recap, Bulleted, 4, animations, animations ? "51-previously-arriving.png" : null);
+                await stage.Settle();
+                Same(waiting, stage.Panel.Places("Previously on"), "Previously on " + tag);
+                await stage.Picture($"52-previously-arrived-{tag}");
+
+                // The same text read again plays nothing again, and neither does opening on a recap that is ready.
+                stage.Session.Reload();
+                await StaysAsync(recap, Bulleted, "The same text arrived again.");
+                stage.Session.Close();
+                await Until(() => !stage.Panel.Shown, "The panel did not close.");
+                await stage.OpenAsync(CompanionTab.Previously);
+                await StaysAsync(recap, Bulleted, "A recap that was ready moved as the panel opened.");
+
+                // So far: the wait for a point, the events of an earlier one standing in, and the point's own.
+                server.Sections = request => Server.Make(Server.Previously(), soFar: request.AtSeconds == null ? null : Server.State("preparing"));
+                stage.Session.Reload();
+                await stage.TabAsync("So far");
+                stage.Service.SetPaused(true);
+                await Until(() => Recap(stage) is { } shown && Flag(shown, "Waiting") && Amount(shown, "WaitOpacity") > .99
+                    && stage.Panel.Text("Writing recap…") != null, "So far being written did not show its wait.");
+                await stage.Settle();
+                var soFar = Recap(stage)!;
+                await stage.Picture($"53-sofar-waiting-{tag}");
+                IReadOnlyList<UIElement> Events() => ((Panel)((Panel)VisualTreeHelper.GetChild(soFar, 1)).Children[0]).Children.ToList();
+                server.Sections = request => Server.Make(Server.Previously(), soFar: request.AtSeconds == null ? null : Server.SoFar("preparing", 630));
+                stage.Session.Reload();
+                await ArriveAsync(soFar, Events, 3, animations, null);
+                await Until(() => stage.Panel.Text("Writing up to") != null, "Events of an earlier point did not say that the new one is being written.");
+                await stage.Settle();
+                await stage.Picture($"54-sofar-standin-{tag}");
+                var footer = stage.Panel.Text("Select a moment")!;
+                server.Sections = request => Server.Make(Server.Previously(), soFar: request.AtSeconds == null ? null : Server.SoFar("ready", 620));
+                stage.Session.Reload();
+                await ArriveAsync(soFar, Events, 3, animations, null);
+                await Until(() => stage.Panel.Text("Writing up to") == null, "The finished point kept the line of the earlier one.");
+                Require(ReferenceEquals(footer, stage.Panel.Text("Select a moment")), "The foot was drawn again for a later point.");
+                stage.Service.SetPaused(false);
+                stage.Session.Close();
+                await Until(() => !stage.Panel.Shown, "The panel did not close.");
+                at += 60;
+            }
+            server.Sections = Server.Ready;
+            stage.Session.Reload();
+            Program.Log("PASS: the panel holds a recap's place while it is written, its rows arrive one by one (and swap with animations off), "
+                + "nothing above them moves, and the same text is not replayed.");
+        }
+        finally { setting.SetValue(null, saved); }
+    }
+
+    private static FrameworkElement? Recap(Stage stage) => stage.Panel.Shown
+        ? Descendants<FrameworkElement>(stage.Panel.Root).FirstOrDefault(element => element.GetType().Name == "RecapArrival" && Shows(element)) : null;
+
+    private static List<Border> Bars(FrameworkElement arrival) => Descendants<Border>(VisualTreeHelper.GetChild(arrival, 0))
+        .Where(bar => Math.Abs(bar.ActualHeight - 10) < .5 && bar.Child == null && Shows(bar)).ToList();
+
+    private static async Task<bool> PulsesAsync(Border bar)
+    {
+        var first = bar.Opacity;
+        for (var sample = 0; sample < 20; sample++)
+        {
+            await Task.Delay(45);
+            if (Math.Abs(bar.Opacity - first) > .02) return true;
+        }
+        return false;
+    }
+
+    private static object Read(FrameworkElement arrival, string name) => arrival.GetType().GetProperty(name, Any)!.GetValue(arrival)!;
+    private static bool Flag(FrameworkElement arrival, string name) => (bool)Read(arrival, name);
+    private static double Amount(FrameworkElement arrival, string name) => (double)Read(arrival, name);
+
+    // Watches one change: through the official stages with animations on, straight there with them off.
+    private static async Task ArriveAsync(FrameworkElement arrival, Func<IReadOnlyList<UIElement>> rows, int count, bool animations, string? picture)
+    {
+        var stages = new HashSet<string>();
+        var partial = false;
+        var version = rows().Count;
+        var changed = false;
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < TimeSpan.FromSeconds(12))
+        {
+            stages.Add(Read(arrival, "Phase").ToString()!);
+            var shown = rows();
+            changed |= Flag(arrival, "Moving");
+            partial |= shown.Any(row => row.Opacity is > 0 and < .999);
+            if (picture != null && shown.Count > 0 && shown[0].Opacity is > .2 and < .9)
+            {
+                await MediaParityNativeFixture.CaptureAsync(arrival, picture);
+                picture = null;
+            }
+            var done = Read(arrival, "Phase").ToString() == "Still" && !Flag(arrival, "Moving") && !Flag(arrival, "Waiting") && shown.Count >= count;
+            if (done && (!animations || changed)) break;
+            await Task.Delay(8);
+        }
+        Require(rows().Count >= count, "The recap did not arrive.");
+        if (animations) Require(changed && partial && stages.Count > 1, "The recap cut in: " + string.Join(',', stages) + " partial=" + partial);
+        else Require(stages.SetEquals(["Still"]) && !partial && !changed, "The recap moved with animations off: " + string.Join(',', stages));
+        Require(rows().All(row => row.Opacity == 1 && row.RenderTransform is null or MatrixTransform && row.IsHitTestVisible) && arrival.Clip == null,
+            "A row was left out of place.");
+    }
+
+    private static async Task StaysAsync(FrameworkElement arrival, Func<IReadOnlyList<UIElement>> rows, string message)
+    {
+        for (var sample = 0; sample < 12; sample++)
+        {
+            Require(Read(arrival, "Phase").ToString() == "Still" && !Flag(arrival, "Moving") && !Flag(arrival, "Waiting")
+                && rows().All(row => row.Opacity == 1), message);
+            await Task.Delay(30);
+        }
     }
 
     // -- Ask --

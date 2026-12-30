@@ -24,7 +24,8 @@ using SiloPlayer.Views.Dialogs;
 /// "Catch Me Up" (official #6930, #6941) on the real <see cref="ItemDetailPage"/> and its dialog, against an
 /// in-process server: the offer line keeps its place, the More entry, a series recap from writing to ready, an
 /// opened episode, a premiere's last season, a translated movie recap, a refused recap, Play, a narrow window
-/// and a server without the feature. Selector: catch-me-up.
+/// and a server without the feature. The wait and the arrival (official #7246) run with Windows animations on and
+/// off, with the lines that say where a recap stands (official #7091, #7214). Selector: catch-me-up.
 /// </summary>
 internal static class CatchMeUpNativeFixture
 {
@@ -52,6 +53,11 @@ internal static class CatchMeUpNativeFixture
                 await ClosingRefreshAsync(scope);
                 await CatalogAndViewerAsync(scope);
             }
+            foreach (var animations in new[] { true, false })
+                await using (var fresh = new Scope(original, slot, root))
+                    await ArrivalAsync(fresh, animations);
+            await using (var states = new Scope(original, slot, root))
+                await StatesAsync(states, window, root);
             await using (var older = new Scope(original, slot, root))
                 await OlderServerAsync(older);
             Program.Log("PASS: CATCH_ME_UP_COMPLETED");
@@ -132,6 +138,179 @@ internal static class CatchMeUpNativeFixture
         await CloseAsync(page, dialog);
         await scope.LeaveAsync();
     }
+
+    // The wait holds the recap's place, then the recap arrives: the same dialog with animations on and off.
+    private static async Task ArrivalAsync(Scope scope, bool animations)
+    {
+        var motion = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Helpers.SystemMotion", true)!;
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        Check((bool)motion.GetField("s_followsChanges", hidden)!.GetValue(null)!, "The animation setting cannot be set for the check.");
+        var setting = motion.GetField("s_animationsEnabled", hidden)!;
+        var saved = setting.GetValue(null);
+        setting.SetValue(null, animations);
+        var tag = animations ? "motion" : "still";
+        try
+        {
+            var page = scope.Open("series-cu");
+            var line = (Button)page.FindName("CatchUpLine");
+            await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1, "The series page has no offer line.");
+            await NoDialogAsync(page);
+            Invoke(line);
+            var dialog = await DialogAsync(page);
+            var previously = () => Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpPreviously");
+            var current = () => Arrivals(Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpCurrent")).Single();
+            await Until(() => Flag(previously(), "Waiting") && Flag(current(), "Waiting") && Number(previously(), "WaitOpacity") > .99
+                && Number(current(), "WaitOpacity") > .99, "The wait did not show.");
+            var bars = Bars(previously());
+            Check(bars.Count == 6 && Bars(current()).Count == 2 && bars.All(bar => bar.ActualHeight is > 9.5 and < 10.5),
+                $"The placeholder rows are wrong: {bars.Count} and {Bars(current()).Count} bars.");
+            Check(bars[0].ActualWidth > bars[1].ActualWidth * 1.5, $"The bars are not uneven: {bars[0].ActualWidth} and {bars[1].ActualWidth}.");
+            var first = bars[0].Opacity;
+            var moved = false;
+            for (var sample = 0; sample < 20 && !moved; sample++) { await Task.Delay(45); moved = Math.Abs(bars[0].Opacity - first) > .02; }
+            Check(moved == animations, animations ? "The bars do not pulse." : "The bars pulse with animations off.");
+            var status = Descendants<FrameworkElement>(previously()).First(element => element.GetType().Name == "RecapStatusLine");
+            Check(Descendants<TextBlock>(status).Single().Foreground is LinearGradientBrush == animations,
+                animations ? "No light sweeps the waiting line." : "The waiting line sweeps with animations off.");
+            var surface = Surface(dialog);
+            var play = (FrameworkElement)ById(dialog, "catch-up-play");
+            var frame = (surface.ActualWidth, surface.ActualHeight, Bounds(play, surface));
+            var standing = () => Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpCurrent");
+            var from = Bounds(standing(), surface).Y;
+            await MediaParityNativeFixture.CaptureAsync(surface, $"catch-up-waiting-{tag}.png");
+
+            scope.Wire.SeriesReady = true;
+            var stages = new HashSet<string>();
+            var partial = false;
+            var pictured = false;
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < deadline)
+            {
+                var arrival = previously();
+                stages.Add(Stage(arrival));
+                var stops = Stops(dialog);
+                partial |= stops.Any(stop => stop.Opacity is > 0 and < .999);
+                if (animations && !pictured && stops.Count > 0 && stops[0].Opacity is > .2 and < .9)
+                {
+                    pictured = true;
+                    await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-arriving.png");
+                }
+                if (stops.Count >= 2 && Stage(arrival) == "Still" && !Flag(arrival, "Moving") && !Flag(current(), "Moving")) break;
+                await Task.Delay(8);
+            }
+            Check(Stops(dialog).Count >= 2, "The recap did not arrive.");
+            if (animations)
+                Check(stages.Contains("Leaving") && stages.Contains("Arriving") && partial, "The recap cut in: " + string.Join(',', stages) + " partial=" + partial);
+            else
+                Check(stages.SetEquals(["Still"]) && !partial, "The recap moved with animations off: " + string.Join(',', stages));
+            await Until(() => Shows(dialog, "Episode 2"), "The earlier episodes were not read.");
+            await Task.Delay(900);
+            Check(Stops(dialog).All(stop => stop.Opacity == 1 && stop.RenderTransform is null or MatrixTransform && stop.IsHitTestVisible)
+                && previously().Clip == null && standing().Parent is Grid { RenderTransform: null or MatrixTransform },
+                "A row or the standing episode was left out of place.");
+            Check((surface.ActualWidth, surface.ActualHeight, Bounds(play, surface)) == frame, "The dialog or Play moved as the recap arrived.");
+            Check(Bounds(standing(), surface).Y > from + 40, "The episode Play resumes does not stand under the arrived recap.");
+            Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), play), "Play lost the focus.");
+            await MediaParityNativeFixture.CaptureAsync(surface, $"catch-up-arrived-{tag}.png");
+
+            // The same text again plays nothing again, and keeps its rows.
+            var session = (TitleRecapSession)Field(page, "_titleRecap")!;
+            var kept = Stops(dialog);
+            var reads = scope.Wire.Count("/api/v2/watch/series-cu/companion?");
+            await session.RefreshAsync();
+            for (var sample = 0; sample < 10; sample++)
+            {
+                Check(Stage(previously()) == "Still" && !Flag(previously(), "Moving") && !Flag(current(), "Moving")
+                    && Stops(dialog).All(stop => stop.Opacity == 1), "The same text arrived again.");
+                await Task.Delay(30);
+            }
+            Check(scope.Wire.Count("/api/v2/watch/series-cu/companion?") > reads && Stops(dialog).SequenceEqual(kept), "The rows were rebuilt for the same text.");
+
+            // What is ready when the dialog opens just shows.
+            await CloseAsync(page, dialog);
+            Invoke(line);
+            dialog = await DialogAsync(page);
+            for (var sample = 0; sample < 10; sample++)
+            {
+                Check(Stage(previously()) == "Still" && !Flag(previously(), "Moving") && !Flag(previously(), "Waiting")
+                    && Stops(dialog).All(stop => stop.Opacity == 1), "A recap that was ready moved as the dialog opened.");
+                await Task.Delay(30);
+            }
+            if (!animations)
+            {
+                scope.Wire.Translating = true;
+                await ((TitleRecapSession)Field(page, "_titleRecap")!).RefreshAsync();
+                await Until(() => Shows(dialog, "Translating recap…") && Shows(dialog, "Translated from Spanish") && Shows(dialog, "Show original"),
+                    "The two translations are not told apart: " + string.Join('|', Words(dialog)));
+                await Task.Delay(300);
+                await MediaParityNativeFixture.CaptureAsync(Surface(dialog), "catch-up-two-translations.png");
+                scope.Wire.Translating = false;
+            }
+            await CloseAsync(page, dialog);
+            await scope.LeaveAsync();
+            Program.Log($"PASS: with animations {(animations ? "on" : "off")}, placeholder rows hold the recap's place, it "
+                + (animations ? "arrives row by row" : "swaps in") + " without moving the dialog or Play, and is not replayed.");
+        }
+        finally { setting.SetValue(null, saved); }
+    }
+
+    // Lost subtitles, and events of an earlier point under which the new one is written or has failed.
+    private static async Task StatesAsync(Scope scope, Window window, Grid root)
+    {
+        var lost = scope.Open("movie-lost");
+        var line = (Button)lost.FindName("CatchUpLine");
+        await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1, "The movie has no offer line.");
+        await NoDialogAsync(lost);
+        Invoke(line);
+        var dialog = await DialogAsync(lost);
+        await Until(() => Shows(dialog, "No text subtitles for this video."), "Lost subtitles are not said: " + string.Join('|', Words(dialog)));
+        await Task.Delay(500);
+        Check(!Shows(dialog, "So far") && !Shows(dialog, "Nothing earlier in this season.") && !Descendants<FrameworkElement>(dialog).Any(element => element.Name == "CatchUpCurrent")
+            && Descendants<TextBlock>(dialog).First(text => text.Text == "AI summary of subtitles.").Opacity == 0,
+            "Lost subtitles left more than their line: " + string.Join('|', Words(dialog)));
+        await MediaParityNativeFixture.CaptureAsync(Surface(dialog), "catch-up-no-subtitles.png");
+        await CloseAsync(lost, dialog);
+        await scope.LeaveAsync();
+        Program.Log("PASS: a movie that lost its subtitles says so in one line.");
+
+        var standing = scope.Open("movie-standin");
+        var offer = (Button)standing.FindName("CatchUpLine");
+        await Until(() => offer.Visibility == Visibility.Visible && offer.Opacity == 1, "The movie has no offer line.");
+        await NoDialogAsync(standing);
+        Invoke(offer);
+        dialog = await DialogAsync(standing);
+        await Until(() => Shows(dialog, "Writing up to 30:30…"), "Events of an earlier point do not say where the new one stands: " + string.Join('|', Words(dialog)));
+        Check(SentenceText(dialog).Contains("The crew sail into the harbour"), "The stored events are not shown.");
+        await Task.Delay(600);
+        await MediaParityNativeFixture.CaptureAsync(Surface(dialog), "catch-up-writing-up-to.png");
+        await SizeAsync(window, root, 460, 800);
+        await Task.Delay(400);
+        await MediaParityNativeFixture.CaptureAsync(Surface(dialog), "catch-up-writing-up-to-narrow.png");
+        await SizeAsync(window, root, 1440, 900);
+        scope.Wire.StandInFailed = true;
+        await ((TitleRecapSession)Field(standing, "_titleRecap")!).RefreshAsync();
+        await Until(() => Shows(dialog, "Couldn’t write a recap. Try again later.") && !Shows(dialog, "Writing up to 30:30…"), "A failed point is not said under the earlier events.");
+        await CloseAsync(standing, dialog);
+        await scope.LeaveAsync();
+        Program.Log("PASS: events of an earlier point say where those of the resume point stand, while written and after a failure.");
+    }
+
+    private static List<FrameworkElement> Arrivals(DependencyObject root)
+        => Descendants<FrameworkElement>(root).Where(element => element.GetType().Name == "RecapArrival").ToList();
+
+    // An arrival's own placeholders are in its first part; a recap inside it has its own.
+    private static List<Border> Bars(DependencyObject arrival)
+        => Descendants<Border>(VisualTreeHelper.GetChild(arrival, 0)).Where(bar => bar.ActualHeight is > 9.5 and < 10.5 && bar.Child == null && Visible(bar)).ToList();
+
+    private static string Stage(FrameworkElement arrival) => Property(arrival, "Phase").ToString()!;
+    private static bool Flag(FrameworkElement arrival, string name) => (bool)Property(arrival, name);
+    private static double Number(FrameworkElement arrival, string name) => (double)Property(arrival, name);
+    private static object Property(object target, string name) => target.GetType().GetProperty(name, Private)!.GetValue(target)!;
+
+    // The earlier episodes of the timeline, without the one Play resumes.
+    private static List<FrameworkElement> Stops(CatchMeUpDialog dialog)
+        => Descendants<StackPanel>(dialog).Single(panel => panel.Name == "CatchUpTimeline").Children.OfType<Grid>()
+            .Where(stop => !stop.Children.OfType<StackPanel>().Any(panel => panel.Name == "CatchUpCurrent")).Cast<FrameworkElement>().ToList();
 
     private static async Task RevisitAndPlayAsync(Scope scope)
     {
@@ -569,7 +748,8 @@ internal static class CatchMeUpNativeFixture
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         private readonly List<string> _posts = [];
         internal TaskCompletionSource? Hold;
-        internal volatile bool SeriesReady, Older, Advanced, Empty;
+        internal volatile bool SeriesReady, Older, Advanced, Empty, Translating, StandInFailed;
+        private readonly HashSet<string> _asked = [];
 
         internal List<string> Posts { get { lock (_gate) return [.. _posts]; } }
         internal int Count(string part) { lock (_gate) return _requests.Count(request => request.Contains(part, StringComparison.Ordinal)); }
@@ -587,7 +767,11 @@ internal static class CatchMeUpNativeFixture
             {
                 _requests.Add(all);
                 _times.Add("+" + _clock.ElapsedMilliseconds + "ms " + request.Method.Method);
-                if (path.EndsWith("/companion/recaps", StringComparison.Ordinal)) _posts.Add(body);
+                if (path.EndsWith("/companion/recaps", StringComparison.Ordinal))
+                {
+                    _posts.Add(body);
+                    _asked.Add(path.Split('/')[4]);
+                }
             }
             if (path.EndsWith("/companion", StringComparison.Ordinal) && Hold is { } hold) await hold.Task.WaitAsync(ct);
             return Answer(path, all);
@@ -610,6 +794,8 @@ internal static class CatchMeUpNativeFixture
                     "series-cu" => SeriesRecap(),
                     "movie-cu" => MovieRecap(all.Contains("original=true", StringComparison.Ordinal)),
                     "movie-fail" => FailedRecap,
+                    "movie-lost" => LostRecap(Asked(id)),
+                    "movie-standin" => StandInRecap(Asked(id)),
                     "ep-second" => """{"target":{"content_id":"ep-second","file_id":"31","resume_seconds":120},"so_far":{"state":"ready","events":[{"text":"They leave."}]}}""",
                     "catalog-cu" => "{\"target\":{\"content_id\":\"catalog-cu\",\"file_id\":\"" + (all.Contains("file_id=9") ? "9" : "8")
                         + "\"},\"so_far\":{\"state\":\"ready\",\"events\":[{\"text\":\"Ready.\"}]}}",
@@ -644,11 +830,31 @@ internal static class CatchMeUpNativeFixture
             _ => "{\"content_id\":\"" + id + "\",\"type\":\"movie\",\"title\":\"Quiet Harbour\",\"year\":2024,\"runtime\":100,\"overview\":\"A crew waits out a storm in a harbour that should not be there.\",\"user_data\":{\"position_seconds\":1830,\"duration_seconds\":6000,\"is_in_progress\":true},\"user_state\":{}}",
         };
 
+        private bool Asked(string id) { lock (_gate) return _asked.Contains(id); }
+
+        private static string Movie(string id, string soFar)
+            => "{\"target\":{\"content_id\":\"" + id + "\",\"file_id\":\"7\",\"resume_seconds\":1830,\"catch_up_suggested\":true},"
+                + "\"previously\":{\"state\":\"empty\",\"reason\":\"not_an_episode\"},\"last_season\":{\"state\":\"empty\"},\"so_far\":" + soFar + "}";
+
+        private static string LostRecap(bool asked) => Movie("movie-lost", asked ? """{"state":"empty","reason":"no_subtitles"}""" : """{"state":"not_started"}""");
+
+        private string StandInRecap(bool asked) => Movie("movie-standin",
+            "{\"state\":\"" + (!asked ? "not_started" : StandInFailed ? "failed" : "preparing")
+            + """
+            ","up_to_seconds":1500,"events":[{"text":"The crew sail into the harbour as the storm breaks.","line":{"text":"It should not be here.","start_seconds":312}},{"text":"Nobody answers the radio."}]}
+            """);
+
         private string SeriesRecap()
         {
             if (Advanced) return """{"target":{"content_id":"ep-4","file_id":"12"},"so_far":{"state":"ready"}}""";
             const string target = "\"target\":{\"content_id\":\"ep-3\",\"file_id\":\"11\",\"resume_seconds\":754,\"catch_up_suggested\":true},\"last_season\":{\"state\":\"empty\",\"reason\":\"not_a_premiere\"}";
             if (Empty) return "{" + target + "}";
+            if (SeriesReady && Translating)
+                return "{" + target + """
+                    ,"previously":{"state":"ready","language":"es","translation":{"state":"preparing","language":"en"},"bullets":[
+                      {"text":"La tripulación llega a la estación.","episode":{"id":"ep-1","season":2,"number":1,"title":"Arrival"}}]},
+                     "so_far":{"state":"ready","language":"es","translation":{"state":"ready","language":"en"},"up_to_seconds":720,"events":[{"text":"Mara finds the vault already open."}]}}
+                    """;
             if (SeriesReady)
                 return "{" + target + """
                     ,"previously":{"state":"ready","bullets":[
