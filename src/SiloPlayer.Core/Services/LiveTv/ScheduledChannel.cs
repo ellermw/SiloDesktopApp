@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Core.Services.LiveTv;
 
@@ -15,7 +16,10 @@ public enum ProgramFailure
 
 /// <summary>One try to play the program on air, from where the channel is when it begins.</summary>
 /// <param name="Attempt">Comes back with everything that is said of this try.</param>
-public sealed record ProgramStart(TunerOnAir OnAir, long Attempt);
+public sealed record ProgramStart(TunerOnAir OnAir, long Attempt)
+{
+    public WatchDetailResponse? ReadAhead { get; init; }
+}
 
 /// <summary>What the player of a program shows now, in seconds of its file.</summary>
 /// <param name="Playing">The picture runs, rather than standing paused or waiting for more.</param>
@@ -51,7 +55,7 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     // A stream that stops further than this from the end of its file broke: the program is not over.
     private const double EarlyEndSeconds = 10;
 
-    private sealed record Failed(string PlayKey, ProgramFailure Kind, long NotBeforeMs);
+    private sealed record Failed(string PlayKey, ProgramFailure Kind, long NotBeforeMs, string? Message);
 
     private Failed? _failed;
     private int _failures;
@@ -61,6 +65,7 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     private long? _playingSinceMs;
     // How far behind the channel the picture was when it started, or came back to live; null until it has moved.
     private double? _joinedBehind;
+    private double _versionOffset;
     // A seek can be refused. Even a jump to the target is provisional until the picture moves there.
     private (double Target, double? ArrivalBehind)? _goLive;
 
@@ -76,11 +81,23 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     /// <summary>The try that has the player.</summary>
     public long Attempt => _attempt;
 
-    /// <summary>Why the program on air does not play; null while it does, or is being started.</summary>
+    /// <summary>The failure holding off a start, even if the channel has moved on.</summary>
     public ProgramFailure? Failure => _failed?.Kind;
+    public ProgramFailure? CurrentFailure => _failed?.PlayKey == OnAir?.PlayKey ? Failure : null;
+    public string? FailureMessage => CurrentFailure != null ? _failed?.Message : null;
 
     /// <summary>Seconds into the file where the channel is now. Read from any thread.</summary>
-    public double LivePosition => OnAir is { } onAir ? Math.Max(0, onAir.Tune.LivePositionSeconds(clock.NowMs)) : 0;
+    public double LivePosition => OnAir is { } onAir
+        ? Math.Max(0, onAir.Tune.LivePositionSeconds(clock.NowMs) + Volatile.Read(ref _versionOffset))
+        : 0;
+
+    /// <summary>Align this attempt's seek limit with the version and start accepted by the server.</summary>
+    public bool AlignVersion(long attempt, double offset)
+    {
+        if (!Running || attempt != _attempt || !double.IsFinite(offset)) return false;
+        Volatile.Write(ref _versionOffset, offset);
+        return true;
+    }
 
     /// <summary>The picture is about where the channel is. It is, too, until it has moved: there is nothing to be behind with.</summary>
     public bool AtLive => _picture is not { } picture || (_goLive?.ArrivalBehind ?? _joinedBehind) is not { } joined ||
@@ -123,14 +140,14 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     }
 
     /// <param name="retryAfterSeconds">The server's own wait, which counts when it is the longer one.</param>
-    public bool Fail(long attempt, ProgramFailure kind, double? retryAfterSeconds = null)
+    public bool Fail(long attempt, ProgramFailure kind, double? retryAfterSeconds = null, string? message = null)
     {
         if (!Running || attempt != _attempt || OnAir is not { } onAir) return false;
         Halt();
         var wait = 0L;
         if (kind != ProgramFailure.Missing)
             wait = Math.Max(RetryMs[Math.Min(_failures++, RetryMs.Length - 1)], (long)(Math.Clamp(retryAfterSeconds ?? 0, 0, 3600) * 1000));
-        _failed = new(onAir.PlayKey, kind, clock.NowMs + wait);
+        _failed = new(onAir.PlayKey, kind, clock.NowMs + wait, message);
         ArmRetry();
         // Its file may be gone: the channel is asked again, and shows what it answers.
         if (kind == ProgramFailure.Refused) recheck();
@@ -209,6 +226,7 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
         _picture = null;
         _playingSinceMs = null;
         _joinedBehind = null;
+        Volatile.Write(ref _versionOffset, 0);
         _goLive = null;
         if (running) stop();
         HasPicture = false;

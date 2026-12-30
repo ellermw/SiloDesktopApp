@@ -128,6 +128,39 @@ public static class DetailVersionRanking
         return closest ?? files.FirstOrDefault();
     }
 
+    /// <summary>Chooses a single-file copy of the scheduled edition with the same running time.</summary>
+    public static FileVersion? SelectChannelVersion(int scheduledFileId, IReadOnlyList<FileVersion> files,
+        IReadOnlyList<PlaybackVariant>? variants, string? quality)
+        => Rank(ChannelVersions(scheduledFileId, files, variants), quality);
+
+    /// <summary>Check the plan against the tune, not against a potentially different client pick.</summary>
+    public static FileVersion? ResolveChannelVersion(FileVersion scheduled, WatchDetailResponse detail, PlaybackStartResponse session)
+    {
+        if (session.MediaFileId == scheduled.FileId) return scheduled;
+        if (session.DurationSeconds is double duration && duration > 0 && !SameRuntime(scheduled, duration)) return null;
+        return ChannelVersions(scheduled.FileId, detail.Versions, detail.PlaybackVariants)
+            .FirstOrDefault(file => file.FileId == session.MediaFileId && SameRuntime(scheduled, file.Duration));
+    }
+
+    private static bool SameRuntime(FileVersion scheduled, double duration) =>
+        scheduled.Duration > 0 && duration > 0 && Math.Abs(duration - scheduled.Duration) <= 5;
+
+    public static IReadOnlyList<FileVersion> ChannelVersions(int scheduledFileId, IReadOnlyList<FileVersion> files,
+        IReadOnlyList<PlaybackVariant>? variants)
+    {
+        var edition = Editions(files, variants)
+            .FirstOrDefault(candidate => candidate.Versions.Any(file => file.FileId == scheduledFileId));
+        var scheduled = files.FirstOrDefault(file => file.FileId == scheduledFileId)
+            ?? variants?.SelectMany(variant => variant.Parts).SelectMany(part => part.Versions)
+                .FirstOrDefault(file => file.FileId == scheduledFileId);
+        if (scheduled == null) return [];
+        bool Single(FileVersion file) => PlaybackPartSequence.PartOf(files, variants, file.FileId) is not { Count: > 1 };
+        if (scheduled.Duration <= 0 || edition == null || !Single(scheduled)) return [scheduled];
+
+        return edition.Versions.Select(version => files.FirstOrDefault(file => file.FileId == version.FileId) ?? version)
+            .Where(file => file.FileId == scheduledFileId || (Single(file) && SameRuntime(scheduled, file.Duration))).ToArray();
+    }
+
     public static FileVersion? StartVersion(FileVersion? selected, IReadOnlyList<PlaybackVariant>? variants, string? quality)
     {
         if (selected == null) return null;

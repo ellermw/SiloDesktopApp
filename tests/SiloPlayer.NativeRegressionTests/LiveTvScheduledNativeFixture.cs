@@ -30,6 +30,8 @@ internal static partial class LiveTvPlaybackNativeFixture
         server.AddFilm(41, 300, 30);
         server.AddFilm(42, 24, 160);
         server.AddFilm(43, 120, 330);
+        server.AddFilm(1041, 296, 90);
+        server.SingleVersionFile = 42;
         await WatchAsync(server, viewer => viewer.RunScheduledAsync(), AddTray);
     }
 
@@ -43,7 +45,9 @@ internal static partial class LiveTvPlaybackNativeFixture
             try
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
-                    TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
+                    TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, TheEdgeFollowsTheOwnedVersion,
+                    AnIncompatiblePlanReleasesItsSlotBeforeThePinnedStart, AVanishedAlternateFallsBackToTheScheduledFile,
+                    AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
                     TheCloakedListSuspendsProgramCounters, TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
@@ -89,7 +93,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                 Require(cover.Rects[name] == state.Rects[name], $"{name} moved from {cover.Rects[name]} to {state.Rects[name]} as the picture came.");
             var start = server.PlayStarts.Single();
             Require(start.GetProperty("origin").GetString() == "tv" && start.GetProperty("progress_persistence").GetString() == "client" && start.GetProperty("file_id").GetString() == "41"
-                && !start.GetProperty("allow_alternate_versions").GetBoolean() && Math.Abs(start.GetProperty("start_position").GetDouble() - Channel) < 12, "The start does not say what it should: " + start);
+                && start.GetProperty("allow_alternate_versions").GetBoolean() && Math.Abs(start.GetProperty("start_position").GetDouble() - Channel) < 12, "The start does not say what it should: " + start);
             Require(server.Started.IsEmpty && service.IsLiveTv && service.State == PlayerState.Expanded && service.Title == "Movie Night", "The channel was opened as something else.");
             Require(state.AtLive, "A channel that was just joined is behind.");
             Require(!(bool)Call(service, "IsPrematureEnd", 7195d, 7200d)! && (bool)Call(service, "IsPrematureEnd", 7189d, 7200d)!,
@@ -174,11 +178,12 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             var starts = server.PlayStarts.Count;
             var first = Schedule[0];
-            var end = DateTimeOffset.UtcNow.AddSeconds(5);
+            var end = DateTimeOffset.UtcNow.AddSeconds(7);
+            var watchReads = server.Count("GET", "/api/v2/watch/film-42");
             // A slot half a minute longer than its file.
             Show(first with { To = end }, new("two", 42, "Harbour Lights", end, end.AddSeconds(34)), new("three", 43, "Night Train", end.AddSeconds(34), end.AddHours(1)));
-            await Task.Delay(2500);
-            Require(server.PlayStarts.Count == starts && (await screen.QueryAsync()).Scheduled, "An answer about the program already on disturbed its picture.");
+            await Until(() => server.Count("GET", "/api/v2/watch/film-42") == watchReads + 1, "The next watch detail was not read ahead.");
+            Require(server.PlayStarts.Count == starts && (await screen.QueryAsync()).Scheduled, "Reading ahead disturbed the program already on.");
             await using var film = screen.Film();
             await screen.Until(state => state.Cover && state.Program.StartsWith("Harbour Lights", StringComparison.Ordinal), "The next program's cover did not come.");
             await screen.CaptureAsync("scheduled-between.png");
@@ -188,6 +193,8 @@ internal static partial class LiveTvPlaybackNativeFixture
             var dark = frames.Count(frame => frame.Light < 20);
             Require(dark == 0, $"{dark} of {frames.Count} frames were dark between the programs, down to {frames.Min(frame => frame.Light):0}.");
             Require(server.PlayStarts.Count == starts + 1 && server.PlayStarts.Last().GetProperty("file_id").GetString() == "42", "The next program was not started once.");
+            Require(!server.PlayStarts.Last().GetProperty("allow_alternate_versions").GetBoolean(), "A single version was not pinned at the boundary.");
+            Require(server.Count("GET", "/api/v2/watch/film-42") == watchReads + 1, "The single version's watch detail was read again at the boundary.");
             Require(!server.Overlapped && server.Playing == 1, "The next program was started before the one before it was stopped.");
             Require(Math.Abs(Channel - Position) < 6 || Position < 6, $"The next program was not joined at its start: {Position:0.0}.");
             Program.Log($"PASS: at the end of the slot the next program follows over the last picture, without a dark frame in {frames.Count}, once the server has the stream back.");
@@ -196,12 +203,68 @@ internal static partial class LiveTvPlaybackNativeFixture
         private async Task AFileShorterThanItsSlotSaysSo()
         {
             var state = await screen.Until(state => state.Cover && state.Title.Length > 0, "The end of the file was not said.", 40);
-            Require(state.Detail.Contains("next program starts soon", StringComparison.Ordinal) && !state.Retry, "The gap says something else: " + state.Title + " / " + state.Detail);
+            state = await screen.Until(next => next.Cover && next.CoverNext == "Night Train (1987)", "The gap did not name the next program.");
+            Require(!state.Detail.Contains("next program starts soon", StringComparison.Ordinal) && !state.Retry,
+                "The named program kept the generic wait hint or an action to retry.");
             Require(server.Playing == 0, "The program that is over was not stopped.");
             await Task.Delay(400);
             await screen.CaptureAsync("scheduled-gap.png");
             await ProgramPlays("Night Train", 24);
-            Program.Log("PASS: a file that ends before its slot says that the next program starts soon, and that one starts by itself.");
+            Program.Log("PASS: a file that ends before its slot names the next program on the cover, and that program starts by itself.");
+        }
+
+        private async Task TheEdgeFollowsTheOwnedVersion()
+        {
+            var now = DateTimeOffset.UtcNow;
+            server.UseAlternateForNextStart = 1041;
+            Show(new LiveTvPlaybackServer.Showing("alternate", 41, "The Shorter Crossing", now.AddSeconds(-30), now.AddSeconds(270)));
+            await ProgramPlays("The Shorter Crossing");
+            await screen.ShowControls();
+            var state = await screen.Until(current => current.AtLive && Math.Abs(Channel - current.Edge - 4) < 1.5,
+                "The seek limit did not follow the accepted version's timeline.");
+            Require(service.Versions.Single().FileId == 1041 && Math.Abs(state.Edge - Position) < 6,
+                "The app kept the scheduled file's inventory or it disagreed with the live edge.");
+            await screen.CaptureAsync("scheduled-alternate.png");
+            Program.Log("PASS: the server's shorter version plays to the slot's end and the live edge and source inventory follow its file.");
+        }
+
+        private async Task AnIncompatiblePlanReleasesItsSlotBeforeThePinnedStart()
+        {
+            var before = server.PlayStarts.Count;
+            var now = DateTimeOffset.UtcNow;
+            // The scheduled 296s copy has a compatible 300s sibling, but the planner sends a 120s cut.
+            server.UseAlternateForNextStart = 43;
+            Show(new LiveTvPlaybackServer.Showing("wrong-cut", 1041, "The Original Crossing", now.AddSeconds(-30), now.AddSeconds(266)));
+            await ProgramPlays("The Original Crossing");
+            var starts = server.PlayStarts.Skip(before).ToArray();
+            Require(starts.Length == 2 && starts[0].GetProperty("file_id").GetString() == "41"
+                && starts[0].GetProperty("allow_alternate_versions").GetBoolean()
+                && starts[1].GetProperty("file_id").GetString() == "1041"
+                && !starts[1].GetProperty("allow_alternate_versions").GetBoolean(),
+                "The incompatible plan did not fall back once to the pinned scheduled file.");
+            Require(!server.Overlapped && server.Playing == 1 && service.Versions.Single().FileId == 1041,
+                "The incompatible session was not released before the scheduled file played.");
+        }
+
+        private async Task AVanishedAlternateFallsBackToTheScheduledFile()
+        {
+            var before = server.PlayStarts.Count;
+            var now = DateTimeOffset.UtcNow;
+            server.RefusePlay = () => server.PlayStarts.Last().GetProperty("file_id").GetString() == "41"
+                ? ("source_unavailable", false) : null;
+            try
+            {
+                Show(new LiveTvPlaybackServer.Showing("vanished", 1041, "The Scheduled Crossing", now.AddSeconds(-30), now.AddSeconds(266)));
+                service.LiveChannelForTests()!.SetShown(false);
+                service.LiveChannelForTests()!.SetShown(true);
+                await ProgramPlays("The Scheduled Crossing");
+                var starts = server.PlayStarts.Skip(before).ToArray();
+                Require(starts.Length == 2 && starts[0].GetProperty("file_id").GetString() == "41"
+                    && starts[1].GetProperty("file_id").GetString() == "1041"
+                    && !starts[1].GetProperty("allow_alternate_versions").GetBoolean() && service.Versions.Single().FileId == 1041,
+                    "The unavailable alternate did not fall back once to the pinned scheduled file.");
+            }
+            finally { server.RefusePlay = null; }
         }
 
         private async Task AStartThatFailsIsTriedAgainAndARefusedOneWaits()
@@ -225,7 +288,14 @@ internal static partial class LiveTvPlaybackNativeFixture
             service.LiveChannelForTests()!.SetShown(true);
             state = await screen.Until(state => state.Cover && state.Title.Length > 0 && state.Detail.Contains("next program", StringComparison.Ordinal), "A refused start was not said.");
             await Task.Delay(500);
+            Require(state.CoverReason.Length != 0, "A refused file did not explain why it was refused.");
             await screen.CaptureAsync("scheduled-refused.png");
+            window.AppWindow.ResizeClient(new(620, 580));
+            await screen.Until(state => state.Width < 700 && state.CoverReason.Length > 0, "The refused cover did not resize.");
+            await screen.ShowControls();
+            await screen.CaptureAsync("scheduled-refused-narrow.png");
+            window.AppWindow.ResizeClient(new(1440, 900));
+            await screen.Until(state => state.Width > 1200, "The refused cover did not return to full size.");
             var starts = server.PlayStarts.Count;
             await Task.Delay(6500);
             Require(server.PlayStarts.Count == starts, "A refused program was tried again.");

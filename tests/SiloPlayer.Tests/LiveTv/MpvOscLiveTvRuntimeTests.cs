@@ -149,6 +149,26 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void AnUnchangedCoverLaysOutLateProgramAndReasonUpdates() => Assert.Equal("passed", Live("""
+        hud({program='', times=''})
+        local data = {title='Unavailable', detail='Waiting'}
+        cover(data) shown()
+        assert(#live.column.next == 0)
+        data.next_label, data.next_time, data.next_title = 'Up next', '21:00', 'Night Train'
+        cover(data) shown()
+        assert(has(live.cover_overlay.data, 'Night Train'))
+        data.next_time = '9:00 PM'
+        cover(data) shown()
+        assert(has(live.cover_overlay.data, '9:00 PM') and not has(live.cover_overlay.data, '21:00'))
+        data.reason = 'Source unavailable'
+        cover(data) shown()
+        assert(has(live.cover_overlay.data, 'Source unavailable'))
+        data.next_title = ''
+        cover(data) shown()
+        assert(#live.column.next == 0 and not has(live.cover_overlay.data, 'Night Train'))
+        """));
+
+    [Fact]
     public void TheCoverStaysPutFromStateToStateAndTheControlsStayOnIt() => Assert.Equal("passed", Live("""
         hud({program='', times=''})
         cover({busy=true, status='Tuning'})

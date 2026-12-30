@@ -17,6 +17,8 @@ internal sealed partial class LiveTvPlaybackServer
     /// <summary>What a start is answered with in place of a plan: the reason, and whether it may work later. Null: with a plan.</summary>
     internal volatile Func<(string Reason, bool Retryable)?>? RefusePlay;
     internal ConcurrentQueue<JsonElement> PlayStarts { get; } = new();
+    internal int UseAlternateForNextStart;
+    internal int SingleVersionFile;
     /// <summary>The playback sessions that have not been stopped.</summary>
     internal int Playing => _plays.Count(play => !play.Value.Over);
     /// <summary>A start came while another session still ran, as an account with one stream refuses.</summary>
@@ -65,7 +67,11 @@ internal sealed partial class LiveTvPlaybackServer
             {
                 content_id = item, type = "movie", title = "A Title Of The Library", year = 1987, effective_subtitle_mode = "off", effective_subtitle_language = "",
                 user_data = new { position_seconds = 7, duration_seconds = _films[file].Seconds, played = false },
-                versions = new[] { Version(file, _films[file].Seconds), Version(file + 1000, _films[file].Seconds) },
+                // When the shorter copy is scheduled, prefer its lower-resolution sibling first.
+                versions = file == 1041 ? new[] { Version(41, _films[41].Seconds), Version(file, _films[file].Seconds), Version(43, _films[43].Seconds) }
+                    : file == SingleVersionFile ? new[] { Version(file, _films[file].Seconds) }
+                    : new[] { Version(file, _films[file].Seconds), Version(file + 1000, _films.TryGetValue(file + 1000, out var alternate)
+                        ? alternate.Seconds : _films[file].Seconds) },
             });
             return true;
         }
@@ -88,10 +94,13 @@ internal sealed partial class LiveTvPlaybackServer
                     return true;
                 }
             }
-            var file = int.Parse(asked.GetProperty("file_id").GetString()!, CultureInfo.InvariantCulture);
+            var requestedFile = int.Parse(asked.GetProperty("file_id").GetString()!, CultureInfo.InvariantCulture);
+            var alternateFile = Interlocked.Exchange(ref UseAlternateForNextStart, 0);
+            var file = alternateFile != 0 && asked.GetProperty("allow_alternate_versions").GetBoolean() ? alternateFile : requestedFile;
             var id = Guid.NewGuid().ToString();
             var plan = Interlocked.Increment(ref _plansMade);
             var from = asked.TryGetProperty("start_position", out var position) ? position.GetDouble() : 7;
+            from = Math.Max(0, from + _films[file].Seconds - _films[requestedFile].Seconds);
             _plays[id] = (file, false);
             await JsonAsync(context, 200, new
             {
@@ -99,7 +108,7 @@ internal sealed partial class LiveTvPlaybackServer
                 playback_plan = new
                 {
                     protocol_version = 3, plan_id = "plan:" + plan, plan_attempt_key = "v3:" + plan, session_id = id, delivery = "original_http",
-                    requested_media_file_id = file.ToString(CultureInfo.InvariantCulture), effective_media_file_id = file.ToString(CultureInfo.InvariantCulture),
+                    requested_media_file_id = requestedFile.ToString(CultureInfo.InvariantCulture), effective_media_file_id = file.ToString(CultureInfo.InvariantCulture),
                     stream = new { url = "/api/v2/stream/" + id, protocol = "http_progressive", container = "ts", mime_type = "video/mp2t", header_refresh = "none" },
                     timeline = new { source_start_seconds = from, stream_origin_seconds = 0, player_start_seconds = from, timeline_offset_seconds = 0, can_seek_anywhere = true, seek_restoration = "player_position" },
                     source = new { media_file_id = file.ToString(CultureInfo.InvariantCulture), duration_seconds = _films[file].Seconds, height = FilmHeight, bitrate_kbps = 1600, video_codec = "h264", audio_codec = "aac" },

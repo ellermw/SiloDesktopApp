@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SiloPlayer.Core.Models.LiveTv;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
 
@@ -13,6 +14,12 @@ public sealed class ScheduledPlaybackTests
     private sealed class Library : IScheduledChannelPlayer
     {
         public List<ProgramStart> Starts { get; } = [];
+        public List<string> Reads { get; } = [];
+        public Task<WatchDetailResponse?> ReadAheadAsync(string contentId, CancellationToken token)
+        {
+            Reads.Add(contentId);
+            return Task.FromResult<WatchDetailResponse?>(null);
+        }
         public List<string> Told { get; } = [];
         public ProgramPicture? Picture { get; set; }
         public Task Stopping { get; set; } = Task.CompletedTask;
@@ -58,6 +65,21 @@ public sealed class ScheduledPlaybackTests
         public long Now => Channels.Clock.NowMs;
         public LiveChannelPlayback Player => Channels.Player;
         public JsonElement Bar => Channels.Screen.Said["osc-live-program"];
+
+        public TvPlayOnNow Listing(long startMs) => new()
+        {
+            ServerTime = DateTimeOffset.FromUnixTimeMilliseconds(Now),
+            Items = [new()
+            {
+                Channel = Channels.Lineup[1],
+                Upcoming = [new() { Program = new()
+                {
+                    Id = "two", Title = "Night Train", MediaItemId = "train",
+                    StartAt = DateTimeOffset.FromUnixTimeMilliseconds(startMs),
+                    EndAt = DateTimeOffset.FromUnixTimeMilliseconds(startMs + Minute),
+                } }],
+            }],
+        };
 
         public TvPlayTune Program(string id, double position, long endMs) => new()
         {
@@ -173,6 +195,79 @@ public sealed class ScheduledPlaybackTests
         kit.On = () => kit.Program("two", 0, kit.Now + 60 * Minute);
         kit.Channels.Clock.Advance(30 * Minute + 500);
         Assert.Equal(2, kit.Library.Starts.Count);
+    }
+
+    [Fact]
+    public void ARefusalDoesNotDescribeTheNextProgramDuringBackoff()
+    {
+        var kit = new Kit();
+        var end = kit.Now + 1_000;
+        kit.On = () => kit.Now < end ? kit.Program("one", 100, end) : kit.Program("two", 0, end + Minute);
+        kit.Open();
+        kit.Player.OnProgramFailed(kit.Library.Last.Attempt, ProgramFailure.Refused, message: "Only in 4K");
+        kit.Channels.Clock.Flush();
+        Assert.Equal("Only in 4K", kit.Channels.Cover.GetProperty("reason").GetString());
+        kit.Channels.Clock.Advance(2_000);
+        Assert.Single(kit.Library.Starts);
+        Assert.Equal("Loading the picture", kit.Channels.Status);
+        Assert.Equal("", kit.Channels.Cover.GetProperty("reason").GetString());
+        Assert.Equal("", kit.Channels.Cover.GetProperty("detail").GetString());
+        kit.Channels.Clock.Advance(3_000);
+        Assert.Equal("two", kit.Library.Last.OnAir.Tune.Program.Id);
+    }
+
+    [Theory]
+    [InlineData(false, "This channel has nothing scheduled. It starts by itself when something comes on.")]
+    [InlineData(true, "The next program starts soon.")]
+    public void AListingReplacesTheGenericGapMessage(bool between, string generic)
+    {
+        var kit = new Kit();
+        var listing = new TaskCompletionSource<TvPlayOnNow>();
+        kit.Channels.OnNow = _ => listing.Task;
+        if (!between) kit.On = () => new() { Status = "unavailable" };
+        kit.Open();
+        if (between) kit.Player.OnProgramEnded(kit.Library.Last.Attempt, new(7200, 7200, false));
+        kit.Channels.Clock.Flush();
+        Assert.Equal(generic, kit.Channels.Cover.GetProperty("detail").GetString());
+        Assert.Equal("", kit.Channels.Cover.GetProperty("next_title").GetString());
+        listing.SetResult(kit.Listing(kit.Now + 30 * Minute));
+        kit.Channels.Clock.Flush();
+        Assert.Equal("", kit.Channels.Cover.GetProperty("detail").GetString());
+        Assert.Equal("Night Train", kit.Channels.Cover.GetProperty("next_title").GetString());
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void AReadAheadSurvivesAnEarlyEndOnlyWhileItsListingIsValid(bool removed, bool rescheduled)
+    {
+        var kit = new Kit();
+        var end = kit.Now + Minute;
+        kit.On = () => kit.Program("one", 0, end);
+        kit.Channels.OnNow = _ => Task.FromResult(kit.Listing(end));
+        kit.Open().Show();
+        if (removed)
+        {
+            kit.Channels.OnTune = _ => Task.FromException<TvPlayTune>(Problems.Of(404, "not_found"));
+            kit.Player.GuideChanged(null);
+        }
+        else
+        {
+            kit.Player.OnProgramEnded(kit.Library.Last.Attempt, new(7200, 7200, false));
+            kit.Channels.Clock.Flush();
+            if (rescheduled)
+            {
+                kit.Channels.OnNow = _ => Task.FromResult(kit.Listing(end + Minute));
+                kit.Player.GuideChanged(null);
+            }
+        }
+        kit.Channels.Clock.Advance(Minute - 8_001);
+        Assert.True(kit.Channels.Covered);
+        Assert.Empty(kit.Library.Reads);
+        kit.Channels.Clock.Advance(1);
+        if (removed || rescheduled) Assert.Empty(kit.Library.Reads);
+        else Assert.Equal(["train"], kit.Library.Reads);
     }
 
     [Fact]

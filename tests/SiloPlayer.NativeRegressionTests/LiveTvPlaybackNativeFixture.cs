@@ -523,6 +523,8 @@ internal static partial class LiveTvPlaybackNativeFixture
         /// <summary>A scheduled channel's program has the library's controls, and this is where its channel is.</summary>
         internal bool Scheduled { get; init; }
         internal double Edge { get; init; }
+        internal string CoverNext { get; init; } = "";
+        internal string CoverReason { get; init; } = "";
         internal double Length { get; init; }
         internal (double From, double To, double Y) Seek { get; init; }
         /// <summary>The bitmap of the channel's on-screen logo as it is laid over the picture: "file|serial|step|x|y|w|h", empty without one.</summary>
@@ -574,6 +576,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                     local column = live.column or {}
                     mp.commandv('script-message', 'silo-fixture-live', request, require('mp.utils').format_json({
                         on = live.on == true, cover = live.cover.on == true, alpha = live.cover_alpha, title = live.cover.title or '', detail = live.cover.detail or '',
+                        cover_next = live.cover.next_title or '', cover_reason = live.cover.reason or '',
                         status = live.cover.status or '', retry = (live.cover.retry or '') ~= '', name = live.hud.name or '', program = live.hud.program or '',
                         unlisted = live.hud.unlisted or '', at_live = (live.program or live.bar).at_live == true, ring = live.stall.ring == true, trouble = live.stall.text or '',
                         logo = live.tiles.cover ~= nil, copy = live.frame ~= nil, tile_x = column.tile_x or -1, tile_y = column.tile_y or -1,
@@ -625,6 +628,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                 new(Has("seekable"), Of("behind"), bar.GetProperty("clock").GetString()!, Has("back"), Has("forward"), Of("from"), Of("to"), Of("y"), Of("thumb"), Has("held")), rects)
             {
                 ScreenLogo = Text("screen_logo"),
+                CoverNext = Text("cover_next"), CoverReason = Text("cover_reason"),
                 Scheduled = Is("scheduled"), Edge = Number("edge"), Length = Number("length"), Seek = (Number("seek_from"), Number("seek_to"), Number("seek_y")),
                 Captions = Text("captions"), HeadTop = Number("head_top"), ControlsUp = Is("controls_up"),
             };

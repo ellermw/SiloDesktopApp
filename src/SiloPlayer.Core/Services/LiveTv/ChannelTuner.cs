@@ -21,7 +21,10 @@ public sealed record TunerTuning(string ChannelId) : TunerState(ChannelId);
 public sealed record TunerOnAir(string ChannelId, OnAirTune Tune, string PlayKey) : TunerState(ChannelId);
 
 /// <param name="Between">The file ended before its slot did, rather than the schedule holding nothing the profile may play.</param>
-public sealed record TunerUnavailable(string ChannelId, bool Between, long RetryAtMs) : TunerState(ChannelId);
+public sealed record TunerUnavailable(string ChannelId, bool Between, long RetryAtMs) : TunerState(ChannelId)
+{
+    public OnAirTune? EndedTune { get; init; }
+}
 
 /// <summary>A live channel: it plays through a live session, not a file. The tuner only says what is on air.</summary>
 public sealed record TunerLive(string ChannelId, TvPlayProgram? Program) : TunerState(ChannelId);
@@ -54,7 +57,7 @@ public sealed class ChannelTuner(ILiveClock clock, Func<string, CancellationToke
     private const long EventSettleMs = 1_500;
     // A file that ends this close to the end of its slot is the ordinary case of a slot as long as its
     // file: the picture holds its last frame until the next program.
-    private const long BetweenGraceMs = 3_000;
+    private const long BetweenGraceMs = 5_000 + SlotEndSlackMs;
 
     /// <summary>The play the tuner last handed to the player.</summary>
     private sealed class Broadcast(string programId, long fileId, string playKey)
@@ -153,7 +156,7 @@ public sealed class ChannelTuner(ILiveClock clock, Func<string, CancellationToke
         // The tune already due at the end of the slot is moments away.
         if (slotEndsAtMs - now <= BetweenGraceMs) return;
         // The file is shorter than its slot. The tune already due at the slot's end brings the next program.
-        Set(new TunerUnavailable(state.ChannelId, Between: true, slotEndsAtMs));
+        Set(new TunerUnavailable(state.ChannelId, Between: true, slotEndsAtMs) { EndedTune = state.Tune });
         Schedule(slotEndsAtMs);
     }
 
@@ -278,7 +281,7 @@ public sealed class ChannelTuner(ILiveClock clock, Func<string, CancellationToke
         if (same && _broadcast!.Ended)
         {
             // The file is over and the schedule still names it: nothing plays until the slot ends.
-            Show(new TunerUnavailable(channelId, Between: true, nextAskAtMs), nextAskAtMs);
+            Show(new TunerUnavailable(channelId, Between: true, nextAskAtMs) { EndedTune = onAir }, nextAskAtMs);
             return;
         }
         if (!same) _broadcast = new(onAir.Program.Id, onAir.FileId, $"tv:{channelId}:{onAir.Program.Id}:{++_playCount}");

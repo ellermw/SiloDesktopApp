@@ -42,6 +42,23 @@ public sealed class ScheduledChannelTests
         }
     }
 
+    [Theory]
+    [InlineData(100, -4, 96)]
+    [InlineData(2, -2, 0)]
+    [InlineData(100, 6, 106)]
+    public void TheLiveEdgeFollowsTheAcceptedVersionAndCannotLeakIntoANewAttempt(double tuned, double offset, double start)
+    {
+        var kit = new Kit().Playing(position: tuned);
+        var oldAttempt = kit.Last;
+        Assert.True(kit.Channel.AlignVersion(oldAttempt, offset));
+        Assert.Equal(start, kit.Channel.GoLive());
+        kit.Clock.Advance(3_000);
+        Assert.Equal(start + 3, kit.Channel.LivePosition);
+        kit.Tune("next", position: 1);
+        Assert.False(kit.Channel.AlignVersion(oldAttempt, offset));
+        Assert.Equal(1, kit.Channel.LivePosition);
+    }
+
     [Fact]
     public void AProgramStartsOnceAndTheSameAnswerLeavesItAlone()
     {

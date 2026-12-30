@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.LiveTv;
 using SiloPlayer.Services.LiveTv;
 
@@ -21,6 +22,9 @@ public partial class PlayerService
         public CancellationTokenSource Over { get; } = new();
         /// <summary>mpv has been given its file: from here on it is taken down, not only called off.</summary>
         public volatile bool Submitted;
+        public bool Only4K;
+        public FileVersion? ScheduledVersion { get; set; }
+        public WatchDetailResponse? ReadAhead { get; } = start.ReadAhead;
         public Task Preparation { get; set; } = Task.CompletedTask;
         /// <summary>Seconds into the file where the channel is now.</summary>
         public double LivePosition => Channel.ProgramLivePosition ?? Tune.LivePositionSeconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -65,7 +69,13 @@ public partial class PlayerService
             }
             var file = (int)tune.FileId;
             WatchDetailResponse detail;
-            try { detail = await GetOrFetchWatchDetailAsync(tune.MediaItemId, token, fileId: file); }
+            try
+            {
+                detail = program.ReadAhead is { Versions.Count: 1 } read && read.ContentId == tune.MediaItemId &&
+                    read.Versions[0].FileId == file && IsCurrentWatchDetail(read)
+                    ? read
+                    : await GetOrFetchWatchDetailAsync(tune.MediaItemId, token, fileId: file);
+            }
             catch (Exception error) when (!token.IsCancellationRequested)
             {
                 LogToFile("state_trace.txt", $"Channel program {program.Attempt} not looked up: {error.GetType().Name}");
@@ -89,6 +99,9 @@ public partial class PlayerService
         catch (Exception error) { FailTvProgram(program, error); }
     }
 
+    private static double ScheduledVersionShift(FileVersion version, FileVersion? scheduled) =>
+        version.Duration > 0 && scheduled is { Duration: > 0 } ? version.Duration - scheduled.Duration : 0;
+
     private void GiveMpvToTvProgram()
     {
         lock (_tvGate)
@@ -99,7 +112,13 @@ public partial class PlayerService
     {
         var kind = ScheduledChannel.FailureOf(error);
         LogToFile("state_trace.txt", $"Channel program {program.Attempt} failed: {error.GetType().Name} {kind}");
-        program.Channel.OnProgramFailed(program.Attempt, kind, (error as ApiException)?.RetryAfterSeconds);
+        var message = kind == ProgramFailure.Refused
+            ? error is PlaybackPlanTerminalException { Reason: "no_alternate_version" } && program.Only4K
+                ? SiloPlayer.Core.Localization.AppStrings.Get("web.tv.player.startFailed.only4K", fallback:
+                    "This program is only available in 4K and needs to be transcoded for this device, but 4K transcoding is turned off on this server.")
+                : DescribePlaybackError(error).Detail
+            : null;
+        program.Channel.OnProgramFailed(program.Attempt, kind, (error as ApiException)?.RetryAfterSeconds, message);
     }
 
     internal ProgramPicture? TvProgramPicture
@@ -237,4 +256,6 @@ public sealed class ScheduledChannelPlayer(PlayerService player) : IScheduledCha
     public ProgramPicture? Picture => player.TvProgramPicture;
     public IReadOnlyList<LogoQuietSpan> Marked => player.TvProgramMarks;
     public void PlayFrom(double seconds) => player.PlayTvProgramFrom(seconds);
+    public async Task<WatchDetailResponse?> ReadAheadAsync(string contentId, CancellationToken token) =>
+        await player.GetOrFetchWatchDetailAsync(contentId, token).ConfigureAwait(false);
 }
