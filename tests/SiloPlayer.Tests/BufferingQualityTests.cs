@@ -481,6 +481,7 @@ public class BufferingQualityTests
     {
         var c = Controller();
         c.Observe(new(11000, true, false, false, false, false, 0, 3000));
+        c.Observe(new(12000, true, false, false, false, false, 0, 3000));
         var action = c.Observe(new(17001, true, false, false, false, false, 0, 3000));
         Assert.Equal("replan", action?.Kind);
         Assert.Equal(5600, action?.Replan?.BandwidthEstimateKbps);
@@ -495,6 +496,7 @@ public class BufferingQualityTests
     {
         var c = Controller();
         c.Observe(new(11000, true, false, false, false, false, 0, measured));
+        c.Observe(new(12000, true, false, false, false, false, 0, measured));
         var action = c.Observe(new(17001, true, false, false, false, false, 0, measured));
         Assert.Equal("replan", action?.Kind);
         Assert.Equal("auto", action?.Replan?.QualityPreference);
@@ -519,8 +521,25 @@ public class BufferingQualityTests
         Assert.Equal(3000, c.Summary.ThroughputKbps);
     }
 
-    [Fact]
-    public void PartialTicksAfterSilenceDoNotTeachALimitAcrossTwoShortStalls()
+    [Theory] [InlineData(6000, 6000)] [InlineData(5000, 5000)] [InlineData(12000, 3600)]
+    public void TwoTickBurstDuringLongStallDoesNotTeachALimit(int first, int last)
+    {
+        var c = Controller();
+        var buffered = (first + last) / 8000.0;
+        c.Observe(new(11000, true, false, false, false, false, 0, null));
+        c.Observe(new(12000, true, false, false, false, false, 0, null));
+        c.Observe(new(13000, true, false, false, false, false, first / 8000.0, first));
+        c.Observe(new(14000, true, false, false, false, false, buffered, last));
+        c.Observe(new(15000, true, false, false, false, false, buffered, null));
+        c.Observe(new(16000, true, false, false, false, false, buffered, null));
+        var action = c.Observe(new(17000, true, false, false, false, false, buffered, null));
+        Assert.Equal(5600, action?.Replan?.BandwidthEstimateKbps);
+        Assert.Null(action?.Replan?.BandwidthEstimateSource);
+        Assert.Null(action?.Replan?.ObservedThroughputKbps);
+    }
+
+    [Theory] [InlineData(false)] [InlineData(true)]
+    public void PartialTicksAfterSilenceDoNotTeachALimitAcrossTwoShortStalls(bool splitBurst)
     {
         var c = Controller();
         BufferingQualityAction? Stall(long start)
@@ -528,7 +547,10 @@ public class BufferingQualityTests
             c.Observe(new(start, true, false, false, false, false, 0, null));
             c.Observe(new(start + 1000, true, false, false, false, false, 0, null));
             c.Observe(new(start + 2000, true, false, false, false, false, 0.75, 6000));
-            return c.Observe(new(start + 3000, false, false, false, false, false, 2, 12000));
+            if (!splitBurst) return c.Observe(new(start + 3000, false, false, false, false, false, 2, 12000));
+            c.Observe(new(start + 3000, true, false, false, false, false, 1.5, 6000));
+            c.Observe(new(start + 4000, true, false, false, false, false, 1.5, null));
+            return c.Observe(new(start + 5000, false, false, false, false, false, 2, 12000));
         }
         Assert.Null(Stall(11000));
         var action = Stall(20000);
@@ -555,9 +577,11 @@ public class BufferingQualityTests
     {
         var c = Controller();
         c.Observe(new(11000, true, false, false, false, false, 0, 3000));
+        c.Observe(new(11500, true, false, false, false, false, 0, 3000));
         c.Observe(new(12000, true, false, false, false, false, 0, 3000));
         c.Observe(new(12500, false, false, false, false, false, 2, 12000));
         c.Observe(new(13000, true, false, false, false, false, 0, secondRate));
+        c.Observe(new(13500, true, false, false, false, false, 0, secondRate));
         c.Observe(new(14000, true, false, false, false, false, 0, secondRate));
         var action = c.Observe(new(14500, false, false, false, false, false, 2, 12000));
         Assert.Equal("observed_rebuffer", action?.Replan?.BandwidthEstimateSource);
@@ -571,6 +595,7 @@ public class BufferingQualityTests
         var c = Controller("ask");
         c.Observe(new(11000, true, false, false, false, false, 0, stallRate));
         c.Observe(new(12000, true, false, false, false, false, 0, stallRate));
+        c.Observe(new(13000, true, false, false, false, false, 0, 6000));
         Assert.Equal("prompt", c.Observe(new(17001, true, false, false, false, false, 0, null))?.Kind);
         c.Observe(new(18000, false, false, false, false, false, 2, playbackRate));
         var action = c.Accept(19000);
@@ -629,11 +654,15 @@ public class BufferingQualityTests
     {
         var c = Controller();
         c.Observe(new(11000,true,false,false,false,false,0,3000));
+        c.Observe(new(11500,true,false,false,false,false,0,3000));
         c.Observe(new(12000,true,false,false,false,false,0,3000));
         Assert.Null(c.Observe(new(12500,false,false,false,false,false,0,3000)));
         c.Observe(new(13000,true,false,false,false,false,0,3000));
+        c.Observe(new(13500,true,false,false,false,false,0,3000));
         c.Observe(new(14000,true,false,false,false,false,0,3000));
-        Assert.Equal("replan", c.Observe(new(14500,false,false,false,false,false,0,3000))?.Kind);
+        var action = c.Observe(new(14500,false,false,false,false,false,0,3000));
+        Assert.Equal("replan", action?.Kind);
+        Assert.Equal("observed_rebuffer", action?.Replan?.BandwidthEstimateSource);
         var summary = c.Stop(14600);
         Assert.Equal(2, summary.StallCount); Assert.Equal(3000, summary.StallTotalMs);
         c.Adopt(new("lower","lowered","auto","720p",4000,[new(){Label="360p",BitrateKbps=300}]),15000);
@@ -660,7 +689,8 @@ public class BufferingQualityTests
         Assert.Null(c.StartDeadlinePassed(15000));
         c.Observe(new(15001,true,false,false,false,false,0,3000));
         c.Observe(new(16001,true,false,false,false,false,0,3000));
-        Assert.Equal("observed_rebuffer",c.StartDeadlinePassed(16002)?.Replan?.BandwidthEstimateSource);
+        c.Observe(new(17001,true,false,false,false,false,0,3000));
+        Assert.Equal("observed_rebuffer",c.StartDeadlinePassed(17002)?.Replan?.BandwidthEstimateSource);
     }
     [Fact] public void StartupDeadlineDoesNotTeachALimitOnFirstTickAfterSilence()
     {

@@ -68,7 +68,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     private BufferingObservation? _lastObservation;
     private string? _lastQuality;
     private long? _outageEndedAt;
-    private int? _stallThroughputKbps, _promptThroughputKbps;
+    private int? _candidateThroughputKbps, _stallThroughputKbps, _promptThroughputKbps;
     private enum RecoveryWait { None, Renderer, Data, Excluded }
     private RecoveryWait _cleanWait;
     private readonly Queue<BufferingObservation> _pendingWatchdogs = new();
@@ -161,11 +161,15 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
             if (!_rendererWait)
             {
                 _stall ??= Math.Max(now, _grace);
-                // Rates cover the preceding interval. The first tick of a wait can include
-                // playback, and the first tick after silence can include time without data.
+                // Both edges of a burst can include silence. Only trust a waiting
+                // interval with valid rates on both sides in this stall.
                 if (measured != null && previous is { Waiting: true } && previous.AtMs >= _stall &&
                     previous.AtMs < now && ValidThroughput(previous.MeasuredKbps) != null)
-                    _stallThroughputKbps = measured;
+                {
+                    if (_candidateThroughputKbps is int confirmed) _stallThroughputKbps = confirmed;
+                    _candidateThroughputKbps = measured;
+                }
+                else _candidateThroughputKbps = null;
             }
             _waiting = true;
         }
@@ -401,14 +405,19 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
             ? new("replan", new("auto", KeptEstimateKbps, "observed_rebuffer", arrived))
             : new("replan", new("auto", KeptEstimateKbps));
     }
-    private void ResetHistory(long now) { _stalls.Clear(); _stallThroughputKbps = null; _stall = _waiting ? Math.Max(now, _grace) : null; }
+    private void ResetHistory(long now)
+    {
+        _stalls.Clear();
+        _candidateThroughputKbps = _stallThroughputKbps = null;
+        _stall = _waiting ? Math.Max(now, _grace) : null;
+    }
     private void FinishStall(long now, bool count)
     {
         if (_stall is not long start) return;
         var duration = Math.Max(0, now - start);
         Summary.RecordStall(duration, count);
         if (duration >= 1000 && count) _stalls.Enqueue((now, duration >= 6000, _stallThroughputKbps));
-        _stallThroughputKbps = null;
+        _candidateThroughputKbps = _stallThroughputKbps = null;
         _stall = null;
     }
     private void FinishRecoveryStall(long now, bool count)
