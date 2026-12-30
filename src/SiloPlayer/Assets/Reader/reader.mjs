@@ -5,7 +5,9 @@ import { parseLocation, progressFromRelocate } from './locations.mjs';
 const hostGeneration = Number(new URLSearchParams(location.search).get('generation') ?? 0);
 const fileId = Number(new URLSearchParams(location.search).get('fileId') ?? 0);
 const send = message => globalThis.chrome?.webview?.postMessage(JSON.stringify({...message,hostGeneration}));
-let view, book, generation = 0, ready = false, snapshot = null, annotations = [], chapterPaths = [], format;
+let view, book, generation = 0, ready = false, snapshot = null, annotations = [], chapterPaths = [], format, fileFormat;
+// Set when the file opened only near the saved place: until the reader moves, saving would replace that place.
+let atOpening = false, openedLocation = null, openedPosition;
 let activeSearch = null;
 let unresolvedRestore = false, recoverOnRelocate = false;
 const turn = direction => {
@@ -42,6 +44,9 @@ const safeDecodeURI = value => {
     try { return decodeURI(raw); }
     catch { return raw; }
 };
+
+// Whether this file can follow a saved location; other clients write their own forms, such as `page:9`.
+const followable = location => parseLocation(location) !== null || tableOfContents().some(item => item.href === location);
 
 async function navigate(location) {
     const activeView = view, activeBook = book, current = generation, paths = chapterPaths;
@@ -86,6 +91,9 @@ async function drawAnnotations() {
     for (const annotation of annotations) {
         if (current !== generation) return;
         if (annotation.kind === 'bookmark') continue;
+        // A book's highlights come from all its files, and in another format the same position holds other
+        // words. Highlights saved before the format was recorded are drawn in every format.
+        if (annotation.metadata?.format && annotation.metadata.format !== fileFormat) continue;
         if (!annotation.cfiRange && !annotation.localCfi && annotation.selectedText) {
             const legacy = parseLocation(annotation.location);
             if (legacy?.legacy) {
@@ -123,9 +131,11 @@ window.siloReader = {
         clearSearch();
         const current = ++generation;
         ready = false; snapshot = null;
+        atOpening = false; openedLocation = null; openedPosition = undefined;
         unresolvedRestore = false; recoverOnRelocate = false;
         view?.close(); view?.remove(); book?.destroy?.();
         annotations = options.annotations ?? []; chapterPaths = options.chapters ?? []; format = options.format;
+        fileFormat = options.fileFormat ?? format;
         // A missing or blocked local book rejects fetch itself; word both failures the same way.
         const response = await fetch(options.url).catch(() => null);
         if (current !== generation) return false;
@@ -150,13 +160,24 @@ window.siloReader = {
             doc.addEventListener('selectionchange', () => send({type:'selection',text:doc.getSelection()?.toString() ?? ''}));
             void drawAnnotations();
         });
+        // The renderer creates a section's overlay after `load`: marks drawn only there can be missed.
+        view.addEventListener('create-overlay', () => { if (current === generation) void drawAnnotations(); });
         view.addEventListener('relocate', ({detail}) => {
             if (current !== generation) return;
             const progress = progressFromRelocate(detail);
             if (!progress) return;
             const index = detail.section?.current ?? activeView.renderer.primaryIndex ?? 0;
             const chapterIndex = chapterPaths.findIndex(path => path === nextBook.sections[index]?.id || path === safeDecodeURI(nextBook.sections[index]?.id));
-            snapshot = {...progress,index,chapterIndex,count:nextBook.sections.length};
+            if (atOpening) {
+                // The text renderer can report again after its own scrolling, naming the section that ends on the page.
+                const position = activeView.renderer?.containerPosition;
+                if (!ready || openedLocation === null || detail.reason === 'anchor' || (detail.reason === 'container-scroll' && position === openedPosition)) {
+                    openedLocation = progress.location; openedPosition = position;
+                }
+                // A contents jump counts even if a layout report named its target first.
+                if (progress.location !== openedLocation || (ready && detail.reason === 'navigation')) atOpening = false;
+            }
+            snapshot = {...progress,index,chapterIndex,count:nextBook.sections.length,atOpening};
             if (recoverOnRelocate) {
                 ready = true; unresolvedRestore = false; recoverOnRelocate = false;
                 send({type:'reader-ready',count:nextBook.sections.length,toc:tableOfContents()});
@@ -167,9 +188,15 @@ window.siloReader = {
         if (current !== generation) return false;
         this.appearance(options.settings ?? {});
         const legacyFb2 = (format === 'fb2' || format === 'fbz') && parseLocation(options.location)?.legacy;
-        const location = options.location?.startsWith('fraction:') && !parseLocation(options.location) && Number.isFinite(options.progress)
-            ? `fraction:${options.progress}` : options.location;
-        if (legacyFb2) {
+        let location = options.location;
+        // `fallback` comes with a saved place: the fraction to open at when this file cannot follow it,
+        // because it was saved from another file or in another client's form.
+        atOpening = Number.isFinite(options.fallback) && !(location && (legacyFb2 || followable(location)));
+        const progress = atOpening ? options.fallback : options.progress;
+        if (atOpening) location = null;
+        else if (location?.startsWith('fraction:') && !parseLocation(location) && Number.isFinite(progress))
+            location = `fraction:${progress}`;
+        if (legacyFb2 && !atOpening) {
             if (!Number.isFinite(options.progress) || options.progress < 0 || options.progress > 1) {
                 unresolvedRestore = true;
                 send({type:'reader-error',message:locationUnresolved(),count:book.sections.length,toc:tableOfContents()});
@@ -183,8 +210,8 @@ window.siloReader = {
                 send({type:'reader-error',message:locationUnresolved(),count:book.sections.length,toc:tableOfContents()});
                 return false;
             }
-        } else if (Number.isFinite(options.progress) && options.progress > 0) {
-            await activeView.goToFraction(options.progress);
+        } else if (Number.isFinite(progress) && progress > 0) {
+            await activeView.goToFraction(progress);
         } else await activeView.init({showTextStart:true});
         if (current !== generation) return false;
         ready = true;
