@@ -179,6 +179,7 @@ internal static class CatchMeUpNativeFixture
             var frame = (surface.ActualWidth, surface.ActualHeight, Bounds(play, surface));
             var standing = () => Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpCurrent");
             var from = Bounds(standing(), surface).Y;
+            var glided = false;
             await MediaParityNativeFixture.CaptureAsync(surface, $"catch-up-waiting-{tag}.png");
 
             scope.Wire.SeriesReady = true;
@@ -190,6 +191,7 @@ internal static class CatchMeUpNativeFixture
             {
                 var arrival = previously();
                 stages.Add(Stage(arrival));
+                glided |= ((FrameworkElement)standing().Parent).RenderTransform is TranslateTransform { Y: not 0 };
                 var stops = Stops(dialog);
                 partial |= stops.Any(stop => stop.Opacity is > 0 and < .999);
                 if (animations && !pictured && stops.Count > 0 && stops[0].Opacity is > .2 and < .9)
@@ -211,7 +213,10 @@ internal static class CatchMeUpNativeFixture
                 && previously().Clip == null && standing().Parent is Grid { RenderTransform: null or MatrixTransform },
                 "A row or the standing episode was left out of place.");
             Check((surface.ActualWidth, surface.ActualHeight, Bounds(play, surface)) == frame, "The dialog or Play moved as the recap arrived.");
-            Check(Bounds(standing(), surface).Y > from + 40, "The episode Play resumes does not stand under the arrived recap.");
+            var resumed = Bounds((FrameworkElement)standing().Parent, surface).Y;
+            Check(Math.Abs(resumed - Bounds(Stops(dialog)[^1], surface).Bottom) < 1 && Math.Abs(Bounds(standing(), surface).Y - from) > 20,
+                $"The episode Play resumes does not stand under the arrived recap: {from} then {Bounds(standing(), surface).Y}.");
+            Check(glided == animations, animations ? "The episode Play resumes jumped to its place." : "The episode Play resumes glided with animations off.");
             Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), play), "Play lost the focus.");
             await MediaParityNativeFixture.CaptureAsync(surface, $"catch-up-arrived-{tag}.png");
 
