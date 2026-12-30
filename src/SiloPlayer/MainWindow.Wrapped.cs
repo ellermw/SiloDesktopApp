@@ -12,12 +12,20 @@ public sealed partial class MainWindow
     /// <summary>Nothing but the page <paramref name="page"/> is in front of the viewer: no playback, no dialog, no menu.</summary>
     internal bool IsQuietFor(FrameworkElement page)
     {
-        if (_windowClosed || !IsShellWindowVisible || !ReferenceEquals(ContentFrame.Content, page) || page is not { IsLoaded: true, XamlRoot: { } root }) return false;
+        if (_windowClosed || !IsShellWindowVisible || page is not { IsLoaded: true, XamlRoot: { } root } || !IsInFrame(page)) return false;
         if (IsPlaybackShown || WrappedOverlay.IsAnyOpen || _activeGlobalSearch != null || _liveOverlayCount > 0) return false;
         foreach (var layer in new FrameworkElement[] { LoadingOverlay, PlayingNextOverlay, AudiobookNowListeningControl })
             if (layer.Visibility == Visibility.Visible) return false;
         foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
             if (popup.Child is not ToolTip) return false;
         return true;
+    }
+
+    // A page of the admin shell stands in that shell's own frame.
+    private bool IsInFrame(DependencyObject? element)
+    {
+        for (; element != null; element = VisualTreeHelper.GetParent(element))
+            if (ReferenceEquals(element, ContentFrame.Content)) return true;
+        return false;
     }
 }
