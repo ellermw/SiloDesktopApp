@@ -572,18 +572,34 @@ public class BufferingQualityTests
         Assert.Null(action?.Replan?.ObservedThroughputKbps);
     }
 
+    [Theory] [InlineData(7000, 7000)] [InlineData(null, null)]
+    public void TwoWaitingTicksNeedAValidResumeToConfirmSlowThroughput(int? resumeRate, int? expectedRate)
+    {
+        var c = Controller();
+        BufferingQualityAction? Stall(long start)
+        {
+            c.Observe(new(start, true, false, false, false, false, 0, 7000));
+            c.Observe(new(start + 1000, true, false, false, false, false, 1, 7000));
+            return c.Observe(new(start + 2000, false, false, false, false, false, 2, resumeRate));
+        }
+        Assert.Null(Stall(11000));
+        var action = Stall(20000);
+        Assert.Equal("replan", action?.Kind);
+        Assert.Equal(5600, action?.Replan?.BandwidthEstimateKbps);
+        Assert.Equal(expectedRate == null ? null : "observed_rebuffer", action?.Replan?.BandwidthEstimateSource);
+        Assert.Equal(expectedRate, action?.Replan?.ObservedThroughputKbps);
+    }
+
     [Theory] [InlineData(3000)] [InlineData(null)]
     public void FastResumeDoesNotReplaceThroughputFromTwoShortStalls(int? secondRate)
     {
         var c = Controller();
         c.Observe(new(11000, true, false, false, false, false, 0, 3000));
-        c.Observe(new(11500, true, false, false, false, false, 0, 3000));
         c.Observe(new(12000, true, false, false, false, false, 0, 3000));
-        c.Observe(new(12500, false, false, false, false, false, 2, 12000));
-        c.Observe(new(13000, true, false, false, false, false, 0, secondRate));
-        c.Observe(new(13500, true, false, false, false, false, 0, secondRate));
+        c.Observe(new(13000, false, false, false, false, false, 2, 12000));
         c.Observe(new(14000, true, false, false, false, false, 0, secondRate));
-        var action = c.Observe(new(14500, false, false, false, false, false, 2, 12000));
+        c.Observe(new(15000, true, false, false, false, false, 0, secondRate));
+        var action = c.Observe(new(16000, false, false, false, false, false, 2, 12000));
         Assert.Equal("observed_rebuffer", action?.Replan?.BandwidthEstimateSource);
         Assert.Equal(3000, action?.Replan?.ObservedThroughputKbps);
         Assert.Equal(12000, c.Summary.ThroughputKbps);
@@ -654,20 +670,18 @@ public class BufferingQualityTests
     {
         var c = Controller();
         c.Observe(new(11000,true,false,false,false,false,0,3000));
-        c.Observe(new(11500,true,false,false,false,false,0,3000));
         c.Observe(new(12000,true,false,false,false,false,0,3000));
-        Assert.Null(c.Observe(new(12500,false,false,false,false,false,0,3000)));
-        c.Observe(new(13000,true,false,false,false,false,0,3000));
-        c.Observe(new(13500,true,false,false,false,false,0,3000));
+        Assert.Null(c.Observe(new(13000,false,false,false,false,false,0,3000)));
         c.Observe(new(14000,true,false,false,false,false,0,3000));
-        var action = c.Observe(new(14500,false,false,false,false,false,0,3000));
+        c.Observe(new(15000,true,false,false,false,false,0,3000));
+        var action = c.Observe(new(16000,false,false,false,false,false,0,3000));
         Assert.Equal("replan", action?.Kind);
         Assert.Equal("observed_rebuffer", action?.Replan?.BandwidthEstimateSource);
-        var summary = c.Stop(14600);
-        Assert.Equal(2, summary.StallCount); Assert.Equal(3000, summary.StallTotalMs);
-        c.Adopt(new("lower","lowered","auto","720p",4000,[new(){Label="360p",BitrateKbps=300}]),15000);
+        var summary = c.Stop(16100);
+        Assert.Equal(2, summary.StallCount); Assert.Equal(4000, summary.StallTotalMs);
+        c.Adopt(new("lower","lowered","auto","720p",4000,[new(){Label="360p",BitrateKbps=300}]),17000);
         Assert.Equal("undo",c.Pill);
-        Assert.Equal("clear",c.Restore(16000)?.Replan?.LearnedLimit);
+        Assert.Equal("clear",c.Restore(18000)?.Replan?.LearnedLimit);
         Assert.Null(c.KeptEstimateKbps);
     }
     [Fact] public void LaterAutoAdoptionKeepsStepDownAndKeepAnswerAcrossSeekReplans()
