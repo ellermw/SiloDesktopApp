@@ -1668,6 +1668,7 @@ public partial class PlayerService : IDisposable
         var preference = new SubtitlePreferenceOwner(authority, authority.ApiClient.CaptureContext(), manager,
             manager?.CurrentSession?.MediaFileId, GetPrefsKey(), ownerToken) { OperationOwner = currentOwner, Identity = preferenceIdentity };
         var choice = BeginSubtitleSelection();
+        using var preflight = new SubtitlePreflight(this, choice);
         choice.Context = preference.Context;
         choice.PreferenceOwner = preference;
         choice.RequestedTrack = track;
@@ -1906,6 +1907,7 @@ public partial class PlayerService : IDisposable
             _pendingSubtitlePreferenceOwner = preferenceOwner;
             choice.PreferenceOwner = preferenceOwner;
             choice.RequestedTrack = track;
+            choice.PreflightPending = false;
             choice.Accepted = true;
         }
         var wasPaused = CaptureUserPausedState();
@@ -8670,8 +8672,7 @@ public partial class PlayerService : IDisposable
         _executedSubtitleSessionId = _playbackManager?.CurrentSession?.SessionId;
         _executedSubtitleContext = _activeAuthority.ApiClient.CaptureContext();
         _pendingExplicitInitialSubtitleOwner = null;
-        if (track != null && PrefersDirectionalSubtitleSidecar(track) && CanUseNativeEmbeddedSubtitleTrack())
-            RequestDirectionalSubtitleUpgrade(track);
+        if (track != null) RequestDirectionalSubtitleUpgrade(track);
     }
 
     private bool RestoreExecutedSubtitleSelection(bool reapply, SubtitleTrackInfo? failedTrack = null, Func<bool>? currentSelection = null)
@@ -8787,6 +8788,7 @@ public partial class PlayerService : IDisposable
 
     private void RequestDirectionalSubtitleUpgrade(SubtitleTrackInfo track)
     {
+        if (!PrefersDirectionalSubtitleSidecar(track) || !CanUseNativeEmbeddedSubtitleTrack()) return;
         lock (_subtitleTrackStateLock)
         {
             if (_mpv is not { } mpv || _playbackManager?.CurrentSession is not { } session || session.IsSubtitleBurnedIn ||
@@ -8801,7 +8803,7 @@ public partial class PlayerService : IDisposable
             var selection = Volatile.Read(ref _subtitleSelectionOperation);
             // An initializer can apply the previous grant during a manual preflight.
             // Its optional read must never cancel the viewer's pending download.
-            if (selection is { Accepted: false }) return;
+            if (selection is { PreflightPending: true }) return;
             // A same-file inventory application can replace the row and its URL,
             // but may not lend the old read to a new viewer choice or authority.
             bool SameChoice() => !owner.Token.IsCancellationRequested && owner.HasCurrentSubtitleChoice &&

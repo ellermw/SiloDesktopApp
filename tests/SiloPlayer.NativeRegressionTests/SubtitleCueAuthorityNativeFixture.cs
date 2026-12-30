@@ -14,7 +14,8 @@ internal static class SubtitleCueAuthorityNativeFixture
     {
         var mode = Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE") ?? "";
         var modes = new[] { "integrated", "worker", "redirect", "declared", "stream", "worker-redirect", "worker-redirect-declared", "worker-redirect-stream", "switch-during-reload", "failed-reload-reselect",
-            "direction-cycle", "direction-refresh", "direction-off", "direction-logical", "direction-retry-after", "direction-busy", "direction-timeout" };
+            "direction-cycle", "direction-refresh", "direction-off", "direction-logical", "direction-retry-after", "direction-busy", "direction-timeout",
+            "direction-refused", "direction-refused-reload" };
         if (mode.Length > 0 && !modes.Contains(mode)) throw new InvalidOperationException("Unknown cue authority scope.");
         foreach (var scenario in mode.Length == 0 ? modes : [mode]) await CheckAsync(scenario);
     }
@@ -167,6 +168,16 @@ internal static class SubtitleCueAuthorityNativeFixture
         Require(mpv.GetPropertyDouble("sid") == 1 && service.ActiveSubtitleServerIndex == 0,
             "The embedded SID was not immediately visible.");
         if (server.Mode == "held") await server.GateReached.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var refused = scenario is "direction-refused" or "direction-refused-reload";
+        if (refused)
+        {
+            using var unavailable = new CueServer([]) { Mode = "retry-after" };
+            session.SubtitleUrls.Add(new SubtitleTrackInfo { Index = 1, TrackId = "external-1", Source = "external",
+                Codec = "srt", Language = "en", Url = unavailable.Origin + "/other.srt" });
+            Require(!await ((Task<bool>)Call(service, "SelectSubtitleByServerIndexAsync", 1, true)!).WaitAsync(TimeSpan.FromSeconds(3)) &&
+                unavailable.Headers.Count == 1 && service.ActiveSubtitleServerIndex == 0 && mpv.GetPropertyDouble("sid") == 1,
+                "A busy sidecar did not restore the embedded selection.");
+        }
         if (scenario == "direction-refresh")
         {
             track = Embedded(7);
@@ -186,21 +197,41 @@ internal static class SubtitleCueAuthorityNativeFixture
         var files = (Dictionary<int, string>)Get(service, "_prefetchedSubtitleFiles")!;
         var attempts = (Dictionary<SubtitleTrackInfo, Func<bool>?>)Get(service, "_directionalSubtitleAttempts")!;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        while (true)
+        async Task WaitForAttemptAsync()
         {
-            lock (gate)
-                if (scenario == "direction-off" ? !attempts.ContainsKey(track) : attempts.TryGetValue(track, out var pending) && pending == null) break;
-            await Task.Delay(25, deadline.Token);
+            while (true)
+            {
+                lock (gate)
+                    if (scenario == "direction-off" ? !attempts.ContainsKey(track) : attempts.TryGetValue(track, out var pending) && pending == null) return;
+                await Task.Delay(25, deadline.Token);
+            }
         }
+        await WaitForAttemptAsync();
         if (scenario == "direction-off")
         {
             Require(service.ActiveSubtitleServerIndex == -1 && mpv.GetPropertyDouble("sid") <= 0 && files.Count == 0,
                 "An abandoned direction read replaced Off.");
         }
-        else if (scenario is "direction-cycle" or "direction-refresh")
+        else if (refused || scenario is "direction-cycle" or "direction-refresh")
         {
             Require(mpv.GetPropertyDouble("sid") > 1 && service.ActiveSubtitleServerIndex == track.Index &&
                 File.ReadAllText(files[track.Index]).Contains("\u200e!שלום", StringComparison.Ordinal), "Marked upgrade was not selected.");
+            if (refused) Require(server.Headers.Count == 2, "The restored track did not restart its canceled read exactly once.");
+            if (scenario == "direction-refused-reload")
+            {
+                track = Embedded(0);
+                var next = new PlaybackStartResponse { SessionId = "replacement-session", MediaFileId = session.MediaFileId,
+                    ProtocolVersion = 3, PlayMethod = "direct", SubtitleUrls = [track] };
+                typeof(PlaybackManager).GetProperty("CurrentSession")!.SetValue(manager, next);
+                Set(manager, "_sessionId", next.SessionId);
+                mpv.SetSubtitleTrack(0);
+                Call(service, "LoadSubtitles");
+                Require(files.Count == 0 && await ((Task<bool>)Call(service, "SelectSubtitleByServerIndexAsync", 0, false)!)
+                    .WaitAsync(TimeSpan.FromSeconds(3)), "The new session did not automatically reselect the embedded track.");
+                await WaitForAttemptAsync();
+                Require(server.Headers.Count == 3 && mpv.GetPropertyDouble("sid") > 1 && service.ActiveSubtitleServerIndex == 0 &&
+                    File.ReadAllText(files[0]).Contains("\u200e!שלום", StringComparison.Ordinal), "Automatic reselection did not fetch fresh marked cues.");
+            }
         }
         else
         {

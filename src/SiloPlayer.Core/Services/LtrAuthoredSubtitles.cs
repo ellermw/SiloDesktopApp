@@ -64,12 +64,14 @@ public static partial class LtrAuthoredSubtitles
             // Leave implausibly long lines intact; bound entity decoding as well as tag scanning.
             if (!cue || line.Length > 4096) continue;
             var visible = WebUtility.HtmlDecode(StripMarkup(line)).Trim();
-            if (!FirstStrongIsRtl(visible)) continue;
+            if (!FirstStrongIsRtl(visible, out var directed)) continue;
 
-            if (SentencePunctuation(visible[0]) && visible.Any(ch => !SentencePunctuation(ch) && !char.IsWhiteSpace(ch)) ||
-                visible.EndsWith('-') && visible.Any(ch => ch != '-' && !char.IsWhiteSpace(ch))) moved++;
-            if (visible.StartsWith('-') && visible.AsSpan(1).Trim().Length > 0 ||
-                SentencePunctuation(visible[^1]) && visible.Any(ch => !SentencePunctuation(ch) && !char.IsWhiteSpace(ch))) logical++;
+            // Explicit RTL can confirm logical authoring but never needs an LTR mark.
+            var content = visible.AsSpan();
+            if (directed) content = content.Trim("\u200f\u061c\u202b\u202e\u2067\u202c\u2069").Trim();
+            if (content[0] == '-' || SentencePunctuation(content[^1])) logical++;
+            if (directed) continue;
+            if (SentencePunctuation(content[0]) || content[^1] == '-') moved++;
 
             // Decoders recognize positional ASS overrides in text only at the start of a line.
             var offset = 0;
@@ -92,13 +94,18 @@ public static partial class LtrAuthoredSubtitles
 
     private static bool SentencePunctuation(char ch) => ch is '.' or '\u2026' or '!' or '?' or ',' or '\u060c';
 
-    private static bool FirstStrongIsRtl(string line)
+    private static bool FirstStrongIsRtl(string line, out bool directed)
     {
+        directed = false;
         foreach (var rune in line.EnumerateRunes())
         {
             var value = rune.Value;
-            // Never prepend a competing direction to an explicitly directed line.
-            if (value is LeftToRight or 0x200f or 0x061c or >= 0x202a and <= 0x202e or >= 0x2066 and <= 0x2069) return false;
+            if (value is 0x200f or 0x061c or 0x202b or 0x202e or 0x2067)
+            {
+                directed = true;
+                continue;
+            }
+            if (value is LeftToRight or 0x202a or 0x202c or 0x202d or 0x2066 or 0x2068 or 0x2069) return false;
             if (value is 0x05be or 0x05c0 or 0x05c3 or 0x05c6 or 0x05f3 or 0x05f4
                 or 0x0608 or 0x060b or 0x060d or >= 0x061b and <= 0x061f or 0x066d or 0x06d4) return true;
             if (!Rune.IsLetter(rune)) continue;

@@ -37,11 +37,23 @@ public sealed class LtrAuthoredSubtitlesTests
     [Fact]
     public void ExplicitDirectionSurvivesTrackWideMarking()
     {
-        var moved = string.Concat(Enumerable.Repeat("!" + Hebrew + "\n", 4));
+        var moved = string.Concat(Enumerable.Repeat("!" + Hebrew + "\n", 7));
         var directed = "\u200f" + Hebrew + ".\n\u061c" + Arabic + ".\n<i>&rlm;" + Hebrew + "</i>\n&#x61c;" + Arabic;
         var timing = "WEBVTT\n\n00:01.000 --> 00:02.000\n";
         var marked = LtrAuthoredSubtitles.Mark(Encoding.UTF8.GetBytes(timing + moved + directed), ".vtt");
         Assert.Equal(timing + moved.Replace("!", Mark + "!") + directed, Encoding.UTF8.GetString(marked));
+    }
+
+    [Theory]
+    [InlineData("\u200f" + Hebrew + ".")]
+    [InlineData("\u061c- " + Arabic)]
+    [InlineData("\u2067" + Hebrew + ".\u2069")]
+    public void ExplicitRtlCountsAgainstMarkingContinuationLines(string logical)
+    {
+        var input = Encoding.UTF8.GetBytes("1\n00:00:00,000 --> 00:00:02,000\n"
+            + string.Concat(Enumerable.Repeat(logical + "\n", 50))
+            + string.Concat(Enumerable.Repeat("..." + Hebrew + "\n", 3)));
+        Assert.Same(input, LtrAuthoredSubtitles.Mark(input, ".srt"));
     }
 
     [Fact]
