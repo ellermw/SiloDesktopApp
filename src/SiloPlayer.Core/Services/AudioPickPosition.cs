@@ -31,8 +31,10 @@ public static class AudioPickPosition
         var tag = Text(source.Language);
         if (tag is "mul" or "zxx" or "mis")
         {
-            var tagged = Enumerable.Range(0, tracks.Count).Where(i => Eligible(i) && Text(tracks[i].Language) == tag &&
-                IsCommentary(tracks[i]) == IsCommentary(source)).Take(2).ToArray();
+            bool MatchesTag(int i) => Eligible(i) && Text(tracks[i].Language) == tag &&
+                IsCommentary(tracks[i]) == IsCommentary(source);
+            if (picked < tracks.Count && MatchesTag(picked)) return picked;
+            var tagged = Enumerable.Range(0, tracks.Count).Where(MatchesTag).Take(2).ToArray();
             if (tagged.Length > 0) return tagged.Length == 1 ? tagged[0] : null;
         }
         if (exactIndex >= 0 || picked >= tracks.Count || !Eligible(picked) || NamesLanguage(tracks[picked].Language) ||

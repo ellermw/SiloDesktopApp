@@ -144,6 +144,16 @@ public sealed class AudioPickPositionTests
     }
 
     [Fact]
+    public void RepeatedSpecialTagsKeepThePickedPositionAcrossEncodingChanges()
+    {
+        Assert.Equal(1, On([Track("en"), Track("mul", "truehd"), Track("mul", "ac3")],
+            [Track("en"), Track("mul", "eac3"), Track("mul", "aac")]));
+        Assert.Equal(1, On([Track("zxx"), Track("zxx", "ac3")], [Track("zxx"), Track("zxx", "eac3")]));
+        Assert.Equal(2, AudioPickPosition.On([Track("mis"), Track("mis"), Track("mis", "ac3")],
+            [Track("mis"), Track("mis"), Track("mis", "eac3")], 2));
+    }
+
+    [Fact]
     public void SpecialTagMustBeUniqueAmongEligibleTracksWithTheSameRole()
     {
         AudioTrackInfo[] source = [Track("en"), Track("mis", "ac3")];
