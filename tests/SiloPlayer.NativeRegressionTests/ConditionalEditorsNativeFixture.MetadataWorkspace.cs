@@ -75,6 +75,7 @@ internal static partial class ConditionalEditorsNativeFixture
             await Task.Delay(120);
             await CaseAsync("custom tags field, its suggestions and the save", () => CustomTagsAsync(owner, window, wire));
             await CaseAsync("metadata refresh warns about a hidden tag draft", () => RefreshWithCustomTagsAsync(owner, window, toasts, wire));
+            await CaseAsync("legacy artwork retry preserves concurrent locks", () => LegacyArtworkLockAsync(owner, wire));
             if (Failures.Count != 0) throw new InvalidOperationException(string.Join(" | ", Failures));
         }
         finally { toast.Unregister(); servicesField.SetValue(null, previous); window.Close(); }
@@ -215,15 +216,23 @@ internal static partial class ConditionalEditorsNativeFixture
             var posterLock = Descendants<ToggleButton>(dialog).Single(button => Equals(button.Tag, "lock-poster"));
             Toggle(posterLock);
             await UntilAsync(() => wire.Movie.LockedFields.SequenceEqual([14, 15, 99]) && posterLock.IsEnabled);
-            Check(wire.Writes.Single().Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"]), "a slot lock sent the text draft");
+            Check(wire.Writes.Single().Body.GetRawText() == "{\"lock_fields\":[14]}", "a slot lock sent the text draft or another lock");
             await CaptureAsync(dialog, "metadata-workspace-artwork-wide.png");
 
             Invoke(WorkspaceButton(dialog, "details"));
             await UntilAsync(() => dialog.IsPrimaryButtonEnabled);
             Check(Box(dialog, "Title").Text == "The Draft", "artwork write discarded the text draft");
+            var shown = Field<MediaItemDetail>(dialog, "_item");
             Save(dialog);
-            await UntilAsync(() => dialog.CloseButtonText == "Done" && wire.Writes.Count == 2);
+            await UntilAsync(() => dialog.CloseButtonText == "Done" && wire.Writes.Count == 2 && !Box(dialog, "Title").IsReadOnly);
             Check(wire.Movie.Title == "The Draft" && wire.Movie.LockedFields.SequenceEqual([0, 14, 15, 99]), "text save replaced the artwork or unknown locks");
+            // Force observer-first ordering: completion sees the very GET object already adopted by the editor.
+            var shared = Field<MediaItemDetail>(dialog, "_item");
+            var reconcile = typeof(EditMetadataDialog).GetMethod("ReconcileWrittenLocks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            reconcile.Invoke(dialog, [shown, shared, new int[] { 0 }]);
+            reconcile.Invoke(dialog, [shown, null, new int[] { 0 }]); // Observer recovered a failed registry read.
+            Check(shared.LockedFields.SequenceEqual([0, 14, 15, 99]) && ReferenceEquals(shared, Field<MediaItemDetail>(dialog, "_item")),
+                "the PATCH lock list replaced the observer's newer readback");
             Check(showing.Status == Windows.Foundation.AsyncStatus.Started, "modern Save closed the workspace");
             await CaptureAsync(dialog, "metadata-workspace-details-wide.png");
             var bounds = BoundsIn(Descendants<Border>(dialog).First(border => border.Name == "BackgroundElement"), dialog);
@@ -301,7 +310,7 @@ internal static partial class ConditionalEditorsNativeFixture
             Toggle(stillLock);
             await UntilAsync(() => stillLock.IsEnabled && stillLock.IsChecked == false && wire.Episode.LockedFields.SequenceEqual([99]));
             Check(wire.Writes.Last().Path.EndsWith("/items/episode/metadata")
-                && wire.Writes.Last().Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"]),
+                && wire.Writes.Last().Body.GetRawText() == "{\"unlock_fields\":[17]}",
                 "still unlock sent another field or targeted a different item");
 
             Invoke(WorkspaceButton(dialog, "artwork"));
@@ -397,7 +406,7 @@ internal static partial class ConditionalEditorsNativeFixture
             Toggle(posterLock);
             await UntilAsync(() => wire.Season.LockedFields.SequenceEqual([14]) && posterLock.IsEnabled);
             Check(wire.Writes[before].Path.EndsWith("/items/season/metadata")
-                && wire.Writes[before].Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["locked_fields"])
+                && wire.Writes[before].Body.GetRawText() == "{\"lock_fields\":[14]}"
                 && wire.Series.LockedFields.Count == 0, "season poster lock wrote another item or another field");
 
             var backdrop = WorkspaceButton(dialog, "artwork-season-backdrop");
@@ -639,6 +648,28 @@ internal static partial class ConditionalEditorsNativeFixture
         finally { ForceClose(dialog); await showing; }
     }
 
+    private static async Task LegacyArtworkLockAsync(FrameworkElement owner, WorkspaceWire wire)
+    {
+        wire.Season.LockedFields = [3];
+        var dialog = new EditMetadataDialog(wire.Series) { XamlRoot = owner.XamlRoot };
+        var showing = dialog.ShowAsync();
+        try
+        {
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "artwork"));
+            await UntilAsync(() => Descendants<ToggleButton>(dialog).Any(button => Equals(button.Tag, "lock-season-poster") && button.IsEnabled));
+            var poster = Descendants<ToggleButton>(dialog).Single(button => Equals(button.Tag, "lock-season-poster"));
+            var before = wire.Writes.Count;
+            wire.RejectNextLockChange = true;
+            Toggle(poster);
+            await UntilAsync(() => wire.Writes.Count == before + 2 && poster.IsEnabled);
+            Check(wire.Writes[before].Body.GetRawText() == "{\"lock_fields\":[14]}"
+                && wire.Writes.Last().Body.GetRawText() == "{\"locked_fields\":[2,3,14]}"
+                && wire.Season.LockedFields.SequenceEqual([2, 3, 14]), "legacy retry lost a concurrent season lock");
+        }
+        finally { wire.RejectNextLockChange = false; ForceClose(dialog); await showing; }
+    }
+
     private static void Toggle(ToggleButton button)
         => ((IToggleProvider)new ToggleButtonAutomationPeer(button).GetPattern(PatternInterface.Toggle)!).Toggle();
 
@@ -660,7 +691,7 @@ internal static partial class ConditionalEditorsNativeFixture
         internal MediaItemDetail Episode { get; } = new() { Type = "episode", ContentId = "episode", SeriesId = "show", SeasonNumber = 0, EpisodeNumber = 1, Title = "An episode", LockedFields = [99] };
         internal List<Write> Writes { get; } = [];
         internal int ImageReads, ListingReads, JobReads;
-        internal bool Curator, TranslationAvailable, SeasonsFailure;
+        internal bool Curator, TranslationAvailable, SeasonsFailure, RejectNextLockChange;
         internal HttpStatusCode? CapabilityFailure, ListingFailure, SeriesFailure;
         internal TaskCompletionSource? RefreshGate;
         internal TaskCompletionSource<HttpStatusCode>? EpisodeLockGate;
@@ -737,9 +768,17 @@ internal static partial class ConditionalEditorsNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Writes.Add(new(path, body.RootElement.Clone()));
-                if (item == Episode && body.RootElement.TryGetProperty("locked_fields", out _) && EpisodeLockGate is { } lockGate)
+                var changesLocks = body.RootElement.TryGetProperty("lock_fields", out var set) | body.RootElement.TryGetProperty("unlock_fields", out var cleared);
+                if (changesLocks && RejectNextLockChange)
+                {
+                    RejectNextLockChange = false;
+                    item.LockedFields.Add(2); // Another curator writes between the artwork pre-read and the 422.
+                    return Response(HttpStatusCode.UnprocessableEntity,
+                        """{"type":"https://siloserver.org/docs/api/v2/problems/validation_failed","title":"Validation failed","status":422,"errors":[{"location":"body.lock_fields","code":"unknown_field","message":"unexpected property"}]}""");
+                }
+                if (item == Episode && changesLocks && EpisodeLockGate is { } lockGate)
                     return Response(await lockGate.Task.WaitAsync(ct), "{}");
-                if (item == Season && body.RootElement.TryGetProperty("locked_fields", out _) && SeasonLockRecoveryGate != null)
+                if (item == Season && changesLocks && SeasonLockRecoveryGate != null)
                 {
                     Volatile.Write(ref SeasonReadsAfterRejection, 0);
                     return Response(HttpStatusCode.Conflict, "{}");
@@ -747,11 +786,12 @@ internal static partial class ConditionalEditorsNativeFixture
                 if (path.EndsWith("/images/apply"))
                 {
                     var slot = body.RootElement.GetProperty("type").GetString()!;
-                    item.LockedFields = [.. ItemArtworkUpload.UpdateLocks(item.LockedFields, ItemArtworkUpload.SlotLock(slot), true)];
+                    item.LockedFields = [.. MetadataLockChange.One(ItemArtworkUpload.SlotLock(slot), true).ApplyTo(item.LockedFields)];
                     return Ok(new { content_id = item.ContentId, stored_path = "local/current-" + slot });
                 }
-                if (body.RootElement.TryGetProperty("locked_fields", out var locks))
-                    item.LockedFields = locks.EnumerateArray().Select(value => value.GetInt32()).ToList();
+                static int[] Fields(JsonElement list) => list.ValueKind == JsonValueKind.Array ? [.. list.EnumerateArray().Select(value => value.GetInt32())] : [];
+                if (changesLocks) item.LockedFields = [.. new MetadataLockChange(Fields(set), Fields(cleared)).ApplyTo(item.LockedFields)];
+                else if (body.RootElement.TryGetProperty("locked_fields", out var whole)) item.LockedFields = [.. Fields(whole)];
                 if (body.RootElement.TryGetProperty("title", out var title)) item.Title = title.GetString()!;
             }
             return Ok(item);

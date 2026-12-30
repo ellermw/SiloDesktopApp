@@ -18,8 +18,8 @@ public sealed class MetadataArtworkParityTests
     public void ChangingOneArtworkLockPreservesEveryOtherLock(string slot, int field)
     {
         Assert.Equal(field, ItemArtworkUpload.SlotLock(slot));
-        Assert.Equal([0, 10, field, 99], ItemArtworkUpload.UpdateLocks([10, 99, 0], field, true));
-        Assert.Equal([0, 10, 99], ItemArtworkUpload.UpdateLocks([10, field, 99, 0], field, false));
+        Assert.Equal([0, 10, field, 99], MetadataLockChange.One(field, true).ApplyTo([10, 99, 0]));
+        Assert.Equal([0, 10, 99], MetadataLockChange.One(field, false).ApplyTo([10, field, 99, 0]));
     }
 
     [Fact]
@@ -109,21 +109,21 @@ public sealed class MetadataArtworkParityTests
     [InlineData("season", "poster", 14)]
     [InlineData("season", "backdrop", 15)]
     [InlineData("episode", "still", 17)]
-    public async Task NestedArtworkLockUpdateSendsOnlyTheLockList(string type, string slot, int field)
+    public async Task NestedArtworkLockUpdateNamesOnlyThatLock(string type, string slot, int field)
     {
         using var wire = new Wire(_ => "{}");
         var (_, api) = Create(wire);
-        var locks = ItemArtworkUpload.UpdateLocks([0, 99], ItemArtworkUpload.SlotLock(slot), true);
 
-        await api.UpdateMetadataAsync(type + "/1", new Dictionary<string, object?> { ["locked_fields"] = locks });
+        await api.UpdateMetadataAsync(type + "/1", new Dictionary<string, object?>(), MetadataLockChange.One(ItemArtworkUpload.SlotLock(slot), true),
+            _ => throw new InvalidOperationException("The item's other locks are nobody's business here."));
 
         var patch = Assert.Single(wire.Requests);
         Assert.Equal(HttpMethod.Patch, patch.Method);
         Assert.Equal($"/api/v2/admin/items/{type}%2F1/metadata", patch.Path);
         using var body = JsonDocument.Parse(patch.Body!);
         var member = Assert.Single(body.RootElement.EnumerateObject());
-        Assert.Equal("locked_fields", member.Name);
-        Assert.Equal([0, field, 99], member.Value.EnumerateArray().Select(value => value.GetInt32()).ToArray());
+        Assert.Equal("lock_fields", member.Name);
+        Assert.Equal([field], member.Value.EnumerateArray().Select(value => value.GetInt32()).ToArray());
     }
 
     private static (SiloApiClient Client, MediaMaintenanceApi Api) Create(Wire wire)
