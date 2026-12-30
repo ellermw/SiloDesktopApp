@@ -256,7 +256,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(BadgeText("sync_markers") == "failed" && BadgeText("detect_intro_markers") == "cancelled" && BadgeText("contribute_markers") == "Completed with errors", "badge shows the failed, cancelled and completed-with-errors last executions");
             Check(Find<TextBlock>(playback, "PlaybackTaskResult_contribute_markers").Text.Replace(' ', ' ') == "Last result: 1,200 submitted, 3 skipped, 2 failed", "contribute result line summarises the last run");
             Check(Find<TextBlock>(playback, "PlaybackTaskResult_sync_markers").Text.StartsWith("Last run: "), "other tasks show the last run date");
-            Check(ToolTipService.GetToolTip(Find<Border>(playback, "PlaybackTaskStatus_sync_markers")) as string == "Synthetic provider unreachable", "failed run shows the server error as the badge tooltip");
+            Check(ToolTipService.GetToolTip(Find<Border>(playback, "PlaybackTaskStatus_sync_markers")) as string == "Task failed. Inspect administrator diagnostics for details.", "a failed run says what the Scheduled Tasks page says as the badge tooltip");
             await Capture(Find<StackPanel>(playback, "PlaybackMarkerTasks"), "playback-settings-marker-tasks.png");
             var beforeRun = server.TaskRuns; Invoke(Find<Button>(playback, "PlaybackTaskRun_sync_markers")); await Until(() => server.TaskRuns == beforeRun + 1, "marker task run sent once");
             server.DropTaskRunAck = true; beforeRun = server.TaskRuns; await Until(() => Find<Button>(playback, "PlaybackTaskRun_detect_intro_markers").IsEnabled, "second task can run");
