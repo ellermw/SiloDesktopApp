@@ -247,11 +247,10 @@ internal sealed class HealthStripWidget : DashboardWidgetView
         var status = Store.Get(DashboardDataStore.Status);
         var build = Store.Get(DashboardDataStore.Build).As<DashboardBuildInfo>();
         var nodesState = Store.Get(DashboardDataStore.Nodes);
-        // Six cells of the loaded strip's own size stand in while it loads, and behind the message when that failed, so the widgets below a
-        // strip that stacks its cells do not move (official #6425).
-        if (status.IsLoading) return Strip(PlaceholderCells(), InOrder, null);
+        // Keep the loaded strip's height while loading and behind the failure message (official #6425).
+        if (status.IsLoading) return Strip(PlaceholderCells());
         var data = status.As<DashboardServerStatus>();
-        if (status.Error != null || data == null) return Strip(PlaceholderCells(), InOrder, T("web.admin.dashboard.widgets.healthStrip.loadFailed"));
+        if (status.Error != null || data == null) return Strip(PlaceholderCells(), failure: T("web.admin.dashboard.widgets.healthStrip.loadFailed"));
         var health = data.Health;
         var version = !string.IsNullOrEmpty(build?.Display) ? build!.Display : T("web.admin.dashboard.widgets.healthStrip.versionUnknown");
         var nodesReady = nodesState.Data != null;
@@ -275,13 +274,11 @@ internal sealed class HealthStripWidget : DashboardWidgetView
                 health != null ? T("web.admin.dashboard.widgets.healthStrip.warnings", DashboardText.Count(health.Warnings24h)) : null,
                 health is { Errors24h: > 0 } ? DashboardHealthTone.Error : DashboardHealthTone.None, C.Navigate(DashboardDestination.Logs)),
         };
-        return Strip(cells, DashboardGridPlacement.HealthStripOrder(mode, _cardContentWidth, cells.Select(entry => entry.Tone).ToList()), null);
+        return Strip(cells, DashboardGridPlacement.HealthStripOrder(mode, _cardContentWidth, cells.Select(entry => entry.Tone).ToList()));
     }
 
-    private static readonly IReadOnlyList<int> InOrder = [0, 1, 2, 3, 4, 5];
-
     /// <summary>The strip's card with its cells; with <paramref name="failure"/> the cells only keep the height, unseen, and the message stands over them.</summary>
-    private FrameworkElement Strip(IReadOnlyList<HealthCell> cells, IReadOnlyList<int> order, string? failure)
+    private FrameworkElement Strip(IReadOnlyList<HealthCell> cells, IReadOnlyList<int>? order = null, string? failure = null)
     {
         var columns = _renderedColumns;
         var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12, VerticalAlignment = VerticalAlignment.Center };
@@ -289,13 +286,13 @@ internal sealed class HealthStripWidget : DashboardWidgetView
         for (var i = 0; i < (cells.Count + columns - 1) / columns; i++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         for (var i = 0; i < cells.Count; i++)
         {
-            var cell = cells[order[i]].Element;
+            var cell = cells[order?[i] ?? i].Element;
             Grid.SetColumn(cell, i % columns);
             Grid.SetRow(cell, i / columns);
             grid.Children.Add(cell);
         }
         FrameworkElement body;
-        if (!_renderedPromotes)
+        if (!_renderedPromotes || cells.Count <= columns)
             body = new Border { Padding = new Thickness(24, 0, 24, 0), Child = grid };
         else
         {
@@ -322,11 +319,11 @@ internal sealed class HealthStripWidget : DashboardWidgetView
         return shell;
     }
 
-    /// <summary>Version and Uptime have no second line as a rule; the other four do.</summary>
-    private static List<HealthCell> PlaceholderCells() => [.. new[] { false, false, true, true, true, true }.Select(PlaceholderCell)];
+    // A narrow fixed card only needs its visible row. A placeholder scroller would pass its offset to the first alerts.
+    private List<HealthCell> PlaceholderCells() => Enumerable.Range(0, _renderedPromotes ? _renderedColumns : 6).Select(_ => PlaceholderCell()).ToList();
 
     // The lines are the loaded cell's own (Cell), unseen, each under a bar: whatever the text size, both are as tall.
-    private static HealthCell PlaceholderCell(bool detail)
+    private static HealthCell PlaceholderCell()
     {
         static FrameworkElement Line(FrameworkElement text, double width, double top)
         {
@@ -339,7 +336,7 @@ internal sealed class HealthStripWidget : DashboardWidgetView
         var stack = new StackPanel();
         stack.Children.Add(Line(Row(6, Icon("tag", 14, MutedForeground), Text("\u00a0", 11, Medium)), 64, 0));
         stack.Children.Add(Line(Text("\u00a0", 15, Bold, trim: true, lineHeight: 18.75), 80, 4));
-        if (detail) stack.Children.Add(Line(Text("\u00a0", 10, trim: true), 56, 4));
+        stack.Children.Add(Line(Text("\u00a0", 10, trim: true), 56, 4));
         return new HealthCell(Shell(stack), DashboardHealthTone.None);
     }
 
@@ -371,12 +368,11 @@ internal sealed class HealthStripWidget : DashboardWidgetView
         var valueText = Text(value, 15, Bold, tone switch { DashboardHealthTone.Error => Destructive, DashboardHealthTone.Warning => Amber500, _ => Foreground }, trim: true, lineHeight: 18.75);
         valueText.Margin = new Thickness(0, 4, 0, 0);
         stack.Children.Add(valueText);
-        if (detail != null)
-        {
-            var detailText = Text(detail, 10, color: MutedForeground, trim: true);
-            detailText.Margin = new Thickness(0, 4, 0, 0);
-            stack.Children.Add(detailText);
-        }
+        // Reserve the same scaled line even when no cell in this row has detail.
+        var detailText = Text(detail ?? "\u00a0", 10, color: MutedForeground, trim: detail != null);
+        if (detail == null) Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(detailText, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        detailText.Margin = new Thickness(0, 4, 0, 0);
+        stack.Children.Add(detailText);
         var cell = Shell(stack);
         if (navigate == null) return new HealthCell(cell, tone);
         var button = new Button { Content = cell, Padding = new Thickness(0), BorderThickness = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(12) };

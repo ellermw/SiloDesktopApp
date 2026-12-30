@@ -83,6 +83,9 @@ internal static partial class AdminDashboardNativeFixture
     {
         public int Sessions;
         public bool RestartRequired;
+        public bool DirtyBuild;
+        public const string DefaultHealth = """{"postgres":{"configured":true,"ok":true,"latency_ms":0.42},"redis":{"configured":false},"errors_24h":2,"warnings_24h":5}""";
+        public string HealthJson = DefaultHealth;
         public TaskCompletionSource? HoldStatus;
         public bool FailStatus;
         public bool IncludeMethodSplit;
@@ -263,8 +266,8 @@ internal static partial class AdminDashboardNativeFixture
                 "/api/v2/admin/stats/top-activity" => $$"""{"days":{{(query == "?days=7" ? 7 : 30)}},"titles":[{"media_item_id":"m1","title":"Legacy Movie","plays":9,"total_seconds":30000}],"profiles":[{"user_id":"7","username":"viewer","profile_id":"p1","profile_name":"Legacy Profile","plays":6,"total_seconds":12000}]}""",
                 "/api/v2/admin/stats/downloads" => """{"users_with_downloads":2,"active_downloads":5,"total_bytes":8589934592,"downloads_started_24h":3,"downloads_completed_24h":2,"top_users":[{"user_id":"7","username":"viewer","downloads":4,"total_bytes":6442450944}]}""",
                 "/api/v2/admin/stats/api-clients" => """{"hours":24,"total_requests":1200,"clients":[{"session_id":"login-1","user_id":"7","username":"viewer","device_name":"Synthetic TV","user_agent":"SyntheticAgent/1.0","requests":900,"refused":3,"peak_hour_requests":120,"session_active":true},{"session_id":"login-2","user_id":"8","username":"guest","device_name":"","user_agent":"curl/8","requests":300,"refused":0,"peak_hour_requests":40,"session_active":false}]}""",
-                "/api/v2/admin/server/status" => $$$$"""{"started_at":"{{{{Iso(now.AddHours(-76))}}}}","restart_required":{{{{(RestartRequired ? "true" : "false")}}}},"restart_requested":false,"restart_mark_count":{{{{(RestartRequired ? 1 : 0)}}}},"health":{"postgres":{"configured":true,"ok":true,"latency_ms":0.42},"redis":{"configured":false},"errors_24h":2,"warnings_24h":5}}""",
-                "/api/v2/admin/system/build" => """{"display":"v1.2.3","revision":"abc","dirty":false,"build_number":4321,"available":true}""",
+                "/api/v2/admin/server/status" => $$$$"""{"started_at":"{{{{Iso(now.AddHours(-76))}}}}","restart_required":{{{{(RestartRequired ? "true" : "false")}}}},"restart_requested":false,"restart_mark_count":{{{{(RestartRequired ? 1 : 0)}}}},"health":{{{{HealthJson}}}}}""",
+                "/api/v2/admin/system/build" => $$"""{"display":"v1.2.3","revision":"abc","dirty":{{(DirtyBuild ? "true" : "false")}},"build_number":4321,"available":true}""",
                 "/api/v2/admin/system/resources/capabilities" => """{"state":"available","allowed":true,"instance_attribution":true,"process_resources":true}""",
                 "/api/v2/admin/system/resources" => $$$$"""{"available":true,"stale":false,"sampled_at":"{{{{Iso(now)}}}}","system":{"cpu_pct":37,"cores":8,"load1":1.25,"mem_used_mb":6144,"mem_total_mb":16384,"disks":[]},"gpu":[{"device":"gpu0","source":"nvml","video_busy_pct":22,"sessions":1}],"attribution":{"instance_id":"0123456789abcdef","sample_interval_seconds":5,"cpu":{"available":true,"scope":"host"},"memory":{"available":true,"scope":"host"},"network":{"available":true},"load":{"available":true},"process":{"resident_bytes":734003200,"heap_live_bytes":104857600}}}""",
                 "/api/v2/admin/nodes" => $$$$"""{"items":[{"id":"2","name":"edge-2","type":"proxy","group":"prod-east","enabled":true,"healthy":true,"active_jobs":3,"max_jobs":10,"egress_kbps":6000,"max_bandwidth_kbps":100000,"drain_requested":false,"drain_state":"none","last_health_check":"{{{{Iso(now)}}}}"},{"id":"3","name":"gpu-transcoder-3","type":"transcode","group":"prod-east","enabled":true,"healthy":false,"active_jobs":0,"egress_kbps":0,"drain_requested":false,"drain_state":"none","last_health_check":"{{{{Iso(now.AddMinutes(-3))}}}}"}],"page":{"has_more":false}}""",
