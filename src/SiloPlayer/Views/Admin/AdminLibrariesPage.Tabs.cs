@@ -916,7 +916,7 @@ public sealed partial class AdminLibrariesPage
         bool Shown(AdminHealthSection section) => _tab == AdminLibrariesTab.Health && _health == section;
         _ = _unmatched?.SetOpenAsync(Shown(AdminHealthSection.Unmatched));
         // Its total shows before its tile is chosen: nothing else reports these files.
-        _ = _unlinked?.SetOpenAsync(_tab == AdminLibrariesTab.Health && _tileOrder.Contains(AdminHealthSection.Unlinked));
+        _ = _unlinked?.SetOpenAsync(_tab == AdminLibrariesTab.Health && AdminLibraryTabs.Tiles(_controller?.State.Capabilities).Contains(AdminHealthSection.Unlinked));
         _matcher?.SetOpen(Shown(AdminHealthSection.Matcher));
         _ = _ambiguous?.SetOpenAsync(Shown(AdminHealthSection.Ambiguous));
         _ = _skipped?.SetOpenAsync(Shown(AdminHealthSection.Skipped));
@@ -937,10 +937,8 @@ public sealed partial class AdminLibrariesPage
                 return _matcher == null ? (null, false) : (AdminLibraryTabs.MatcherTotal(_matcher.State), AdminLibraryTabs.MatcherTileError(_matcher.State));
             case AdminHealthSection.Unlinked when _unlinked != null:
             {
-                // A read that replaces the shown one keeps its number until the answer is there.
                 var state = _unlinked.State;
-                if (state.Search.Trim().Length == 0 && (state.Total != null || state.LoadFailed)) _tileStatus[section] = (state.Total, state.LoadFailed);
-                break;
+                return (state.UnfilteredTotal, state.UnfilteredError);
             }
             case AdminHealthSection.Ambiguous when _ambiguous != null:
             {

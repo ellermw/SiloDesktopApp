@@ -45,6 +45,8 @@ public sealed record AdminAppendListState<T>
     public bool LoadFailed { get; init; }
     public IReadOnlyList<T> Items { get; init; } = [];
     public long? Total { get; init; }
+    public long? UnfilteredTotal { get; init; }
+    public bool UnfilteredError { get; init; }
     public bool HasMore { get; init; }
     public bool Capped { get; init; }
     /// <summary>Local 10-row page over the loaded rows (WebUI <c>usePagination</c>).</summary>
@@ -66,19 +68,24 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
     private readonly Func<MonitorAuthorityLease, string?, string, string?, CancellationToken, Task<AdminTotalCursorPage<T>>> _fetch;
     private readonly Func<T, string?> _identity;
     private readonly HashSet<string> _identities = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _continuations = new(StringComparer.Ordinal);
+    private HashSet<string> _continuations = new(StringComparer.Ordinal);
     private AdminAppendListState<T> _state = new();
+    private readonly bool _trackUnfilteredTotal;
+    private bool _totalNeeded = true, _readingTotal;
+    private IDisposable? _refreshTimer;
+    private bool _refreshPending, _appendPending;
     private string? _next;
     private int _pages;
     private long _sequence;
     private CancellationTokenSource? _load;
 
     /// <param name="fetch">(lease, scope, search, cursor, token) → one validated page.</param>
-    public AdminAppendList(AdminLibrariesController owner, Func<MonitorAuthorityLease, string?, string, string?, CancellationToken, Task<AdminTotalCursorPage<T>>> fetch, Func<T, string?> identity, string? scope = null)
+    public AdminAppendList(AdminLibrariesController owner, Func<MonitorAuthorityLease, string?, string, string?, CancellationToken, Task<AdminTotalCursorPage<T>>> fetch, Func<T, string?> identity, string? scope = null, bool trackUnfilteredTotal = false)
         : base(owner)
     {
         _fetch = fetch;
         _identity = identity;
+        _trackUnfilteredTotal = trackUnfilteredTotal;
         _state = _state with { Scope = scope };
     }
 
@@ -92,6 +99,7 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
             if (Disposed || _state.Open == open) return Task.CompletedTask;
             load = open && _pages == 0 && !_state.Loading;
             _state = _state with { Open = open };
+            if (!open && _trackUnfilteredTotal) ResetLocked(clearTotal: true);
         }
         RaiseChanged();
         return load ? LoadAsync(append: false) : Task.CompletedTask;
@@ -121,18 +129,14 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
         {
             if (Disposed || _state.Scope == scope) return Task.CompletedTask;
             _state = _state with { Scope = scope, PageIndex = 0 };
-            ResetLocked();
+            ResetLocked(clearTotal: true);
             load = _state.Open;
         }
         RaiseChanged();
         return load ? LoadAsync(append: false) : Task.CompletedTask;
     }
 
-    public Task LoadMoreAsync()
-    {
-        lock (Gate) { if (Disposed || _next == null || _state.LoadingMore || _state.Loading) return Task.CompletedTask; }
-        return LoadAsync(append: true);
-    }
+    public Task LoadMoreAsync() => LoadAsync(append: true);
 
     /// <summary>Re-reads from the first page (Retry, or after an override write).</summary>
     public Task ReloadAsync()
@@ -145,18 +149,31 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
     /// Reads again what is loaded, after a change elsewhere, and shows it until the answer is there (WebUI query invalidation). It replaces a read under way,
     /// which may be from before the change. A closed list forgets its rows and reads when it opens.
     /// </summary>
-    public Task RefreshAsync()
+    public Task RefreshAsync() => LoadAsync(append: false, refresh: true);
+
+    /// <summary>Scan events share a single trailing refresh, never replacing a read or an append in progress.</summary>
+    public void Invalidate()
     {
-        int pages;
         lock (Gate)
         {
-            if (Disposed) return Task.CompletedTask;
-            pages = Math.Max(1, _pages);
-            if (!_state.Open) { ResetLocked(); pages = 0; }
+            if (!Current || !_state.Open) return;
+            _refreshPending = true;
+            ScheduleRefreshLocked();
         }
-        if (pages > 0) return LoadAsync(append: false, pages);
-        RaiseChanged();
-        return Task.CompletedTask;
+    }
+
+    private bool Reading => _state.Loading || _state.LoadingMore || _readingTotal;
+
+    private void ScheduleRefreshLocked()
+    {
+        if (!_refreshPending || _refreshTimer != null || Reading || !_state.Open || !Current) return;
+        _refreshTimer = Owner.Scheduler.Schedule(AdminLibrariesController.EventCoalescing, () => _ = LoadAsync(append: false, refresh: true, scheduled: true));
+    }
+
+    private void CancelRefreshLocked()
+    {
+        _refreshTimer?.Dispose(); _refreshTimer = null;
+        _refreshPending = false;
     }
 
     public void SetPage(int index)
@@ -171,8 +188,12 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
         RaiseChanged();
     }
 
-    private void ResetLocked()
+    private void ResetLocked(bool clearTotal = false)
     {
+        if (clearTotal) _state = _state with { UnfilteredTotal = null, UnfilteredError = false };
+        _totalNeeded |= clearTotal || _refreshPending;
+        _readingTotal = _appendPending = false;
+        CancelRefreshLocked();
         _sequence++;
         _load?.Cancel(); _load?.Dispose(); _load = null;
         _next = null; _pages = 0;
@@ -180,34 +201,61 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
         _state = _state with { Items = [], Total = null, HasMore = false, Capped = false, Loading = false, LoadingMore = false, Error = null, LoadFailed = false, PageIndex = 0 };
     }
 
-    private async Task LoadAsync(bool append, int pages = 1)
+    private async Task LoadAsync(bool append, bool refresh = false, bool scheduled = false)
     {
         long sequence;
+        int pages;
+        bool filtered, readTotal;
+        HashSet<string> continuations;
         string? cursor, scope;
         string search;
         CancellationToken token;
         lock (Gate)
         {
-            if (Disposed || !Owner.IsActionCurrent(Lease)) return;
-            if (append && _pages >= MaxPages) { _state = _state with { Capped = true, HasMore = false }; return; }
+            if (!Current) return;
+            if (scheduled)
+            {
+                if (!_refreshPending || !_state.Open) return;
+                _refreshTimer?.Dispose(); _refreshTimer = null;
+                if (Reading) return;
+            }
+            if (refresh)
+            {
+                CancelRefreshLocked();
+                if (!_state.Open) { ResetLocked(clearTotal: true); RaiseChanged(); return; }
+                _totalNeeded = true;
+            }
+            if (append)
+            {
+                if (_next == null || _state.LoadingMore || _pages >= MaxPages) return;
+                if (_state.Loading) { _appendPending = true; return; }
+            }
+            pages = refresh ? Math.Max(1, _pages) : 1;
+            continuations = append ? new(_continuations, StringComparer.Ordinal) : new(StringComparer.Ordinal);
             sequence = ++_sequence;
             cursor = append ? _next : null;
             scope = _state.Scope;
             search = _state.Search;
+            filtered = AdminLibrariesApi.Search(search) != null;
+            readTotal = _readingTotal = _trackUnfilteredTotal && filtered && _totalNeeded;
             _load?.Cancel(); _load?.Dispose();
             _load = CancellationTokenSource.CreateLinkedTokenSource(Lease.Token);
             token = _load.Token;
-            _state = append ? _state with { LoadingMore = true, Error = null } : _state with { Loading = true, Error = null, LoadFailed = false };
+            _state = append ? _state with { LoadingMore = true, Error = null } : _state with { Loading = true, LoadingMore = false, Error = null, LoadFailed = false };
         }
         RaiseChanged();
+        var totalRead = readTotal ? ReadUnfilteredTotalAsync(sequence, scope, token) : Task.CompletedTask;
         try
         {
             var page = await _fetch(Lease, scope, search, cursor, token).ConfigureAwait(false);
             var read = 1;
-            for (; read < pages && page.NextCursor is { } following; read++)
+            while (page.NextCursor is { } following)
             {
+                if (!continuations.Add(following)) throw new AdminListInconsistentException(AdminListProblem.RepeatedContinuation);
+                if (read >= pages) break;
                 var more = await _fetch(Lease, scope, search, following, token).ConfigureAwait(false);
                 page = more with { Items = [.. page.Items, .. more.Items] };
+                read++;
             }
             lock (Gate)
             {
@@ -219,15 +267,17 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
                     if (string.IsNullOrEmpty(identity)) throw new AdminListInconsistentException(AdminListProblem.MissingIdentity);
                     if (!identities.Add(identity)) throw new AdminListInconsistentException(AdminListProblem.DuplicateIdentity);
                 }
-                if (page.NextCursor is { } next && (string.Equals(cursor, next, StringComparison.Ordinal) || append && _continuations.Contains(next)))
-                    throw new AdminListInconsistentException(AdminListProblem.RepeatedContinuation);
                 _identities.Clear();
                 _identities.UnionWith(identities);
-                if (!append) _continuations.Clear();
-                if (page.NextCursor is { } continuation) _continuations.Add(continuation);
+                _continuations = continuations;
                 _pages = append ? _pages + 1 : read;
                 _next = page.NextCursor;
                 var capped = page.HasMore && _pages >= MaxPages;
+                if (_trackUnfilteredTotal && !filtered)
+                {
+                    _totalNeeded = false;
+                    _state = _state with { UnfilteredTotal = page.Total, UnfilteredError = false };
+                }
                 _state = _state with
                 {
                     Items = append ? _state.Items.Concat(page.Items).ToArray() : page.Items, Total = page.Total, HasMore = page.HasMore && !capped, Capped = capped,
@@ -243,14 +293,41 @@ public sealed class AdminAppendList<T> : AdminLibraryPanel
                 if (Disposed || sequence != _sequence) return;
                 var message = AdminLibrariesText.T("admin.native.libraries.panelFailed", ("error", AdminLibraryPresentation.Describe(error, "admin.native.libraries.transport")));
                 _state = _state with { Loading = false, LoadingMore = false, Error = message, LoadFailed = _pages == 0 };
+                if (_trackUnfilteredTotal && !filtered && !append) _state = _state with { UnfilteredError = true };
             }
+        }
+        RaiseChanged();
+        await totalRead.ConfigureAwait(false);
+        bool appendNext;
+        lock (Gate)
+        {
+            if (!Current || sequence != _sequence) return;
+            appendNext = _appendPending;
+            _appendPending = false;
+            ScheduleRefreshLocked();
+        }
+        if (appendNext) await LoadMoreAsync().ConfigureAwait(false);
+    }
+
+    // A filtered query cannot supply the tile's count. Read just page one without the filter, under the same query/owner lifetime.
+    private async Task ReadUnfilteredTotalAsync(long sequence, string? scope, CancellationToken token)
+    {
+        long? total;
+        try { total = (await _fetch(Lease, scope, "", null, token).ConfigureAwait(false)).Total; }
+        catch (Exception error) { if (Benign(error, Lease)) return; total = null; }
+        lock (Gate)
+        {
+            if (!Current || sequence != _sequence) return;
+            _readingTotal = false;
+            _totalNeeded = total == null;
+            _state = _state with { UnfilteredTotal = total ?? _state.UnfilteredTotal, UnfilteredError = total == null };
         }
         RaiseChanged();
     }
 
     public override void Dispose()
     {
-        lock (Gate) { _load?.Cancel(); _load?.Dispose(); _load = null; }
+        lock (Gate) { CancelRefreshLocked(); _load?.Cancel(); _load?.Dispose(); _load = null; }
         base.Dispose();
     }
 }

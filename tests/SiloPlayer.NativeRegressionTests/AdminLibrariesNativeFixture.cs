@@ -112,6 +112,8 @@ internal static partial class AdminLibrariesNativeFixture
     /// <summary>A queue path whose last segment has no break opportunity: it must wrap inside the table, not widen it (official #5228).</summary>
     private const string LongMatcherPath = "/media/movies/Incoming/Some.Extremely.Long.Release.Name.With.No.Spaces.Anywhere.2024.2160p.UHD.BluRay.REMUX.HDR10Plus.DV.TrueHD.Atmos.7.1.HEVC-GROUPNAMEWITHOUTBREAKS.mkv";
 
+    private const string RtlUnlinkedPath = "/media/مسلسلات/الموسم/file.mkv";
+
     /// <summary>A synthetic library server: stateful order, jobs, diagnostics and directory tree.</summary>
     private sealed class Server : HttpMessageHandler
     {
@@ -131,6 +133,8 @@ internal static partial class AdminLibrariesNativeFixture
         public string? Companion;
         /// <summary>The server lists unlinked episode files (0.24.0): their number; null is an older server.</summary>
         public int? Unlinked;
+        public bool UnlinkedReadFails;
+        public TaskCompletionSource? CapabilitiesGate;
         /// <summary>The Movies library already has dialogue processing turned on.</summary>
         public bool DialogueSaved;
         public bool RefreshJobCanceling;
@@ -155,6 +159,7 @@ internal static partial class AdminLibrariesNativeFixture
             var line = $"{request.Method} {request.RequestUri.PathAndQuery}";
             Requests.Enqueue(line);
             if (request.Content != null) Bodies[line] = await request.Content.ReadAsStringAsync(cancellationToken);
+            if (path == "/api/v2/libraries/capabilities" && CapabilitiesGate is { } capabilitiesGate) await capabilitiesGate.Task.WaitAsync(cancellationToken);
             if (path == "/api/v2/admin/jobs" && JobsGate is { } jobsGate) await jobsGate.Task.WaitAsync(cancellationToken);
             if (path == "/api/v2/scan" && request.Method == HttpMethod.Post && ScanGate is { } scanGate) await scanGate.Task.WaitAsync(cancellationToken);
             lock (_gate) return Route(request.Method, path, query, line);
@@ -247,11 +252,12 @@ internal static partial class AdminLibrariesNativeFixture
                         .Select(row => "{\"library_id\":\"1\",\"library_name\":\"Movies\",\"root_path\":\"" + row.Item1 + "\",\"reason\":\"" + row.Item2 + "\",\"file_count\":" + row.Item3 + ",\"sample_file_path\":\"" + row.Item1 + "/a.mkv\",\"first_seen_at\":\"2026-11-1" + row.Item3 + "T10:00:00Z\",\"last_seen_at\":\"2026-11-15T10:00:00Z\"}")) + "],\"page\":{\"has_more\":false},\"total\":3}");
                 case "/api/v2/libraries/unlinked-episode-files":
                 {
-                    var files = Enumerable.Range(1, Unlinked ?? 0).Select(i => (Id: i, Path: i == 2 ? "/media/shows/Long/" + string.Concat(Enumerable.Repeat("An_unbroken_folder_name_", 8)) + "/E00.mkv" : "/media/shows/Lost (2004)/Season 02/Lost - S02E00 part " + i + ".mkv"))
+                    if (UnlinkedReadFails) return Json("{\"title\":\"Service unavailable\",\"status\":503}", HttpStatusCode.ServiceUnavailable);
+                    var files = Enumerable.Range(1, Unlinked ?? 0).Select(i => (Id: i, Path: i == 61 ? RtlUnlinkedPath : i == 2 ? "/media/shows/Long/" + string.Concat(Enumerable.Repeat("An_unbroken_folder_name_", 8)) + "/E00.mkv" : "/media/shows/Lost (2004)/Season 02/Lost - S02E00 part " + i + ".mkv"))
                         .Where(file => !query.TryGetValue("q", out var text) || file.Path.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
                     var start = query.TryGetValue("cursor", out var from) ? int.Parse(from[1..]) : 0;
                     var end = start + int.Parse(query["limit"]);
-                    return Json("{\"items\":[" + string.Join(',', files.Skip(start).Take(end - start).Select(file => "{\"file_id\":\"" + file.Id + "\",\"content_id\":\"series-lost\",\"title\":\"" + (file.Id == 2 ? "A Series With a Title Long Enough to Need a Second Line in Its Column" : "Lost") + "\",\"year\":" + (file.Id == 3 ? 0 : 2004) + ",\"library_id\":\"2\",\"library_name\":\"Shows\",\"file_path\":\"" + file.Path + "\"}")) +
+                    return Json("{\"items\":[" + string.Join(',', files.Skip(start).Take(end - start).Select(file => "{\"file_id\":\"" + file.Id + "\",\"content_id\":\"series-lost\",\"title\":\"" + (file.Id == 2 ? "A Series With a Title Long Enough to Need a Second Line in Its Column" : "Lost") + "\",\"year\":" + (file.Id == 3 ? 0 : 2004) + ",\"library_id\":\"" + (file.Id == 61 ? "2147483648" : "2") + "\",\"library_name\":\"Shows\",\"file_path\":\"" + file.Path + "\"}")) +
                         "],\"page\":{\"has_more\":" + (end < files.Count ? "true,\"next_cursor\":\"o" + end + "\"" : "false") + "},\"total\":" + files.Count + "}");
                 }
                 case "/api/v2/libraries/stale-ids":
@@ -1286,8 +1292,14 @@ internal static partial class AdminLibrariesNativeFixture
         await InvokeAsync(Find<Button>(shell, "UnlinkedLast"));
         await Until(() => Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 63.mkv"));
 
+        Check(Find<HyperlinkButton>(shell, "UnlinkedSeries_62") != null && Find<HyperlinkButton>(shell, "UnlinkedSeries_61") == null &&
+            Texts(shell).Contains(AdminLibrariesText.T("admin.native.libraries.seriesScopeUnavailable", ("id", "2147483648"))), "an oversized library ID explains why the series cannot open instead of offering an unscoped link");
+        Check(Descendants(shell).OfType<TextBlock>().Any(text => text.Text == AdminPathText.Isolate(RtlUnlinkedPath) && !text.IsTextSelectionEnabled) &&
+            Find<Button>(shell, "UnlinkedCopy_61")?.CommandParameter as string == RtlUnlinkedPath, "adjacent RTL folders are isolated for display and Copy path receives the original string");
+
+        void ScanCompleted() => realtime.Event("scans", "scan.completed", "{\"id\":\"unlinked\",\"library_id\":2,\"mode\":\"library\",\"status\":\"completed\"}");
         server.Unlinked = 62;
-        realtime.Event("scans", "scan.completed", "{\"id\":\"unlinked\",\"library_id\":2,\"mode\":\"library\",\"status\":\"completed\"}");
+        ScanCompleted();
         await Until(() => Count().StartsWith("62 ", StringComparison.Ordinal) && !Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 63.mkv"));
         Check(Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 62.mkv"), "a completed scan reads the loaded files again and keeps the page");
 
@@ -1295,6 +1307,11 @@ internal static partial class AdminLibrariesNativeFixture
         search.Text = "part 7.mkv";
         await Until(() => Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 7.mkv") && !Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 62.mkv"));
         Check(Count().StartsWith("62 ", StringComparison.Ordinal), "a filter does not change the tile's total");
+        server.Unlinked = 61;
+        var beforeScan = Reads();
+        ScanCompleted();
+        await Until(() => Count().StartsWith("61 ", StringComparison.Ordinal) && Reads() >= beforeScan + 2);
+        Check(Texts(shell).Contains("/media/shows/Lost (2004)/Season 02/Lost - S02E00 part 7.mkv"), "a scan updates the catalog total without losing the filter");
         search.Text = "nothing like this";
         await Until(() => Texts(shell).Contains("No unlinked episode files match your filter."));
         search.Text = "";
@@ -1313,8 +1330,33 @@ internal static partial class AdminLibrariesNativeFixture
         }
         Resize(window, 1440, 900);
         await Task.Delay(500);
+        server.Unlinked = 0;
+        ScanCompleted();
+        await Until(() => Texts(shell).Contains("No unlinked episode files."));
+        server.UnlinkedReadFails = true;
+        ScanCompleted();
+        await Until(() => Find<Button>(shell, "UnlinkedRetry") != null && page.TileStatus(AdminHealthSection.Unlinked).Error);
+        Check(Texts(shell).Contains("Couldn't load unlinked episode files.") && !Texts(shell).Contains("No unlinked episode files."), "a failed refresh does not claim the list is empty");
+        server.UnlinkedReadFails = false;
+        server.Unlinked = 3;
+        await InvokeAsync(Find<Button>(shell, "UnlinkedRetry"));
+        await Until(() => Count().StartsWith("3 ", StringComparison.Ordinal) && Table());
         await Capabilities(null);
         await Until(() => Tiles().Length == 5 && page.SelectedHealthSection == AdminHealthSection.Unmatched);
+
+        await Capabilities(3);
+        await Until(() => Tiles().Length == 6 && Count().StartsWith("3 ", StringComparison.Ordinal));
+        var owner = page.Controller!.State.Owner;
+        var beforeRetire = Reads();
+        server.Unlinked = null;
+        var gate = server.CapabilitiesGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        typeof(AdminLibrariesController).GetMethod("OnRetired", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Controller, null);
+        await Until(() => page.Controller!.State is { Loaded: true, Owner: { } current, Capabilities: null } && !ReferenceEquals(current, owner) && Tiles().Length == 5);
+        Check(Reads() == beforeRetire && page.TileStatus(AdminHealthSection.Unlinked).Count == null, "pending capabilities inherit neither the previous owner's count nor permission to read");
+        gate.SetResult();
+        server.CapabilitiesGate = null;
+        await Until(() => page.Controller!.State.Capabilities != null);
+        Check(Tiles().Length == 5 && Reads() == beforeRetire, "the new unsupported owner never requests unlinked files");
     }
 
     private static async Task CheckScaledDiagnosticsLayoutAsync(Window window, FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page)

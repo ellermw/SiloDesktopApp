@@ -8,6 +8,7 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using static SiloPlayer.Views.Admin.AdminLibrariesUi;
 using P = SiloPlayer.Core.Services.Admin.AdminLibraryPresentation;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace SiloPlayer.Views.Admin;
 
@@ -105,7 +106,7 @@ public sealed partial class AdminLibrariesPage
             KeepFocus(BodyStack, () =>
             {
                 Footer.Children.Clear();
-                if (state.LoadFailed) { ShowFailure("Unlinked", state); return; }
+                if (state.Error != null && state.Items.Count == 0) { ShowFailure("Unlinked", state); return; }
                 if (state.Items.Count == 0)
                 {
                     Rows.Content = CardMessage(T(state.Total == null ? "common.loading"
@@ -141,11 +142,20 @@ public sealed partial class AdminLibrariesPage
         {
             var row = new LogsWrapPanel { Spacing = 4, RowSpacing = 0, CenterItemsVertically = true };
             var title = Strong(file.Title); title.TextWrapping = TextWrapping.Wrap;
-            var link = new HyperlinkButton { Content = title, Padding = new(0), MinHeight = 0 };
-            AutomationProperties.SetName(link, file.Title);
-            AutomationProperties.SetAutomationId(link, "UnlinkedSeries_" + file.FileId);
-            link.Click += (_, _) => Page.OpenItem(file.ContentId, UiOwner, int.TryParse(file.LibraryId, out var library) ? library : null);
-            row.Children.Add(link);
+            // ItemDetailViewModel accepts only Int32 scopes. Never fall back to another library's copy of the series.
+            if (int.TryParse(file.LibraryId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var library) && library > 0)
+            {
+                var link = new HyperlinkButton { Content = title, Padding = new(0), MinHeight = 0 };
+                AutomationProperties.SetName(link, file.Title);
+                AutomationProperties.SetAutomationId(link, "UnlinkedSeries_" + file.FileId);
+                link.Click += (_, _) => Page.OpenItem(file.ContentId, UiOwner, library);
+                row.Children.Add(link);
+            }
+            else
+            {
+                row.Children.Add(title);
+                row.Children.Add(Text(T("admin.native.libraries.seriesScopeUnavailable", ("id", file.LibraryId)), 12, true));
+            }
             if (file.Year > 0) { var year = Text(T("web.admin.libraries.unmatched.year", ("year", file.Year)), 12, true); year.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(year); }
             return row;
         }
@@ -157,12 +167,29 @@ public sealed partial class AdminLibrariesPage
             return name;
         }
 
-        /// <summary>The path as it is, so that what is selected and copied is the path.</summary>
-        private static TextBlock FilePath(AdminUnlinkedEpisodeFile file)
+        /// <summary>Only plain paths are directly selectable; directional marks belong to the display, never the clipboard.</summary>
+        private UIElement FilePath(AdminUnlinkedEpisodeFile file)
         {
-            var path = Mono(file.FilePath, 12, false);
-            path.TextWrapping = TextWrapping.Wrap; path.IsTextSelectionEnabled = true; path.FlowDirection = FlowDirection.LeftToRight;
-            return path;
+            var raw = file.FilePath ?? "";
+            var display = raw.All(char.IsAscii) ? raw : AdminPathText.Isolate(raw);
+            var path = Mono(display, 12, false);
+            path.TextWrapping = TextWrapping.Wrap;
+            path.IsTextSelectionEnabled = display == raw;
+            if (path.IsTextSelectionEnabled) return path;
+            var copy = Action(T("admin.native.libraries.copyPath"), "UnlinkedCopy_" + file.FileId);
+            copy.CommandParameter = raw;
+            copy.Click += (_, _) =>
+            {
+                if (!UiOwner.IsCurrent) return;
+                try
+                {
+                    var data = new DataPackage();
+                    data.SetText((string)copy.CommandParameter);
+                    Clipboard.SetContent(data);
+                }
+                catch (Exception) { Page._feedback.Show(T("admin.native.libraries.copyPathFailed"), null); }
+            };
+            return new StackPanel { Spacing = 4, Children = { path, copy } };
         }
     }
 

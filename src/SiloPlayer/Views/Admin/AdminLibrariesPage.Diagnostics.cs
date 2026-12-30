@@ -63,7 +63,7 @@ public sealed partial class AdminLibrariesPage
     // tab is left (the unmatched and matcher totals are the page's own and stay). Unlinked Episode Files lives there too, but reads when the tab opens.
     private void CreateLazyHealthPanels(AdminLibrariesController controller)
     {
-        _unlinked = new AdminAppendList<AdminUnlinkedEpisodeFile>(controller, (lease, _, search, cursor, ct) => controller.Api.ListUnlinkedEpisodeFilesAsync(lease, search, cursor, ct), file => file.FileId);
+        _unlinked = new AdminAppendList<AdminUnlinkedEpisodeFile>(controller, (lease, _, search, cursor, ct) => controller.Api.ListUnlinkedEpisodeFilesAsync(lease, search, cursor, ct), file => file.FileId, trackUnfilteredTotal: true);
         _ambiguous = new AdminAppendList<AdminLibraryRoot>(controller, (lease, scope, search, cursor, ct) =>
             scope == null ? Task.FromResult(new AdminTotalCursorPage<AdminLibraryRoot>([], null, 0)) : controller.Api.ListRootsAsync(lease, scope, "ambiguous", search, cursor, ct), root => root.LibraryId + "\n" + root.RootPath);
         _skipped = new AdminAppendList<AdminSkippedRoot>(controller, (lease, _, search, cursor, ct) => controller.Api.ListSkippedRootsAsync(lease, search, cursor, ct), root => root.LibraryId + "\n" + root.RootPath);
@@ -119,6 +119,10 @@ public sealed partial class AdminLibrariesPage
         _unmatchedView = null; _matcherView = null; _unlinkedView = null; _ambiguousView = null; _skippedView = null; _staleView = null;
         _healthCards.Clear();
         _healthBody.Content = null;
+        _tileStatus.Clear();
+        _tileOrder = AdminLibraryTabs.Tiles(null);
+        if (!_tileOrder.Contains(_health)) _health = AdminHealthSection.Unmatched;
+        LayoutHealthTiles();
     }
 
     private void RenderDiagnosticsLayout()
@@ -131,11 +135,12 @@ public sealed partial class AdminLibrariesPage
     private void OnDiagnosticsStale()
     {
         var matcher = _matcher;
+        var unlinked = _unlinked;
         EnqueueUi(() =>
         {
             if (matcher != null && ReferenceEquals(matcher, _matcher)) matcher.InvalidateSummary();
             // A scan is what links a renamed file.
-            _ = _unlinked?.RefreshAsync();
+            if (ReferenceEquals(unlinked, _unlinked)) unlinked?.Invalidate();
         });
     }
 
@@ -496,7 +501,7 @@ public sealed partial class AdminLibrariesPage
                 AutomationProperties.SetName(ignore, T(state.Ignored ? "web.admin.libraries.unmatched.restoreLabel" : "web.admin.libraries.unmatched.ignoreLabel", ("title", item.Title)));
                 ToolTipService.SetToolTip(ignore, T(state.Ignored ? "web.admin.libraries.unmatched.restoreTitle" : "web.admin.libraries.unmatched.ignoreTitle"));
                 ignore.IsEnabled = !state.Pending.Contains(item.ContentId);
-                ignore.Click += async (_, _) => { await _panel.SetIgnoredAsync(item, !state.Ignored); _ = Page._unlinked?.RefreshAsync(); };
+                ignore.Click += async (_, _) => { await _panel.SetIgnoredAsync(item, !state.Ignored); if (UiOwner.IsCurrent) _ = Page._unlinked?.RefreshAsync(); };
                 actions.Children.Add(ignore);
             }
             return card ? CardActionRow(actions) : actions;
@@ -512,7 +517,7 @@ public sealed partial class AdminLibrariesPage
             text.Children.Add(Text(T(change.Ignored ? "web.admin.libraries.toast.ignoredDescription" : "web.admin.libraries.toast.restoredDescription"), 12, true));
             grid.Children.Add(text);
             var undo = Action(T("web.admin.libraries.toast.undo"), "UnmatchedUndo");
-            undo.Click += async (_, _) => { await _panel.UndoAsync(); _ = Page._unlinked?.RefreshAsync(); };
+            undo.Click += async (_, _) => { await _panel.UndoAsync(); if (UiOwner.IsCurrent) _ = Page._unlinked?.RefreshAsync(); };
             Grid.SetColumn(undo, 1); grid.Children.Add(undo);
             var dismiss = IconButton("x", Core.Localization.AppStrings.Get("web.ui.close", fallback: "Close"), "UnmatchedUndoDismiss", 28, 14);
             dismiss.Click += (_, _) => _panel.DismissChange();

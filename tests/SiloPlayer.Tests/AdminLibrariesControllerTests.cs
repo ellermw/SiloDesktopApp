@@ -857,6 +857,101 @@ public sealed partial class AdminLibrariesControllerTests
     }
 
     [Fact]
+    public async Task UnlinkedScanBurstLetsAnAppendPublishBeforeOneTrailingRefresh()
+    {
+        var (kit, authority, controller, _, channel, scheduler) = Create();
+        using (kit) using (authority) using (controller)
+        {
+            await controller.OpenAsync();
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads = 0;
+            using var list = new AdminAppendList<string>(controller, async (_, _, _, cursor, ct) =>
+            {
+                var read = ++reads;
+                if (read == 2) await hold.Task.WaitAsync(ct);
+                return new AdminTotalCursorPage<string>(["row" + read], cursor == null ? "next" : null, 2);
+            }, row => row);
+            controller.DiagnosticsStale += list.Invalidate;
+            await list.SetOpenAsync(true);
+            var append = list.LoadMoreAsync();
+            for (var i = 0; i < 6; i++)
+            {
+                channel.Event("scans", "scan.completed", "{\"id\":\"file" + i + "\",\"library_id\":2,\"mode\":\"file\",\"status\":\"completed\"}");
+                scheduler.Advance(AdminLibrariesController.EventCoalescing);
+            }
+            Assert.Equal(2, reads);
+            hold.SetResult();
+            await append;
+            Assert.Equal(["row1", "row2"], list.State.Items);
+            scheduler.Advance(AdminLibrariesController.EventCoalescing);
+            Assert.Equal(["row3", "row4"], list.State.Items);
+            scheduler.Advance(AdminLibrariesController.EventCoalescing);
+            Assert.Equal(4, reads);
+            list.Invalidate();
+            list.Dispose();
+            scheduler.Advance(AdminLibrariesController.EventCoalescing);
+            Assert.Equal(4, reads);
+        }
+    }
+
+    [Fact]
+    public async Task UnlinkedFilterAndCatalogCountRecoverIndependentlyOfTheFirstRead()
+    {
+        var (kit, authority, controller, _, _, _) = Create();
+        using (kit) using (authority) using (controller)
+        {
+            await controller.OpenAsync();
+            var reads = 0;
+            var total = 62;
+            using var list = new AdminAppendList<string>(controller, async (_, _, search, _, ct) =>
+            {
+                if (++reads == 1) await Task.Delay(Timeout.Infinite, ct);
+                return new AdminTotalCursorPage<string>(["row"], null, search == "" ? total : 1);
+            }, row => row, trackUnfilteredTotal: true);
+            var first = list.SetOpenAsync(true);
+            await list.SetSearchAsync("part");
+            await first;
+            Assert.Equal(1L, list.State.Total);
+            Assert.Equal(62L, list.State.UnfilteredTotal);
+            total--;
+            await list.RefreshAsync();
+            Assert.Equal(1L, list.State.Total);
+            Assert.Equal(61L, list.State.UnfilteredTotal);
+            Assert.Equal(5, reads);
+        }
+    }
+
+    [Fact]
+    public async Task RefreshRejectsCursorCyclesAndRetainsEverySuccessfulContinuation()
+    {
+        var (kit, authority, controller, _, _, _) = Create();
+        using (kit) using (authority) using (controller)
+        {
+            await controller.OpenAsync();
+            var next = new Queue<string>(["old1", "old2", "old3", "A", "B", "A", "A", "B", "C", "B"]);
+            var requests = new List<string?>();
+            using var list = new AdminAppendList<string>(controller, (_, _, _, cursor, _) =>
+            {
+                requests.Add(cursor);
+                return Task.FromResult(new AdminTotalCursorPage<string>(["row" + requests.Count], next.Dequeue(), 12));
+            }, row => row);
+            await list.SetOpenAsync(true);
+            await list.LoadMoreAsync();
+            await list.LoadMoreAsync();
+            await list.RefreshAsync();
+            Assert.NotNull(list.State.Error);
+            Assert.Equal(["row1", "row2", "row3"], list.State.Items);
+            await list.RefreshAsync();
+            Assert.Null(list.State.Error);
+            Assert.Equal(["row7", "row8", "row9"], list.State.Items);
+            await list.LoadMoreAsync();
+            Assert.Equal("C", requests.Last());
+            Assert.NotNull(list.State.Error);
+            Assert.Equal(["row7", "row8", "row9"], list.State.Items);
+        }
+    }
+
+    [Fact]
     public async Task MatcherDetailPollsOnlyWhileOpenAndExpanded()
     {
         var (kit, authority, controller, server, _, scheduler) = Create();
