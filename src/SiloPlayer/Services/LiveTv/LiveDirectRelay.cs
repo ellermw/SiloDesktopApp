@@ -135,7 +135,7 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
         {
             lock (_data)
             {
-                _rewind?.Trim(_ticks / (double)TicksPerSecond, Volatile.Read(ref _seconds));
+                _rewind?.Trim(_ticks / (double)TicksPerSecond, Math.Min(seconds, Volatile.Read(ref _seconds)));
                 NoteWindow();
             }
         });

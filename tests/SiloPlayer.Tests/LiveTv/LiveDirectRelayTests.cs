@@ -262,6 +262,19 @@ public sealed class LiveDirectRelayTests
     }
 
     [Fact]
+    public void PrivateDescriptorsAreClassifiedLikeTheServerDuringARedial()
+    {
+        var transport = new LiveDirectTransport(90_000);
+        var video = new LiveTvTransportStream(96, 64, 30);
+        transport.Scan(video.Segment(90_000, 1)[..188]);
+        transport.Scan(Packet(4096, true, [0, 0x02, 0xb0, 0x1f, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0,
+            6, 0xe1, 0, 0xf0, 6, 5, 4, .. "HEVC"u8,
+            6, 0xe1, 1, 0xf0, 2, 0x7c, 0, 0, 0, 0, 0]));
+        Assert.Equal(new LiveDirectFormat(0x24, 0x0f), transport.Format);
+        Assert.Single(transport.Scan(Packet(VideoPid, true, Pes(Video, 90_000))));
+    }
+
+    [Fact]
     public void SplitProgramMapIgnoresDvbSubtitlesAndChoosesOnlyTheFirstAudioCodec()
     {
         const long wrap = 1L << 33;
@@ -298,8 +311,10 @@ public sealed class LiveDirectRelayTests
         Assert.Equal(10, kit.Relay.Window.Start, 0);
     }
 
-    [Fact]
-    public async Task RevokingRewindDoesNotWaitForAnotherPacket()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevokingRewindDoesNotWaitForAnotherPacket(bool restored)
     {
         var source = new Broadcast(Sample(8));
         await using var kit = new Kit(_ => Body(source));
@@ -307,6 +322,7 @@ public sealed class LiveDirectRelayTests
         await source.Drained.Task.WaitAsync(Deadline);
         Assert.NotEmpty(Directory.EnumerateFiles(kit.Cache));
         kit.Relay.SetWindow(0);
+        if (restored) kit.Relay.SetWindow(300); // A fresh allowance cannot bring back any of the revoked pictures.
         using var until = new CancellationTokenSource(Deadline);
         while (Directory.EnumerateFiles(kit.Cache).Any()) await Task.Delay(10, until.Token);
         Assert.False(source.Closed);

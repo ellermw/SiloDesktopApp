@@ -116,16 +116,16 @@ public sealed class LiveDirectTransport(long firstTicks)
             var length = Length(entry[3..]);
             at += 5 + length;
             if (at > pmt.Length - 4) return;
-            if (video == 0 && entry[0] is 0x02 or 0x1b or 0x24)
+            var type = entry[0] == 6 ? PrivateStream(entry.Slice(5, length)) : entry[0];
+            if (video == 0 && type is 0x02 or 0x1b or 0x24)
             {
-                video = entry[0];
+                video = type;
                 _videoPid = (entry[1] & 31) << 8 | entry[2];
             }
-            if (audio == 0) audio = entry[0] switch
+            if (audio == 0) audio = type switch
             {
                 3 or 4 => 4, // MPEG-1 and MPEG-2 layer II
-                0x0f or 0x11 or 0x81 or 0x87 => entry[0],
-                6 => PrivateAudio(entry.Slice(5, length)),
+                0x0f or 0x11 or 0x81 or 0x87 => type,
                 _ => 0,
             };
         }
@@ -134,11 +134,13 @@ public sealed class LiveDirectTransport(long firstTicks)
         _tables = [.. _programs.Packets, .. _map.Packets];
     }
 
-    private static byte PrivateAudio(ReadOnlySpan<byte> descriptors)
+    private static byte PrivateStream(ReadOnlySpan<byte> descriptors)
     {
         while (descriptors.Length >= 2 && descriptors[1] + 2 <= descriptors.Length)
         {
             var data = descriptors.Slice(2, descriptors[1]);
+            if (descriptors[0] == 5 && data.StartsWith("HEVC"u8)) return 0x24;
+            if (descriptors[0] == 0x7c) return 0x0f;
             if (descriptors[0] == 0x6a || descriptors[0] == 5 && data.StartsWith("AC-3"u8)) return 0x81;
             if (descriptors[0] == 0x7a || descriptors[0] == 5 && data.StartsWith("EAC3"u8)) return 0x87;
             descriptors = descriptors[(data.Length + 2)..];

@@ -754,13 +754,14 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         // A restart can be for an earlier seek or cache recovery. Check the actual picture,
         // not At (which can still be the requested second), and keep its identity across Post.
         var seek = _pendingSeek;
+        var restart = seek == null ? null : _surface.RestartPosition;
         // A direct seek has a new file identity and starts on the preceding random access picture.
         if (seek != null && _load?.Direct != true &&
-            (_surface.RestartPosition is not { } at || Math.Abs(at - seek.Target) > SeekNamedSeconds)) return;
-        OfLoad(load => PictureShown(load, seek));
+            (restart is not { } at || Math.Abs(at - seek.Target) > SeekNamedSeconds)) return;
+        OfLoad(load => PictureShown(load, seek, restart));
     }
 
-    private void PictureShown(Loaded load, PendingSeek? seek)
+    private void PictureShown(Loaded load, PendingSeek? seek, double? restart = null)
     {
         if (!ReferenceEquals(seek, _pendingSeek)) return;
         // A seek of a paused picture shows it and runs nothing.
@@ -771,9 +772,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             _pendingSeek = null;
             if (load.Direct)
             {
-                _seekTo = null;
+                // The observed time-pos briefly reads zero when the local file changes. Keep the
+                // thumb on the actual restart picture until mpv's position event catches up.
+                if (restart is > 0) _seekTo = restart;
                 load.LastAdvanceMs = load.LastSampleMs = _clock.NowMs;
-                load.LastPosition = _surface.Position;
+                load.LastPosition = At;
                 _surface.SetRunning(!_paused);
             }
             EndWait();
@@ -1047,6 +1050,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         {
             var position = _surface.Position;
             if (_seekTo is not { } to) return position;
+            if (_load?.Direct == true && _pendingSeek != null) return to;
             if (Math.Abs(position - to) > SeekNamedSeconds && _clock.NowMs - _seekAtMs < SeekNamedMs) return to;
             _seekTo = null;
             return position;
@@ -1342,7 +1346,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_load is { Relay: ILiveDirectRelay direct } load)
         {
             EndStall(count: false);
-            _seekTo = null;
+            _seekTo = window.End;
             _seekAtMs = _clock.NowMs;
             _pendingSeek = new(window.End);
             BeginWait();

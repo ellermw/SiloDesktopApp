@@ -86,26 +86,58 @@ internal static partial class LiveTvPlaybackNativeFixture
             var before = await screen.ShowControls();
             Require(before.Rects.ContainsKey(CaptionsButton) && before.Captions.Length == 0, "There was no captions choice, or it was on before being asked.");
             await ClickAsync(CaptionsButton);
-            var after = await screen.Until(s => LinesOf(s).Any(line => line.Text.Length > 3), "The direct captions did not appear.");
+            var after = await screen.Until(ShowsCaptions, "The direct captions did not appear.");
             foreach (var name in new[] { "btn_exit", "btn_live_up", "btn_live_down", CaptionsButton })
                 Require(before.Rects[name] == after.Rects[name], name + " moved when the captions appeared.");
-            await screen.CaptureAsync("live-direct-wide.png");
+            await CaptureCaptions(after, "live-direct-wide.png");
             window.AppWindow.ResizeClient(new(620, 480));
             await screen.Until(s => s.Width < 700 && s.Rects.ContainsKey(CaptionsButton), "The controls did not fit the narrow player.");
             await screen.ShowControls();
-            await screen.Until(s => s.ControlsUp && LinesOf(s).Any(line => line.Text.Length > 3), "The narrow player lost captions.");
-            await screen.CaptureAsync("live-direct-narrow.png");
+            var narrow = await screen.Until(ShowsCaptions, "The narrow player lost captions.");
+            await CaptureCaptions(narrow, "live-direct-narrow.png");
             window.AppWindow.ResizeClient(new(1440, 900));
             await screen.Until(s => s.Width > 1200, "The channel did not return to the wide player.");
             ReadRows();
             Press(KeyI);
-            await PanelOpen();
+            var panel = (await PanelOpen()).Rects["stats_panel"];
             var rows = await WaitForRows(r => r.GetValueOrDefault("live.stream.method") == "Direct Play", "Playback information did not show Direct Play.");
             Require(rows["live.stream.video"].Contains("MPEG-2") && rows["live.stream.audio"].Contains("AC-3"), "The panel lost the source codecs.");
-            await screen.CaptureAsync("live-direct-info.png");
+            await CaptureOverlay("live-direct-info.png", new(panel.X + 12, panel.Y + 10, panel.W - 24, 140), 200);
             Press(KeyI);
             await PanelClosed();
             Program.Log("PASS: 608 captions from the video instead of DVB subtitles, stable controls wide and narrow, original picture and sound in playback information.");
+        }
+
+        private static bool ShowsCaptions(State state) => state.ControlsUp && LinesOf(state) is { Length: 2 } lines &&
+            lines[0].Text.Length > 3 && lines[0].Y > 60 && lines[1].Y < state.HeadTop;
+
+        private Task CaptureCaptions(State state, string name)
+        {
+            var line = LinesOf(state)[0];
+            return CaptureOverlay(name, new(line.X, line.Y - 12, 160, 24), 120);
+        }
+
+        // The script publishes layout before Windows has the new frame. Wait for the light text
+        // (or thumb) against this sample's dark background and save that very frame.
+        private async Task CaptureOverlay(string name, Rect area, int minimum)
+        {
+            for (var clock = Stopwatch.StartNew(); ; await Task.Delay(40))
+            {
+                var (pixels, width, height) = await Task.Run(screen.Shot);
+                var light = 0;
+                for (var y = Math.Max(0, (int)area.Y); y < Math.Min(height, area.Y + area.H); y++)
+                    for (var x = Math.Max(0, (int)area.X); x < Math.Min(width, area.X + area.W); x++)
+                    {
+                        var p = (y * width + x) * 4;
+                        if (pixels[p + 1] > 205 && pixels[p + 2] > 205 && pixels[p] > 190) light++;
+                    }
+                if (light >= minimum)
+                {
+                    await Screen.SaveAsync(name, pixels, width, height);
+                    return;
+                }
+                Require(clock.Elapsed.TotalSeconds < 6, $"The overlay in {name} was not drawn at {area}.");
+            }
         }
 
         private async Task DirectPauseRewindAndLive()
@@ -124,8 +156,11 @@ internal static partial class LiveTvPlaybackNativeFixture
             var back = Position;
             Require(session.StreamReads == requests && server.Latest == session, "Rewind touched the live source.");
             await screen.ShowControls();
-            await screen.Until(s => !s.AtLive && s.Bar.Forward && s.Bar.Behind >= 4, "The rewind bar did not follow the picture.");
-            await screen.CaptureAsync("live-direct-rewind.png");
+            var rewound = await screen.Until(s => !s.AtLive && s.Bar.Forward && s.Bar.Behind >= 4 &&
+                Math.Abs(s.Bar.Behind - (Window.End - (Window.HoldBack ?? 0) - back)) <= 2 &&
+                Math.Abs(s.Bar.Thumb - (s.Bar.To - (s.Bar.To - s.Bar.From) * s.Bar.Behind / 90)) < 1,
+                "The rewind bar did not follow the picture.");
+            await CaptureOverlay("live-direct-rewind.png", new(rewound.Bar.Thumb - 6, rewound.Bar.Y - 6, 12, 12), 60);
             Press(Space);
             await Until(() => !Mpv.IsPaused && Position > back + 0.3, "Play did not resume the earlier picture.");
             service.LiveChannelForTests()!.GoLive();

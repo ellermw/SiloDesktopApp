@@ -46,6 +46,23 @@ public sealed class LiveTimeshiftTests
     }
 
     [Fact]
+    public void ADirectRewindNeverShowsTheTransientZeroOfTheNewDecoderFile()
+    {
+        var kit = ChannelKit.WithDirect().On("a");
+        kit.Player.SetControlsShown(true);
+        kit.Screen.Position = 32;
+        kit.Player.TogglePause();
+        kit.Player.SeekBehind(6);
+        kit.Screen.Position = 0;
+        kit.Show();
+        Assert.Equal(6, Of(kit, "behind"));
+        Assert.True(Of(kit, "behind") <= Of(kit, "available"));
+        kit.Screen.Position = 25;
+        kit.Clock.Advance(250);
+        Assert.Equal(7, Of(kit, "behind"));
+    }
+
+    [Fact]
     public void WithoutRewindDirectResumesAtLiveAndNeverOpensAnEarlierPiece()
     {
         var kit = ChannelKit.WithDirect(rewind: 0).On("a");
