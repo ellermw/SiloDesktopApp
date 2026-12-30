@@ -130,24 +130,34 @@ public sealed class CatchMeUpDialog : ContentDialog
         }
         Content = _root;
 
-        // Focus starts on Play. The dialog picks a first control of its own, Close, before or after that: its
-        // choice is passed on to Play, until the viewer presses something.
+        // Focus starts on Play, not on whichever recap row happens to come first. The dialog picks a first control
+        // of its own, Close, before or after Play can take the focus: that choice is passed on to Play, until the
+        // viewer presses something.
         var opening = true;
+        void FocusPlay()
+        {
+            if (_play.IsLoaded) { _play.Focus(FocusState.Programmatic); return; }
+            void Loaded(object sender, RoutedEventArgs args)
+            {
+                _play.Loaded -= Loaded;
+                _play.Focus(FocusState.Programmatic);
+            }
+            _play.Loaded += Loaded;
+        }
         _root.PreviewKeyDown += (_, _) => opening = false;
         _root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => opening = false), true);
         close.GotFocus += (_, _) =>
         {
-            if (!opening || close.FocusState != FocusState.Programmatic) return;
+            if (!opening) return;
             opening = false;
-            DispatcherQueue.TryEnqueue(() => _play.Focus(FocusState.Programmatic));
+            DispatcherQueue.TryEnqueue(FocusPlay);
         };
 
         Opened += (_, _) =>
         {
             if (XamlRoot != null) XamlRoot.Changed += RootChanged;
-            // Focus starts on Play, not on whichever recap row happens to come first. Queued, so it follows
-            // the dialog's own choice of a first control.
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _play.Focus(FocusState.Programmatic));
+            // Queued, so it follows the dialog's own choice of a first control where that has been made.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FocusPlay);
         };
         Closed += (_, _) =>
         {
