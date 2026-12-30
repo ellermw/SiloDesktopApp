@@ -499,13 +499,15 @@ public sealed partial class AdminActivityPage
     private static string LiveDetailsShape(AdminLiveEntry entry, string description, bool compact)
     {
         var viewer = entry.Viewer;
-        var parts = new List<string?> { compact ? "compact" : "", entry.Channel, description, L.Client(viewer), viewer.DevicePlatform, viewer.Paused ? "paused" : "", viewer.StartedAt?.ToString("O") };
+        var parts = new List<string?> { compact ? "compact" : "", entry.Channel, description, L.Client(viewer), viewer.DevicePlatform, viewer.Paused ? "paused" : "", viewer.StartedAt?.ToString("O"),
+            viewer.Delivery, viewer.StartupMs?.ToString(), viewer.StartBufferMs?.ToString(), viewer.StallCount > 0 ? "stalls" : "" };
         if (entry.Playback is { } playback)
         {
             parts.AddRange([playback.Method, playback.Replanned?.From, L.SourceVideo(playback, true), L.DeliveredVideo(playback, true), L.SourceAudio(playback, true), L.DeliveredAudio(playback, true),
                 playback.Video?.Action, playback.Audio?.Action, L.Input(playback), L.Speed(playback.Health?.Speed).Length > 0 ? "speed" : "",
-                L.Bitrate(playback.Health?.OutputBitrateKbps).Length + L.Bitrate(playback.Source?.BitrateKbps).Length > 0 ? "bitrate" : ""]);
+                L.Bitrate(L.DeliveredKbps(playback)).Length + L.Bitrate(playback.Source?.BitrateKbps).Length > 0 ? "bitrate" : "", playback.Health?.Epochs > 0 ? "epochs" : ""]);
             parts.AddRange(L.VideoTags(playback));
+            parts.AddRange(L.SourceTags(playback));
             foreach (var reason in L.Reasons(playback)) parts.AddRange([reason.Label, reason.Value]);
         }
         return string.Join('\u001f', parts);
@@ -515,7 +517,7 @@ public sealed partial class AdminActivityPage
     {
         var body = new StackPanel { Spacing = 16, Padding = new Thickness(16, 12, 16, 12), BorderBrush = A.Solid(A.Border, 0.4), BorderThickness = new Thickness(0, 1, 0, 0), Background = A.Solid(A.Surface, 0.3) };
         var viewer = entry.Viewer;
-        TextBlock? delivered = null, source = null, epochs = null, redials = null, speed = null;
+        TextBlock? delivered = null, source = null, epochs = null, redials = null, speed = null, stalls = null;
         if (entry.Playback is { } playback)
         {
             var decision = new StackPanel { Spacing = 16 };
@@ -544,11 +546,12 @@ public sealed partial class AdminActivityPage
             decision.Children.Add(facts);
 
             var stream = StreamTable(compact);
-            StreamDetail(stream, AdminText.T("web.admin.activity.row.video"), L.SourceVideo(playback, true), L.DeliveredVideo(playback, true), playback.Video?.Action, tags: L.VideoTags(playback));
+            var (video, videoTags) = L.DetailedVideo(playback);
+            StreamDetail(stream, AdminText.T("web.admin.activity.row.video"), video, L.DeliveredVideo(playback, true), playback.Video?.Action, tags: videoTags);
             if (playback.Audio is { Action: not "none" } audio)
                 StreamDetail(stream, AdminText.T("web.admin.activity.row.audio"), L.SourceAudio(playback, true), L.DeliveredAudio(playback, true), audio.Action);
-            StreamDetail(stream, AdminText.T("web.admin.activity.row.container"), L.Input(playback), "HLS", "hls");
-            if (L.Bitrate(playback.Health?.OutputBitrateKbps).Length + L.Bitrate(playback.Source?.BitrateKbps).Length > 0)
+            StreamDetail(stream, AdminText.T("web.admin.activity.row.container"), L.Input(playback), L.Container(viewer), viewer.PassedOn ? "copy" : "hls");
+            if (L.Bitrate(L.DeliveredKbps(playback)).Length + L.Bitrate(playback.Source?.BitrateKbps).Length > 0)
                 (source, delivered) = StreamDetail(stream, AdminText.T("web.admin.activity.column.bitrate"), "", "");
             decision.Children.Add(stream);
             body.Children.Add(decision);
@@ -574,9 +577,12 @@ public sealed partial class AdminActivityPage
         }
         var started = Number("web.admin.activity.session.started");
         var watched = Number(null, AdminLiveActivityText.T("activity.watched"));
+        if (viewer.StartupMs is { } startup) Number(null, L.StartupLabel).Text = L.Seconds(startup);
+        if (viewer.StartBufferMs is > 0 and var buffer) Number(null, L.StartBufferLabel).Text = L.Seconds(buffer);
+        if (viewer.StallCount is > 0) stalls = Number(null, L.StallsLabel);
         if (entry.Playback != null)
         {
-            epochs = Number(null, L.EpochsLabel);
+            if (entry.Playback.Health?.Epochs > 0) epochs = Number(null, L.EpochsLabel);
             redials = Number(null, L.RedialsLabel);
             if (L.Speed(entry.Playback.Health?.Speed).Length > 0) speed = Number(null, L.SpeedLabel);
         }
@@ -592,7 +598,8 @@ public sealed partial class AdminActivityPage
         details.Update = current =>
         {
             shown = current;
-            if (delivered != null) Write(delivered, L.Bitrate(current.Playback?.Health?.OutputBitrateKbps));
+            if (delivered != null) Write(delivered, L.Bitrate(L.DeliveredKbps(current.Playback)));
+            if (stalls != null) Write(stalls, L.Stalls(current.Viewer));
             if (source != null) Write(source, L.Bitrate(current.Playback?.Source?.BitrateKbps));
             if (epochs != null) Write(epochs, AdminText.FormatNumber(current.Playback?.Health?.Epochs ?? 0));
             if (redials != null) Write(redials, AdminText.FormatNumber(current.Playback?.Health?.Redials ?? 0));

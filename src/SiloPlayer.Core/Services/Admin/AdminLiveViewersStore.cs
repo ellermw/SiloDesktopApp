@@ -387,7 +387,7 @@ public sealed class AdminLiveViewersStore : IDisposable
         foreach (var ingest in _streams?.Ingests ?? []) ingests[ingest.Id] = ingest;
         return Watching(_streams).Select(viewer =>
         {
-            var playback = viewer.IngestId is { } id && ingests.TryGetValue(id, out var ingest) ? ingest.Playback : null;
+            var playback = viewer.Playback ?? (viewer.IngestId is { } id && ingests.TryGetValue(id, out var ingest) ? ingest.Playback : null);
             return new AdminLiveEntry(viewer, playback, AdminLiveActivityPresentation.Channel(viewer),
                 _names.GetValueOrDefault(viewer.UserId) is { Length: > 0 } name ? name : AdminLiveActivityText.T("streams.unknownUser"),
                 AdminLiveActivityPresentation.Method(playback?.Method), _streamsAt) { LogoToken = _reads!.Token };
