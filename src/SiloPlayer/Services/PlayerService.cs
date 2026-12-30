@@ -9152,15 +9152,15 @@ public partial class PlayerService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return !CurrentOwner() ? SubtitlePrefetchOutcome.Retired :
-                native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.TimedOut;
+            if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
+            return native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.TimedOut;
         }
         catch (DirectMediaPathUnavailableException ex)
         {
             // Never retried or sent another way: the session's transport already replans or stops playback.
             LogToFile("state_trace.txt", $"Subtitle sidecar prefetch stopped: direct path unavailable ({ex.Reason})");
-            return !CurrentOwner() ? SubtitlePrefetchOutcome.Retired :
-                native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.Error;
+            if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
+            return native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.Error;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
