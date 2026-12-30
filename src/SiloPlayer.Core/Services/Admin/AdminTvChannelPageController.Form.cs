@@ -24,7 +24,7 @@ public sealed partial class AdminTvChannelPageController
     private static readonly string[] Fields = ["name", "number", "callsign", "content_rating", "color", "program_kind", "guide_min_duration_seconds", "image", "collection_ids"];
     private static readonly string[] LiveFields = ["name", "number", "callsign", "program_kind", "color", "image"];
     private static readonly string[] AppearanceFields = ["program_kind", "callsign", "content_rating", "guide_min_duration_seconds", "color"];
-    private static readonly string[] RuleMembers = ["sources", "filter", "episodes", "rotation", "ordering", "seed"];
+    private static readonly string[] RuleMembers = ["sources", "filter", "episodes", "versions", "rotation", "ordering", "seed"];
     private const string RulePrefix = "schedule_rule.";
 
     private List<string> _chosen = [];

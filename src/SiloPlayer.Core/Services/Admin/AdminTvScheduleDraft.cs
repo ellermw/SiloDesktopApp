@@ -45,6 +45,12 @@ public sealed record AdminTvScheduleDraft
     public int EpisodesPerTurn { get; init; } = 1;
     /// <summary>A show that has not aired here starts at any of its episodes.</summary>
     public bool StartsRandom { get; init; }
+    /// <summary>Which movies and episodes play by the versions they have (official #7156). It alone selects nothing.</summary>
+    public string Versions { get; init; } = AnyVersion;
+
+    public const string AnyVersion = "any", Skip4KOnly = "skip_4k_only", Has4K = "has_4k";
+    /// <summary>In the order the builder offers them.</summary>
+    public static readonly IReadOnlyList<string> VersionChoices = [AnyVersion, Skip4KOnly, Has4K];
 
     public static bool IsShuffled(string ordering) => ordering is Shuffle or ShuffleShows;
     public static bool IsByDate(string ordering) => ordering is OldestFirst or NewestFirst;
@@ -71,6 +77,7 @@ public sealed record AdminTvScheduleDraft
         ByLength = rule.HasRotation ? rule.ByLength : rule.RepeatsOneOrder,
         EpisodesPerTurn = rule.EpisodesPerTurn,
         StartsRandom = rule.StartsRandom,
+        Versions = rule.Versions,
     };
 
     /// <summary>The words that count: the stored ones, whole, until the box is edited.</summary>
@@ -144,6 +151,8 @@ public sealed record AdminTvScheduleDraft
         }
         rule["filter"] = filter;
         if (WireEpisodes() is { } episodes) rule["episodes"] = episodes;
+        // A server without the choice refuses the member, and a read leaves out "any": so does a write.
+        if (Versions != AnyVersion) rule["versions"] = Versions;
         rule["ordering"] = Ordering;
         if (Ordering == ShuffleShows)
             rule["rotation"] = new JsonObject
@@ -252,6 +261,7 @@ public sealed record AdminTvScheduleDraft
         new("builder.sources.series", draft => List(draft.SeriesIds), (to, from) => to with { SeriesIds = from.SeriesIds }),
         new("builder.sources.title", draft => draft.MatchesAll, (to, from) => to with { MatchesAll = from.MatchesAll }),
         new("builder.plays.rules", draft => Whole(draft.Filter), (to, from) => to with { Filter = Copy(from.Filter) }),
+        new("builder.versions.title", draft => draft.Versions, (to, from) => to with { Versions = from.Versions }),
         new("rule.ordering.label", draft => draft.Ordering, (to, from) => to with { Ordering = from.Ordering }),
         new("rule.ordering.seedLabel", draft => draft.Seed, (to, from) => to with { Seed = from.Seed }),
         new("builder.episodes.title", draft => ByShow(draft.Seasons), (to, from) => to with { Seasons = from.Seasons }),
@@ -405,6 +415,7 @@ public sealed record AdminTvStoredRule
     public bool ByLength { get; private init; }
     public int EpisodesPerTurn { get; private init; } = 1;
     public bool StartsRandom { get; private init; }
+    public string Versions { get; private init; } = AdminTvScheduleDraft.AnyVersion;
     /// <summary>The library collection a rule kept in the earlier shape names. This is the only thing read of that shape; it goes when that does.</summary>
     public string? SelectorCollectionId { get; private init; }
 
@@ -446,6 +457,7 @@ public sealed record AdminTvStoredRule
             ByLength = rotation?.Balance == "by_length",
             EpisodesPerTurn = Math.Clamp(rotation?.EpisodesPerTurn ?? 1, 1, AdminTvScheduleDraft.MaxEpisodesPerTurn),
             StartsRandom = rotation?.Start == "random",
+            Versions = string.IsNullOrEmpty(body.Versions) ? AdminTvScheduleDraft.AnyVersion : body.Versions,
             SelectorCollectionId = string.IsNullOrEmpty(body.Selector?.LibraryCollectionId) ? null : body.Selector.LibraryCollectionId,
         };
     }
@@ -457,6 +469,7 @@ public sealed record AdminTvStoredRule
         public SourcesBody? Sources { get; init; }
         public FilterBody? Filter { get; init; }
         public string? Ordering { get; init; }
+        public string? Versions { get; init; }
         public long? Seed { get; init; }
         public string? AnchorAt { get; init; }
         public EpisodesBody? Episodes { get; init; }
