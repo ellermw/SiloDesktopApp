@@ -10,7 +10,7 @@ public sealed class PausePointTrackerTests
 
     public PausePointTrackerTests() => _pause = new(_store, _clock);
 
-    private void Observe(bool paused, long number) => _store.Mutate(() => _pause.Observe(paused, number));
+    private void Observe(bool paused, long number) => _store.Mutate(() => _pause.Observe(paused, number, 1213));
     private void Accept(long number, double position) => _store.Mutate(() => _pause.Accept((number, position)));
     private void Hold() => _clock.Advance(PausePointTracker.Hold);
 
@@ -103,5 +103,36 @@ public sealed class PausePointTrackerTests
         Observe(true, 1);
         Hold();
         Assert.Null(_pause.Point);
+    }
+
+    [Fact]
+    public void TheEndOfTheMediaIsNoPauseAndSpendsItsNumber()
+    {
+        _store.Mutate(() => _pause.Observe(true, 1, 1213, ended: true));
+        Accept(1, 1213);
+        Hold();
+        Assert.Null(_pause.Point);
+        // A seek back leaves the video paused: that is still not a pause of the viewer's.
+        Observe(true, 1);
+        Hold();
+        Assert.Null(_pause.Point);
+        Observe(false, 1);
+        Observe(true, 2);
+        Accept(2, 900);
+        Hold();
+        Assert.Equal(900, _pause.Point);
+    }
+
+    [Fact]
+    public void ADroppedPausesNumberIsSpentWhenThePlayerGivesItLater()
+    {
+        Observe(true, 0);
+        _store.Mutate(() => _pause.Follow(1213, null, inRoom: false, enabled: false));
+        Observe(true, 1);
+        _store.Mutate(() => _pause.Follow(1213, null, inRoom: false, enabled: true));
+        Accept(1, 1213);
+        Hold();
+        Assert.Null(_pause.Point);
+        Assert.False(_pause.Holding);
     }
 }

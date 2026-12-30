@@ -5194,6 +5194,28 @@ local function update_skip_button_rect()
         btn_y = math.min(btn_y, state.layout.seek_bar.y - math.floor(12 * sc) - btn_h)
     end
 
+    -- The open companion panel is a window above the picture and would cover the pill: it stands beside
+    -- the panel, or over the top of it where the panel is a sheet (player-hud.css .hud-skip-pill).
+    if state.companion and state.companion.open then
+        local cs = tonumber(state.companion.scale) or 1
+        local w, h = W / cs, H / cs
+        if w > h and h <= 512 then
+            btn_x = W - math.floor((math.min(384, w * 0.55) + 12) * cs) - btn_w
+            if state.layout.floating_transport then
+                for _, name in ipairs({'btn_play', 'btn_skip_back', 'btn_skip_fwd', 'btn_prev_ep', 'btn_next_ep'}) do
+                    local r = state.layout[name]
+                    if r and btn_x < r.x + r.w and r.x < btn_x + btn_w and btn_y < r.y + r.h and r.y < btn_y + btn_h then
+                        btn_y = math.max(0, r.y - math.floor(8 * sc) - btn_h)
+                    end
+                end
+            end
+        elseif w < 640 then
+            btn_y = math.min(btn_y, H - math.floor((math.min(470, h * 0.75) + 8) * cs) - btn_h)
+        else
+            btn_x = W - math.floor(396 * cs) - btn_w
+        end
+    end
+
     state.skip_rect = { x = btn_x, y = btn_y, w = btn_w, h = btn_h }
     return state.skip_rect
 end
@@ -7831,6 +7853,7 @@ local function observe_properties()
         if (focus == "btn_companion" or focus == "btn_chip" or focus == "btn_back" or focus == "btn_back_x")
             and not state.layout[focus] then state.controller_focus_name = nil end
         state.render_companion_chip()
+        if state.skip_visible then render_skip_button() end
         request_tick()
     end)
     -- The pointer moves on the panel: the controls stay up as they do for a move on the video.

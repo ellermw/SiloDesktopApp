@@ -739,16 +739,18 @@ public partial class PlayerService : IDisposable
     private void RequestSeek(double seconds, bool forceResume, PlaybackStartTrigger trigger, string? intent = null)
     {
         if (!double.IsFinite(seconds) || _live != null) return;
+        Action<double?>? landing = null;
         if (trigger == PlaybackStartTrigger.Viewer)
         {
             _stillWatching.RecordViewerInteraction();
-            NoteCompanionSeek(seconds);
+            landing = NoteCompanionSeek(seconds);
         }
         if (IsWatchTogetherPlayback)
         {
             if (trigger == PlaybackStartTrigger.Viewer || !_roomPartyUpgrades)
                 RoomTransportRequested?.Invoke(intent ?? "seek", seconds, IsPaused);
         }
+        else if (landing != null) SeekCore(seconds, fast: true, forceResume, landing);
         else SeekFastTo(seconds, forceResume);
     }
 
@@ -767,6 +769,7 @@ public partial class PlayerService : IDisposable
         internal PlaybackTransportPlan? Plan;
         internal bool InitializingCopy;
         internal (double MediaPosition, double Position, bool Fast, bool Resume)? PendingCopySeek;
+        internal Action<double?>? CompanionLanding;
         internal volatile DirectAudioSource? DirectAudio;
         internal volatile bool FileLoaded;
         internal volatile bool EpisodeEndConsumed;
@@ -1031,7 +1034,7 @@ public partial class PlayerService : IDisposable
         SeekCore(positionSeconds, fast: true, forceResume);
     }
 
-    private void SeekCore(double positionSeconds, bool fast, bool forceResume)
+    private void SeekCore(double positionSeconds, bool fast, bool forceResume, Action<double?>? landing = null)
     {
         // A channel can be gone back in and caught up with, never run ahead of. Every seek comes through here.
         if (_tvProgram is { } tv) positionSeconds = Math.Min(positionSeconds, tv.LivePosition);
@@ -1054,6 +1057,7 @@ public partial class PlayerService : IDisposable
                 if (opening.InitializingCopy && OwnsNativeOutput(opening) && plan.ContainsPlannedCopyPosition(source))
                 {
                     opening.PendingCopySeek = (positionSeconds, PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds), fast, forceResume);
+                    opening.CompanionLanding = landing;
                     return;
                 }
             }
@@ -1062,7 +1066,10 @@ public partial class PlayerService : IDisposable
         if (mpv == null || plan == null ||
             (_switchingContent && !seekRestartInProgress) ||
             _closing)
+        {
+            landing?.Invoke(null);
             return;
+        }
 
         var duration = CurrentMediaDuration;
         var mediaPosition = Math.Max(0, duration > 0
@@ -1097,17 +1104,23 @@ public partial class PlayerService : IDisposable
         RetireEpisodeEnd(seeking: !canSeekLocally);
         if (canSeekLocally)
         {
-            SeekLoadedTransport(mpv, mediaPosition, transportPosition, fast, forceResume);
+            SeekLoadedTransport(mpv, mediaPosition, transportPosition, fast, forceResume, landing);
             return;
         }
 
-        QueueTransportRestartForSeek(mediaPosition, forceResume, fast);
+        QueueTransportRestartForSeek(mediaPosition, forceResume, fast, landing);
     }
 
-    private void SeekLoadedTransport(MpvPlayer mpv, double mediaPosition, double transportPosition, bool fast, bool forceResume)
+    private void SeekLoadedTransport(MpvPlayer mpv, double mediaPosition, double transportPosition, bool fast, bool forceResume, Action<double?>? landing = null)
     {
         _completedAudiobook = null;
-        if (fast)
+        if (landing != null)
+        {
+            var output = _nativeOutputOwner;
+            if (output != null) Volatile.Write(ref output.CompanionLanding, landing);
+            TrackCompanionSeek(mpv, output, landing, transportPosition, fast);
+        }
+        else if (fast)
             mpv.SeekFast(transportPosition);
         else
             mpv.Seek(transportPosition);
@@ -1117,7 +1130,7 @@ public partial class PlayerService : IDisposable
         _ = ReportSeekProgressAsync(mediaPosition, forceResume ? false : IsPaused);
     }
 
-    private void QueueTransportRestartForSeek(double mediaPosition, bool forceResume, bool fast = false)
+    private void QueueTransportRestartForSeek(double mediaPosition, bool forceResume, bool fast = false, Action<double?>? landing = null)
     {
         var playbackToken = _playbackCts?.Token ?? CancellationToken.None;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(playbackToken);
@@ -1137,7 +1150,7 @@ public partial class PlayerService : IDisposable
         }
         previous?.Cancel();
         previous?.Dispose();
-        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts, ct, pendingCopy, fast);
+        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts, ct, pendingCopy, fast, landing);
     }
 
     private async Task RestartTransportForSeekAsync(
@@ -1147,7 +1160,8 @@ public partial class PlayerService : IDisposable
         CancellationTokenSource ownerCts,
         CancellationToken ct,
         PlaybackTransportPlan? pendingCopy,
-        bool fast)
+        bool fast,
+        Action<double?>? landing)
     {
         var loadingOwner = _playbackCts;
         var gateEntered = false;
@@ -1203,6 +1217,8 @@ public partial class PlayerService : IDisposable
                     if (output.InitializingCopy || (!output.FileLoaded && Volatile.Read(ref _fileLoadTimeoutCts) != null))
                     {
                         output.PendingCopySeek = (mediaPosition, position, fast, forceResume);
+                        output.CompanionLanding = landing;
+                        landing = null;
                         _transportStartPosition = mediaPosition;
                         if (forceResume) _restorePausedAfterLoad = false;
                         return;
@@ -1215,7 +1231,8 @@ public partial class PlayerService : IDisposable
                     // A refused reanchor carried the old EOF forward. This local
                     // successor commits the seek without a new FILE_LOADED.
                     RetireEpisodeEnd();
-                    SeekLoadedTransport(mpv, mediaPosition, position, fast, forceResume);
+                    SeekLoadedTransport(mpv, mediaPosition, position, fast, forceResume, landing);
+                    landing = null;
                     reconcileSubtitles = true;
                     goto ReconcileAfterSeek;
                 }
@@ -1303,8 +1320,8 @@ public partial class PlayerService : IDisposable
                 return;
 
             ApplyPreparedTransport(prepared);
-            BeginMpvLoad(prepared, restorePaused: _idleRemuxResume.IsReopening
-                ? _idleRemuxResume.DesiredPaused : wasPaused && !forceResume);
+            BeginOwnedMpvLoad(prepared, restorePaused: _idleRemuxResume.IsReopening
+                ? _idleRemuxResume.DesiredPaused : wasPaused && !forceResume, acceptLoad: null, landing: landing);
             loadStarted = true;
             if (completedBook != null)
             {
@@ -1379,6 +1396,7 @@ public partial class PlayerService : IDisposable
                 _transportRestartGate.Release();
             if (ReferenceEquals(Interlocked.CompareExchange(ref _seekRestartCts, null, ownerCts), ownerCts))
                 ownerCts.Dispose();
+            if (!loadStarted) landing?.Invoke(null);
         }
         if (refusedSeek && !ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
             manager != null && ReferenceEquals(manager, _playbackManager) && ReferenceEquals(survivingSession, manager.CurrentSession))
@@ -4140,7 +4158,7 @@ public partial class PlayerService : IDisposable
         => BeginOwnedMpvLoad(prepared, restorePaused, null);
 
     private void BeginOwnedMpvLoad(PreparedPlaybackTransport prepared, bool restorePaused, Action<long>? acceptLoad,
-        Action<PlaybackBusyOwner>? acceptBusy = null)
+        Action<PlaybackBusyOwner>? acceptBusy = null, Action<double?>? landing = null)
     {
         // Hand this attempt's exact identity to the initiating operation before
         // any preparation/native call can fail. A different load invalidates it.
@@ -4244,6 +4262,9 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
             var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
             output.Plan = prepared.Plan;
+            if (landing == null && _nativeOutputOwner is { Session: { } prior } previous && prior.MediaFileId == output.Session?.MediaFileId)
+                landing = Volatile.Read(ref previous.CompanionLanding);
+            output.CompanionLanding = landing;
             _nativeOutputOwner = output;
             // From this load on mpv's events are the program's.
             GiveMpvToTvProgram();
@@ -6820,6 +6841,7 @@ public partial class PlayerService : IDisposable
             if (_live is { } live) { live.OnFileLoaded(); return; }
             var output = _nativeOutputOwner;
             (double MediaPosition, double Position, bool Fast, bool Resume)? copySeek = null;
+            Action<double?>? landing = null;
             if (output != null)
             {
                 if (!OwnsNativeOutput(output) || _mpv?.IsCurrentInput(output.Url) != true) return;
@@ -6828,6 +6850,7 @@ public partial class PlayerService : IDisposable
                     output.InitializingCopy = output.Plan?.HasPlannedCopyWindow == true;
                     output.FileLoaded = true;
                     copySeek = output.PendingCopySeek;
+                    landing = output.CompanionLanding;
                     output.PendingCopySeek = null;
                 }
             }
@@ -6880,7 +6903,14 @@ public partial class PlayerService : IDisposable
                 : "FileLoaded fired");
 
             // Seek to resume position FIRST — before subtitles block the thread
-            if (copySeek is { } target)
+            if (landing != null && output != null)
+            {
+                if (copySeek.HasValue) RetireEpisodeEnd();
+                var to = copySeek?.Position ?? (_resumePosition > 0 ? _resumePosition : (double?)null);
+                TrackCompanionSeek(player, output, landing, to, copySeek?.Fast == true);
+                _resumePosition = 0;
+            }
+            else if (copySeek is { } target)
             {
                 RetireEpisodeEnd();
                 if (target.Fast) _mpv?.SeekFast(target.Position);
@@ -6945,7 +6975,7 @@ public partial class PlayerService : IDisposable
                     {
                         output.PendingCopySeek = null;
                         RetireEpisodeEnd();
-                        SeekLoadedTransport(player, latest.MediaPosition, latest.Position, latest.Fast, latest.Resume);
+                        SeekLoadedTransport(player, latest.MediaPosition, latest.Position, latest.Fast, latest.Resume, output.CompanionLanding);
                     }
                     output.InitializingCopy = false;
                 }
