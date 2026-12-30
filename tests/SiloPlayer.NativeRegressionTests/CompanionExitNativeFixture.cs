@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +22,8 @@ internal static class CompanionExitNativeFixture
     private static bool _playerWindowsClosed;
     private static bool _rendererStillOwnedItsWindow;
     private static IDisposable? _nativeCall;
+    private static TcpClient? _playlistRequest;
+    private static Task? _playlistCommand;
 
     internal static bool Selected => Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is
         "companion-exit" or "companion-update-exit" or "companion-update-exit-pending" or "player-windows-exit-pending";
@@ -106,7 +110,9 @@ internal static class CompanionExitNativeFixture
         Program.Log("PASS: The idle player retained a hidden Watch Companion card after it had been shown and laid out.");
 
         var verifyHandoff = update ? await AppUpdateNativeFixture.PrepareCompanionExitUpdateAsync(main, provider) : null;
-        if (scenario == "companion-update-exit-pending" || extraWindows)
+        if (scenario == "companion-update-exit-pending")
+            await StallNativeTransitionAsync(player.Mpv!);
+        else if (extraWindows)
         {
             // Use the existing native-teardown fixture's lease to keep a real renderer
             // alive past the shutdown deadline. No change to the app's close path.
@@ -135,13 +141,30 @@ internal static class CompanionExitNativeFixture
         SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(main), 0x10, IntPtr.Zero, IntPtr.Zero);
     }
 
+    private static async Task StallNativeTransitionAsync(MpvPlayer mpv)
+    {
+        // Withhold the playlist response inside a synchronous mpv_command on
+        // the same transition gate as Stop. A dispatcher-side Stop would hang.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var url = $"http://{listener.LocalEndpoint}/pending.m3u";
+        var command = typeof(MpvPlayer).GetMethod("Command", Private)!;
+        var transition = typeof(MpvPlayer).GetMethod("SubmitSubtitleFileTransition", Private)!;
+        Action load = () => command.Invoke(mpv, [new[] { "loadlist", url }]);
+        _playlistCommand = Task.Run(() => transition.Invoke(mpv, [load]));
+        _playlistRequest = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     internal static void CheckLoopExited()
     {
+        var commandReturned = _playlistCommand?.IsCompleted == true;
+        _playlistRequest?.Dispose();
         _nativeCall?.Dispose();
         if (Environment.ExitCode != 0) return;
+        if (commandReturned) throw new InvalidOperationException("WinUI did not exit while the native playlist command was stalled.");
         if (!_mainClosed) throw new InvalidOperationException("The WinUI loop exited without observing MainWindow.Closed.");
         if (!_playerWindowsClosed) throw new InvalidOperationException("MainWindow closed before the player windows were closed.");
-        if (_nativeCall is not null && !_rendererStillOwnedItsWindow)
+        if ((_nativeCall is not null || _playlistCommand is not null) && !_rendererStillOwnedItsWindow)
             throw new InvalidOperationException("The shutdown destroyed the video HWND while a native caller still held a lease.");
         Program.Log("PASS: WinUI returned naturally from Application.Start.");
         Program.Log("PASS: native regression run completed.");

@@ -447,6 +447,8 @@ internal static partial class AppUpdateNativeFixture
                 var lifetime = (CancellationTokenSource)typeof(MainWindow).GetField("_appUpdateLifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
                 if (lifetime.IsCancellationRequested || (bool)typeof(MainWindow).GetField("_receiverShutdownStarted", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!)
                     throw new InvalidOperationException("A failed manual update left the still-open app's lifetime or close state stopped.");
+                if ((bool)typeof(PlayerService).GetProperty("NativePlaybackBlocked", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!)
+                    throw new InvalidOperationException("A failed manual update prevented the next playback from creating a renderer.");
                 if (scenario == "staged-drain-held")
                 {
                     await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true } && !nav.IsPaneVisible);
