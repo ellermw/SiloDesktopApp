@@ -50,6 +50,7 @@ public sealed partial class AdminIntegrationsPage
     {
         var state = _controller?.State;
         var value = state?.Values.GetValueOrDefault(key, "") ?? "";
+        if (key == AdminIntegrationsSettings.UnderstoryModel) return value.Trim();
         return value.Length > 0 || state?.DirtyKeys.Contains(key) == true ? value : fallback.Length > 0 ? fallback : Defaults.GetValueOrDefault(key, "");
     }
     private FrameworkElement BuildSettings()
@@ -109,7 +110,13 @@ public sealed partial class AdminIntegrationsPage
             host.Children.Add(Group("Audiobookshelf", "Beta compatibility for Audiobookshelf apps.", Toggle("audiobookshelf_compat.enabled", "Allow Audiobookshelf apps to connect", "This compatibility surface is beta.")));
         }
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        _discard = AdminSettingsUi.Action("Discard", "AdminIntegrationsDiscard"); _discard.Click += (_, _) => { _controller?.Discard(); ClearProviderEditor(); };
+        _discard = AdminSettingsUi.Action("Discard", "AdminIntegrationsDiscard");
+        _discard.Click += (_, _) =>
+        {
+            var model = Value(AdminIntegrationsSettings.UnderstoryModel);
+            _controller?.Discard(); ClearProviderEditor();
+            if (model != Value(AdminIntegrationsSettings.UnderstoryModel)) { _modelDebounce.Stop(); RequestModelRefresh(); }
+        };
         _save = AdminSettingsUi.Action("Save changes", "AdminIntegrationsSave", primary: true); _save.Click += (_, _) => _saveTask = SaveSettingsAsync();
         actions.Children.Add(_discard); actions.Children.Add(_save); host.Children.Add(actions); return host;
     }
@@ -143,7 +150,7 @@ public sealed partial class AdminIntegrationsPage
     private async Task SaveSettingsAsync()
     {
         var controller = _controller; if (!Ready || controller == null) return;
-        var error = _route == AdminRoute.AiSettings ? AdminIntegrationPolicy.ValidateAi(controller.State, _providers, _capabilities, _connection, _accountModels) : null;
+        var error = _route == AdminRoute.AiSettings ? AdminIntegrationPolicy.ValidateAi(controller.State, _providers, _capabilities, _connection, _accountModels, CurrentUnderstoryCapabilities) : null;
         if (error != null) { _domainError = error; Render(controller.State); return; }
         await controller.SaveAsync();
     }
@@ -233,13 +240,13 @@ public sealed partial class AdminIntegrationsPage
             if (!_fields.TryGetValue(key, out var element) || element is not ComboBox combo) continue;
             var choices = new List<(string, string)> { ("", "None") };
             choices.AddRange(_providers.Where(provider => provider.Capabilities.Contains(capability)).Select(provider => (provider.Id, provider.Name)));
-            if (key == "ai.text_provider_id" && (_capabilities?.ChatGptSignIn == true || Value("ai.auth_mode") == "chatgpt")) choices.Add(("__chatgpt", "ChatGPT plan"));
+            if (key == "ai.text_provider_id" && (CanChooseChatGpt || Value("ai.auth_mode") == "chatgpt")) choices.Add(("__chatgpt", "ChatGPT plan"));
             var current = Value(key);
             if (current != "" && !choices.Any(item => item.Item1 == current)) choices.Add((current, "Unavailable provider (choose another)"));
             choices.Add(("__add", "Add provider…")); SetChoices(combo, choices);
         }
         foreach (var (reasoningKey, tierKey, capabilities) in new[] { ("ai.reasoning_effort", "ai.service_tier", _capabilities),
-            (AdminIntegrationsSettings.UnderstoryReasoning, AdminIntegrationsSettings.UnderstoryTier, _understoryCapabilities) })
+            (AdminIntegrationsSettings.UnderstoryReasoning, AdminIntegrationsSettings.UnderstoryTier, CurrentUnderstoryCapabilities) })
         {
             if (_fields.GetValueOrDefault(reasoningKey) is ComboBox reasoning)
             {

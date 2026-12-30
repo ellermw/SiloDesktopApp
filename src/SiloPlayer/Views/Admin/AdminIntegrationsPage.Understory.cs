@@ -20,6 +20,8 @@ public sealed partial class AdminIntegrationsPage
     private AdminSettingsRow? _understoryModelRow, _understoryReasoningRow, _understoryTierRow;
     private Button? _understoryTest;
     private AdminAiCapabilities? _understoryCapabilities;
+    private AdminAiCapabilities? CurrentUnderstoryCapabilities =>
+        _understoryCapabilities?.Model == Value(AdminIntegrationsSettings.UnderstoryModel) ? _understoryCapabilities : null;
     private bool _understoryOpened, _understoryTesting;
 
     private Expander BuildUnderstoryModel()
@@ -55,8 +57,9 @@ public sealed partial class AdminIntegrationsPage
     /// <summary>What Understory's own model takes; null without one, or when the read failed (its rows then keep what is stored).</summary>
     private async Task<AdminAiCapabilities?> ReadUnderstoryCapabilitiesAsync(MonitorAuthorityLease lease)
     {
-        if (_controller?.State is not { } state || !AdminIntegrationsSettings.UnderstoryShown(state.PersistedValues) || !UnderstoryRowsShown(state)) return null;
-        try { return await _api.GetCapabilitiesAsync(lease, Value(AdminIntegrationsSettings.UnderstoryModel)); }
+        var model = Value(AdminIntegrationsSettings.UnderstoryModel);
+        if (model == "" || _controller?.State is not { } state || !AdminIntegrationsSettings.UnderstoryShown(state.PersistedValues)) return null;
+        try { return await _api.GetCapabilitiesAsync(lease, model); }
         catch (Exception) { return null; }
     }
 
@@ -98,12 +101,12 @@ public sealed partial class AdminIntegrationsPage
         var rows = UnderstoryRowsShown(state);
         var openAi = _providers.Any(provider => provider.Id == Value("ai.text_provider_id") && provider.Type == "openai" && provider.Capabilities.Contains("chat"));
         _understoryReasoningRow.Visibility = _understoryTest.Visibility = rows ? Visibility.Visible : Visibility.Collapsed;
-        _understoryTierRow.Visibility = rows && AdminIntegrationPolicy.ShowServiceTier(Dirty(AdminIntegrationsSettings.UnderstoryTier), chatGpt, openAi, _understoryCapabilities?.ServiceTiers)
+        _understoryTierRow.Visibility = rows && AdminIntegrationPolicy.ShowServiceTier(Dirty(AdminIntegrationsSettings.UnderstoryTier), chatGpt, openAi, CurrentUnderstoryCapabilities?.ServiceTiers)
             ? Visibility.Visible : Visibility.Collapsed;
         foreach (var (key, row) in new[] { (AdminIntegrationsSettings.UnderstoryModel, _understoryModelRow), (AdminIntegrationsSettings.UnderstoryReasoning, _understoryReasoningRow), (AdminIntegrationsSettings.UnderstoryTier, _understoryTierRow) })
             row.State(Dirty(key), state.RestartKeys.Has(key));
         var provider = _providers.Any(candidate => candidate.Id == Value("ai.text_provider_id") && candidate.Capabilities.Contains("chat"));
-        _understoryTest.IsEnabled = Ready && model.Trim() != "" && (chatGpt || provider);
+        _understoryTest.IsEnabled = Ready && model != "" && (chatGpt || provider);
         _understoryTest.Content = AdminText.T(_understoryTesting ? "web.admin.settings.ai.companionModel.testing" : "web.admin.settings.ai.companionModel.test");
         if (!_understoryOpened) { _understoryOpened = true; _understoryModel.IsExpanded = model != ""; }
         if (AdminIntegrationsSettings.UnderstoryModelKeys.Any(Dirty)) _understoryModel.IsExpanded = true;

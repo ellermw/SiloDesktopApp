@@ -66,6 +66,8 @@ public sealed class AdminIntegrationSettingsController : IDisposable
 
     public Task ReloadAfterChatGptAsync(AdminChatGptSettingsTransition transition) => ReloadCoreAsync(true, transition);
 
+    private static bool IsUnderstoryKey(string key) => key == AdminIntegrationsSettings.Understory || AdminIntegrationsSettings.UnderstoryModelKeys.Contains(key);
+
     private async Task ReloadCoreAsync(bool preserveDraft, AdminChatGptSettingsTransition? transition)
     {
         MonitorAuthorityLease action;
@@ -103,6 +105,15 @@ public sealed class AdminIntegrationSettingsController : IDisposable
                 }
                 if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
                 else _form = new(_keys, [], snapshot.Values, snapshot.ETag);
+                string? notice = null;
+                if (!AdminIntegrationsSettings.UnderstoryShown(snapshot.Values))
+                {
+                    foreach (var key in _form.DirtyKeys.Where(IsUnderstoryKey))
+                    {
+                        _form.Reset(key);
+                        notice = "Understory changes were discarded because this server no longer offers those settings.";
+                    }
+                }
                 // A key the environment sets now loses its draft, and is never sent.
                 // A failed read after an earlier answer keeps that list (the official form does); with no answer yet every field stays locked.
                 var environment = AdminEnvManagedSettings.Resolve(status, _state.EnvManaged);
@@ -112,7 +123,7 @@ public sealed class AdminIntegrationSettingsController : IDisposable
                 // takes the API switch over, that dependent draft goes with it (CompatibilityProxiesSettings.tsx "webOffAlone").
                 if (dropped.Contains("jellyfin_compat.enabled", StringComparer.Ordinal) && _form.DirtyKeys.Contains("jellyfin_compat.web_enabled") && _form.Get("jellyfin_compat.web_enabled") == "false")
                 { _form.Reset("jellyfin_compat.web_enabled"); _webOffRidesWithApi = false; }
-                _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, Error = null, Failure = null,
+                _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, Error = notice, Failure = null,
                     ManagedByEnvironment = statusKnown ? environment.Keys.Where(_keys.Contains).ToArray() : _keys.ToArray(), EnvManaged = environment, StatusKnown = statusKnown, RestartKeys = restartKeys };
             });
         }
@@ -129,8 +140,8 @@ public sealed class AdminIntegrationSettingsController : IDisposable
             // A server that sent no value for the same-address key does not know it: there is no switch to change and nothing to write.
             if (key == AdminIntegrationsSettings.AddressStreamGrant && _form.GetPersisted(key).Length == 0) return;
             // The same goes for Understory's settings, told by its switch.
-            if ((key == AdminIntegrationsSettings.Understory || AdminIntegrationsSettings.UnderstoryModelKeys.Contains(key)) && _form.GetPersisted(AdminIntegrationsSettings.Understory).Length == 0) return;
-            _form.Set(key, value);
+            if (IsUnderstoryKey(key) && !AdminIntegrationsSettings.UnderstoryShown(_state.PersistedValues)) return;
+            _form.Set(key, key == AdminIntegrationsSettings.UnderstoryModel ? value.Trim() : value);
             // A switch-off chosen on the web player's own switch is the admin's, whatever the API switch does afterwards.
             if (key == "jellyfin_compat.web_enabled") _webOffRidesWithApi = false;
         });
@@ -181,18 +192,27 @@ public sealed class AdminIntegrationSettingsController : IDisposable
         Update(owner, () =>
         {
             if (_form == null || !_keys.Contains(provider) || _state.Loading) return;
+            var requestedMode = providerId == null ? "chatgpt" : "api_key";
+            var currentMode = _form.Get(mode) is { Length: > 0 } current ? current : "api_key";
+            var modeChanged = currentMode != requestedMode;
+            var providerChanged = providerId != null && _form.Get(provider) != providerId;
+            if ((!modeChanged && !providerChanged) || (modeChanged && _state.ManagedByEnvironment.Contains(mode)) ||
+                (providerChanged && _state.ManagedByEnvironment.Contains(provider))) return;
+            if (!_state.ManagedByEnvironment.Contains(mode)) _form.Set(mode, requestedMode);
+            if (!_state.ManagedByEnvironment.Contains(provider))
+            {
+                if (providerId == null) _form.Reset(provider);
+                else _form.Set(provider, providerId);
+            }
+            if (!AdminIntegrationsSettings.UnderstoryShown(_state.PersistedValues)) return;
             // Understory's model was picked at the saved provider and another one may not serve it: it is cleared, and comes back with the saved provider.
             var savedMode = _form.GetPersisted(mode) is { Length: > 0 } stored ? stored : "api_key";
-            var saved = providerId == null ? savedMode == "chatgpt" : savedMode == "api_key" && _form.GetPersisted(provider) == providerId;
+            var saved = savedMode == requestedMode && (providerId == null || _form.GetPersisted(provider) == providerId);
             foreach (var key in AdminIntegrationsSettings.UnderstoryModelKeys.Where(key => _keys.Contains(key) && !_state.ManagedByEnvironment.Contains(key)))
             {
                 if (saved) _form.Reset(key);
                 else if (_form.Get(key) != "") _form.Set(key, "");
             }
-            if (!_state.ManagedByEnvironment.Contains(mode)) _form.Set(mode, providerId == null ? "chatgpt" : "api_key");
-            if (_state.ManagedByEnvironment.Contains(provider)) return;
-            if (providerId == null && _form.Get(mode) == "chatgpt") _form.Reset(provider);
-            else if (providerId != null) _form.Set(provider, providerId);
         });
     }
 
@@ -225,7 +245,9 @@ public sealed class AdminIntegrationSettingsController : IDisposable
                 lock (_gate)
                 {
                     if (!_lifetime.IsCurrent(action) || _form == null) return;
-                    intent = _form.CaptureSave(_state.ManagedByEnvironment.Concat(_keys.Except(group)));
+                    var excluded = _state.ManagedByEnvironment.Concat(_keys.Except(group));
+                    if (!AdminIntegrationsSettings.UnderstoryShown(_state.PersistedValues)) excluded = excluded.Concat(_keys.Where(IsUnderstoryKey));
+                    intent = _form.CaptureSave(excluded);
                     if (intent.Values.Count == 0) { _form.EndSave(intent); continue; }
                 }
                 try

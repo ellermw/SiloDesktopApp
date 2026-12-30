@@ -431,6 +431,8 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
             if (key is "ai.service_tier" or AdminIntegrationsSettings.UnderstoryTier && value == "default") value = "";
             switch (element)
             {
+                // Keep the caret and surrounding spaces while typing; only the normalized identifier is staged.
+                case TextBox text when key == AdminIntegrationsSettings.UnderstoryModel && text.FocusState != FocusState.Unfocused && text.Text.Trim() == value: break;
                 case TextBox text when text.Text != value: text.Text = value; break;
                 case TextBlock readOnly: readOnly.Text = value != "" ? value : key == "jellyfin_compat.server_id" ? "Created on the next start" : "Not installed"; break;
                 case ToggleSwitch toggle: toggle.IsOn = value.Equals("true", StringComparison.OrdinalIgnoreCase); break;
@@ -444,6 +446,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                 control.IsEnabled = state.Loaded && !state.Loading && (!state.Saving || committing) && !_busy && !_commandUnknown && !state.Conflict && !state.OutcomeUnknown && !state.ManagedByEnvironment.Contains(key);
                 if (control is ToggleSwitch feature && !feature.IsOn && !FeatureReady(key)) control.IsEnabled = false;
                 if (key.EndsWith("provider_id", StringComparison.Ordinal)) control.IsEnabled &= _domainLoaded && !DomainHeld;
+                if (key == "ai.text_provider_id" && state.ManagedByEnvironment.Contains("ai.auth_mode") && Value("ai.auth_mode") == "chatgpt") control.IsEnabled = false;
             }
             // A setting the server's environment sets shows the official note naming the variable, and says so to a screen reader.
             var environmentNote = state.EnvManaged.Note(key) ?? "";
