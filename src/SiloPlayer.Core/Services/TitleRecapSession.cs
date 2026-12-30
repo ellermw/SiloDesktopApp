@@ -69,6 +69,9 @@ public sealed class TitleRecapSession : IDisposable
     /// <summary>Whether <see cref="Read"/> was asked for with last season opened, so it holds its bullets.</summary>
     public bool LastSeasonLoaded { get; private set; }
     public bool LastSeasonFailed { get; private set; }
+    /// <summary>The opened group's own read, keeping the translation until its original bullets arrive.</summary>
+    public TitleRecapRead? LastSeasonRead => !LastSeasonLoaded ? null
+        : ShowLastSeasonOriginal && Original?.LastSeason?.Bullets != null ? Original : Read;
 
     /// <summary>Whether there is a recap to offer: the More entry, and the line when the server suggests it.</summary>
     public bool Available => TitleRecapRules.HasAnyRecap(Read);
@@ -256,12 +259,15 @@ public sealed class TitleRecapSession : IDisposable
         _dialog = null;
     }
 
-    // What was accepted for one episode says nothing about the next.
+    // What was accepted for one episode says nothing about the next. A recap that moves to another language,
+    // because the server could not read the subtitles it meant to use, is another recap: it is asked for in its turn,
+    // and what was refused or accepted for the first says nothing about it.
     private string AskedFor(string kind)
     {
         var target = Read?.Target;
         var point = kind == SoFarKind ? target?.ResumeSeconds.ToString(CultureInfo.InvariantCulture) : null;
-        return $"{target?.ContentId}:{target?.FileId}:{kind}:{point}";
+        var language = kind == EpisodeKind ? null : Section(Read, kind)?.Language;
+        return $"{target?.ContentId}:{target?.FileId}:{kind}:{point}:{language}";
     }
     private string TranslationKey(string kind) => $"{AskedFor(kind)}:{_language}";
     private string EpisodeKey(TitleRecapEarlierItem item) => $"{AskedFor(EpisodeKind)}:{item.Episode?.Id}:{_language}";
@@ -296,6 +302,8 @@ public sealed class TitleRecapSession : IDisposable
             await _api.RequestAsync(_context, ContentId, kind, SelectedFile, null, _language, open);
             if (open.IsCancellationRequested || key != AskedFor(kind) && key != TranslationKey(kind))
             {
+                // A discarded answer cannot confirm this reservation if the language comes back.
+                if (!open.IsCancellationRequested) _asked.Remove(key);
                 _translations.Remove(key);
                 return;
             }
@@ -323,7 +331,11 @@ public sealed class TitleRecapSession : IDisposable
             .Where(job => _asked.Add(job.Key) && !_accepted.ContainsKey(job.Key)).ToArray();
         List<Task> requests = [];
         foreach (var job in missing)
-            if (!open.IsCancellationRequested && job.Key == AskedFor(job.Kind)) requests.Add(RequestAsync(job.Kind, job.Key, open));
+        {
+            if (open.IsCancellationRequested) break;
+            if (job.Key == AskedFor(job.Kind)) requests.Add(RequestAsync(job.Kind, job.Key, open));
+            else _asked.Remove(job.Key);
+        }
         TranslateSection(PreviouslyKind);
         TranslateSection(SoFarKind);
         // Only an opened group is translated, so a group nobody opens costs nothing.
@@ -490,11 +502,17 @@ public sealed class TitleRecapSession : IDisposable
             var read = await _api.ReadAsync(_context, ContentId, fileId, _lastSeasonWanted, original: true, _language, _token);
             if (!ReferenceEquals(Read, source) || IsStale(sequence, _appliedOriginal, fileId, read)) return;
             _appliedOriginal = sequence;
+            // The last track can disappear between the translation and its original. There is then no
+            // point to compare, but the target boundary and every other substantive section must match.
+            var lost = TitleRecapRules.HasRecap(source.SoFar)
+                && read.SoFar is { State: "empty", Reason: TitleRecapRules.NoSubtitlesReason, Events: not { Count: > 0 } };
             var matches = read.Target is { } original && original.ContentId == target.ContentId && original.FileId == target.FileId
                 && original.ResumeSeconds == target.ResumeSeconds && Kinds.All(kind =>
                 {
                     var expected = Section(source, kind);
                     var actual = Section(read, kind);
+                    if (lost && kind == SoFarKind) return true;
+                    if (lost && (expected == null && actual?.State == "empty" || actual == null && expected?.State == "empty")) return true;
                     return expected?.State == actual?.State && expected?.UpToSeconds == actual?.UpToSeconds
                         && expected?.Range?.Season == actual?.Range?.Season && expected?.Range?.FirstEpisode == actual?.Range?.FirstEpisode
                         && expected?.Range?.LastEpisode == actual?.Range?.LastEpisode;

@@ -127,6 +127,7 @@ internal abstract class CompanionSurface : IDisposable
     }
 
     protected virtual void OnLaidOut() { }
+    protected virtual void OnNativeClosed() { }
 
     private void OnLoaded(object sender, RoutedEventArgs args)
     {
@@ -142,6 +143,8 @@ internal abstract class CompanionSurface : IDisposable
     {
         _nativeClosed = true;
         Shown = false;
+        _window.Closed -= OnClosed;
+        OnNativeClosed();
     }
 
     public virtual void Dispose()
@@ -149,8 +152,8 @@ internal abstract class CompanionSurface : IDisposable
         _content.Loaded -= OnLoaded;
         if (_nativeClosed) return;
         if (_subclass != null) RemoveWindowSubclass(_hwnd, _subclass, 1);
-        _window.Close();
         _window.Closed -= OnClosed;
+        _window.Close();
         _nativeClosed = true;
         Shown = false;
     }

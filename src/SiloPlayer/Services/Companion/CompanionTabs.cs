@@ -1,6 +1,8 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.WatchCompanion;
@@ -27,6 +29,19 @@ internal abstract class CompanionTabView : Grid
         SetRow(element, row);
         Children.Add(element);
         return element;
+    }
+
+    /// <summary>The recap's colour: the player's paper.</summary>
+    protected static SolidColorBrush Ink => (SolidColorBrush)PlaybackMenuStyle.Paper;
+
+    protected static RecapArrival Arrival(FrameworkElement content, Panel rows) =>
+        new(Ink, content, () => rows.Children.OfType<FrameworkElement>());
+
+    /// <summary>A foot that comes under what is on screen fades in; one that is there as the tab opens just shows.</summary>
+    protected static void ShowFoot(Border foot, bool visible, bool opened)
+    {
+        if (visible && opened && foot.Visibility == Visibility.Collapsed) RecapMotion.FadeIn(foot);
+        CompanionParts.Show(foot, visible);
     }
 
     internal abstract void Apply(WatchCompanionView view);
@@ -150,15 +165,16 @@ internal sealed class PreviouslyTabView : CompanionTabView
 {
     private readonly TextBlock _scope, _summary = CompanionParts.Small(), _groupTitle, _groupMeta;
     private readonly CompanionBullets _bullets = new(withSeason: false), _earlierBullets = new(withSeason: false), _groupBullets = new(withSeason: true);
-    private readonly CompanionNotice _notice = new(), _earlierNotice = new(), _groupNotice = new();
+    private readonly CompanionNotice _earlierNotice = new();
+    private readonly RecapArrival _recap, _groupRecap;
     private readonly CompanionScroll _scroll, _earlierScroll;
     private readonly CompanionTranslationRow _translation, _groupTranslation;
     private readonly CompanionDisclosure _groupRow = new();
-    private readonly StackPanel _groupBody = new();
     private readonly Border _group, _summaryFoot, _earlierFoot;
     private readonly Button _earlier, _moreEarlier, _back;
     private readonly TextBlock _earlierText, _moreEarlierText, _backText;
-    private bool _paging;
+    // Whether the tab has drawn since it opened.
+    private bool _paging, _drawn;
 
     internal PreviouslyTabView(WatchCompanionSession session)
     {
@@ -174,13 +190,16 @@ internal sealed class PreviouslyTabView : CompanionTabView
         _groupRow.Flip = FlipGroup;
         CompanionParts.Row(_groupRow, CompanionParts.Columns(_groupTitle, _groupMeta), FlipGroup);
         _groupTranslation = new CompanionTranslationRow(session.ToggleOriginalLastSeason) { Margin = new Thickness(16, 4, 16, 0) };
-        _groupBody.Children.Add(_groupBullets.Host); _groupBody.Children.Add(_groupNotice); _groupBody.Children.Add(_groupTranslation);
+        var groupBody = new StackPanel();
+        groupBody.Children.Add(_groupBullets.Host); groupBody.Children.Add(_groupTranslation);
+        _groupRecap = Arrival(groupBody, _groupBullets.Host);
         var group = new StackPanel();
-        group.Children.Add(_groupRow); group.Children.Add(_groupBody);
+        group.Children.Add(_groupRow); group.Children.Add(_groupRecap);
         _group = new Border { Margin = new Thickness(8), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), BorderBrush = PlaybackMenuStyle.Rgb(38, 255, 255, 255), Child = group };
 
+        _recap = Arrival(_bullets.Host, _bullets.Host);
         var body = new StackPanel();
-        body.Children.Add(_bullets.Host); body.Children.Add(_notice); body.Children.Add(_earlier); body.Children.Add(_group);
+        body.Children.Add(_recap); body.Children.Add(_earlier); body.Children.Add(_group);
         _scroll = Place(new CompanionScroll(body), 1);
 
         var earlier = new StackPanel();
@@ -206,17 +225,26 @@ internal sealed class PreviouslyTabView : CompanionTabView
         var focusLeaves = turned && CompanionParts.HasFocus(this);
         CompanionParts.SetText(_scope, paging != null ? WatchCompanionText.EarlierScope(paging.Items) : WatchCompanionText.PreviouslyScope(recap.Span));
 
-        var ready = recap.Notice == RecapNotice.None;
-        _bullets.Set(ready ? recap.Section?.Bullets ?? [] : [], TextVersion);
-        _notice.Set(WatchCompanionText.Notice(recap.Notice, lastSeason: false));
-        CompanionParts.SetText(_earlierText, WatchCompanionText.EarlierButton);
-        CompanionParts.Show(_earlier, recap.EarlierAvailable);
-        ApplyGroup(recap.LastSeason);
-        _translation.Set(recap.Translation);
-        CompanionParts.SetText(_summary, WatchCompanionText.SummaryFooter);
-        CompanionParts.Show(_summaryFoot, paging == null && recap.SummaryShown);
-
-        if (paging != null) ApplyEarlier(paging);
+        if (paging != null)
+        {
+            if (turned) { _recap.Reset(); _groupRecap.Reset(); }
+            ApplyEarlier(paging);
+        }
+        else
+        {
+            var ready = recap.Notice == RecapNotice.None;
+            var busy = recap.Notice == RecapNotice.Preparing;
+            _recap.Show(busy, WatchCompanionText.Notice(RecapNotice.Preparing, lastSeason: false)!,
+                busy ? null : WatchCompanionText.Notice(recap.Notice, lastSeason: false), null,
+                () => _bullets.Set(ready ? recap.Section?.Bullets ?? [] : [], TextVersion));
+            CompanionParts.SetText(_earlierText, WatchCompanionText.EarlierButton);
+            CompanionParts.Show(_earlier, recap.EarlierAvailable);
+            ApplyGroup(recap.LastSeason);
+            _translation.Set(recap.Translation);
+            CompanionParts.SetText(_summary, WatchCompanionText.SummaryFooter);
+        }
+        ShowFoot(_summaryFoot, paging == null && recap.SummaryShown, _drawn);
+        _drawn = paging == null;
         CompanionParts.Show(_scroll, paging == null);
         CompanionParts.Show(_earlierScroll, paging != null);
         CompanionParts.Show(_earlierFoot, paging != null);
@@ -240,20 +268,26 @@ internal sealed class PreviouslyTabView : CompanionTabView
     private void ApplyGroup(CompanionLastSeason? season)
     {
         CompanionParts.Show(_group, season != null);
-        if (season == null) return;
+        if (season == null) { _groupBullets.Reset(); _groupRecap.Reset(); return; }
         _groupRow.Open = season.Open;
         CompanionParts.SetText(_groupTitle, WatchCompanionText.LastSeasonTitle(season.Range));
         CompanionParts.SetText(_groupMeta, WatchCompanionText.LastSeasonMeta(season.Range, season.Open));
         AutomationProperties.SetName(_groupRow, $"{_groupTitle.Text}, {_groupMeta.Text}");
-        CompanionParts.Show(_groupBody, season.Open);
-        if (!season.Open) { _groupBullets.Reset(); return; }
-        _groupBullets.Set(season.Notice == RecapNotice.None ? season.Section?.Bullets ?? [] : [], TextVersion);
-        _groupNotice.Set(WatchCompanionText.Notice(season.Notice, lastSeason: true));
-        _groupTranslation.Set(season.Translation);
+        CompanionParts.Show(_groupRecap, season.Open);
+        if (!season.Open) { _groupBullets.Reset(); _groupRecap.Reset(); return; }
+        var busy = season.Notice == RecapNotice.Preparing;
+        _groupRecap.Show(busy, WatchCompanionText.Notice(RecapNotice.Preparing, lastSeason: true)!,
+            busy ? null : WatchCompanionText.Notice(season.Notice, lastSeason: true), null, () =>
+            {
+                _groupBullets.Set(season.Notice == RecapNotice.None ? season.Section?.Bullets ?? [] : [], TextVersion);
+                _groupTranslation.Set(season.Translation);
+            });
     }
 
     internal override void Reset()
     {
+        _drawn = false;
+        _recap.Reset(); _groupRecap.Reset();
         _bullets.Reset(); _groupBullets.Reset(); _earlierBullets.Reset();
         _scroll.ToTop(); _earlierScroll.ToTop();
     }
@@ -265,18 +299,22 @@ internal sealed class SoFarTabView : CompanionTabView
     private readonly WatchCompanionSession _session;
     private readonly TextBlock _scope, _footer = CompanionParts.Small(), _guest = CompanionParts.Small();
     private readonly CompanionRows _events = new();
-    private readonly CompanionNotice _notice = new();
+    // Under the events of an earlier point: that the new one is being written, or that it will not be.
+    private readonly RecapStatusLine _under = new(Ink, new Thickness(16, 12, 16, 12));
+    private readonly RecapArrival _recap;
     private readonly CompanionTranslationRow _translation;
     private readonly CompanionScroll _scroll;
     private readonly Border _foot;
+    private bool _drawn;
 
     internal SoFarTabView(WatchCompanionSession session)
     {
         _session = session;
         _scope = Place(CompanionParts.Scope(), 0);
         var body = new StackPanel();
-        body.Children.Add(_events.Host); body.Children.Add(_notice);
-        _scroll = Place(new CompanionScroll(body), 1);
+        body.Children.Add(_events.Host); body.Children.Add(_under);
+        _recap = Arrival(body, _events.Host);
+        _scroll = Place(new CompanionScroll(_recap), 1);
         _translation = new CompanionTranslationRow(session.ToggleOriginalSoFar);
         var foot = new StackPanel();
         foot.Children.Add(_translation); foot.Children.Add(_footer); foot.Children.Add(_guest);
@@ -287,14 +325,23 @@ internal sealed class SoFarTabView : CompanionTabView
     {
         if (view.SoFar is not { } soFar) return;
         CompanionParts.SetText(_scope, WatchCompanionText.SoFarScope(soFar, view.Movie, view.SplitFilm));
-        var events = soFar.Body == SoFarBody.Events ? soFar.Section!.Events! : [];
-        _events.Set(events, (item, _) => (item.Text, item.Line?.StartSeconds, view.CanSeek, TextVersion), (item, _) => Event(item, view.CanSeek));
-        _notice.Set(WatchCompanionText.SoFarNotice(soFar));
+        var listed = soFar.Body == SoFarBody.Events;
+        var events = listed ? soFar.Section!.Events! : [];
+        var busy = soFar.Body is SoFarBody.Writing or SoFarBody.Loading;
+        var notice = WatchCompanionText.SoFarNotice(soFar);
+        // A later point is a new version of the list: it arrives as the first did.
+        _recap.Show(busy, WatchCompanionText.SoFarNotice(soFar with { Body = SoFarBody.Writing })!, busy || listed ? null : notice,
+            listed ? soFar.UpToSeconds : null, () =>
+            {
+                _events.Set(events, (item, _) => (item.Text, item.Line?.StartSeconds, view.CanSeek, TextVersion), (item, _) => Event(item, view.CanSeek));
+                _under.Set(listed ? notice : null, listed && soFar.WritingUpTo != null);
+            });
         _translation.Set(soFar.Translation);
         CompanionParts.SetText(_footer, WatchCompanionText.SoFarFooter(view.CanSeek));
         CompanionParts.SetText(_guest, WatchCompanionText.GuestNote);
         CompanionParts.Show(_guest, !view.CanSeek);
-        CompanionParts.Show(_foot, events.Count > 0);
+        ShowFoot(_foot, events.Count > 0, _drawn);
+        _drawn = true;
     }
 
     private FrameworkElement Event(WatchSoFarEvent item, bool canSeek)
@@ -307,5 +354,11 @@ internal sealed class SoFarTabView : CompanionTabView
             () => _session.JumpTo(line), WatchCompanionText.JumpTo(line.StartSeconds, item.Text));
     }
 
-    internal override void Reset() => _scroll.ToTop();
+    internal override void Reset()
+    {
+        _drawn = false;
+        _recap.Reset();
+        _under.Set(null, false);
+        _scroll.ToTop();
+    }
 }

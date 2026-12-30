@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Services.WatchCompanion;
 using SiloPlayer.Services.PlaybackMenus;
 using Windows.Graphics;
@@ -28,6 +29,8 @@ internal sealed class PlaybackCompanionCard : CompanionSurface
     };
     private readonly Button _close;
     private readonly CompanionRows _rows = new();
+    // The rows that show a bar where their words will be: those words fade in as they arrive.
+    private readonly HashSet<CompanionTab> _waited = [];
     private double _scale = 1;
 
     private sealed record Line(CompanionTab Tab, bool LastSeason, CompanionLabel Title, string? Preview)
@@ -90,9 +93,14 @@ internal sealed class PlaybackCompanionCard : CompanionSurface
             preview.TextReadingOrder = TextReadingOrder.DetectFromContent;
             preview.TextAlignment = TextAlignment.DetectFromContent;
             words.Children.Add(preview);
+            if (_waited.Remove(line.Tab)) RecapMotion.FadeIn(preview);
         }
         // The bar takes the height of the line it stands for, so the row stays as it is when the words arrive.
-        else words.Children.Add(new Grid { Height = 16, Children = { Waiting() } });
+        else
+        {
+            _waited.Add(line.Tab);
+            words.Children.Add(new Grid { Height = 16, Children = { Waiting() } });
+        }
         return CompanionParts.Row(new Button(), CompanionParts.Columns(words, CompanionParts.Icon("chevron-right", 16, PlaybackMenuStyle.Ash, mirrored: true)),
             () => _session.OpenCard(line.Tab, line.LastSeason), line.Preview is { Length: > 0 } said ? $"{line.Title.Text}, {said}" : line.Title.Text);
     }
@@ -120,6 +128,7 @@ internal sealed class PlaybackCompanionCard : CompanionSurface
     {
         Hide();
         _rows.Clear();
+        _waited.Clear();
         // It comes back with the outline of its new rows, never with that of the old ones.
         Outline(1, 1, 0, CompanionCorners.All);
     }

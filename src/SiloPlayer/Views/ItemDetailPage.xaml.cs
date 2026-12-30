@@ -6226,6 +6226,8 @@ public sealed partial class ItemDetailPage : Page
         };
         dialog.SubtitleDownloaded += async _ =>
         {
+            // The first text track is what a recap is written from: "Catch Me Up" appears with it.
+            QueueTitleRecapRefresh();
             // Refresh the watch-detail so the new subtitle appears in
             // SubtitleTracks and the popover can reflect it next open.
             try

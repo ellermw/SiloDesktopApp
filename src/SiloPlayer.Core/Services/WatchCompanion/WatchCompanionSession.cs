@@ -428,7 +428,9 @@ public sealed class WatchCompanionSession : IDisposable
         // while the chip, the card or the panel waits for them.
         var offered = Live && (_capability!.Recaps || _capability.Ask == true);
         if (offered) Keep(ref _sections, "", () => SectionsRead(play!));
-        _sections?.Drive(offered, _open || CardShowing || _position < ChipWindowSeconds);
+        var pendingRead = PendingSectionRead(WatchRecapRequest.Previously, _sections?.Data?.Previously)
+            || PendingSectionRead(WatchRecapRequest.LastSeason, _sections?.Data?.LastSeason);
+        _sections?.Drive(offered, _open || CardShowing || _position < ChipWindowSeconds, pendingRead);
         if (_sections is { Data: { } answer, Failed: false })
             _library = (!(answer.Previously.State == WatchCompanionStates.Off && answer.LastSeason.State == WatchCompanionStates.Off), IsMovie(answer));
 
@@ -501,6 +503,11 @@ public sealed class WatchCompanionSession : IDisposable
 
     // The read of the moment, which can be a newer one than the request saw.
     private Task ReadSections() => _sections?.Start() ?? Task.CompletedTask;
+
+    // A failed follow-up can leave the not_started answer from before the request was accepted.
+    private bool PendingSectionRead(string kind, WatchRecapSection? section) =>
+        section?.State == WatchCompanionStates.NotStarted && _play is { } play &&
+        _accepted.TryGetValue(InLanguage(RecapKey(play, kind), section), out var accepted) && _sections?.DataOrder < accepted;
 
     private void FollowPreviously()
     {
@@ -798,6 +805,10 @@ public sealed class WatchCompanionSession : IDisposable
         return Unwritable(section, read.DataOrder, InLanguage(RecapKey(play, kind), section));
     }
 
+    // A terminal poll failure leaves the previous answer cached, but there is no writer left to follow.
+    private static bool PollStopped(CompanionRead<WatchCompanionSections>? read, WatchRecapSection? section) =>
+        read is { Failed: true, TransientFailure: false } && section?.State is WatchCompanionStates.Preparing or WatchCompanionStates.NotStarted;
+
     private static RecapNotice NoticeFor(WatchRecapSection section, bool lastSeason, bool refused) => section.State switch
     {
         WatchCompanionStates.Ready => RecapNotice.None,
@@ -833,10 +844,13 @@ public sealed class WatchCompanionSession : IDisposable
         if (_sections?.Data is not { } data)
             return new(null, _sections?.Failed == true ? RecapNotice.Failed : RecapNotice.Preparing, null, default, false, null, false, earlier);
         // The original answers a moment after the switch; the translation stays until then.
-        var section = _originalPreviously && _sectionsOriginal?.Data is { } original ? original.Previously : data.Previously;
+        var shown = _originalPreviously && _sectionsOriginal?.Data != null ? _sectionsOriginal : _sections;
+        var section = shown.Data!.Previously;
         var ready = section.State == WatchCompanionStates.Ready;
         var group = ShowsGroup(data.LastSeason) ? BuildLastSeason(data.LastSeason) : null;
-        return new(section, NoticeFor(section, false, Unwritable(WatchRecapRequest.Previously, read => read.Previously)),
+        var notice = PollStopped(shown, section) ? RecapNotice.Failed
+            : NoticeFor(section, false, Unwritable(WatchRecapRequest.Previously, read => read.Previously));
+        return new(section, notice,
             ready ? RecapSpan.Of(section.Bullets) : null,
             ready ? TranslationOf(data.Previously, _originalPreviously, _sectionsOriginal, read => read.Previously) : default,
             data.EarlierAvailable, group, ready || (_lastSeasonOpen && group != null && data.LastSeason.State == WatchCompanionStates.Ready), earlier);
@@ -850,7 +864,9 @@ public sealed class WatchCompanionSession : IDisposable
             return new(closed.Range, true, null, RecapNotice.Failed, default);
         if (translated == null) return new(closed.Range, true, null, RecapNotice.Preparing, default);
         var section = _originalLastSeason && _lastSeasonOriginal?.Data is { } original ? original.LastSeason : translated;
-        return new(closed.Range, true, section, NoticeFor(section, true, Unwritable(WatchRecapRequest.LastSeason, read => read.LastSeason)),
+        var notice = section.State == WatchCompanionStates.NotStarted && PollStopped(_sections, section) ? RecapNotice.Failed
+            : NoticeFor(section, true, Unwritable(WatchRecapRequest.LastSeason, read => read.LastSeason));
+        return new(closed.Range, true, section, notice,
             section.State == WatchCompanionStates.Ready
                 ? TranslationOf(translated, _originalLastSeason, _lastSeasonOriginal, read => read.LastSeason) : default);
     }
@@ -858,8 +874,9 @@ public sealed class WatchCompanionSession : IDisposable
     /// <summary>Whether the point is being written or about to be, and whether it will not be, whatever earlier point stands in.</summary>
     private (bool Writing, bool Refused) SoFarProgress(WatchRecapSection? section)
     {
+        if (section?.State == WatchCompanionStates.Failed || PollStopped(_soFar, section)) return (false, true);
         var refused = section?.State == WatchCompanionStates.NotStarted &&
-            (Unwritable(section, _soFar!.DataOrder, SoFarStep is { } step ? InLanguage(step, section) : null) || _soFar is { Failed: true, TransientFailure: false });
+            Unwritable(section, _soFar!.DataOrder, SoFarStep is { } step ? InLanguage(step, section) : null);
         return (section?.State == WatchCompanionStates.Preparing || (section?.State == WatchCompanionStates.NotStarted && SoFarStep != null && !refused), refused);
     }
 
