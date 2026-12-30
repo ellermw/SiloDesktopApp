@@ -592,9 +592,12 @@ internal static partial class AdminLibrariesNativeFixture
             await Until(() => Find<CheckBox>(shell, "LibraryEditorProvider_movie_0") != null);
             Check(Find<ToggleSwitch>(shell, "LibraryEditorLocalMetadata") != null, "local metadata is one pinned switch");
             Check(Find<Button>(shell, "LibraryEditorProviderUp_movie_0") is { IsEnabled: false }, "the first remote provider cannot move up");
+            Check(AutomationProperties.GetName(Find<CheckBox>(shell, "LibraryEditorProvider_movie_0")!) == "TMDB", "a provider has the name the rest of the interface gives it");
+            Check(AutomationProperties.GetHelpText(Find<ToggleSwitch>(shell, "LibraryEditorLocalMetadata")!).Length > 20 && AutomationProperties.GetHelpText(Find<ToggleSwitch>(shell, "LibraryEditorAutoTranslate")!).Length > 20, "a switch is read with its explanation");
             await InvokeAsync(Find<Button>(shell, "LibraryEditorProviderDown_movie_0"));
             await Until(() => page.EditorSession?.State.ChainDirty == true);
             Check(page.EditorSession?.State.RemoteChains["movie"].Select(item => item.ProviderSlug).SequenceEqual(["omdb", "tmdb"]) == true, "Move down reorders remote providers");
+            Check(((TextBlock)typeof(AdminLibrariesPage).GetField("_announcer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).Text == "TMDB is now at position 2 of 2.", "a move is announced");
             await CaptureAsync(outer, "libraries-editor-metadata-1440x900.png");
             await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Advanced"));
             await Until(() => Find<ToggleSwitch>(shell, "LibraryEditorTrickplay") != null);
