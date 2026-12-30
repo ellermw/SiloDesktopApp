@@ -755,11 +755,14 @@ internal sealed class AdminLibraryEditorView : Grid
         var entry = MonitoringEntry(state);
         var unsaved = state.RealtimeMonitoring != (state.Library?.RealtimeMonitoring ?? true);
         UIElement? footer = null;
+        string? footerHelp = null;
         if (serverOff)
         {
             var text = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Brush("SecondaryTextBrush") };
             var settings = new AdminRouteRequest(AdminRoute.LibrarySettings);
-            foreach (var (segment, tag) in AdminLibrariesText.Segments(T("web.admin.common.libraryEditor.monitoring.serverOff")))
+            var message = T("web.admin.common.libraryEditor.monitoring.serverOff");
+            footerHelp = AdminLibrariesText.Plain(message);
+            foreach (var (segment, tag) in AdminLibrariesText.Segments(message))
             {
                 if (tag == "link" && AdminShellPage.CanOpen(settings))
                 {
@@ -783,7 +786,7 @@ internal sealed class AdminLibraryEditorView : Grid
         var toggle = Switch(T("web.admin.common.libraryEditor.monitoring.title"), "LibraryEditorMonitoring", state.RealtimeMonitoring);
         toggle.IsEnabled = !serverOff && state.CanSave;
         toggle.Toggled += (_, _) => Session.SetRealtimeMonitoring(toggle.IsOn);
-        return SettingCard(T("web.admin.common.libraryEditor.monitoring.title"), T("web.admin.common.libraryEditor.monitoring.description"), toggle, footer);
+        return SettingCard(T("web.admin.common.libraryEditor.monitoring.title"), T("web.admin.common.libraryEditor.monitoring.description"), toggle, footer, footerHelp);
     }
 
     /// <summary>One folder path: the input with its inline completion (Tab accepts) and a remove button.</summary>
@@ -1238,9 +1241,9 @@ internal sealed class AdminLibraryEditorView : Grid
         var size = _phone ? 44 : 24;
         void Move(int by, string direction)
         {
-            Session.MoveProvider(level, position, by);
-            _page.Announce(T("web.common.sortable.over", ("name", name), ("position", position + by + 1), ("total", items.Count)));
-            FocusAfterMove(level, position + by, direction);
+            if (Session.MoveProvider(level, position, by, item) is not { } move) return;
+            _page.Announce(T("web.common.sortable.over", ("name", P.ProviderName(move.Provider.ProviderSlug)), ("position", move.Index + 1), ("total", move.Total)));
+            FocusAfterMove(level, move.Index, direction);
         }
         var up = IconButton("arrow-up", Core.Localization.AppStrings.Get("web.settings.interface.moveUp", new Dictionary<string, object?> { ["label"] = name }, "Move " + name + " up"),
             "LibraryEditorProviderUp_" + level + "_" + index, size, _phone ? 16 : 10);

@@ -463,7 +463,7 @@ internal static class AdminLibrariesUi
     }
 
     /// <summary>WebUI <c>SettingCard</c>: title, description, optional footer and a trailing control in a bordered surface.</summary>
-    internal static Border SettingCard(string title, string description, FrameworkElement control, UIElement? footer = null)
+    internal static Border SettingCard(string title, string description, FrameworkElement control, UIElement? footer = null, string? footerHelp = null)
     {
         var grid = new Grid { ColumnSpacing = 16 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -475,7 +475,8 @@ internal static class AdminLibrariesUi
         if (footer != null) text.Children.Add(footer);
         grid.Children.Add(text);
         Grid.SetColumn(control, 1);
-        Explain(control, description);
+        footerHelp ??= (footer as TextBlock)?.Text;
+        Explain(control, string.IsNullOrEmpty(footerHelp) ? description : description + " " + footerHelp);
         grid.Children.Add(control);
         return new Border { Child = grid, Padding = new(14), CornerRadius = new(RadiusXl), BorderThickness = new(1), BorderBrush = Brush("BorderBrush"), Background = Tint("SurfaceBrush", 0.9) };
     }

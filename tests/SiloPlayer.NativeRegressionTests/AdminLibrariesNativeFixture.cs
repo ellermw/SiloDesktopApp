@@ -594,9 +594,10 @@ internal static partial class AdminLibrariesNativeFixture
             Check(Find<Button>(shell, "LibraryEditorProviderUp_movie_0") is { IsEnabled: false }, "the first remote provider cannot move up");
             Check(AutomationProperties.GetName(Find<CheckBox>(shell, "LibraryEditorProvider_movie_0")!) == "TMDB", "a provider has the name the rest of the interface gives it");
             Check(AutomationProperties.GetHelpText(Find<ToggleSwitch>(shell, "LibraryEditorLocalMetadata")!).Length > 20 && AutomationProperties.GetHelpText(Find<ToggleSwitch>(shell, "LibraryEditorAutoTranslate")!).Length > 20, "a switch is read with its explanation");
-            await InvokeAsync(Find<Button>(shell, "LibraryEditorProviderDown_movie_0"));
+            // Invoke the same rendered arrow twice before the dispatcher can rebuild the rows.
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorProviderDown_movie_0"), twice: true);
             await Until(() => page.EditorSession?.State.ChainDirty == true);
-            Check(page.EditorSession?.State.RemoteChains["movie"].Select(item => item.ProviderSlug).SequenceEqual(["omdb", "tmdb"]) == true, "Move down reorders remote providers");
+            Check(page.EditorSession?.State.RemoteChains["movie"].Select(item => item.ProviderSlug).SequenceEqual(["omdb", "tmdb"]) == true, "Move down reorders remote providers once and ignores the stale arrow");
             Check(((TextBlock)typeof(AdminLibrariesPage).GetField("_announcer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).Text == "TMDB is now at position 2 of 2.", "a move is announced");
             await CaptureAsync(outer, "libraries-editor-metadata-1440x900.png");
             await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Advanced"));
@@ -1012,6 +1013,7 @@ internal static partial class AdminLibrariesNativeFixture
         Stale(); await OpenAsync();
         await Until(() => Consent() is { IsLoaded: true, IsOn: true } && Says(nothingSent));
         Check(Consent()!.IsEnabled, "a saved consent can still be turned off without a provider");
+        Check(AutomationProperties.GetHelpText(Consent()!).Contains(nothingSent, StringComparison.Ordinal), "the consent switch explains that nothing is sent without a provider");
         Resize(window, 560, 800);
         await Task.Delay(400);
         await CaptureCardAsync("admin-library-dialogue-560.png");
@@ -1087,7 +1089,7 @@ internal static partial class AdminLibrariesNativeFixture
         catch (ArgumentException) { Program.Log("NOTE: " + name + " not captured: the popup layer cannot be rendered to a bitmap here"); }
     }
 
-    private static async Task InvokeAsync(ButtonBase? button)
+    private static async Task InvokeAsync(ButtonBase? button, bool twice = false)
     {
         if (button == null) { Check(false, "expected button exists"); return; }
         var id = AutomationProperties.GetAutomationId(button);
@@ -1105,6 +1107,7 @@ internal static partial class AdminLibrariesNativeFixture
         var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button) as Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider;
         if (peer == null) throw new InvalidOperationException("The rendered button has no invocation provider.");
         peer.Invoke();
+        if (twice) peer.Invoke();
         await Task.Delay(80);
     }
 
