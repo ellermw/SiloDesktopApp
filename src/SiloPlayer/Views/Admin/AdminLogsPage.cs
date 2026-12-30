@@ -152,9 +152,10 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
         var sameSelection = state.Owner is { IsCurrent: true } && previous != null &&
             ReferenceEquals(state.Owner, previous.Owner) && state.Selection == previous.Selection;
         var sameRows = ReferenceEquals(previous?.AppRows, state.AppRows) && ReferenceEquals(previous?.AuditRows, state.AuditRows);
+        var session = state.Query.PlaybackSessionId?.Trim() ?? "";
         if (!sameSelection) ClearSummary();
-        if (state.Owner is { IsCurrent: true } && (!sameSelection || !sameRows) && state.Query.PlaybackSessionId is { Length: > 0 } playback)
-            RenderSummary(state, playback);
+        if (state.Owner is { IsCurrent: true } && session.Length > 0 && (!sameSelection || !sameRows || previous?.RowsLoaded != state.RowsLoaded))
+            RenderSummary(state, session);
 
         if (_table != null && sameSelection && !state.History && !state.Loading && count > 0)
         {
@@ -171,7 +172,7 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
         _appFilters.Visibility = state.Stream == "app" ? Visibility.Visible : Visibility.Collapsed; ((FrameworkElement)_appFilters.Parent).Visibility = _appFilters.Visibility;
         _auditFilters.Visibility = state.Stream == "audit" ? Visibility.Visible : Visibility.Collapsed; ((FrameworkElement)_auditFilters.Parent).Visibility = _auditFilters.Visibility;
         foreach (var tab in new[] { _appTab, _auditTab }) { var selected = ReferenceEquals(tab, _appTab) == (state.Stream == "app"); tab.Background = selected ? Brush("SurfaceRaisedBrush") : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent); tab.Foreground = Brush(selected ? "PrimaryTextBrush" : "SecondaryTextBrush"); tab.BorderBrush = selected ? Brush("BorderBrush") : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent); tab.BorderThickness = new(1); }
-        var session = state.Query.PlaybackSessionId ?? ""; _sessionChipHost.Visibility = session.Length > 0 ? Visibility.Visible : Visibility.Collapsed; _sessionChip.Text = session.Length == 0 ? "" : T("web.admin.logs.filters.playbackSessionChip", ("id", LogsPresentation.ShortId(session)));
+        _sessionChipHost.Visibility = session.Length > 0 ? Visibility.Visible : Visibility.Collapsed; _sessionChip.Text = session.Length == 0 ? "" : T("web.admin.logs.filters.playbackSessionChip", ("id", LogsPresentation.ShortId(session)));
         _focusedFFmpeg.Visibility = _playbackFocus && session.Length > 0 ? Visibility.Visible : Visibility.Collapsed; SetFFmpegButton(_focusedFFmpeg, state.Query.Component == "ffmpeg", "filter");
         if (state.Loading) { var loading = Text(T("web.admin.logs.loading"), 14, true); loading.Margin = new(0, 32, 0, 32); _results.Children.Add(loading); }
         else if (count == 0) { var empty = Text(T("web.admin.logs." + (state.Stream == "app" ? "app" : "audit") + (state.Error == null ? ".empty" : ".loadError")), 14, true); empty.Margin = new(0, 32, 0, 32); _results.Children.Add(empty); }
@@ -198,8 +199,9 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
     }
     private void RenderSummary(LogsPageSnapshot state, string session)
     {
-        var summary = LogsPlaybackSummary.From(session, state.AppRows, state.AuditRows);
-        (string Key, string? Value)[] values = [("playbackSession", LogsPresentation.ShortId(session)), ("applicationLogs", summary.ApplicationCount.ToString()), ("ffmpegLogs", summary.FFmpegCount.ToString()), ("auditLogs", summary.AuditCount.ToString()), ("firstSeen", Date(summary.FirstSeen)), ("nodesSeen", summary.Nodes.Length > 0 ? string.Join(", ", summary.Nodes) : "-"), ("lastSeen", summary.LastSeen == null ? null : Date(summary.LastSeen))];
+        var summary = LogsPlaybackSummary.From(session, state);
+        string Count(int? count) => count?.ToString() ?? T("web.admin.common.diagnosticsSection.countNotLoaded");
+        (string Key, string? Value)[] values = [("playbackSession", LogsPresentation.ShortId(session)), ("applicationLogs", Count(summary.ApplicationCount)), ("ffmpegLogs", Count(summary.FFmpegCount)), ("auditLogs", Count(summary.AuditCount)), ("firstSeen", Date(summary.FirstSeen)), ("nodesSeen", summary.Nodes.Length > 0 ? string.Join(", ", summary.Nodes) : "-"), ("lastSeen", summary.LastSeen == null ? null : Date(summary.LastSeen))];
         if (_summaryLayout == null)
         {
             var ffmpeg = Button("", "LogsFilterFFmpeg"); SetFFmpegButton(ffmpeg, state.Query.Component == "ffmpeg", "open"); ffmpeg.FontSize = 12; ffmpeg.VerticalAlignment = VerticalAlignment.Top; ffmpeg.Click += (_, _) => ToggleFFmpeg();
