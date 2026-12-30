@@ -36,6 +36,9 @@ public sealed partial class CollectionBrowsePage
         ["rating_rt_audience"] = "web.common.sort.rtAudienceRating",
         ["resolution"] = "catalog.sort.resolution",
         ["bitrate"] = "web.common.sort.bitrate",
+        ["progress"] = "web.common.sort.progress",
+        ["date_viewed"] = "web.common.sort.dateViewed",
+        ["plays"] = "web.common.sort.plays",
         ["author"] = "catalog.sort.author",
         ["narrator"] = "catalog.sort.narrator",
         ["series"] = "catalog.sort.series",
@@ -78,7 +81,7 @@ public sealed partial class CollectionBrowsePage
     private void LocalizeSortChoices()
     {
         foreach (var item in SortCombo.Items.OfType<ComboBoxItem>())
-            if (item.Tag is CollectionDefaultSort && _header.DefaultSortField is { } field)
+            if (item.Tag is CollectionDefaultSort && CatalogSortField(_header.DefaultSortField) is { } field)
                 CollectionText.Relabel(SortCombo, item, DefaultSortLabel(field));
             else if (item.Tag is string tag && SortLabel(tag) is { } label)
                 CollectionText.Relabel(SortCombo, item, label);

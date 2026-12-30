@@ -186,6 +186,9 @@
                 <ComboBoxItem Content="RT Audience Rating" Tag="rating_rt_audience" />
                 <ComboBoxItem Content="Resolution" Tag="resolution" />
                 <ComboBoxItem Content="Bitrate" Tag="bitrate" />
+                <ComboBoxItem Content="Progress" Tag="progress" />
+                <ComboBoxItem Content="Date Viewed" Tag="date_viewed" />
+                <ComboBoxItem Content="Plays" Tag="plays" />
                 <ComboBoxItem Content="Author" Tag="author" />
                 <ComboBoxItem Content="Narrator" Tag="narrator" />
                 <ComboBoxItem Content="Series" Tag="series" />

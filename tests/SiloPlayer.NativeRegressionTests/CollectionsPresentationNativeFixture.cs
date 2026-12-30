@@ -1071,7 +1071,7 @@ internal static partial class CollectionsPresentationNativeFixture
         /// <summary>The sort the profile saved for the collection; the catalog answers with it, else with the creator's.</summary>
         internal (string Field, string Order)? SavedSort;
         internal bool FailSortReset;
-        internal TaskCompletionSource<bool>? SortResetGate;
+        internal TaskCompletionSource<bool>? SortResetGate, SortSaveGate;
         internal readonly List<string> SortWrites = [];
         internal int CatalogCount { get { lock (SyncRequests) return CatalogRequests.Count; } }
         internal string LastCatalogQuery { get { lock (SyncRequests) return CatalogRequests.LastOrDefault() ?? ""; } }
@@ -1089,7 +1089,7 @@ internal static partial class CollectionsPresentationNativeFixture
             BackdropRequests.Clear(); _described.Clear(); _groups.Clear(); PersonalSnapshot = null; lock (Paths) Paths.Clear();
             Imports = true; FailLibraries = FailSync = FailDelete = false; FirstOwnType = null; NoPosterId = null; SyncStatus = "success"; SyncMessage = ""; SyncGate = DeleteGate = null; SnapshotReads = 0;
             lock (SyncRequests) { SyncRequests.Clear(); DeleteRequests.Clear(); CatalogRequests.Clear(); }
-            _sortConfigs.Clear(); SavedSort = null; FailSortReset = false; SortResetGate = null; SortWrites.Clear();
+            _sortConfigs.Clear(); SavedSort = null; FailSortReset = false; SortResetGate = SortSaveGate = null; SortWrites.Clear();
         }
         internal void Described(string id, int libraryId, string description, bool backdrop) => _described[id] = (libraryId, description, backdrop);
 
@@ -1172,6 +1172,7 @@ internal static partial class CollectionsPresentationNativeFixture
                 {
                     var written = await request.Content!.ReadAsStringAsync(ct);
                     SortWrites.Add("PUT " + written);
+                    if (SortSaveGate != null) await SortSaveGate.Task;
                     using var payload = JsonDocument.Parse(written);
                     SavedSort = (payload.RootElement.GetProperty("field").GetString()!, payload.RootElement.GetProperty("order").GetString()!);
                 }
