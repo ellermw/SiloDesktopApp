@@ -41,7 +41,7 @@ public sealed class LiveDirectRelayTests
     }
 
     /// <summary>A body which stays open after sending these packets, like a tuner on the air.</summary>
-    private sealed class Broadcast(byte[] bytes, Action? read = null, int block = 64 * 1024) : MemoryStream(bytes)
+    private sealed class Broadcast(byte[] bytes, Action? read = null, int block = 64 * 1024, bool breaks = false) : MemoryStream(bytes)
     {
         public bool Closed { get; private set; }
         public TaskCompletionSource Drained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,6 +54,7 @@ public sealed class LiveDirectRelayTests
                 return count;
             }
             Drained.TrySetResult();
+            if (breaks) throw new IOException("Broadcast interrupted");
             await Task.Delay(Timeout.Infinite, ct);
             return 0;
         }
@@ -143,6 +144,50 @@ public sealed class LiveDirectRelayTests
         Assert.Equal([3d, 4, 3, 4], clock.Waits.Select(delay => delay.TotalSeconds));
     }
 
+    [Fact]
+    public async Task ABrokenStreamAndFailedConnectionsResumeOnTheSameTimeline()
+    {
+        var clock = new Clock();
+        var sample = Sample();
+        await using var kit = new Kit(number => number switch
+        {
+            1 => Body(new Broadcast(sample, breaks: true)),
+            2 or 3 => throw new HttpRequestException("Connection refused"),
+            4 => throw new IOException("Network unreachable"),
+            _ => Body(new Broadcast(sample)),
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        var times = Read(await ReadAsync(stream, 2 * sample.Length));
+        Assert.Equal(Enumerable.Range(0, 50).Select(i => 900_000 + 3600L * i), times.Of(Video));
+        Assert.Equal([500d, 1000, 2000, 2000], clock.Waits.Select(delay => delay.TotalMilliseconds));
+        Assert.Equal(5, kit.Server.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(408)]
+    [InlineData(429)]
+    [InlineData(500)]
+    [InlineData(502)]
+    [InlineData(504)]
+    public async Task TransientStatusRetriesTheSameStream(int status)
+    {
+        var clock = new Clock();
+        var sample = Sample();
+        await using var kit = new Kit(number =>
+        {
+            if (number == 1) return Body(sample);
+            if (number == 3) return Body(new Broadcast(sample));
+            var answer = new HttpResponseMessage((HttpStatusCode)status);
+            if (status == 429) answer.Headers.RetryAfter = new(TimeSpan.FromSeconds(120));
+            return answer;
+        }, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        Assert.Equal(50, Read(await ReadAsync(stream, 2 * sample.Length)).Of(Video).Length);
+        Assert.Equal([0.5, status == 429 ? 120 : 0.5], clock.Waits.Select(delay => delay.TotalSeconds));
+        if (status == 429) Assert.Equal(120_500, kit.Relay.RetryAtMs);
+        Assert.Equal(3, kit.Server.Requests.Count);
+    }
+
     [Theory]
     [InlineData(59_999, 3)]
     [InlineData(60_001, 5)]
@@ -151,7 +196,8 @@ public sealed class LiveDirectRelayTests
         var clock = new Clock();
         await using var kit = new Kit(number =>
         {
-            if (number == 3) clock.Pass(pause);
+            // Place the third end at the exact boundary under test, including redial waits.
+            if (number == 3) clock.Pass(pause - clock.GetTimestamp());
             return Body(Array.Empty<byte>());
         }, time: clock);
         using var stream = await kit.Player.GetStreamAsync(kit.Url);
@@ -297,6 +343,90 @@ public sealed class LiveDirectRelayTests
         // IDR without the optional random_access_indicator.
         var idr = Packet(VideoPid, true, [.. Pes(Video, 90_000, size: 0), 0, 0, 1, 0x65]);
         Assert.Single(transport.Scan(idr));
+    }
+
+    [Theory]
+    [InlineData(0x1b, 0x67, 0x41, 0x65)]
+    [InlineData(0x24, 0x40, 0x02, 0x26)]
+    public void OnlyIndependentPicturesCommitTheOriginalPesAcrossBatches(byte codec, byte parameter, byte dependent, byte independent)
+    {
+        var directory = Directory.CreateTempSubdirectory("silo-cuts-");
+        try
+        {
+            var transport = new LiveDirectTransport(900_000);
+            using var store = new LiveDirectRewind(directory.FullName);
+            long offset = 0;
+            void Add(byte[] batch, int cuts)
+            {
+                var found = transport.Scan(batch);
+                Assert.Equal(cuts, found.Count);
+                store.Append(offset, batch, found, transport.End, 60);
+                offset += batch.Length;
+            }
+            var tables = Sample()[..376];
+            tables[188 + 5 + 12] = codec;
+            Add([.. tables, .. Packet(VideoPid, true, Pes(Video, 900_000))], 1);
+            Add(Packet(VideoPid, true, [.. Pes(Video, 990_000, size: 0), 0, 0, 1, parameter, 1, 0, 0, 1, dependent, 1]), 0);
+            var boundary = offset;
+            var pes = Packet(VideoPid, true, [.. Pes(Video, 1_080_000), 0, 0]);
+            Add(pes, 0);
+            Add(Packet(VideoPid, false, [1, parameter, 1, 0, 0]), 0);
+            Add(Packet(VideoPid, false, [1, independent, 1]), 1);
+            Add(Packet(VideoPid, true, [.. Pes(Video, 1_170_000), 0, 0, 1, independent, 1]), 1);
+            Assert.Equal(3, store.Count);
+            Assert.Equal(10, store.Start);
+            var saved = store.At(12)!.Value;
+            Assert.Equal(boundary, saved.Offset);
+            Assert.Equal(tables, saved.Tables);
+            var first = new byte[188];
+            Assert.Equal(first.Length, store.Read(saved.Offset, first));
+            Assert.Equal(pes, first);
+            Assert.Equal(store.Bytes, store.LengthOnDisk);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task ConsecutiveBurstsKeepTheOutstandingLeadUntilAnExplicitLiveHandover()
+    {
+        var clock = new Clock();
+        var sample = Sample(8);
+        var second = new Broadcast(sample);
+        var live = new Broadcast(sample);
+        await using var kit = new Kit(number => number == 1 ? Body(sample) : Body(number == 2 ? second : live), seconds: 0, time: clock);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        var times = Read(await ReadAsync(stream, 2 * sample.Length));
+        Assert.Equal(Enumerable.Range(0, 400).Select(i => 900_000 + 3600L * i), times.Of(Video));
+        Assert.Equal(2, kit.Server.Requests.Count);
+        Assert.Equal(15.5, kit.Relay.Window!.HoldBack!.Value, 4);
+        Assert.Equal(10.5, kit.Relay.Window.Start, 4);
+        using var fresh = await kit.Player.GetStreamAsync(kit.Relay.PlayAt(null));
+        await live.Drained.Task.WaitAsync(Deadline);
+        Assert.Equal(8, kit.Relay.Window!.HoldBack!.Value, 4);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public async Task SlowReaderGetsEveryPacketOfABurstLargerThanTheQueue(int seconds)
+    {
+        var video = new LiveTvTransportStream(96, 64, 40);
+        var start = video.Segment(900_000, 25);
+        var padding = Packet(0x1fff, false, new byte[184]);
+        var bytes = new byte[start.Length + 60_000 * padding.Length];
+        start.CopyTo(bytes, 0);
+        for (var at = start.Length; at < bytes.Length; at += padding.Length) padding.CopyTo(bytes, at);
+        var burst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocks = 0;
+        var source = new Broadcast(bytes, () => { if (++blocks == 65) burst.TrySetResult(); });
+        await using var kit = new Kit(_ => Body(source), seconds);
+        using var stream = await kit.Player.GetStreamAsync(kit.Url);
+        // Take nothing until the source has sent more than 4 MiB in 64 KiB reads.
+        await burst.Task.WaitAsync(Deadline);
+        var actual = await ReadAsync(stream, bytes.Length);
+        Assert.True(bytes.AsSpan().SequenceEqual(actual));
+        Assert.Single(kit.Server.Requests);
+        if (seconds == 0) Assert.False(Directory.Exists(kit.Cache));
     }
 
     [Fact]

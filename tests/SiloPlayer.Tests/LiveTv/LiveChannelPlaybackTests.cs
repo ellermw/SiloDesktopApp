@@ -31,6 +31,7 @@ internal sealed class ChannelKit
     internal sealed class DirectRelay(Uri address, long number) : Relay(address, number), ILiveDirectRelay
     {
         public bool HasCaptions { get; set; }
+        public long RetryAtMs { get; set; }
         public double? Allowance { get; private set; }
         public List<double?> Opened { get; } = [];
         public void SetWindow(double seconds) => Allowance = seconds;
@@ -291,6 +292,27 @@ public sealed class LiveChannelPlaybackTests
         first.Say(LiveRelayEvent.SessionGone);
         kit.Clock.Flush();
         Assert.Empty(kit.Reads);
+    }
+
+    [Fact]
+    public void AWatchdogRecoveryCannotReopenTheDirectStreamBeforeRetryAfter()
+    {
+        var kit = ChannelKit.WithDirect();
+        kit.OnRead = kit.OnBeat;
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        var first = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        first.RetryAtMs = kit.Clock.NowMs + 120_000;
+        kit.Clock.Advance(StartGiveUpMs);
+        Assert.True(first.Stopped);
+        kit.Clock.Advance(120_000 - StartGiveUpMs - 1);
+        Assert.Single(kit.Relays);
+        Assert.Empty(kit.Reads);
+        kit.Clock.Advance(1);
+        Assert.Equal(["s1"], kit.Reads);
+        Assert.Equal(2, kit.Relays.Count);
+        Assert.Equal(first.Master, kit.Last.Master);
+        Assert.Single(kit.Starts);
     }
 
     [Fact]

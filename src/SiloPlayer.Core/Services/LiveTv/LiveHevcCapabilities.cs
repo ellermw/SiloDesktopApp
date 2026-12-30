@@ -50,22 +50,24 @@ public sealed class LiveHevcCapabilities(Func<Task<bool>> serverTakes, Func<Task
 
     public async Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId, bool allowDirect = true)
     {
-        bool omitHevc;
+        Mark? exclusion;
         lock (_gate)
-            omitHevc = _marks.TryGetValue(channelId, out var mark) && NowMs < mark.UntilMs;
-        if (omitHevc && (!allowDirect || !SupportsDirect)) return Nothing;
-        try { return await AskAsync(omitHevc, allowDirect).WaitAsync(AnswerWithin, _time).ConfigureAwait(false); }
+            exclusion = _marks.TryGetValue(channelId, out var mark) && NowMs < mark.UntilMs ? mark : null;
+        if (exclusion != null && (!allowDirect || gate == null)) return Nothing;
+        try { return await AskAsync(exclusion, allowDirect).WaitAsync(AnswerWithin, _time).ConfigureAwait(false); }
         catch (Exception)
         {
             // Left out this once: should H.264 be refused, the viewer may try again.
-            lock (_gate) _marks[channelId] = new(0, false);
+            lock (_gate)
+                if (!_marks.TryGetValue(channelId, out var current) || current.UntilMs <= NowMs)
+                    _marks[channelId] = new(0, false);
             return Nothing;
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, object?>> AskAsync(bool omitHevc = false, bool allowDirect = true)
+    private async Task<IReadOnlyDictionary<string, object?>> AskAsync(Mark? exclusion = null, bool allowDirect = true)
     {
-        var hevc = await serverTakes().ConfigureAwait(false) && !omitHevc;
+        var hevc = await serverTakes().ConfigureAwait(false) && exclusion == null;
         var direct = allowDirect && SupportsDirect;
         if (!hevc && !direct) return Nothing;
         var limit = await limitKbps().ConfigureAwait(false);
@@ -80,13 +82,18 @@ public sealed class LiveHevcCapabilities(Func<Task<bool>> serverTakes, Func<Task
         says["max_height"] = MaxHeight;
         if (limit is > 0) says["max_bitrate"] = limit.Value * 1000L;
         else if (direct)
-            says["direct"] = new Dictionary<string, object?>
+        {
+            // Only a local decoder failure rules out direct HEVC, not a server-side rest.
+            var failedHere = exclusion?.UntilMs == long.MaxValue;
+            var formats = new Dictionary<string, object?>
             {
-                ["video_codecs"] = new[] { "h264", "hevc", "mpeg2video" },
+                ["video_codecs"] = failedHere ? new[] { "h264", "mpeg2video" } : new[] { "h264", "hevc", "mpeg2video" },
                 ["audio_codecs"] = new[] { "aac", "aac_latm", "ac3", "eac3", "mp2" },
-                ["dynamic_ranges"] = new[] { "hdr10", "hlg" },
-                ["interlaced"] = true,
             };
+            if (!failedHere) formats["dynamic_ranges"] = new[] { "hdr10", "hlg" };
+            formats["interlaced"] = true;
+            says["direct"] = formats;
+        }
         return says;
     }
 

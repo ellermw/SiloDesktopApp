@@ -21,6 +21,8 @@ public sealed class LiveDirectTransport(long firstTicks)
     private byte[] _tables = [];
     private readonly List<LiveDirectCut> _cuts = [];
     private long? _last, _cut;
+    private (int Offset, long Ticks, byte[] Tables)? _candidate;
+    private ulong _prefix;
     private long _frame = TicksPerSecond / 25;
     private readonly byte[] _cc = new byte[PacketSize + 104];
     private int _held;
@@ -31,7 +33,7 @@ public sealed class LiveDirectTransport(long firstTicks)
     public double End => EndTicks / (double)TicksPerSecond;
     public bool HasPicture => _last != null;
 
-    /// <summary>Offsets are into this batch of whole packets. The list is reused on the next call.</summary>
+    /// <summary>Offsets are relative to this batch, negative for a PES confirmed in a later batch. The list is reused.</summary>
     public IReadOnlyList<LiveDirectCut> Scan(ReadOnlySpan<byte> bytes)
     {
         _cuts.Clear();
@@ -63,6 +65,7 @@ public sealed class LiveDirectTransport(long firstTicks)
             }
             if (start)
             {
+                _candidate = null;
                 if (payload.Length < 9 || 9 + payload[8] > payload.Length) continue;
                 payload = payload[(9 + payload[8])..];
                 if (FirstPicture(packet) is { } pts)
@@ -73,37 +76,48 @@ public sealed class LiveDirectTransport(long firstTicks)
                     pts += (previous - pts + period / 2) & -period;
                     if (pts - previous is > 0 and <= TicksPerSecond / 10) _frame = pts - previous;
                     _last = Math.Max(previous, pts);
-                    // Every answer starts at a picture the server chose. Some muxers omit the
-                    // random_access_indicator but put parameter sets or an I picture in the PES.
-                    if (_cut == null || (pts - _cut >= TicksPerSecond * 0.95 &&
-                        (at >= 6 && (packet[5] & 0x40) != 0 || RandomAccess(payload))))
+                    if (_cut == null || pts - _cut >= TicksPerSecond * 0.95)
                     {
-                        _cut = pts;
-                        _cuts.Add(new(offset, pts / (double)TicksPerSecond, _tables));
+                        _candidate = (offset, pts, _tables);
+                        _prefix = ulong.MaxValue;
                     }
                 }
             }
+            // The server chooses the first picture. Later starts need a random access flag or
+            // an independent coded picture, which may follow many packets of SEI and headers.
+            if (_candidate is { } cut)
+            {
+                var indicated = _cut == null || at >= 6 && (packet[5] & 0x40) != 0;
+                var independent = indicated ? true : RandomAccess(payload);
+                if (independent == true)
+                {
+                    _cut = cut.Ticks;
+                    _cuts.Add(new(cut.Offset, cut.Ticks / (double)TicksPerSecond, cut.Tables));
+                }
+                if (independent != null) _candidate = null;
+            }
             if (!HasCaptions) Captions(payload);
         }
+        if (_candidate is { } pending)
+            _candidate = pending.Offset < int.MinValue + bytes.Length ? null : (pending.Offset - bytes.Length, pending.Ticks, pending.Tables);
         return _cuts;
     }
 
-    private bool RandomAccess(ReadOnlySpan<byte> bytes)
+    /// <summary>Null until the first coded picture, false if that picture needs a reference.</summary>
+    private bool? RandomAccess(ReadOnlySpan<byte> bytes)
     {
-        while (bytes.Length >= 4)
+        // Keep the low six elementary-stream bytes across packet boundaries, excluding TS headers.
+        var codec = Format?.Video;
+        foreach (var value in bytes)
         {
-            var prefix = bytes.IndexOf("\0\0\x01"u8);
-            if (prefix < 0 || prefix + 4 > bytes.Length) break;
-            bytes = bytes[(prefix + 3)..];
-            if (Format?.Video switch
-            {
-                0x1b => (bytes[0] & 31) is 5 or 7,
-                0x24 => (bytes[0] >> 1 & 63) is >= 16 and <= 21 or 32 or 33,
-                0x02 => bytes[0] is 0xb3 or 0xb8 || bytes[0] == 0 && bytes.Length >= 3 && (bytes[2] & 0x38) == 8,
-                _ => false,
-            }) return true;
+            _prefix = (_prefix << 8) | value;
+            if (codec == 0x02 && ((_prefix >> 16) & 0xffffffff) == 0x00000100)
+                return (value & 0x38) == 8; // MPEG-2 I picture
+            if ((_prefix & 0xffffff00) != 0x00000100) continue;
+            if (codec == 0x1b && (value & 31) is >= 1 and <= 5) return (value & 31) == 5;
+            if (codec == 0x24 && ((value >> 1) & 63) <= 31) return ((value >> 1) & 63) is >= 16 and <= 21;
         }
-        return false;
+        return null;
     }
 
     private void ProgramMap(ReadOnlySpan<byte> pmt)

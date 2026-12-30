@@ -45,6 +45,7 @@ public sealed class LiveSessionController
         public bool Direct { get; set; } = session.IsDirect;
         public CancellationTokenSource? Reading { get; set; }
         public bool RefusesHeld { get; set; }
+        public long RetryAtMs { get; set; }
         public bool NotHeld { get; set; }
         /// <summary>It may have ended, or its player failed, since it was last read: read before it is loaded again.</summary>
         public bool Suspect { get; set; }
@@ -287,7 +288,8 @@ public sealed class LiveSessionController
     /// </summary>
     /// <param name="noPicture">The form the player was given failed to show a picture.</param>
     /// <param name="directUnavailable">An older node did not recognize the direct stream route.</param>
-    public void PlayerFailed(bool noPicture = false, bool directUnavailable = false)
+    /// <param name="retryAtMs">The direct stream asked not to be reopened before this time.</param>
+    public void PlayerFailed(bool noPicture = false, bool directUnavailable = false, long retryAtMs = 0)
     {
         if (_held is not { } held || _target != held.ChannelId || State is not LivePlaying playing) return;
         if ((noPicture || directUnavailable) && (held.Direct || held.Session.IsHevc))
@@ -308,6 +310,7 @@ public sealed class LiveSessionController
                 return;
             }
         }
+        held.RetryAtMs = Math.Max(held.RetryAtMs, retryAtMs);
         held.Suspect = true;
         if (_paused)
         {
@@ -564,7 +567,8 @@ public sealed class LiveSessionController
         if (State is not LiveStarting starting || starting.ChannelId != mine.ChannelId)
             Set(new LiveStarting(mine.ChannelId, _clock.NowMs));
         // From its own start, not from when the viewer picked it.
-        if (_clock.NowMs - mine.SinceMs >= StartGiveUpMs)
+        var remaining = StartGiveUpMs - (_clock.NowMs - mine.SinceMs);
+        if (remaining <= 0)
         {
             Drop(mine);
             if (mine == _opening) _opening = null;
@@ -574,7 +578,7 @@ public sealed class LiveSessionController
             return;
         }
         Clear(Wait.Poll);
-        _timers[Wait.Poll] = _clock.After(HeldRead(mine) && !mine.NotHeld ? 0 : StartPollMs, () =>
+        _timers[Wait.Poll] = _clock.After(HeldRead(mine) && !mine.NotHeld ? 0 : Math.Min(StartPollMs, remaining), () =>
         {
             _timers.Remove(Wait.Poll);
             ReadAgain(mine);
@@ -618,13 +622,19 @@ public sealed class LiveSessionController
         Clear(Wait.Poll);
         var generation = _generation;
         var asked = _clock.NowMs;
+        var remaining = StartGiveUpMs - (asked - mine.SinceMs);
+        if (remaining <= 0)
+        {
+            Follow(mine);
+            return;
+        }
         var held = HeldRead(mine);
         bool Current() => generation == _generation && (mine == _opening || mine == _held);
-        if (held)
-            _timers[Wait.Poll] = _clock.After(Math.Max(0, StartGiveUpMs - (asked - mine.SinceMs)), () =>
-            {
-                if (Current()) Follow(mine);
-            });
+        // A plain GET can hang too, including after a node refused wait_seconds.
+        _timers[Wait.Poll] = _clock.After(remaining, () =>
+        {
+            if (Current()) Follow(mine);
+        });
         Read(mine, held ? StartWaitSeconds : null, next =>
         {
             if (!Current()) return;
@@ -815,7 +825,8 @@ public sealed class LiveSessionController
     {
         var generation = _generation;
         bool Current() => _held == held && generation == _generation;
-        Later(Wait.Recover, delayMs, () =>
+        askedMs = Math.Max(askedMs, held.RetryAtMs - _clock.NowMs);
+        Later(Wait.Recover, Math.Max(delayMs, askedMs), () =>
         {
             if (!Current()) return;
             Read(held, null, session =>

@@ -148,6 +148,13 @@ public sealed class LiveHevcCapabilitiesTests
         Assert.Contains("direct", all.Keys);
         Assert.DoesNotContain("quick_start", all.Keys);
         Assert.Equal(All, JsonSerializer.Serialize(await forms.ForStartAsync("a", allowDirect: false)));
+        forms.HevcFailed("a");
+        var retry = await forms.ForStartAsync("a");
+        Assert.DoesNotContain("video_codecs", retry.Keys);
+        var direct = Assert.IsType<Dictionary<string, object?>>(retry["direct"]);
+        Assert.Equal(["h264", "mpeg2video"], Assert.IsType<string[]>(direct["video_codecs"]));
+        Assert.DoesNotContain("dynamic_ranges", direct.Keys);
+        Assert.Contains("video_codecs", (await forms.ForStartAsync("b")).Keys);
         var limited = LiveHevcCapabilities.For(client, gate, static () => true);
         var capped = await limited.ForStartAsync("a");
         Assert.Contains("max_bitrate", capped.Keys);

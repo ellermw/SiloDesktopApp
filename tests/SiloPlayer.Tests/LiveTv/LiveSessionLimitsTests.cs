@@ -29,6 +29,25 @@ public sealed class LiveSessionLimitsTests
     }
 
     [Fact]
+    public void APlainReadAfterHeldReadRefusalStillHasTheOriginalDeadline()
+    {
+        var kit = new LiveKit(new DirectCapabilities { HoldsReads = true })
+        {
+            OnStart = (_, _, _) => Task.FromResult(Session("s", "starting")),
+        };
+        kit.OnRead = _ => kit.Reads.Count == 1 ? throw Problems.Of(422, "validation_failed")
+            : new TaskCompletionSource<TvPlaySession>().Task;
+        kit.Controller.Watch("ch-a");
+        kit.Clock.Advance(LiveSessionRules.StartGiveUpMs - 1);
+        Assert.Equal([10, null], kit.ReadOptions.Select(read => read.Wait));
+        Assert.False(kit.ReadOptions[1].Token.IsCancellationRequested);
+        kit.Clock.Advance(1);
+        Assert.True(kit.ReadOptions[1].Token.IsCancellationRequested);
+        Assert.Equal(["s"], kit.Stops);
+        Assert.Equal(LiveRefusalKind.Unavailable, kit.Refused.Refusal.Kind);
+    }
+
+    [Fact]
     public void AReadThatNeverAnswersCannotExtendTheStartDeadline()
     {
         var kit = new LiveKit(new DirectCapabilities { HoldsReads = true })

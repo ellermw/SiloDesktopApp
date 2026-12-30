@@ -14,6 +14,8 @@ public interface ILiveDirectRelay : ILiveRelay
 {
     Task<string> StartAsync() => Task.FromResult(Start());
     bool HasCaptions { get; }
+    /// <summary>Server-directed earliest retry, in wall-clock milliseconds, even if this relay is replaced.</summary>
+    long RetryAtMs => 0;
     void SetWindow(double seconds);
     /// <summary>A new local file at the requested media time. Null asks the server for live again.</summary>
     string PlayAt(double? seconds);
@@ -28,9 +30,9 @@ public interface ILiveDirectRelay : ILiveRelay
 internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
 {
     private const int Block = 64 * 1024;
-    // Only unsent bytes are queued, even with rewind switched off. A slow player cannot stop ingest.
+    // A slow reader can catch up from disk. For unsaved bytes, bound the queue by backpressure.
     private const int InFlight = 4 * 1024 * 1024;
-    private sealed record Batch(long Offset, byte[] Data, double End, long Run);
+    private sealed record Batch(long Offset, byte[] Data, double End, long Run, bool Stored);
     private sealed class Input(string path, double? seconds)
     {
         public string Path { get; } = path;
@@ -60,11 +62,14 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
     private readonly object _data = new();
     private readonly Queue<Batch> _sending = [];
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource? _room;
     private CancellationTokenSource? _reading;
     private LiveDirectRewind? _rewind;
     private long _next;
     private long _ticks = (long)(LiveTimelineMap.FirstStart * TicksPerSecond);
     private double _seconds, _holdBack, _announced;
+    private long? _lastMediaAt;
+    private long _retryAtMs;
     private volatile LiveWindow? _window;
     private volatile bool _captions;
     private readonly object _delivered = new();
@@ -88,6 +93,7 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
     public event Action<ILiveRelay, LiveRelayEvent>? Raised;
     public Task Stopped => _stopped.Task;
     public bool HasCaptions => _captions;
+    public long RetryAtMs => Interlocked.Read(ref _retryAtMs);
     public LiveWindow? Window => _window;
     public long PicturesSent => Interlocked.Read(ref _pictures);
     public LivePictureDelivery PictureDelivery { get { lock (_delivered) return _delivery; } }
@@ -188,6 +194,8 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
             var buffer = new byte[Block];
             var output = new ArrayBufferWriter<byte>(Block + 188);
             long run = 0;
+            var failures = 0;
+            TimeSpan Backoff() => TimeSpan.FromMilliseconds(500 << Math.Min(failures++, 2));
             while (!ct.IsCancellationRequested)
             {
                 using var reading = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -208,10 +216,19 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                         case HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented:
                             Raise(LiveRelayEvent.DirectUnavailable);
                             return;
-                        case HttpStatusCode.ServiceUnavailable:
+                        case HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests:
+                        case var status when (int)status is >= 500 and < 600:
                             var after = response.Headers.RetryAfter;
-                            var delay = after?.Delta ?? (after?.Date - _time.GetUtcNow()) ?? TimeSpan.FromSeconds(1);
-                            await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.FromSeconds(1), _time, token).ConfigureAwait(false);
+                            var utc = _time.GetUtcNow();
+                            var asked = after?.Delta ?? (after?.Date - utc);
+                            var delay = Backoff();
+                            if (asked is { } wait && wait > TimeSpan.Zero)
+                            {
+                                delay = TimeSpan.FromMilliseconds(Math.Min(wait.TotalMilliseconds, LiveSessionRules.UnavailableGiveUpMs));
+                                Interlocked.Exchange(ref _retryAtMs, utc.Add(delay).ToUnixTimeMilliseconds());
+                            }
+                            // A new local input must not shorten a server-directed wait.
+                            await Task.Delay(delay, _time, ct).ConfigureAwait(false);
                             continue;
                         case HttpStatusCode.OK: break;
                         default:
@@ -223,6 +240,8 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                     var media = new LiveDirectTransport(first);
                     var retimer = new LiveTsRetimer(null, stamp => first - stamp);
                     var began = _time.GetTimestamp();
+                    long? burstStart = null;
+                    double carried = 0;
                     run++;
                     while (true)
                     {
@@ -230,6 +249,7 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                         var count = await body.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
                         idle.CancelAfter(Timeout.InfiniteTimeSpan);
                         if (count == 0) break;
+                        failures = 0;
                         output.ResetWrittenCount();
                         retimer.Write(buffer.AsSpan(0, count), output);
                         if (retimer.Failed)
@@ -253,15 +273,24 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                             }
                             format = program;
                         }
-                        var elapsed = _time.GetElapsedTime(began).TotalSeconds;
+                        var received = _time.GetTimestamp();
+                        Task? room;
                         lock (_data)
                         {
                             token.ThrowIfCancellationRequested();
                             _ticks = media.EndTicks;
-                            // What arrived faster than live is the source's buffer. Never skip to the
-                            // last few seconds of a burst. Retain it through an automatic redial.
-                            if (elapsed <= 10) _holdBack = Math.Max(_holdBack, (_ticks - first) / (double)TicksPerSecond - elapsed);
-                            Append(output.WrittenSpan, cuts, media.End, run);
+                            // An automatic redial appends its burst to the previous one, less the
+                            // time playback could consume while the source was away.
+                            if (burstStart == null)
+                            {
+                                burstStart = received;
+                                var gap = _lastMediaAt is { } last ? _time.GetElapsedTime(last, received).TotalSeconds : 0;
+                                carried = _holdBack = Math.Max(0, _holdBack - gap);
+                            }
+                            var elapsed = _time.GetElapsedTime(burstStart.Value, received).TotalSeconds;
+                            if (elapsed <= 10) _holdBack = Math.Max(_holdBack, carried + (_ticks - first) / (double)TicksPerSecond - elapsed);
+                            _lastMediaAt = received;
+                            room = Append(output.WrittenSpan, cuts, media.End, run);
                         }
                         if (media.HasCaptions && !_captions)
                         {
@@ -273,12 +302,15 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                             _announced = media.End;
                             Raise(LiveRelayEvent.Advanced);
                         }
+                        if (room != null) await room.WaitAsync(token).ConfigureAwait(false);
                     }
                     // A partial last packet belongs to the old body. The new one starts with fresh tables.
                 }
                 catch (Exception error) when (error is OperationCanceledException or IOException or HttpRequestException)
                 {
-                    if (reading.IsCancellationRequested) continue;
+                    // An idle timeout, broken read or failed connection is not an empty program.
+                    if (!reading.IsCancellationRequested) await Task.Delay(Backoff(), _time, ct).ConfigureAwait(false);
+                    continue;
                 }
                 finally { lock (_data) _reading = null; }
 
@@ -291,23 +323,50 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                     Raise(LiveRelayEvent.NoPicture);
                     return;
                 }
+                await Task.Delay(TimeSpan.FromMilliseconds(500), _time, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception) { Raise(LiveRelayEvent.NoPicture); }
     }
 
-    private void Append(ReadOnlySpan<byte> bytes, IReadOnlyList<LiveDirectCut> cuts, double end, long run)
+    private Task? Append(ReadOnlySpan<byte> bytes, IReadOnlyList<LiveDirectCut> cuts, double end, long run)
     {
         var seconds = Volatile.Read(ref _seconds);
         if (seconds > 0) _rewind ??= new(_directory());
         _rewind?.Append(_next, bytes, cuts, end, seconds);
-        _sending.Enqueue(new(_next, bytes.ToArray(), end, run));
+        _sending.Enqueue(new(_next, bytes.ToArray(), end, run, _rewind?.FirstOffset <= _next));
         _next += bytes.Length;
-        while (_sending.Count > 1 && _next - _sending.Peek().Offset > InFlight) _sending.Dequeue();
         NoteWindow();
         _changed.TrySetResult();
         _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        while (_sending.TryPeek(out var head) && _next - head.Offset >= InFlight)
+        {
+            if (!head.Stored)
+            {
+                _room = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return _room.Task;
+            }
+            _sending.Dequeue();
+        }
+        return null;
+    }
+
+    private void ReleaseRoom()
+    {
+        _room?.TrySetResult();
+        _room = null;
+    }
+
+    private long OpenLive()
+    {
+        // Only the pump may redial. Let it dispose the old response first.
+        _sending.Clear();
+        ReleaseRoom();
+        _holdBack = 0;
+        _lastMediaAt = null;
+        if (!_first.TrySetResult() && _reading != null) _ = _reading.CancelAsync();
+        return _next;
     }
 
     private void NoteWindow()
@@ -375,20 +434,16 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                 token.ThrowIfCancellationRequested();
                 if (input.Seconds is { } at && Volatile.Read(ref _seconds) > 0 && _rewind?.At(at) is { } saved)
                     (offset, tables) = saved;
-                else
-                {
-                    // A new live request is a deliberate handover. Cancel the old response and let
-                    // the one pump dispose it and redial. A seek never takes this path.
-                    offset = _next;
-                    _sending.Clear();
-                    _holdBack = 0;
-                    if (!_first.TrySetResult() && _reading != null) _ = _reading.CancelAsync();
-                }
+                else offset = OpenLive();
             }
-            if (tables != null) await stream.WriteAsync(tables, token).ConfigureAwait(false);
             var buffer = new byte[Block];
             while (!token.IsCancellationRequested)
             {
+                if (tables != null)
+                {
+                    await stream.WriteAsync(tables, token).ConfigureAwait(false);
+                    tables = null;
+                }
                 Task? more = null;
                 Batch? batch = null;
                 var size = 0;
@@ -402,12 +457,25 @@ internal sealed class LiveDirectRelay : ILiveDirectRelay, IDisposable
                     }
                     else if (offset < _next && Volatile.Read(ref _seconds) > 0)
                         size = _rewind?.Read(offset, buffer) ?? 0;
+                    if (!_sending.TryPeek(out var head) || _next - head.Offset < InFlight) ReleaseRoom();
                     if (batch == null && size == 0)
                     {
-                        // The paused reader can have fallen off a shortened window. Never pin it.
-                        if (_sending.TryPeek(out var head)) { offset = head.Offset; continue; }
-                        offset = _next;
-                        more = _changed.Task;
+                        if (offset == _next) more = _changed.Task;
+                        else
+                        {
+                            // A paused reader outlived its saved bytes. Never splice in the middle
+                            // of a PES or count skipped media as consecutive picture delivery.
+                            if (Volatile.Read(ref _seconds) > 0 && _rewind?.At(double.NegativeInfinity) is { } first && first.Offset > offset)
+                                (offset, tables) = first;
+                            else offset = OpenLive();
+                            lock (_delivered)
+                            {
+                                _sent = _ticks / (double)TicksPerSecond;
+                                _delivery = default;
+                                Interlocked.Exchange(ref _pictures, 0);
+                            }
+                            continue;
+                        }
                     }
                 }
                 if (more != null)

@@ -904,7 +904,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         // A paused picture stays as it is, and Play goes on from it.
         if (_paused) load.Over = true;
         else DropPicture();
-        _controller.PlayerFailed(noPicture, directUnavailable);
+        _controller.PlayerFailed(noPicture, directUnavailable, (load.Relay as ILiveDirectRelay)?.RetryAtMs ?? 0);
         Publish();
     }
 
@@ -1014,8 +1014,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_following)
         {
             // Far behind after stalls that added up, or no longer held at all.
-            if (now.At < window.Start - slack) GoLive();
-            else if (!_refill.Active && now.End - now.At > LiveFollow.For(window.Segment, window.HoldBack).Lost) JumpToLive();
+            // A direct follower reads its own buffered input. Without a store, Start is
+            // just the nominal live point, not a boundary on what the decoder still has.
+            if (!window.Direct && now.At < window.Start - slack) GoLive();
+            else if (!_refill.Active && now.End - now.At > LiveFollow.For(window.Segment, window.HoldBack).Lost &&
+                (!window.Direct || MayReload())) JumpToLive();
         }
         else if (now.LiveNow - now.At < 1)
         {

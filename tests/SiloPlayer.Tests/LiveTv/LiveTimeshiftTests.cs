@@ -63,6 +63,47 @@ public sealed class LiveTimeshiftTests
     }
 
     [Fact]
+    public void WithoutRewindTheFirstPictureCanBeLateAndTheSecondStallKeepsItsRefill()
+    {
+        var kit = ChannelKit.WithDirect(rewind: 0);
+        kit.Player.Start("a");
+        kit.Clock.Advance(3000);
+        var direct = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        direct.Window = new(32, 40, 1, 8, true) { Direct = true };
+        kit.Screen.Position = 29;
+        kit.Show();
+        kit.Play(1);
+        Assert.Empty(direct.Opened);
+        kit.Player.OnBuffering(true);
+        kit.Clock.Advance(500);
+        kit.Player.OnBuffering(false);
+        kit.Play(1);
+        kit.Player.OnBuffering(true);
+        kit.Clock.Flush();
+        Assert.Contains("refill 5", kit.Screen.Told);
+        direct.Window = new(39, 47, 1, 8, true) { Direct = true };
+        kit.Clock.Advance(5000);
+        kit.Player.OnBuffering(false);
+        kit.Play(1);
+        Assert.Empty(direct.Opened);
+        Assert.Single(kit.Relays);
+    }
+
+    [Fact]
+    public void AutomaticLiveRedialsAreBoundedWhenDirectKeepsFallingFarBehind()
+    {
+        var kit = ChannelKit.WithDirect(rewind: 0).On("a");
+        var direct = Assert.IsType<ChannelKit.DirectRelay>(kit.Last);
+        for (var i = 0; i < 6; i++)
+        {
+            direct.Window = new(60, 68, 1, 8, true) { Direct = true };
+            kit.Play(0.5);
+            kit.Show();
+        }
+        Assert.Equal(3, direct.Opened.Count);
+    }
+
+    [Fact]
     public void WithoutRewindDirectResumesAtLiveAndNeverOpensAnEarlierPiece()
     {
         var kit = ChannelKit.WithDirect(rewind: 0).On("a");

@@ -31,6 +31,7 @@ internal sealed class LiveDirectRewind(string directory, long maximumBytes = Liv
     // Directory entries on Windows may still report zero bytes until the last open handle closes.
     internal long LengthOnDisk => _pieces.Sum(piece => RandomAccess.GetLength(piece.File));
     internal int Count => _pieces.Count;
+    internal long? FirstOffset => _pieces.First?.Value.Offset;
     // The last piece is still open. It is readable on the way back up to the live stream.
     internal double? Start => Count > 1 ? _pieces.First!.Value.Start : null;
 
@@ -63,14 +64,39 @@ internal sealed class LiveDirectRewind(string directory, long maximumBytes = Liv
             var from = 0;
             foreach (var cut in cuts)
             {
+                if (cut.Seconds < end - seconds) continue;
+                if (cut.Offset < 0)
+                {
+                    // The coded picture confirmed a PES that began in an earlier write.
+                    Split(offset + cut.Offset, cut);
+                    continue;
+                }
                 Write(bytes[from..cut.Offset]);
                 from = cut.Offset;
-                if (cut.Seconds < end - seconds) continue;
                 Open(offset + from, cut);
             }
             Write(bytes[from..]);
         }
         catch (Exception error) when (DiskError(error)) { Dispose(); }
+    }
+
+    private void Split(long offset, LiveDirectCut cut)
+    {
+        if (_pieces.Last?.Value is not { } piece || offset < piece.Offset) return;
+        var keep = (int)(offset - piece.Offset);
+        if (keep >= piece.Length) return;
+        var prefix = new byte[piece.Length - keep];
+        for (var at = 0; at < prefix.Length;)
+        {
+            var read = RandomAccess.Read(piece.File, prefix.AsSpan(at), keep + at);
+            if (read == 0) return;
+            at += read;
+        }
+        RandomAccess.SetLength(piece.File, keep);
+        piece.Length = keep;
+        Bytes -= prefix.Length;
+        Open(offset, cut);
+        Write(prefix);
     }
 
     private void Open(long offset, LiveDirectCut cut)
