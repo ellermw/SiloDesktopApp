@@ -352,7 +352,11 @@ public partial class PlaybackManager
             }
             if (_viewerAudio == null) return null;
             var desired = _viewerAudio;
-            return (WatchDetail?.Versions.FirstOrDefault(v => v.FileId == fileId)?.AudioTracks ?? [])
+            var tracks = WatchDetail?.Versions.FirstOrDefault(v => v.FileId == fileId)?.AudioTracks ?? [];
+            // The very same track first: a position tells identical tracks apart, and is all a track without a language has.
+            if (AudioPickPosition.On(WatchDetail?.Versions.FirstOrDefault(v => v.FileId == _viewerAudioFile)?.AudioTracks ?? [], tracks, _viewerAudioIndex) is { } carried)
+                return carried;
+            return tracks
                 .Select((track, index) => (Track: track, Index: index))
                 .Where(t => SameLanguage(t.Track.Language, desired.Language) &&
                     IsCommentary(t.Track) == IsCommentary(desired))
