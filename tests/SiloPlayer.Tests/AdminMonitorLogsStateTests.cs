@@ -74,6 +74,20 @@ public sealed class AdminMonitorLogsStateTests
         Assert.Equal(0, summary.AuditCount);
     }
 
+    [Fact]
+    public void PlaybackSummaryMatchesTheTrimmedSessionSentToBothStreams()
+    {
+        var app = Entry("1") with { PlaybackSessionId = "p", Component = "ffmpeg", NodeId = "node-a" };
+        var audit = new LogsAuditEntry { PlaybackSessionId = "p", Timestamp = app.Timestamp.AddSeconds(1) };
+        var summary = LogsPlaybackSummary.From(" p ", [app], [audit]);
+        Assert.Equal(1, summary.ApplicationCount);
+        Assert.Equal(1, summary.FFmpegCount);
+        Assert.Equal(1, summary.AuditCount);
+        Assert.Equal(app.Timestamp, summary.FirstSeen);
+        Assert.Equal(audit.Timestamp, summary.LastSeen);
+        Assert.Equal(["node-a"], summary.Nodes);
+    }
+
     // Official #7198: a list that has not arrived is not an empty one.
     [Fact]
     public void PlaybackSummaryTellsAnUnloadedListFromAnEmptyOne()

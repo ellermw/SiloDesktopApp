@@ -152,8 +152,10 @@ public sealed class AdminMonitorLogsStreamTests
     }
 
     // Official #7198.
-    [Fact]
-    public async Task ChangingTheTabKeepsTheOtherStreamsLoadedRowsForTheSameFiltersOnly()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangingTheTabKeepsTheOtherStreamsLoadedRowsForTheSameFiltersOnly(bool fromControls)
     {
         using var kit = AdminMonitorKit.Create();
         using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
@@ -173,7 +175,8 @@ public sealed class AdminMonitorLogsStreamTests
         Assert.False(controller.State.RowsLoaded);
         await app.Frames.Writer.WriteAsync("""{"type":"snapshot","stream":"app","entries":[{"id":1,"timestamp":"2026-11-14T12:00:00Z","level":"info","component":"ffmpeg","message":"one","playback_session_id":"p"}]}""");
         await WaitFor(controller, () => controller.State.RowsLoaded);
-        _ = controller.SelectAsync("audit", query, false);
+        var tabQuery = fromControls ? query with { RequestId = "", Message = "", Level = "", Component = "", Method = "", Action = "" } : query;
+        _ = controller.SelectAsync("audit", tabQuery, false);
         var audit = await Next();
         Assert.Equal(["1"], controller.State.OtherAppRows!.Select(row => row.Id));
         Assert.Empty(controller.State.AppRows);

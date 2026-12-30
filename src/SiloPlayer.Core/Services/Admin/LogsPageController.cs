@@ -83,7 +83,9 @@ public sealed class LogsPageController : IDisposable
                 _history.Clear(); _app.Clear(); _audit.Clear();
                 // Changing only the tab keeps what the other stream had shown, so the playback summary can still count it (official #7198).
                 var before = _state;
-                var sameFilters = ReferenceEquals(owner, before.Owner) && !before.History && before.Query == query;
+                // Absent route values and blank controls produce the same requests.
+                var sameFilters = ReferenceEquals(owner, before.Owner) && !before.History &&
+                    before.Query.ToQuery("app") == query.ToQuery("app") && before.Query.ToQuery("audit") == query.ToQuery("audit");
                 _state = new()
                 {
                     Owner = owner, Selection = attempt, Stream = stream, Query = query, Connection = "connecting", Loading = true,

@@ -120,6 +120,7 @@ public sealed record LogsPlaybackSummary(int? ApplicationCount, int? FFmpegCount
 
     public static LogsPlaybackSummary From(string session, IEnumerable<LogsOperationalEntry>? app, IEnumerable<LogsAuditEntry>? audit)
     {
+        session = session.Trim();
         var matchingApp = app?.Where(row => row.PlaybackSessionId == session).ToArray();
         var matchingAudit = audit?.Where(row => row.PlaybackSessionId == session).ToArray();
         var rows = (matchingApp ?? []).Cast<LogsEntry>().Concat(matchingAudit ?? []).ToArray();
