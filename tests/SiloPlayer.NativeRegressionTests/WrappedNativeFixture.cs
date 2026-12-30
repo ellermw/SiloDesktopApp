@@ -14,7 +14,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Wrapped;
-using SiloPlayer.Views.Wrapped;
+using SiloPlayer.Views.WrappedStory;
 using Windows.System;
 using Wire = WrappedFixtureData.Wire;
 

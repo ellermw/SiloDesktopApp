@@ -6,9 +6,9 @@ using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services.Wrapped;
 using Windows.System;
-using static SiloPlayer.Views.Wrapped.WrappedUi;
+using static SiloPlayer.Views.WrappedStory.WrappedUi;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 // The twelve months (official WrappedHighlights.tsx, Rhythm): where they have titles, a bar chooses the month shown above them.
 internal sealed partial class WrappedSceneFactory

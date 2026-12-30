@@ -13,7 +13,7 @@ using Windows.UI.Text;
 
 using Path = Microsoft.UI.Xaml.Shapes.Path;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>The story's colours, text and controls (official <c>wrappedBrand.css</c>): the mark's three colours, over the app's own theme.</summary>
 internal static class WrappedUi

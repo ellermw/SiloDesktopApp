@@ -13,9 +13,9 @@ using SiloPlayer.Core.Services.Wrapped;
 using SiloPlayer.Services;
 using Windows.System;
 using Windows.UI.Core;
-using static SiloPlayer.Views.Wrapped.WrappedUi;
+using static SiloPlayer.Views.WrappedStory.WrappedUi;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>Whose year a story tells: the profile's own, or the whole server's.</summary>
 public abstract class WrappedStorySource
@@ -364,7 +364,7 @@ public sealed partial class WrappedStoryView : UserControl
         _stage.Children.Add(frame);
         AutomationProperties.SetName(_stage, scene?.Body.Heading ?? "");
         if (focused) Focus(FocusState.Programmatic);
-        if (scene != null && enter) DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ReadAhead(m));
+        if (scene != null && enter) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => ReadAhead(m));
     }
 
     private WrappedSceneFactory Factory(WrappedMetrics m, bool enter, WrappedScene? scene) => new(m, _artwork, enter, _memory)

@@ -6,7 +6,7 @@
     xmlns:helpers="using:SiloPlayer.Helpers"
     xmlns:controls="using:SiloPlayer.Controls"
     xmlns:models="using:SiloPlayer.Core.Models.Home"
-    xmlns:wrapped="using:SiloPlayer.Views.Wrapped"
+    xmlns:wrapped="using:SiloPlayer.Views.WrappedStory"
     Background="{StaticResource AppBackgroundBrush}"
     SizeChanged="Page_SizeChanged">
 

@@ -5,7 +5,7 @@ using Windows.Foundation;
 
 using Path = Microsoft.UI.Xaml.Shapes.Path;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>The film reel (official <c>WrappedReel.tsx</c>), drawn on 600 units: only the spool turns, once, after the scene has settled.</summary>
 internal sealed class WrappedReel : Canvas

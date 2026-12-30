@@ -12,7 +12,7 @@ using SiloPlayer.Core.Services.Wrapped;
 using Windows.Foundation;
 using Windows.UI;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>
 /// The ticket (official <c>wrappedCard.ts</c>, whose coordinates these are): 2000 by 1125, or 1080 by 1350 for a narrow window. The

@@ -5,7 +5,7 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Wrapped;
 using SiloPlayer.Services;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>What the invitation asks of the page and the window it waits in.</summary>
 public sealed class WrappedInvitationPlace

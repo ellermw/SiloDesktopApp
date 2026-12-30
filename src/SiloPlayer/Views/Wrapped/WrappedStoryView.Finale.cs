@@ -3,9 +3,9 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Wrapped;
-using static SiloPlayer.Views.Wrapped.WrappedUi;
+using static SiloPlayer.Views.WrappedStory.WrappedUi;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 // The last scene (official WrappedFinale.tsx): the ticket as a picture, which can be saved. What is shown is what is saved.
 public sealed partial class WrappedStoryView

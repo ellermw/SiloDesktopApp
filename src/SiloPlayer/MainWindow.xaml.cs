@@ -1455,7 +1455,7 @@ public sealed partial class MainWindow : Window
     private async void GlobalSearchAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (Views.Wrapped.WrappedOverlay.IsAnyOpen) return;
+        if (Views.WrappedStory.WrappedOverlay.IsAnyOpen) return;
         await ToggleGlobalSearchAsync();
     }
 
@@ -2565,7 +2565,7 @@ public sealed partial class MainWindow : Window
         Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
         Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
-        args.Handled = Views.Wrapped.WrappedOverlay.IsAnyOpen || TryHandleShellBack();
+        args.Handled = Views.WrappedStory.WrappedOverlay.IsAnyOpen || TryHandleShellBack();
     }
 
     private void RootGrid_PointerPressed(
@@ -2828,7 +2828,7 @@ public sealed partial class MainWindow : Window
         Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
         Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (!_playerService.IsAudiobook || _playerService.State == PlayerState.Idle || Views.Wrapped.WrappedOverlay.IsAnyOpen)
+        if (!_playerService.IsAudiobook || _playerService.State == PlayerState.Idle || Views.WrappedStory.WrappedOverlay.IsAnyOpen)
             return;
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Content.XamlRoot);
         if (focused is TextBox or PasswordBox or ComboBox)

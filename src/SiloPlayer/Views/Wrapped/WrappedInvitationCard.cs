@@ -4,9 +4,9 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Core.Services.Wrapped;
 using SiloPlayer.Services;
-using static SiloPlayer.Views.Wrapped.WrappedUi;
+using static SiloPlayer.Views.WrappedStory.WrappedUi;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>What the seasonal card says, worded when it is drawn.</summary>
 public sealed record WrappedInvitationText(string Title, string Description, string Watch)

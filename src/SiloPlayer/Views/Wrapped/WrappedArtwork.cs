@@ -7,7 +7,7 @@ using SiloPlayer.Converters;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Helpers;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>
 /// The story's pictures, read as the cards read theirs and kept while the story is open, so a scene seen again, or resized, has

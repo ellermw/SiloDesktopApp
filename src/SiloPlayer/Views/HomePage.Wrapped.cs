@@ -1,4 +1,4 @@
-using SiloPlayer.Views.Wrapped;
+using SiloPlayer.Views.WrappedStory;
 
 namespace SiloPlayer.Views;
 

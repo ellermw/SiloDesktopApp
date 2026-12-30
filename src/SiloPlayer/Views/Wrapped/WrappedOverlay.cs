@@ -9,7 +9,7 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>
 /// The whole window for a story, or a card over the dimmed page. It holds the focus while it is open and gives it back, and it

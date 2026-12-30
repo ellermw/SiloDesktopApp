@@ -5,7 +5,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services.Wrapped;
 using SiloPlayer.Services;
 
-namespace SiloPlayer.Views.Wrapped;
+namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>
 /// The button that opens a recap (official <c>WrappedLauncher.tsx</c>). It stays away until the server has said that this profile
