@@ -635,6 +635,10 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         public Thickness RowMargin => Row.Enabled ? new(0) : new(0, 6, 0, 6);
         public double MenuWidth => Layout.Narrow ? 44 : 36;
         public double TitleMaxWidth => Layout.TitleRoom;
+        /// <summary>The server's own titles differ at the end, so they wrap; a name someone typed is cut (official #6878).</summary>
+        private bool ServerTitle => !string.IsNullOrEmpty(Row.TitleKey);
+        public TextWrapping TitleWrapping => ServerTitle ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        public int TitleMaxLines => ServerTitle ? SiloPlayer.Core.Localization.SectionTitles.WrappedLines : 1;
         private string TitleCountSuffix => AdminHomeSectionsKinds.HoldsCollections(Row.SectionType) || Row.ItemLimit <= 0 ? ""
             // An On Now row shows channels, at most one read's worth.
             : Row.SectionType == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind ? AdminHomeSectionsDescription.ChannelCount(Math.Min(Row.ItemLimit, SiloPlayer.Core.Services.HomeOnNow.HomeOnNowSource.MostShown))
@@ -649,7 +653,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         private void FillCollapsed(Border host)
         {
             if (Row.Enabled) { host.Child = null; _collapsedKey = null; return; }
-            var typed = string.IsNullOrEmpty(Row.TitleKey);
+            var typed = !ServerTitle;
             var words = AdminHomeSectionsDescription.CollapsedText();
             var key = (typed, Title, words);
             if (key == _collapsedKey && host.Child != null) return;
@@ -658,6 +662,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
             var name = Part(Title);
             name.FontWeight = FontWeights.SemiBold; name.Foreground = AdminHomeSectionsUi.Solid(AdminMonitorUi.Foreground, .8);
             if (typed) name.TextReadingOrder = TextReadingOrder.DetectFromContent;
+            else { name.TextWrapping = TextWrapping.Wrap; name.MaxLines = SiloPlayer.Core.Localization.SectionTitles.WrappedLines; }
             var rest = Part(words); rest.Foreground = AdminHomeSectionsUi.Themed("SecondaryTextBrush");
             var line = new AdminPriorityLine(name, rest, firstKept: true);
             AutomationProperties.SetName(line, Title + words);

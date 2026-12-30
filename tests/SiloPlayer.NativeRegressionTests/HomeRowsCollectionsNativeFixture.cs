@@ -179,6 +179,9 @@ internal static class HomeRowsCollectionsNativeFixture
 
     // ── Settings > Home Screen: the row list ──────────────────────────────────────────────────────────────────────────────
 
+    private const string LongLibrary = "Documentaries, Concert Films and Restored Classics from the Family Archive (Second Floor Shelf, Digitized Copies)";
+    private const string LongTyped = "My very long shelf name that nobody would ever type but somebody did, with enough words to run past the end of any row in this list";
+
     private static async Task SettingsRowsAsync(StackPanel parent, int width)
     {
         var page = new SettingsPage { Width = 400, Height = 100, Opacity = 0 };
@@ -197,14 +200,20 @@ internal static class HomeRowsCollectionsNativeFixture
                 new SettingsSectionEntry { Id = "s2", SectionType = "recently_added", Title = "Recently Added", ItemLimit = 20, Position = 1, Config = [] },
                 new SettingsSectionEntry { Id = "own-1", SectionType = "collection_posters", Title = "My shelves", ItemLimit = 20, IsCustom = true, Customized = true, Position = 2, Config = Refs("mcu", "pixar", "ghibli") },
                 new SettingsSectionEntry { Id = "own-2", SectionType = "collection", Title = "Pixar picks", ItemLimit = 20, IsCustom = true, Customized = true, Position = 3, Config = new() { ["library_collection_id"] = "pixar" } },
+                // Official #6878: the server's title differs from its neighbours only at the end, so it wraps; a typed name is cut.
+                new SettingsSectionEntry { Id = "s3", SectionType = "recently_added", Title = "Recently Added in " + LongLibrary, TitleKey = "home.section.recentlyAddedIn", TitleArgs = new() { ["library"] = LongLibrary }, ItemLimit = 20, Position = 4, Config = [] },
+                new SettingsSectionEntry { Id = "own-3", SectionType = "collection", Title = LongTyped, ItemLimit = 20, IsCustom = true, Customized = true, Position = 5, Config = new() { ["library_collection_id"] = "pixar" } },
             };
             foreach (var entry in entries) list.Children.Add((Border)build.Invoke(page, [entry])!);
             await Task.Delay(300); surface.UpdateLayout();
             var texts = All<TextBlock>(list).Select(text => text.Text).ToList();
-            Check(texts.Count(text => text == "Server") == 2, "the server's own rows were not tagged Server: " + string.Join("|", texts));
-            Check(texts.Count(text => text == "Yours") == 2, "the profile's own rows were not tagged Yours");
+            Check(texts.Count(text => text == "Server") == 3, "the server's own rows were not tagged Server: " + string.Join("|", texts));
+            Check(texts.Count(text => text == "Yours") == 3, "the profile's own rows were not tagged Yours");
             Check(texts.Contains("3 collections") && !texts.Any(text => text.StartsWith("3 collections ·")), "a row of collections named a title limit or did not count its collections");
             Check(texts.Contains("A collection · 20 titles"), "an ordinary row lost its title limit");
+            var longServer = All<TextBlock>(list).Single(text => text.Text == "Recently Added in " + LongLibrary); var longTyped = All<TextBlock>(list).Single(text => text.Text == LongTyped);
+            Check(!longServer.IsTextTrimmed && longServer.ActualHeight > longTyped.ActualHeight * 1.5, $"at {width} the server's long title is not shown in full on several lines ({longServer.ActualHeight:0} against {longTyped.ActualHeight:0})");
+            Check(longTyped.IsTextTrimmed && longTyped.MaxLines == 1, $"at {width} a long typed name is not cut to one line");
             await Capture(surface, $"settings-home-rows-origin-{width}.png");
         }
         finally { parent.Children.Remove(surface); parent.Children.Remove(page); }

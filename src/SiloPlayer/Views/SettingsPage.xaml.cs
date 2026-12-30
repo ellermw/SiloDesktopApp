@@ -3529,7 +3529,16 @@ _webhookPlexAuthCts?.Cancel();
             heading.Inlines.Add(new Run { Text = " " + sentence, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
             title.Children.Add(heading);
         }
-        else title.Children.Add(new TextBlock { Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        else
+        {
+            var serverTitle = SiloPlayer.Core.Localization.SectionTitles.IsServerTitle(section);
+            title.Children.Add(new TextBlock
+            {
+                Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = serverTitle ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                MaxLines = serverTitle ? SiloPlayer.Core.Localization.SectionTitles.WrappedLines : 1,
+            });
+        }
         if (section.Featured) title.Children.Add(BuildHomeSectionBadge(L("web.home.rows.line.heroBanner", "Hero banner"), true));
         // Official #4702: every row says whose it is, the server's or this profile's own.
         title.Children.Add(SiloPlayer.Controls.RowOriginBadge.Create(SiloPlayer.Core.Services.HomeRowCollections.OriginOf(section.IsCustom)));
