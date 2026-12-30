@@ -45,13 +45,18 @@ public sealed class PlaybackCloseLifecycleSourceTests
     {
         var player = Source("Services", "PlayerService.cs");
         var ensure = Between(player, "private void EnsureMpvInitialized()", "private void SendThemeToOsc()");
-        var build = ensure.IndexOf("_videoWindow = new MpvVideoWindow();", StringComparison.Ordinal);
-        var initialize = ensure.IndexOf("_mpv.InitializeWithWindow(", StringComparison.Ordinal);
-        var reset = ensure.LastIndexOf("ResetFailedMpvInitialization();", StringComparison.Ordinal);
-        Assert.True(build >= 0 && initialize > build && reset > initialize);
-        var handler = ensure[ensure.LastIndexOf("catch", reset, StringComparison.Ordinal)..];
-        Assert.Contains("throw;", handler[..handler.IndexOf("try", StringComparison.Ordinal)]);
-        Assert.True(ensure.LastIndexOf("try", build, StringComparison.Ordinal) >= 0, "Window and player creation must sit inside the guarded block.");
+        var publication = Between(ensure, "lock (_mpvLifecycleGate)", "\n        }");
+        Assert.Contains("_videoWindow = video = new MpvVideoWindow();", publication);
+        Assert.Contains("_mpv = player = new MpvPlayer();", publication);
+
+        var startup = ensure[ensure.IndexOf("lock (_mpvLifecycleGate)", StringComparison.Ordinal)..];
+        var guarded = Between(startup, "try", "\n        }");
+        var create = guarded.IndexOf("video.Create(", StringComparison.Ordinal);
+        var initialize = guarded.IndexOf("player.InitializeWithWindow(", StringComparison.Ordinal);
+        Assert.True(create >= 0 && initialize > create, "Window and player initialization must sit inside the guarded block.");
+        var handler = Between(startup, "catch", "\n        }");
+        var reset = handler.IndexOf("ResetFailedMpvInitialization();", StringComparison.Ordinal);
+        Assert.True(reset >= 0 && handler.IndexOf("throw;", StringComparison.Ordinal) > reset);
     }
 
     [Fact]

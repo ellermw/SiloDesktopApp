@@ -414,6 +414,7 @@ public partial class PlayerService : IDisposable
                 // Never enter a stalled core during terminal shutdown. An initial
                 // observation may not have arrived yet on a newly warmed host.
                 Volume = Math.Clamp(player.LastObservedVolume ?? Volume, 0, 100);
+                IsMuted = player.LastObservedMute ?? IsMuted;
                 SaveVolumeStateNow();
                 return;
             }
@@ -6365,7 +6366,16 @@ public partial class PlayerService : IDisposable
 
     internal void BeginNativeShutdown()
     {
-        lock (_mpvLifecycleGate) _nativeShutdown = true;
+        lock (_mpvLifecycleGate)
+        {
+            _nativeShutdown = true;
+            // Preserve the managed clock for the final progress save after detaching mpv.
+            if (_mpv != null)
+                (Position, Duration) = ProgressSample(_playbackManager, PlaybackRecoveryPosition, CurrentMediaDuration);
+        }
+        // Close and Dispose both reset subtitles, which can synchronously enter a stalled core.
+        FlushVolumeStateOnClose();
+        RetireMpv();
     }
 
     // Called on the owner dispatcher before WinUI destroys the main HWND. Sweep
@@ -6373,8 +6383,6 @@ public partial class PlayerService : IDisposable
     internal async Task ShutdownNativePlaybackAsync(TimeSpan timeout)
     {
         BeginNativeShutdown();
-        FlushVolumeStateOnClose();
-        RetireMpv();
         Retirement[] pending;
         lock (_mpvLifecycleGate) pending = _retirements.ToArray();
         try { await Task.WhenAll(pending.Select(item => item.Cleanup)).WaitAsync(timeout); }
@@ -10717,8 +10725,7 @@ public partial class PlayerService : IDisposable
         ClearLiveSubtitleTranslation(restorePreviousSubtitle: false);
         ClearAudiobookSleepTimer();
 
-        if (_nativeShutdown) RetireMpv();
-        else _mpv?.Stop();
+        if (!_nativeShutdown) _mpv?.Stop();
         StopDirectStreamProxy();
         StopHlsProxy();
 
@@ -10858,14 +10865,9 @@ public partial class PlayerService : IDisposable
         _playbackCts?.Dispose();
         _playbackCts = null;
 
-        // Exit fullscreen BEFORE disposing the video window, so
-        // ExitAnyFullscreen can still see which path is active.
         if (State == PlayerState.Fullscreen)
             ExitAnyFullscreen();
 
-        FlushVolumeStateOnClose();
-
-        RetireMpv();
         StopDirectStreamProxy();
         StopHlsProxy();
         if (_playbackManager != null)

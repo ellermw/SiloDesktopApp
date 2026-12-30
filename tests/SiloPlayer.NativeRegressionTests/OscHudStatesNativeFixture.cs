@@ -151,7 +151,49 @@ internal static partial class OscHudStatesNativeFixture
         await Until(() => !IsWindow(hwnd));
         Require(player.NativeCleanupCompletion.IsCompletedSuccessfully, "The video HWND was destroyed before native cleanup completed.");
         Program.Log("PASS: retired video HWND is destroyed on the dispatcher after native cleanup.");
+        await VerifyTerminalCloseAsync(owner, clip);
         await VerifyConcurrentRetirementAsync(owner);
+    }
+
+    private static async Task VerifyTerminalCloseAsync(Window owner, string clip)
+    {
+        using var http = new HttpClient(new FixtureWire());
+        var api = new SiloApiClient(http); api.SetBaseUrl("https://hud-review.fixture.invalid");
+        using var auth = new AuthService(api, new AuthApi(api));
+        await using var host = new VideoHost();
+        using var service = new PlayerService(new PlaybackApi(api), new CatalogApi(api), auth, api,
+            new SettingsService(Path.Combine(Program.ResultDirectory, "terminal-settings")), new SettingsApi(api));
+        host.Video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+        host.Player.InitializeWithWindow(host.Video.Hwnd);
+        host.Video.SetMpv(host.Player);
+        Set(service, "_mpv", host.Player);
+        Set(service, "_videoWindow", host.Video);
+        service.SetState(PlayerState.Expanded);
+
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        host.Player.PlaybackRestarted += () =>
+        {
+            blocked.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        };
+        var detachedAtReset = false;
+        service.SubtitlePreferencesChanged += () => detachedAtReset = service.Mpv == null;
+        try
+        {
+            Command(host.Player, "loadfile", clip);
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            var elapsed = Stopwatch.StartNew();
+            typeof(PlayerService).GetMethod("BeginNativeShutdown", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(service, null);
+            var close = service.CloseAsync();
+            Require(elapsed.Elapsed < TimeSpan.FromSeconds(1), $"Terminal close blocked the dispatcher for {elapsed.ElapsedMilliseconds} ms.");
+            await close.WaitAsync(TimeSpan.FromSeconds(3));
+            Require(detachedAtReset && !host.Player.NativeCleanupCompletion.IsCompleted && IsWindow(host.Video.Hwnd),
+                "Terminal close must detach before subtitle reset and keep the HWND alive during blocked cleanup.");
+        }
+        finally { release.Set(); }
+        await Until(() => !IsWindow(host.Video.Hwnd));
+        Program.Log("PASS: terminal close detaches before subtitle reset without waiting for the blocked playback worker.");
     }
 
     private static async Task VerifyConcurrentRetirementAsync(Window owner)

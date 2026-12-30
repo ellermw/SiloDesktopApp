@@ -131,7 +131,9 @@ public sealed partial class MpvPlayer : IDisposable
     private const ulong UD_TRACK_LIST       = 6;
     private const ulong UD_VOLUME = 7;
     private const ulong UD_SPEED = 8;
+    private const ulong UD_MUTE = 11; // 9 and 10 observe video dynamic range.
     private double _observedVolume = double.NaN;
+    private int _observedMute = -1; // No flag received yet.
     private double _observedSpeed = 1;
 
     internal double? LastObservedVolume
@@ -142,6 +144,12 @@ public sealed partial class MpvPlayer : IDisposable
             return double.IsFinite(value) ? value : null;
         }
     }
+    internal bool? LastObservedMute => Volatile.Read(ref _observedMute) switch
+    {
+        -1 => null,
+        0 => false,
+        _ => true,
+    };
     public double ObservedVolume => LastObservedVolume ?? 100;
     public double ObservedSpeed => Volatile.Read(ref _observedSpeed);
 
@@ -149,6 +157,7 @@ public sealed partial class MpvPlayer : IDisposable
     {
         mpv_observe_property(_mpvHandle, UD_TRACK_LIST, "track-list", MPV_FORMAT_NONE);
         mpv_observe_property(_mpvHandle, UD_VOLUME, "volume", MPV_FORMAT_DOUBLE);
+        mpv_observe_property(_mpvHandle, UD_MUTE, "mute", MPV_FORMAT_FLAG);
         mpv_observe_property(_mpvHandle, UD_SPEED, "speed", MPV_FORMAT_DOUBLE);
         ObserveVideoDynamicRange();
     }
@@ -1225,6 +1234,10 @@ public sealed partial class MpvPlayer : IDisposable
             case UdVideoTransfer:
             case UdTargetTransfer:
                 HandleVideoDynamicRangeChange();
+                break;
+            case UD_MUTE:
+                if (prop.Format == MPV_FORMAT_FLAG && prop.Data != IntPtr.Zero)
+                    Volatile.Write(ref _observedMute, Marshal.ReadInt32(prop.Data));
                 break;
             case UD_VOLUME:
             case UD_SPEED:

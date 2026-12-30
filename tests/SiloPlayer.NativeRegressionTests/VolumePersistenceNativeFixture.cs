@@ -53,6 +53,29 @@ internal static class VolumePersistenceNativeFixture
                 throw new InvalidOperationException("Shutdown lost the cached volume/mute or overrode explicit input.");
         }
         Program.Log("PASS: disposal uses cached controls without a native reader and respects pending input.");
+
+        // Like the OSC speaker button, change mute only in mpv, not in PlayerService.
+        var lastMute = typeof(MpvPlayer).GetProperty("LastObservedMute", flags)!;
+        foreach (var muted in new[] { true, false })
+        {
+            using var native = new MpvPlayer();
+            native.Initialize(16, 16);
+            using (var service = Create())
+            {
+                typeof(PlayerService).GetField("_mpv", flags)!.SetValue(service, native);
+                service.IsMuted = !muted;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                foreach (var value in new[] { !muted, muted })
+                {
+                    native.SetMute(value);
+                    while ((bool?)lastMute.GetValue(native) != value) await Task.Delay(10, timeout.Token);
+                }
+            }
+            await native.NativeCleanupCompletion.WaitAsync(TimeSpan.FromSeconds(3));
+            if (settings.Load().PlayerMuted != muted)
+                throw new InvalidOperationException($"Shutdown did not save mpv's observed mute={muted}.");
+        }
+        Program.Log("PASS: shutdown persists both mute and unmute made inside mpv.");
     }
 
     private sealed class RejectNetwork : HttpMessageHandler
