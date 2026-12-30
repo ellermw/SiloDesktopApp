@@ -310,6 +310,21 @@ internal static class AdminLiveMonitoringNativeFixture
             await Store().RefreshAsync();
             await Task.Delay(300);
             await CaptureAsync(host, "live-details-560.png");
+
+            // The HEVC label stays the same, but its explanation changes while the panel is open.
+            var playback = server.Ingests[1]!["playback"]!;
+            playback["source"]!["video_codec"] = "hevc";
+            var reason = playback["reasons"]![0]!;
+            reason["code"] = "hevc_not_given";
+            foreach (var value in new[] { "too_large", "too_fast" })
+            {
+                reason["value"] = value;
+                await Store().RefreshAsync();
+                var sentence = AdminLiveActivityPresentation.Parts(new() { Code = "hevc_not_given", Value = value }).Sentence;
+                await Until(() => Visuals(sheet).OfType<TextBlock>().Select(line => ToolTipService.GetToolTip(line))
+                    .Any(tip => Equals(tip is ToolTip toolTip ? toolTip.Content : tip, sentence)), "the HEVC reason tooltip for " + value);
+            }
+
             await ResizeAsync(window, host, 1440);
             server.Viewers.RemoveAt(1);
             await Store().RefreshAsync();

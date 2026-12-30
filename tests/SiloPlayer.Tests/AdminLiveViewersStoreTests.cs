@@ -99,6 +99,25 @@ public sealed class AdminLiveViewersStoreTests
     }
 
     [Fact]
+    public async Task AStartingViewerDoesNotInheritAnotherViewersTranscode()
+    {
+        using var h = new Harness();
+        h.Body = """
+            {"ingests":[{"id":"i1","playback":{"method":"transcode"}}],
+             "viewers":[{"session_id":"one","user_id":"7","ingest_id":"i1","state":"ready"},
+                        {"session_id":"two","user_id":"7","ingest_id":"i1","state":"starting"}]}
+            """;
+        using var reads = h.Store.AcquireReads();
+        await h.Until(() => h.Clock.Pending == 1);
+        Assert.Equal(["transcode", "unknown"], h.Store.Current.Entries.Select(entry => entry.Method));
+        Assert.Null(h.Store.Current.Entries[1].Playback);
+
+        h.Body = h.Body.Replace("\"starting\"", "\"ready\",\"delivery\":\"direct\",\"playback\":{\"method\":\"copy\"}");
+        await h.Store.RefreshAsync();
+        Assert.Equal(["transcode", "direct"], h.Store.Current.Entries.Select(entry => entry.Method));
+    }
+
+    [Fact]
     public async Task NobodyAsksUntilSomethingShowsItAndTheLastToGoEndsIt()
     {
         using var h = new Harness();

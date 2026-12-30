@@ -508,7 +508,7 @@ public sealed partial class AdminActivityPage
                 L.Bitrate(L.DeliveredKbps(playback)).Length + L.Bitrate(playback.Source?.BitrateKbps).Length > 0 ? "bitrate" : "", playback.Health?.Epochs > 0 ? "epochs" : ""]);
             parts.AddRange(L.VideoTags(playback));
             parts.AddRange(L.SourceTags(playback));
-            foreach (var reason in L.Reasons(playback)) parts.AddRange([reason.Label, reason.Value]);
+            foreach (var reason in L.Reasons(playback)) parts.AddRange([reason.Label, reason.Value, reason.Sentence]);
         }
         return string.Join('\u001f', parts);
     }
