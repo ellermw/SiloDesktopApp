@@ -180,7 +180,7 @@ public sealed partial class ItemDetailPage
             ? byAirDate
                 ? sameDay ? (string?)range["first"] ?? firstDate : AppStrings.Get("web.detail.missing.stackDateRange", range)
                 : $"\u200E{leading}–E{card.Last.EpisodeNumber:00}\u200E"
-            : string.IsNullOrWhiteSpace(episode.Title) ? leading : $"\u200E{leading}\u200E · {episode.Title}";
+            : EpisodeLabels.OwnTitle(episode.EpisodeNumber, episode.Title) is { } own ? $"\u200E{leading}\u200E · {own}" : leading;
         var summary = new StackPanel { Spacing = 4, Margin = new Thickness(0, 8, 0, 0) };
         summary.Children.Add(new TextBlock
         {

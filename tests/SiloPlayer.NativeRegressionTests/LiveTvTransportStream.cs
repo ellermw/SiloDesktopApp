@@ -6,7 +6,7 @@ using System.Buffers.Binary;
 /// AAC-LC stereo, in the shape a server's HLS segments have: every segment opens with the tables and a
 /// keyframe, and one clock runs through all of them.
 /// </summary>
-internal sealed class LiveTvTransportStream
+internal sealed partial class LiveTvTransportStream
 {
     /// <summary>25 pictures a second, on the 90 kHz clock.</summary>
     internal const int PictureTicks = 3_600;

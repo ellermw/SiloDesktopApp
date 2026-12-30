@@ -39,9 +39,11 @@ public readonly record struct AskReplay(int N, double? To)
 }
 
 /// <summary>A seek the viewer made. Each seek is a new object.</summary>
-internal sealed class PlayerSeek(double to)
+/// <param name="replay">The companion made it, to play a line it shows or to go back from one: what it shows stays.</param>
+internal sealed class PlayerSeek(double to, bool replay = false)
 {
     public double To { get; } = to;
+    public bool Replay { get; } = replay;
 }
 
 /// <summary>The one question the viewer has asked, and its answer. It lives in memory only and never prints its text.</summary>
@@ -90,8 +92,8 @@ public sealed class AskConversation
     private const double SeekSeconds = 2;
     /// <summary>libmpv lands a fast seek on the keyframe before its target, up to one long GOP early.</summary>
     private const double KeyframeSeconds = 15;
-    /// <summary>While the server reads the file's subtitles the question is sent again, at most this often.</summary>
-    private const int MaxPolls = 10;
+    /// <summary>While the server reads the file's subtitles the question is sent again, at most this often. Picture subtitles can take over a minute.</summary>
+    private const int MaxPolls = 40;
     /// <summary>No poll is sent once the playhead is this far past the asked moment: the server takes one no more than 30 s behind.</summary>
     private const double PollLapseSeconds = 20;
 
@@ -122,6 +124,18 @@ public sealed class AskConversation
         var count = 0;
         foreach (var _ in draft.AsSpan().Trim().EnumerateRunes()) count++;
         return count;
+    }
+
+    /// <summary>The question field's text, cut where a question ends: no more is sent, so no more can be typed.</summary>
+    public static string Cut(string text)
+    {
+        var (count, end) = (0, 0);
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (count++ == MaxQuestionLength) return text[..end];
+            end += rune.Utf16SequenceLength;
+        }
+        return text;
     }
 
     // -- What the viewer does --
@@ -200,7 +214,7 @@ public sealed class AskConversation
         Set(null);
     }
 
-    internal void NoteSeek(double to) => _seek = new(to);
+    internal void NoteSeek(PlayerSeek seek) => _seek = seek;
 
     /// <summary>The answer may quote an episode the viewer may no longer open. The field loses the question asked; other text stays.</summary>
     internal void AccessChanged()

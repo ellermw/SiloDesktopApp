@@ -555,15 +555,18 @@ public sealed partial class HeroCarousel : UserControl
     // that sends no series title keeps the episode title as the heading.
     private void ApplyHeroHeading(MediaItem item)
     {
-        var heading = HomeHeroTitle.Heading(item.Type, item.Title, item.SeriesTitle);
-        var episodeTitle = HomeHeroTitle.EpisodeTitle(item.Type, item.Title, item.SeriesTitle);
+        var heading = HomeHeroTitle.Heading(item.Type, item.Title, item.SeriesTitle, item.EpisodeNumber);
+        var episodeTitle = HomeHeroTitle.EpisodeTitle(item.Type, item.Title, item.SeriesTitle, item.EpisodeNumber);
         HeroTitle.Text = heading;
         HeroTitleShadow.Text = heading;
         HeroEpisodeTitle.Text = episodeTitle ?? "";
         HeroEpisodeTitleShadow.Text = episodeTitle ?? "";
         HeroEpisodeTitleHost.Visibility = episodeTitle is null ? Visibility.Collapsed : Visibility.Visible;
         // A screen reader hears both, also when the next slide is another episode of the same series.
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HeroTitle, HomeHeroTitle.SpokenHeading(heading, episodeTitle));
+        // An untitled episode has no second line, but is still told apart from the next one by its "Episode N".
+        var spokenEpisode = episodeTitle ?? (HomeHeroTitle.SeriesHeading(item.Type, item.SeriesTitle) is not null
+            && SiloPlayer.Core.Services.EpisodeLabels.Name(item.EpisodeNumber, item.Title) is { Length: > 0 } name ? name : null);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HeroTitle, HomeHeroTitle.SpokenHeading(heading, spokenEpisode));
     }
 
     private void UpdateLocalizedMetadata(MediaItem item)

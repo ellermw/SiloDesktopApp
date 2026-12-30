@@ -737,6 +737,29 @@ public sealed class WatchCompanionSessionTests : IDisposable
     }
 
     [Fact]
+    public void ANewReadInAnAcceptedStepRecoversBeforeItKnowsTheLanguage()
+    {
+        var section = SoFar(NotStarted);
+        section.Language = "en";
+        Api.OnSections = request => Task.FromResult(Sections(soFar: request.AtSeconds == null ? null : section));
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Player.Resume();
+        Open(CompanionTab.SoFar);
+        var reads = 0;
+        Api.OnSections = request => request.AtSeconds == 1219 && ++reads <= 3
+            ? Task.FromException<WatchCompanionSections>(Refused(503))
+            : Task.FromResult(Sections(soFar: SoFar("ready", 1200, "Recovered.")));
+        Player.HoldPause(1219);
+        Player.Advance(3);
+        Assert.Equal(3, reads);
+        Assert.Equal(SoFarBody.Failed, View.SoFar!.Body);
+        Player.Advance(3);
+        Assert.Equal("Recovered.", View.SoFar!.Section!.Events![0].Text);
+        Assert.Single(Api.Recaps);
+    }
+
+    [Fact]
     public void ThereIsNoCardBeforeTwoMinutes()
     {
         Player.Start(119);
@@ -887,6 +910,333 @@ public sealed class WatchCompanionSessionTests : IDisposable
         Player.Resume();
         Player.HoldPause(1300);
         Assert.NotNull(View.Card);
+    }
+
+    // -- Going back: nothing shown is from after the playhead (rewind.test.tsx) --
+
+    private void TellsUpToThePause(string text = "Marlow left the harbor.") =>
+        Api.OnSections = request => Task.FromResult(Sections(soFar: request.AtSeconds is { } at ? SoFar("ready", at, text) : null));
+
+    [Fact]
+    public void ASeekBackBeforeThePointTakesTheCardAndTheListAwayAndALateReplyDoesNotBringThemBack()
+    {
+        var late = new TaskCompletionSource<WatchCompanionSections>();
+        Player.Start(1213);
+        Api.OnSections = request => request.AtSeconds == null ? Task.FromResult(Sections()) : late.Task;
+        Player.HoldPause(1213);
+        Assert.Equal(1213, Api.SectionReads[^1].AtSeconds);
+        // Still paused, the viewer drags the playhead to 3:00.
+        Player.SeekTo(180);
+        late.SetResult(Sections(soFar: SoFar("ready", 1200, "Marlow left the harbor.")));
+        Player.Advance(3);
+        Assert.Null(View.Card);
+        Open(CompanionTab.SoFar);
+        Assert.Equal((null, SoFarBody.NotStarted, null), (View.SoFar!.Point, View.SoFar.Body, View.SoFar.Section));
+    }
+
+    [Fact]
+    public void AReplayKeepsWhatIsShownAndTheViewersOwnSeekToTheSamePlaceDoesNot()
+    {
+        TellsUpToThePause();
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Session.OpenCard(CompanionTab.SoFar);
+        Session.JumpTo(View.SoFar!.Section!.Events![0].Line!);
+        Player.At(250);
+        Assert.Equal(SoFarBody.Events, View.SoFar!.Body);
+        Player.SeekTo(1213);
+        Player.SeekTo(250);
+        Assert.Equal(SoFarBody.NotStarted, View.SoFar!.Body);
+    }
+
+    [Fact]
+    public void ASeekAheadBeforeThePausesReportLeavesThePauseAlone()
+    {
+        TellsUpToThePause();
+        Player.Start(1213);
+        var number = Player.Pause(1213, accepted: false);
+        Player.SeekTo(1220);
+        Player.AcceptPause(number, 1213);
+        Player.Advance(2);
+        Assert.NotNull(View.Card);
+    }
+
+    [Theory]
+    [InlineData(1200, null)]
+    [InlineData(300, 300)]
+    [InlineData(400, 400)]
+    public void TheFirstReceiptWhilePausedCannotCrossALaterRewind(int receipt, int? expected)
+    {
+        TellsUpToThePause();
+        Player.Start(300);
+        var number = Player.Pause(300, accepted: false);
+        Player.SeekTo(1200);
+        Player.SeekTo(400);
+        Player.Advance(2);
+        Player.AcceptPause(number, receipt);
+        Player.AcceptPause(number, 400);
+        Open(CompanionTab.SoFar);
+        Assert.Equal(expected, View.SoFar!.Point);
+    }
+
+    [Fact]
+    public void SoFarAfterARewindUsesThePlayheadNotTheOldDialogueSnapshot()
+    {
+        TellsUpToThePause();
+        Player.Start(30);
+        Open(CompanionTab.SoFar);
+        Assert.Equal(SoFarBody.TooEarly, View.SoFar!.Body);
+        Player.HoldPause(300);
+        Assert.Equal(300, View.SoFar!.Point);
+        Player.SeekTo(180);
+        Assert.Equal((null, SoFarBody.NotStarted), (View.SoFar!.Point, View.SoFar.Body));
+    }
+
+    [Fact]
+    public void APointTheViewerComesBackToIsReadAgain()
+    {
+        var sent = new TaskCompletionSource<WatchRecapSection>();
+        Api.OnRecap = _ => sent.Task;
+        Api.OnSections = request => Task.FromResult(Sections(soFar: request.AtSeconds == null ? null : SoFar(NotStarted)));
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Player.Resume();
+        Player.SeekTo(1100);
+        TellsUpToThePause();
+        sent.SetResult(Section(WatchCompanionStates.Preparing));
+        Player.At(1213);
+        Player.HoldPause(1213);
+        Assert.Equal(new CompanionSoFarRow(1213, "Marlow left the harbor."), View.Card!.SoFar);
+        Assert.Single(Api.Recaps, recap => recap.Kind == WatchRecapRequest.SoFar);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void JustSaidOpenedDuringARewindNeverReadsTheOldPosition(bool switchTabs)
+    {
+        Player.Start(1213);
+        if (switchTabs) Open(CompanionTab.SoFar);
+        Session.NoteViewerSeek(180);
+        Player.At(1213);
+        if (switchTabs) Session.SelectTab(CompanionTab.JustSaid);
+        else Session.Toggle();
+        Assert.Equal((180, 180), (Api.LineReads[^1].At, View.JustSaid!.At));
+        Player.At(180);
+        Assert.Equal(180, View.JustSaid!.At);
+    }
+
+    [Fact]
+    public void ARefusedSeekReleasesItsTargetAndAReplayKeepsItsList()
+    {
+        Player.Start(1213);
+        var finish = Session.NoteViewerSeek(180);
+        finish(null);
+        Session.Toggle();
+        Assert.Equal(1213, View.JustSaid!.At);
+        var replay = Session.NoteViewerSeek(180, replay: true);
+        Assert.Equal(1213, View.JustSaid!.At);
+        Session.Close();
+        Session.Toggle();
+        Assert.Equal(180, View.JustSaid!.At);
+        replay(179.9);
+        Assert.Equal(180, View.JustSaid!.At);
+    }
+
+    [Fact]
+    public void SoloFastSeekRechecksDialogueAndTheRetainedPauseAtTheLandedKeyframe()
+    {
+        TellsUpToThePause();
+        Player.Start(600);
+        Player.HoldPause(600);
+        Player.Resume();
+        Player.At(1213);
+        Open(CompanionTab.JustSaid);
+        var landed = Session.NoteViewerSeek(603);
+        Player.At(603);
+        Assert.Equal(603, View.JustSaid!.At);
+        Session.SetPlay(CompanionHarness.Play(session: "replacement"));
+        landed(596.75);
+        Assert.Equal((596, 596), (Api.LineReads[^1].At, View.JustSaid!.At));
+        Session.SelectTab(CompanionTab.SoFar);
+        Assert.Equal((null, SoFarBody.NotStarted), (View.SoFar!.Point, View.SoFar.Body));
+    }
+
+    [Fact]
+    public void APauseStartingDuringARewindCannotUseAnOutgoingPosition()
+    {
+        Player.Start(1213);
+        var landed = Session.NoteViewerSeek(180);
+        var number = Player.Pause(1213, accepted: false);
+        Player.AcceptPause(number, 1213);
+        Player.Advance(2);
+        Assert.Null(View.Card);
+        landed(180);
+        Open(CompanionTab.SoFar);
+        Assert.Null(View.SoFar!.Point);
+    }
+
+    [Fact]
+    public void TheLandedKeyframeAlsoBoundsALateFirstPauseReceipt()
+    {
+        Player.Start(300);
+        var number = Player.Pause(300, accepted: false);
+        var landed = Session.NoteViewerSeek(603);
+        landed(596.75);
+        Player.AcceptPause(number, 603);
+        Player.Advance(2);
+        Open(CompanionTab.SoFar);
+        Assert.Null(View.SoFar!.Point);
+        Assert.DoesNotContain(Api.SectionReads, read => read.AtSeconds == 603);
+    }
+
+    [Fact]
+    public void AReceiptBeforeThePauseNotificationCannotRestoreTheRequestedPosition()
+    {
+        Player.Start(1213);
+        var landed = Session.NoteViewerSeek(603);
+        Player.AcceptPause(1, 603);
+        landed(596.75);
+        Session.SetPaused(true, 1);
+        Player.Advance(2);
+        Open(CompanionTab.SoFar);
+        Assert.Null(View.SoFar!.Point);
+    }
+
+    [Fact]
+    public void OnlyTheCurrentSeekCanConfirmALandingAtZero()
+    {
+        Player.Start(1213);
+        Open(CompanionTab.JustSaid);
+        var previous = Session.NoteViewerSeek(603);
+        var current = Session.NoteViewerSeek(6);
+        Player.At(0);
+        previous(0);
+        Assert.Equal(6, View.JustSaid!.At);
+        current(0);
+        Assert.Equal(0, View.JustSaid!.At);
+    }
+
+    [Fact]
+    public void JustSaidIsReadAgainAtTheNewPlaceInAnOpenPanel()
+    {
+        Player.Start(1213);
+        Open(CompanionTab.JustSaid);
+        Player.SeekTo(1212);
+        Assert.Equal((1212, 1212), (Api.LineReads[^1].At, View.JustSaid!.At));
+        Session.ReplayLine(View.JustSaid.Answer!.Lines![0]);
+        Player.At(1100);
+        Assert.Equal(1212, View.JustSaid!.At);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SomeoneElsesSeekBackInAWatchPartyCounts(bool canSeek)
+    {
+        TellsUpToThePause();
+        Player.Start(1213);
+        Session.SetRoom(true, canSeek);
+        Player.HoldPause(1213);
+        Session.OpenCard(CompanionTab.SoFar);
+        Player.Resume();
+        // The room moves the playhead; this player started no seek.
+        Player.At(180);
+        Assert.Equal(SoFarBody.NotStarted, View.SoFar!.Body);
+        Session.SelectTab(CompanionTab.JustSaid);
+        Assert.Equal(180, Api.LineReads[^1].At);
+    }
+
+    [Fact]
+    public void AStreamThatStartsAgainFromNothingIsNoSeekBack()
+    {
+        TellsUpToThePause();
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Player.At(0);
+        Player.At(1213);
+        Assert.NotNull(View.Card);
+    }
+
+    [Fact]
+    public void AShortPauseFurtherOnKeepsThePointBeforeIt()
+    {
+        TellsUpToThePause();
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Session.OpenCard(CompanionTab.SoFar);
+        Player.Resume();
+        Player.Pause(1500);
+        Player.SeekTo(1400);
+        Assert.Equal((1213, SoFarBody.Events), (View.SoFar!.Point, View.SoFar.Body));
+        Player.Advance(3);
+        Assert.Equal(1213, View.SoFar!.Point);
+    }
+
+    [Fact]
+    public void ThePauseAWatchPartyMakesUntilEveryoneIsReadyIsNone()
+    {
+        TellsUpToThePause();
+        Player.Start(1213);
+        Session.SetRoom(true, true);
+        Player.HoldPause(1213);
+        Player.Resume();
+        Session.OpenCard(CompanionTab.SoFar);
+        Session.JumpTo(View.SoFar!.Section!.Events![0].Line!);
+        Player.At(250);
+        Session.SetRoom(true, true, waiting: true);
+        Player.HoldPause(250);
+        Session.SetRoom(true, true);
+        Player.Advance(3);
+        Assert.Equal([1213], Api.SectionReads.Where(read => read.AtSeconds != null).Select(read => read.AtSeconds!.Value).Distinct());
+        Assert.Equal(1213, View.SoFar!.Point);
+    }
+
+    [Fact]
+    public void AMinimizedPlayerAsksForNothingWhenTheViewerPausesIt()
+    {
+        Api.OnSections = request => Task.FromResult(Sections(soFar: request.AtSeconds == null ? null : SoFar(NotStarted)));
+        Player.Start(1213);
+        Session.SetEnabled(false);
+        Player.HoldPause(1213);
+        // The viewer brings the paused player back, and then plays on: that pause is over.
+        Session.SetEnabled(true);
+        Player.Advance(3);
+        Player.Resume();
+        Player.Advance(3);
+        Assert.DoesNotContain(Api.SectionReads, read => read.AtSeconds != null);
+        Assert.DoesNotContain(Api.Recaps, recap => recap.Kind == WatchRecapRequest.SoFar);
+    }
+
+    [Fact]
+    public void ARecapThatMovesToAnotherLanguageIsAskedForOnceMore()
+    {
+        static WatchRecapSection In(string language, WatchRecapSection section) { section.Language = language; return section; }
+        var language = "de";
+        Api.OnSections = request => Task.FromResult(Sections(In(language, Section(NotStarted)), soFar: request.AtSeconds == null ? null : In(language, SoFar(NotStarted))));
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Open(CompanionTab.SoFar);
+        int Asked(string kind) => Api.Recaps.Count(recap => recap.Kind == kind);
+        Assert.Equal((1, 1, SoFarBody.Failed), (Asked(WatchRecapRequest.Previously), Asked(WatchRecapRequest.SoFar), View.SoFar!.Body));
+        // The server cannot read the German subtitles after all and turns to the English ones.
+        language = "en";
+        Session.Reload();
+        Player.Advance(3);
+        Assert.Equal((2, 2), (Asked(WatchRecapRequest.Previously), Asked(WatchRecapRequest.SoFar)));
+        Session.Reload();
+        Player.Advance(3);
+        Assert.Equal((2, 2), (Asked(WatchRecapRequest.Previously), Asked(WatchRecapRequest.SoFar)));
+    }
+
+    [Fact]
+    public void AFailedPointSaysSoUnderTheEventsOfAnEarlierOne()
+    {
+        Api.OnSections = request => Task.FromResult(Sections(soFar: request.AtSeconds == null ? null : SoFar("failed", 1050, "Marlow left the harbor.")));
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Session.OpenCard(CompanionTab.SoFar);
+        Assert.Equal((SoFarBody.Events, true), (View.SoFar!.Body, View.SoFar.Refused));
     }
 
     // -- Another file, access --

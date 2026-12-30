@@ -127,7 +127,10 @@ public sealed partial class AdminUsersPage
     {
         if (row["episode"] is not JsonObject episode) return "";
         long? Number(string key) => episode[key] is JsonValue value && value.TryGetValue<long>(out var number) ? number : null;
-        return string.Join(" · ", new[] { EpisodeCode(Number("season_number"), Number("episode_number")), episode.Text("title") }.Where(part => part.Length > 0));
+        var episodeNumber = Number("episode_number");
+        var code = EpisodeCode(Number("season_number"), episodeNumber);
+        var title = SiloPlayer.Core.Services.EpisodeLabels.DetailTitle(code, episodeNumber, episode.Text("title"));
+        return string.Join(" · ", new[] { code, title }.Where(part => !string.IsNullOrEmpty(part)));
     }
 
     private FrameworkElement DeviceDownloadsCard(string deviceId, List<JsonObject> rows, List<JsonObject> all, IReadOnlyList<JsonObject> monitors)

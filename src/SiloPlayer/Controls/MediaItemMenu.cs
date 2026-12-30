@@ -130,7 +130,8 @@ public static class MediaItemMenu
                     var subtitle = detail.Type == "episode" && detail.SeasonNumber is { } season && detail.EpisodeNumber is { } episode
                         ? $"{detail.SeriesTitle} · {EpisodeLabels.PartySubtitle(detail.EpisodeLabels, detail.AirDate, season, episode)}" : null;
                     await party.SendTitleToPartyAsync(live, detail.ContentId, detail.Type, detail.Title, subtitle,
-                        detail.Type == "movie" ? detail.PosterUrl : item.PosterUrl, library, null, suggest, DialogRoot(), OwnsPartyCard);
+                        detail.Type == "movie" ? detail.PosterUrl : item.PosterUrl, library, null, suggest, DialogRoot(), OwnsPartyCard,
+                        EpisodeLabels.DisplayTitle(detail.Type, detail.EpisodeNumber, detail.Title));
                 }
                 catch (Exception ex)
                 {

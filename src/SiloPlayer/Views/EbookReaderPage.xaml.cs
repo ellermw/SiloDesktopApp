@@ -48,6 +48,10 @@ public sealed partial class EbookReaderPage : Page
     private string? _sharedLocation;
     private double _sharedProgress;
     private EbookReaderProgress? _restoreProgress;
+    // The open file is only near the saved place until the reader moves: saving then would replace that place.
+    private bool _openedApproximately;
+    // Where the reader last was in this visit; the saved progress of a finished book can be from an earlier read.
+    private double? _shownProgress;
     private int _rendererPageCount;
     private ApiIdentityContext _readerIdentity;
     private ApiRequestContext ReaderRequestContext => _ebooksApi.CaptureContext(_readerIdentity);
@@ -180,6 +184,9 @@ public sealed partial class EbookReaderPage : Page
             _readerFiles = _item.Versions.Where(EbookReaderFormat.IsSupported).ToList();
             BuildFileSelector();
             await LoadMangaNavigationAsync();
+            // A link such as a Home card names no file: open the one that holds the saved place, chosen once per visit.
+            if (_readerFiles.Count > 1 && _readerFiles.All(file => file.FileId != requestedFileId))
+                requestedFileId = await SavedFileIdAsync() ?? requestedFileId;
             var version = ChooseVersion(_readerFiles, requestedFileId);
             if (version == null)
             {
@@ -377,6 +384,9 @@ public sealed partial class EbookReaderPage : Page
         _rendererReady = false;
         _rendererOpened = false;
         _sharedLocation = null;
+        _openedApproximately = false;
+        // The last file's selection is gone with it.
+        SetHighlightAvailable(false);
         _selectedVersion = version;
         _fileId = version.FileId;
         FormatText.Text = FormatOf(version).ToUpperInvariant();
@@ -420,7 +430,7 @@ public sealed partial class EbookReaderPage : Page
 
         var saved = restoreProgress ? await TryGetProgressAsync() : null;
         if (_leaving) return;
-        _restoreProgress = saved?.FileId == _fileId ? saved : null;
+        _restoreProgress = saved;
         _chapterIndex = saved == null || saved.FileId != _fileId ? 0 : ChapterFromProgress(saved.Progress);
         _chapterFraction = saved == null || saved.FileId != _fileId ? 0 : FractionWithinChapter(saved.Progress);
         _suppressControls = true;
@@ -657,10 +667,7 @@ public sealed partial class EbookReaderPage : Page
             {
                 var text = message.RootElement.TryGetProperty("text", out var textElement) ? textElement.GetString() : null;
                 // Keep the slot measured so selecting text cannot move or resize the WebView.
-                var canHighlight = !string.IsNullOrWhiteSpace(text);
-                HighlightButton.Opacity = canHighlight ? 1 : 0;
-                HighlightButton.IsEnabled = HighlightButton.IsHitTestVisible = canHighlight;
-                AutomationProperties.SetAccessibilityView(HighlightButton, canHighlight ? AccessibilityView.Content : AccessibilityView.Raw);
+                SetHighlightAvailable(!string.IsNullOrWhiteSpace(text));
             }
             else if (type == "voices")
             {
@@ -670,6 +677,13 @@ public sealed partial class EbookReaderPage : Page
         catch (JsonException) { }
         catch (OperationCanceledException) { }
         catch (Exception ex) { if (!_leaving) ShowFailure(ex); }
+    }
+
+    private void SetHighlightAvailable(bool available)
+    {
+        HighlightButton.Opacity = available ? 1 : 0;
+        HighlightButton.IsEnabled = HighlightButton.IsHitTestVisible = available;
+        AutomationProperties.SetAccessibilityView(HighlightButton, available ? AccessibilityView.Content : AccessibilityView.Raw);
     }
 
     private async Task PopulateVoicesAsync()
@@ -803,7 +817,7 @@ public sealed partial class EbookReaderPage : Page
 
     private async Task SaveProgressAsync()
     {
-        if (!_initialized || (UsesSharedRenderer && (!_rendererReady || string.IsNullOrEmpty(_sharedLocation)))) return;
+        if (!_initialized || (UsesSharedRenderer && (!_rendererReady || string.IsNullOrEmpty(_sharedLocation) || _openedApproximately))) return;
         try
         {
             await _ebooksApi.SaveProgressAsync(_contentId, new EbookReaderProgressInput
@@ -823,9 +837,26 @@ public sealed partial class EbookReaderPage : Page
         }
     }
 
+    private async Task<int?> SavedFileIdAsync()
+    {
+        // A failed read picks the default file; opening it reads again and reports the failure.
+        try
+        {
+            var saved = await TryGetProgressAsync();
+            EnsureReaderContext();
+            return saved?.FileId;
+        }
+        catch (ApiException) { EnsureReaderContext(); return null; }
+    }
+
     private async Task<EbookReaderProgress?> TryGetProgressAsync()
     {
-        try { return await _ebooksApi.GetProgressAsync(_contentId, _lifetime.Token); }
+        try
+        {
+            // A book never read answers with no progress, which names no file: there is no saved place.
+            var saved = await _ebooksApi.GetProgressAsync(_contentId, _lifetime.Token);
+            return saved.FileId > 0 ? saved : null;
+        }
         catch (ApiException ex) when (ex.StatusCode == 404) { return null; }
     }
 
@@ -1258,7 +1289,9 @@ public sealed partial class EbookReaderPage : Page
             CfiRange = selection.Cfi,
             SelectedText = selection.Text,
             Style = "highlight",
-            Color = "#facc15"
+            Color = "#facc15",
+            // The WebUI draws a highlight only in the format it was made in.
+            Metadata = new() { ["format"] = FormatOf(_selectedVersion!) }
         }, ReaderRequestContext, _lifetime.Token);
         await LoadAnnotationsAsync();
         }
@@ -1295,7 +1328,8 @@ public sealed partial class EbookReaderPage : Page
                 await _ebooksApi.DeleteAnnotationAsync(_contentId, annotation.Id, _lifetime.Token);
                 EnsureReaderContext();
                 await LoadAnnotationsAsync();
-                if (AnnotationChapter(annotation) == _chapterIndex)
+                // LoadAnnotationsAsync already refreshes the shared overlay without moving the reader.
+                if (!UsesSharedRenderer && AnnotationChapter(annotation) == _chapterIndex)
                     NavigateToChapter(_chapterIndex, _chapterFraction);
             }
             catch (Exception ex) when (ex is OperationCanceledException or ApiException or InvalidOperationException)
@@ -1636,10 +1670,15 @@ public sealed partial class EbookReaderPage : Page
     private async Task OpenSharedRendererAsync()
     {
         if (_book == null || _leaving) return;
+        var saved = _restoreProgress;
+        var sameFile = saved?.FileId == _fileId;
         var options = new
         {
             url = $"https://{EbookReaderWebPolicy.BookHost}/reader-source.{_book.Format}",
-            format = _book.Format, location = _restoreProgress?.Location, progress = _restoreProgress?.Progress,
+            format = _book.Format, fileFormat = _selectedVersion == null ? _book.Format : FormatOf(_selectedVersion),
+            // A location resolves only in the file it was saved from; elsewhere the book opens at about the same fraction.
+            location = sameFile ? saved!.Location : null, progress = sameFile ? saved!.Progress : (double?)null,
+            fallback = saved == null ? (double?)null : EbookReaderPlace.OpeningFraction(saved.Progress, _shownProgress),
             chapters = _book.LegacyChapterPaths ?? _book.Chapters.Select(chapter => chapter.RelativePath).ToArray(),
             settings = SharedSettings(), annotations = _annotations
         };
@@ -1661,6 +1700,8 @@ public sealed partial class EbookReaderPage : Page
         if (string.IsNullOrWhiteSpace(location) || !double.IsFinite(progress)) return;
         _sharedLocation = location;
         _sharedProgress = Math.Clamp(progress, 0, 1);
+        _openedApproximately = value.TryGetProperty("atOpening", out var opening) && opening.ValueKind == JsonValueKind.True;
+        if (!_openedApproximately) _shownProgress = _sharedProgress;
         _chapterIndex = value.GetProperty("index").GetInt32();
         if (_book?.Format == "epub" && value.TryGetProperty("chapterIndex", out var chapter) && chapter.GetInt32() >= 0)
             _chapterIndex = chapter.GetInt32();

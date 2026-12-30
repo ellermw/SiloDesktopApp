@@ -132,6 +132,15 @@ internal sealed partial class AskTabView : CompanionTabView
         box.TextChanged += (_, _) =>
         {
             if (_draft == box.Text) return;
+            var text = AskConversation.Cut(box.Text);
+            if (text.Length < box.Text.Length)
+            {
+                // The change this makes comes back here with the text that fits.
+                var caret = Math.Min(box.SelectionStart, text.Length);
+                box.Text = text;
+                box.SelectionStart = caret;
+                return;
+            }
             _draft = box.Text;
             _session.Ask.SetDraft(_draft);
         };

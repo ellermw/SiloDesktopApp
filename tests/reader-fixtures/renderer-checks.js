@@ -85,6 +85,18 @@ window.runReaderChecks = async function(fixtureRoot) {
     check(await reader.chapter(1),'explicit chapter choice recovers invalid restore');check(reader.snapshot()!==null,'explicit recovery enables progress');
     await reader.open({...options,location:'fraction:invalid',progress:.5});await settle();check(reader.snapshot().index===1,'malformed fraction uses valid saved numeric progress like WebUI');
     await reader.open({...options,location:cfi});await settle();check(reader.snapshot().index===1,'reopen resumes CFI');
+    // Reopen the EPUB with fixed-layout metadata and two pages that would otherwise pair.
+    const fixedBook=view().book;
+    view().close();
+    fixedBook.rendition={layout:'pre-paginated',spread:'none',viewport:{width:500,height:700}};
+    fixedBook.sections[0].pageSpread='left';
+    await view().open(fixedBook);
+    reader.appearance({spread:'auto'});
+    await reader.chapter(0);
+    const singlePages=()=>view().renderer.pages===2&&view().renderer.getContents().length===1;
+    check(singlePages(),'Auto opens a fixed-layout EPUB with rendition:spread none as single pages');
+    reader.appearance({spread:'auto',margin:8});await settle();
+    check(singlePages(),'changing the margin respects the EPUB single-page layout');
     await reader.open({url:fixtureRoot+'/four-pages.pdf',format:'pdf',settings:{spread:'none'}});await settle();
     check(reader.snapshot().count===4,'PDF has four observable pages');
     check(view().renderer.getAttribute('spread')==='none','fixed-layout renderer receives the single-page preference');
@@ -97,6 +109,122 @@ window.runReaderChecks = async function(fixtureRoot) {
     check(pdf.location.startsWith('epubcfi(')||pdf.location.startsWith('fraction:'),'PDF emits shared location');
     await reader.chapter(0);const pdfOk=await reader.go(pdf.location);await settle();check(reader.snapshot().index===2,'PDF bookmark restores page three '+JSON.stringify({pdf,pdfOk,current:reader.snapshot()}));
     reader.close();await reader.open({url:fixtureRoot+'/four-pages.pdf',format:'pdf',location:pdf.location,settings:{spread:'none'}});await settle();check(reader.snapshot().index===2,'PDF reopen resumes page three');
+    // Highlights are drawn when a section's overlay appears, and only in the format they were made in.
+    // The rectangles painted: an overlay's definitions and an empty highlight group show nothing.
+    const marks=index=>view().renderer.getContents().find(item=>item.index===index)?.overlayer?.element.querySelectorAll('g[fill="#facc15"] > *').length??-1;
+    const pdfPage=()=>view().renderer.getContents().find(item=>item.index===2);
+    const pdfDoc=pdfPage().doc, pdfRange=pdfDoc.createRange();
+    pdfRange.selectNodeContents(pdfDoc.querySelector('.textLayer span').firstChild);
+    pdfDoc.getSelection().removeAllRanges();pdfDoc.getSelection().addRange(pdfRange);
+    const pdfSelection=reader.selection();
+    check(pdfSelection?.text==='PDF fixture page 3','PDF text selection comes from page three');
+    const pdfOptions={url:fixtureRoot+'/four-pages.pdf',format:'pdf'};
+    await reader.open({...pdfOptions,location:pdf.location,settings:{flow:'scrolled',spread:'none'},
+        annotations:[{kind:'highlight',cfiRange:pdfSelection.cfi,color:'#facc15',metadata:{format:'pdf'}}]});
+    const waitForPdfMark=async previous=>{
+        for(let wait=0;wait<20;wait++) {
+            const page=pdfPage(), span=page?.doc.querySelector('.textLayer span');
+            if(span&&span!==previous&&marks(2)>0) {
+                // A stale rectangle alone does not show that the range was re-anchored.
+                const rect=span.getBoundingClientRect();
+                const [,hit]=page.overlayer.hitTest({x:rect.left+rect.width/2,y:rect.top+rect.height/2});
+                if(hit?.toString()===pdfSelection.text)return span;
+            }
+            await settle();
+        }
+    };
+    const originalSpan=await waitForPdfMark();
+    check(originalSpan,'scrolled PDF restores the saved highlight on reopen');
+    view().renderer.style.width='80%';
+    const resizedSpan=await waitForPdfMark(originalSpan);
+    check(resizedSpan,'scrolled PDF re-anchors the highlight after resizing');
+    view().renderer.style.width='';
+    const restoredSpan=await waitForPdfMark(resizedSpan);
+    check(restoredSpan,'scrolled PDF restores the highlight at the original size');
+    let hits=0;
+    view().addEventListener('show-annotation',()=>hits++);
+    const rect=restoredSpan.getBoundingClientRect();
+    restoredSpan.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
+    check(hits===1,'only the current PDF overlay handles clicks after repeated renders');
+
+    // Hold a paginated render until a new scrolled frame owns the same section.
+    const section=view().book.sections[2], load=section.load;
+    let release, pending=false;
+    const held=new Promise(resolve=>{release=resolve;});
+    section.load=async()=>{
+        const src=await load();
+        return {...src,onZoom:async args=>{await src.onZoom(args);pending=true;await held;}};
+    };
+    reader.appearance({flow:'paginated',spread:'none'});
+    for(let wait=0;wait<20&&!pending;wait++)await settle();
+    check(pending,'paginated PDF render started');
+    section.load=load;
+    reader.appearance({flow:'scrolled',spread:'none'});
+    check(await waitForPdfMark(),'switching back to scrolled restores the PDF highlight');
+    const scrolledOverlay=pdfPage().overlayer;
+    release();await settle();
+    check(pdfPage().overlayer===scrolledOverlay&&marks(2)>0,'late paginated completion leaves the scrolled highlight intact');
+    const highlighted=async metadata=>{
+        await reader.open({...options,fileFormat:'epub',annotations:metadata===undefined?[]:[{kind:'highlight',cfiRange:annotation.cfi,color:'#facc15',metadata}]});
+        await reader.chapter(0);await settle();await reader.chapter(1);await settle();
+        return marks(1);
+    };
+    const unmarked=await highlighted(undefined);
+    check(await highlighted({format:'epub'})>unmarked,'a highlight of this format is drawn after a chapter change');
+    check(await highlighted(null)>unmarked,'a highlight saved without a format is drawn');
+    check(await highlighted({format:'pdf'})===unmarked,'a highlight of another format is not drawn');
+    // A file that cannot follow the saved location opens at its fraction and stays "at opening" until the reader moves.
+    const atOpening=()=>reader.snapshot().atOpening;
+    // The reader reports where it is after its own scrolling: wait for that report rather than a fixed time.
+    const reported=async()=>{for(let wait=0;wait<20&&!reader.snapshot();wait++)await settle();check(reader.snapshot()!==null,'the reader reported its position');};
+    await reader.open({...options,location:'fraction:invalid',progress:.5,fallback:.5});await reported();
+    check(reader.snapshot().index===1&&atOpening(),'malformed fraction with a fallback is approximate');
+    await reader.open({...options,location:'fraction:invalid',progress:1,fallback:0});await reported();
+    check(reader.snapshot().progress<.2&&atOpening(),'malformed fraction respects the finished-book fallback');
+    await reader.open({...options,fallback:.5});await settle();
+    check(reader.snapshot().index===1&&atOpening()===true,'another file opens at the saved fraction');
+    reader.appearance({flow:'scrolled',spread:'none',fontSize:150});await settle();await settle();
+    check(atOpening()===true,'a layout change is not a move '+JSON.stringify(reader.snapshot()));
+    await reader.next();await settle();await settle();
+    check(atOpening()===false,'turning a page is a move');
+    await reader.open({...options,location:'page:9',progress:.5,fallback:.5});await settle();
+    check(reader.snapshot()?.index===1&&atOpening()===true,"another client's location opens at the saved fraction");
+    await reader.open({...options,location:cfi,progress:.5,fallback:.5});await settle();
+    check(atOpening()===false,'an exact place is not approximate');
+    await reader.open({...options,fallback:0});await settle();await reported();
+    // The short first chapter does not fill the window, so the position is what says "start", not the section.
+    check(reader.snapshot().progress<.2&&atOpening()===true,'a finished book not yet shown opens at the start without saving '+JSON.stringify(reader.snapshot()));
+    await reader.chapter(1);await settle();
+    check(atOpening()===false,'a chapter choice is a move');
+    await reader.open({...pdfOptions,fallback:.5,settings:{flow:'scrolled'}});
+    await reader.chapter(0);await settle();await settle();
+    check(reader.snapshot().index===0&&!atOpening(),'a jump before the first scroll idle report is saveable');
+    await reader.open({...pdfOptions,fallback:.5,settings:{spread:'auto'}});
+    const rightDoc=pdfPage().doc;
+    reader.appearance({spread:'auto',margin:8});await settle();
+    check(pdfPage().doc===rightDoc&&reader.snapshot().index===2&&atOpening(),'a margin change keeps the right-hand opening');
+    const reasons=[];
+    view().addEventListener('relocate',event=>reasons.push(event.detail.reason));
+    reader.appearance({spread:'none'});
+    reader.appearance({spread:'auto'});
+    for(let wait=0;wait<20&&!reasons.length;wait++)await settle();
+    await settle();
+    check(reasons.length===1&&reasons[0]==='anchor'&&reader.snapshot().index===2&&atOpening(),
+        'only the latest spread change reports the right-hand opening');
+    view().renderer.style.cssText='width:240px;height:480px';await settle();
+    const visiblePage=index=>view().renderer.getContents().find(item=>item.index===index)?.doc.defaultView.frameElement.getBoundingClientRect().width>0;
+    await reader.chapter(1);
+    check(visiblePage(1)&&!visiblePage(2)&&reader.snapshot().index===1&&!atOpening(),'selecting the left page in portrait is saveable');
+    await reader.chapter(2);
+    check(visiblePage(2)&&!visiblePage(1)&&reader.snapshot().index===2&&!atOpening(),'selecting the right page updates the same spread');
+    for(const flow of ['paginated','scrolled']) {
+        await reader.open({url:fixtureRoot+'/four-pages.pdf',format:'pdf',fallback:.5,settings:{flow,spread:'none'}});await settle();await settle();await settle();
+        check(atOpening()===true,flow+' PDF opening reports are not a move '+JSON.stringify(reader.snapshot()));
+        reader.appearance({flow,spread:'none',margin:8});await settle();await settle();
+        check(atOpening()===true,flow+' PDF layout change is not a move '+JSON.stringify(reader.snapshot()));
+        await reader.chapter(0);await settle();await settle();
+        check(atOpening()===false,flow+' PDF page choice is a move '+JSON.stringify(reader.snapshot()));
+    }
     reader.close();
     return {epubCfi:cfi,annotationCfi:annotation.cfi,pdfLocation:pdf.location,pdfProgress:pdf.progress,checks};
 };

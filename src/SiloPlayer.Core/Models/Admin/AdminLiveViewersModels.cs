@@ -47,6 +47,19 @@ public sealed record AdminLiveViewer
     public string? ClientName { get; init; }
     public string? ClientVersion { get; init; }
     public string? DevicePlatform { get; init; }
+    // What follows a server from before 0.24 leaves out.
+    /// <summary><c>direct</c> for the channel's own stream passed on, <c>hls</c> for a playlist; absent until the stream is ready.</summary>
+    public string? Delivery { get; init; }
+    /// <summary>From tuning in to the first picture the server handed over.</summary>
+    public long? StartupMs { get; init; }
+    /// <summary>What the server held of the channel and sent at once, for a stream passed on.</summary>
+    public long? StartBufferMs { get; init; }
+    public long? StallCount { get; init; }
+    public long? StalledMs { get; init; }
+    /// <summary>What this viewer receives: two viewers of a channel can be given it in different forms.</summary>
+    public AdminLivePlayback? Playback { get; init; }
+
+    public bool PassedOn => Delivery == "direct";
 }
 
 /// <summary>What the server does with a live channel's stream and why, and how it runs.</summary>
@@ -80,6 +93,9 @@ public sealed record AdminLiveSource
     public int? AudioChannels { get; init; }
     public int? AudioSampleRate { get; init; }
     public long? BitrateKbps { get; init; }
+    /// <summary><c>hdr10</c> or <c>hlg</c>; absent for SDR.</summary>
+    public string? DynamicRange { get; init; }
+    public int? BitDepth { get; init; }
     /// <summary><c>ts</c> or <c>hls</c>.</summary>
     public string? Input { get; init; }
 }

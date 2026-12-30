@@ -303,7 +303,8 @@ internal sealed partial class EpisodeOrderDialog
             var selected = new CheckBox { IsChecked = _model.Selected.Contains(key), IsEnabled = !_busy, Tag = key,
                 Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
             SetPointerSizing(selected, coarse => selected.MinWidth = selected.MinHeight = coarse ? 44 : 20);
-            AutomationProperties.SetName(selected, A("select", ("title", episode.Title)));
+            var episodeName = EpisodeLabels.Name(episode.ProviderEpisode, episode.Title);
+            AutomationProperties.SetName(selected, A("select", ("title", episodeName)));
             AutomationProperties.SetAutomationId(selected, "arranger-select-" + key);
             void Toggle(object sender, RoutedEventArgs args)
             {
@@ -317,7 +318,7 @@ internal sealed partial class EpisodeOrderDialog
             selected.Unchecked += Toggle;
             row.Children.Add(selected);
             PaintEpisodeSelection(row, selected.IsChecked == true);
-            var grip = DragHandle(key, episode.Title, season: false);
+            var grip = DragHandle(key, episodeName, season: false);
             Grid.SetColumn(grip, 1);
             row.Children.Add(grip);
             var detail = _owner.EpisodeSummary(new(episode, season, index + 1), Provider, arranged: true);

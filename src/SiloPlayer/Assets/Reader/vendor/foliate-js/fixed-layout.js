@@ -64,6 +64,7 @@ export class FixedLayout extends HTMLElement {
     #root = this.attachShadow({ mode: 'open' })
     #observer = new ResizeObserver(() => this.#render())
     #spreads
+    #spreadGeneration = 0
     #index = -1
     defaultViewport
     spread
@@ -78,7 +79,6 @@ export class FixedLayout extends HTMLElement {
     #scrollLocked = false
     #isOverflowX = false
     #isOverflowY = false
-    #preloadCache = new Map()
     #prerenderedSpreads = new Map()
     #spreadAccessTime = new Map()
     #maxConcurrentPreloads = 1
@@ -97,6 +97,10 @@ export class FixedLayout extends HTMLElement {
     #scrollMaxLoaded = 8
     #scrollIdleTimer = null
     #scrollCurrentIndex = -1
+    // Where the last layout change left the scroll position, and whether the
+    // book has scrolled anywhere else since its location was last reported
+    #layoutScrollTop = -1
+    #scrolledAway = false
     #getScrollModePageMetrics() {
         return this.#scrollPages.map(page => ({
             index: page.index,
@@ -122,6 +126,7 @@ export class FixedLayout extends HTMLElement {
             anchor,
             maxScrollTop,
         )
+        this.#layoutScrollTop = this.scrollTop
         this.#scrollCurrentIndex = anchor.index
     }
     constructor() {
@@ -185,12 +190,12 @@ export class FixedLayout extends HTMLElement {
                 if (value === 'scrolled' && !this.#scrollMode) {
                     // Capture index from paginated mode BEFORE setting scroll flag
                     const savedIndex = this.index
+                    this.#clearSpreads()
                     this.#scrollMode = true
                     if (this.book) this.#initScrollMode(savedIndex)
                 } else if (value !== 'scrolled' && this.#scrollMode) {
-                    this.#destroyScrollMode()
                     this.#scrollMode = false
-                    this.#render()
+                    this.#destroyScrollMode()
                 }
                 break
         }
@@ -289,13 +294,18 @@ export class FixedLayout extends HTMLElement {
             let { element, iframe, width, height, blank, onZoom } = frame
             if (!iframe) return
             if (onZoom) {
+                const gen = this.#spreadGeneration
                 const p = onZoom({ doc: frame.iframe.contentDocument, scale, pageColors: this.#pageColors })
+                frame.render = p
                 if (p?.then) {
                     // onZoom (e.g. pdf.js) may rebuild the text layer DOM,
                     // invalidating Range objects stored in the overlayer. After
                     // the rebuild, re-emit create-overlayer so listeners can
                     // re-anchor annotations against the fresh DOM.
-                    const refreshed = p.then(() => this.#refreshOverlayerForFrame(frame))
+                    const refreshed = p.then(() => {
+                        if (gen === this.#spreadGeneration && frame.render === p)
+                            this.#refreshOverlayerForFrame(frame)
+                    })
                     renderPromises.push(refreshed)
                 }
             }
@@ -369,41 +379,31 @@ export class FixedLayout extends HTMLElement {
         }
         return renderPromises
     }
-    async #showSpread({ left, right, center, side, spreadIndex }) {
-        this.#left = null
-        this.#right = null
-        this.#center = null
-
-        const cacheKey = spreadIndex !== undefined ? `spread-${spreadIndex}` : null
-        const prerendered = cacheKey ? this.#prerenderedSpreads.get(cacheKey) : null
-
-        if (prerendered) {
+    // Both preloads and foreground loads must finish in the layout that
+    // requested them. Spread numbers can name different pages after a change.
+    async #loadSpread(spread, cacheKey, gen) {
+        const frames = {}
+        try {
+            for (const side of spread.center ? ['center'] : ['left', 'right']) {
+                const section = spread[side]
+                const src = await section?.load?.()
+                if (gen !== this.#spreadGeneration) return
+                const index = this.book.sections.indexOf(section)
+                frames[side] = await this.#createFrame({ index, src, detached: true })
+                if (gen !== this.#spreadGeneration) return
+            }
+            this.#prerenderedSpreads.set(cacheKey, frames)
             this.#spreadAccessTime.set(cacheKey, Date.now())
-            if (prerendered.center) {
-                this.#center = prerendered.center
-            } else {
-                this.#left = prerendered.left
-                this.#right = prerendered.right
-            }
-        } else {
-            if (center) {
-                this.#center = await this.#createFrame(center)
-                if (cacheKey) {
-                    this.#prerenderedSpreads.set(cacheKey, { center: this.#center })
-                    this.#spreadAccessTime.set(cacheKey, Date.now())
-                }
-            } else {
-                this.#left = await this.#createFrame(left)
-                this.#right = await this.#createFrame(right)
-                if (cacheKey) {
-                    this.#prerenderedSpreads.set(cacheKey, { left: this.#left, right: this.#right })
-                    this.#spreadAccessTime.set(cacheKey, Date.now())
-                }
-            }
+            return frames
+        } finally {
+            if (this.#prerenderedSpreads.get(cacheKey) !== frames)
+                for (const frame of Object.values(frames)) frame.element.remove()
         }
-
-        this.#side = center ? 'center' : this.#left?.blank ? 'right'
-            : this.#right?.blank ? 'left' : side
+    }
+    async #showSpread({ left, right, center }, gen) {
+        this.#left = left
+        this.#right = right
+        this.#center = center
         const visibleFrames = center
             ? [this.#center?.element]
             : [this.#left?.element, this.#right?.element]
@@ -422,37 +422,14 @@ export class FixedLayout extends HTMLElement {
         // try to resolve CFIs against it.
         const renderPromises = this.#render()
         if (renderPromises.length) await Promise.all(renderPromises)
+        if (gen !== this.#spreadGeneration) return
 
-        const showingFrames = center
-            ? [this.#center]
-            : [this.#left, this.#right]
-        for (const frame of showingFrames) {
-            if (!frame?.iframe) continue
-            const index = frame.iframe.dataset.sectionIndex != null
-                ? parseInt(frame.iframe.dataset.sectionIndex) : undefined
-            if (index != null && !this.#overlayers.has(index)) {
-                const doc = frame.iframe.contentDocument
-                if (doc) {
-                    this.dispatchEvent(new CustomEvent('create-overlayer', {
-                        detail: {
-                            doc, index,
-                            attach: overlayer => {
-                                this.#overlayers.set(index, overlayer)
-                                frame.element.append(overlayer.element)
-                            },
-                        },
-                    }))
-                }
-            }
-        }
+        for (const frame of center ? [center] : [left, right])
+            if (!frame.render?.then && !this.#overlayers.has(Number(frame.iframe.dataset.sectionIndex)))
+                this.#refreshOverlayerForFrame(frame)
     }
     #initScrollMode(targetIndex = 0) {
         const currentIndex = targetIndex
-
-        // Hide all paginated content
-        for (const child of Array.from(this.#root.children)) {
-            child.style.display = 'none'
-        }
 
         this.#scrollContainer = document.createElement('div')
         this.#scrollContainer.className = 'scroll-container'
@@ -478,6 +455,8 @@ export class FixedLayout extends HTMLElement {
             this.#scrollPages[currentIndex].el.scrollIntoView()
             this.#scrollCurrentIndex = currentIndex
         }
+        this.#layoutScrollTop = this.scrollTop
+        this.#scrolledAway = false
 
         this.addEventListener('scroll', this.#handleScrollEvent)
 
@@ -500,6 +479,7 @@ export class FixedLayout extends HTMLElement {
         }
     }
     #handleScrollEvent = () => {
+        if (Math.abs(this.scrollTop - this.#layoutScrollTop) >= 1) this.#scrolledAway = true
         // Disable iframe interaction during scroll for native smooth scrolling
         this.#setScrollIframeInteraction(false)
         if (this.#scrollIdleTimer) clearTimeout(this.#scrollIdleTimer)
@@ -509,6 +489,13 @@ export class FixedLayout extends HTMLElement {
             // expensive React re-renders on every frame
             this.#reportScrollLocation()
         }, 150)
+    }
+    // Scroll for the reader. Pages can change height before the scroll event
+    // arrives, and by then the new position looks like the layout's own.
+    #scrollForReader(scroll) {
+        const { scrollTop } = this
+        scroll()
+        if (Math.abs(this.scrollTop - scrollTop) >= 1) this.#scrolledAway = true
     }
     #setScrollIframeInteraction(enabled) {
         const value = enabled ? 'auto' : ''
@@ -549,11 +536,6 @@ export class FixedLayout extends HTMLElement {
         this.scrollTop = 0
         this.scrollLeft = 0
 
-        // Restore paginated content
-        for (const child of Array.from(this.#root.children)) {
-            child.style.display = ''
-        }
-
         // Navigate to the page we were on
         if (currentIndex >= 0) {
             const section = this.book.sections[currentIndex]
@@ -561,7 +543,8 @@ export class FixedLayout extends HTMLElement {
                 const spread = this.getSpreadOf(section)
                 if (spread) {
                     this.#index = -1
-                    this.goToSpread(spread.index, spread.side, 'page')
+                    this.goToSpread(spread.index, spread.side,
+                        this.#scrolledAway ? 'page' : 'anchor')
                 }
             }
         }
@@ -618,10 +601,12 @@ export class FixedLayout extends HTMLElement {
         const gen = (this.#scrollLoadGen.get(pageData.index) || 0) + 1
         this.#scrollLoadGen.set(pageData.index, gen)
 
+        const current = () => this.#scrollMode && this.#scrollPages[pageData.index] === pageData
+            && this.#scrollLoadGen.get(pageData.index) === gen
         try {
             const src = await pageData.section.load?.()
             // Bail if cancelled or mode changed
-            if (this.#scrollLoadGen.get(pageData.index) !== gen || !this.#scrollMode) {
+            if (!current()) {
                 pageData.state = 'idle'
                 return
             }
@@ -629,7 +614,7 @@ export class FixedLayout extends HTMLElement {
 
             const frame = await this.#createScrollFrame(pageData, src)
             // Bail if cancelled during frame creation
-            if (this.#scrollLoadGen.get(pageData.index) !== gen || !this.#scrollMode) {
+            if (!current()) {
                 frame.element?.remove()
                 pageData.state = 'idle'
                 return
@@ -646,25 +631,16 @@ export class FixedLayout extends HTMLElement {
             this.#renderScrollPage(pageData)
             this.#restoreScrollModeAnchor(scrollAnchor)
 
-            // Create overlayer
             const doc = frame.iframe.contentDocument
             if (doc) {
-                this.dispatchEvent(new CustomEvent('create-overlayer', {
-                    detail: {
-                        doc, index: pageData.index,
-                        attach: overlayer => {
-                            this.#overlayers.set(pageData.index, overlayer)
-                            frame.element.append(overlayer.element)
-                        },
-                    },
-                }))
                 // Forward wheel events to host when iframe has pointer-events
                 // (fallback for the brief window after scroll settles)
                 doc.addEventListener('wheel', e => {
                     // Disable pointer-events immediately so subsequent
                     // wheel ticks use native scroll
                     this.#setScrollIframeInteraction(false)
-                    this.scrollBy({ top: e.deltaY, left: e.deltaX, behavior: 'instant' })
+                    this.#scrollForReader(() =>
+                        this.scrollBy({ top: e.deltaY, left: e.deltaX, behavior: 'instant' }))
                 }, { passive: true })
             }
         } catch (e) {
@@ -718,7 +694,18 @@ export class FixedLayout extends HTMLElement {
         const scale = (hostWidth / vw) * this.#scaleFactor
 
         if (frame.onZoom) {
-            frame.onZoom({ doc: frame.iframe.contentDocument, scale, pageColors: this.#pageColors })
+            // A PDF render replaces the text nodes. Resolve CFIs only after the
+            // latest render of this particular loaded page has finished.
+            const { index } = pageData
+            const gen = this.#scrollLoadGen.get(index)
+            const render = frame.onZoom({ doc: frame.iframe.contentDocument, scale, pageColors: this.#pageColors })
+            frame.render = render
+            Promise.resolve(render).then(() => {
+                if (!this.#scrollMode || this.#scrollPages[index] !== pageData
+                    || this.#scrollLoadGen.get(index) !== gen || pageData.frame !== frame
+                    || frame.render !== render) return
+                this.#refreshOverlayerForFrame(frame)
+            }).catch(e => console.warn('Failed to render scroll page', index, e))
             Object.assign(frame.iframe.style, {
                 width: `${vw * scale}px`,
                 height: `${vh * scale}px`,
@@ -742,8 +729,10 @@ export class FixedLayout extends HTMLElement {
         pageData.el.style.width = `${vw * scale}px`
         pageData.el.style.height = `${vh * scale}px`
 
+        if (frame.onZoom) return
         const overlayer = this.#overlayers.get(pageData.index)
-        if (overlayer) {
+        if (!overlayer) this.#refreshOverlayerForFrame(frame)
+        else {
             Object.assign(overlayer.element.style, {
                 position: 'absolute',
                 top: '0',
@@ -774,8 +763,12 @@ export class FixedLayout extends HTMLElement {
         const index = this.#getScrollIndex()
         if (index < 0) return
         this.#scrollCurrentIndex = index
+        // Pages change height as they load or the window resizes, which can put
+        // another page mid-window. Like the paginator, call that 'anchor'.
+        const reason = this.#scrolledAway ? 'scroll' : 'anchor'
+        this.#scrolledAway = false
         this.dispatchEvent(new CustomEvent('relocate', { detail:
-            { reason: 'scroll', range: null, index, fraction: 0, size: 1 } }))
+            { reason, range: null, index, fraction: 0, size: 1 } }))
     }
     #goLeft() {
         if (this.#center || this.#left?.blank) return
@@ -800,15 +793,17 @@ export class FixedLayout extends HTMLElement {
         this.defaultViewport = book.rendition?.viewport
         this.rtl = book.dir === 'rtl'
 
-        this.#spread()
+        this.#spread(this.#spreadMode(this.getAttribute('spread')))
         if (this.#scrollMode) this.#initScrollMode()
+    }
+    #spreadMode(mode) {
+        return mode && mode !== 'auto' ? mode : this.book.rendition?.spread ?? 'auto'
     }
     #spread(mode) {
         const book = this.book
-        const { rendition } = book
         const rtl = this.rtl
         const ltr = !rtl
-        this.spread = mode || rendition?.spread
+        this.spread = mode
 
         if (this.spread === 'none')
             this.#spreads = book.sections.map(section => ({ center: section }))
@@ -845,13 +840,22 @@ export class FixedLayout extends HTMLElement {
             return arr
         }, [{}])
     }
-    #respread(spreadMode) {
-        if (this.#index === -1) return
+    #respread(mode) {
+        if (!this.book) return
+        const spreadMode = this.#spreadMode(mode)
+        if (this.spread === spreadMode) return
         const section = this.book.sections[this.index]
         this.#spread(spreadMode)
-        const { index } = this.getSpreadOf(section)
+        if (!section || this.#scrollMode) return
+        const { index, side } = this.getSpreadOf(section)
+        this.#clearSpreads()
+        this.goToSpread(index, side, 'anchor')
+    }
+    #clearSpreads() {
+        this.#spreadGeneration++
         this.#index = -1
-        this.#preloadCache.clear()
+        this.#side = this.#left = this.#right = this.#center = null
+        this.#preloadQueue.length = 0
         for (const frames of this.#prerenderedSpreads.values()) {
             if (frames.center) {
                 frames.center.element?.remove()
@@ -863,7 +867,6 @@ export class FixedLayout extends HTMLElement {
         this.#prerenderedSpreads.clear()
         this.#spreadAccessTime.clear()
         this.#overlayers.clear()
-        this.goToSpread(index, this.rtl ? 'right' : 'left', 'page')
     }
     get index() {
         if (this.#scrollMode) return this.#scrollCurrentIndex >= 0
@@ -918,43 +921,24 @@ export class FixedLayout extends HTMLElement {
             if (center === section) return { index, side: 'center' }
         }
     }
-    async goToSpread(index, side, reason) {
-        if (index < 0 || index > this.#spreads.length - 1) return
-        if (index === this.#index) {
-            this.#render(side)
-            return
-        }
-        this.#index = index
+    async goToSpread(index, side, reason = 'navigation') {
+        if (this.#scrollMode || index < 0 || index > this.#spreads.length - 1) return
         const spread = this.#spreads[index]
+        side = spread.center ? 'center' : !spread.left ? 'right' : !spread.right ? 'left' : side
+        if (index === this.#index && side === this.#side) return
+        // Record both parts of the target before awaiting a load: a second
+        // appearance change must remap this section, not the previous side.
+        const gen = ++this.#spreadGeneration
+        this.#index = index
+        this.#side = side
+        this.#left = this.#right = this.#center = null
+        this.#preloadQueue.length = 0
         const cacheKey = `spread-${index}`
-        const cached = this.#preloadCache.get(cacheKey)
-        if (cached && cached !== 'loading') {
-            if (cached.center) {
-                const sectionIndex = this.book.sections.indexOf(spread.center)
-                await this.#showSpread({ center: { index: sectionIndex, src: cached.center }, spreadIndex: index, side })
-            } else {
-                const indexL = this.book.sections.indexOf(spread.left)
-                const indexR = this.book.sections.indexOf(spread.right)
-                const left = { index: indexL, src: cached.left }
-                const right = { index: indexR, src: cached.right }
-                await this.#showSpread({ left, right, side, spreadIndex: index })
-            }
-        } else {
-            if (spread.center) {
-                const sectionIndex = this.book.sections.indexOf(spread.center)
-                const src = await spread.center?.load?.()
-                await this.#showSpread({ center: { index: sectionIndex, src }, spreadIndex: index, side })
-            } else {
-                const indexL = this.book.sections.indexOf(spread.left)
-                const indexR = this.book.sections.indexOf(spread.right)
-                const srcL = await spread.left?.load?.()
-                const srcR = await spread.right?.load?.()
-                const left = { index: indexL, src: srcL }
-                const right = { index: indexR, src: srcR }
-                await this.#showSpread({ left, right, side, spreadIndex: index })
-            }
-        }
-
+        const frames = this.#prerenderedSpreads.get(cacheKey) ?? await this.#loadSpread(spread, cacheKey, gen)
+        if (gen !== this.#spreadGeneration) return
+        this.#spreadAccessTime.set(cacheKey, Date.now())
+        await this.#showSpread(frames, gen)
+        if (gen !== this.#spreadGeneration) return
         this.#reportLocation(reason)
         this.#preloadNextSpreads()
     }
@@ -995,53 +979,20 @@ export class FixedLayout extends HTMLElement {
             if (!task) break
 
             const { spread, cacheKey } = task
-            this.#preloadCache.set(cacheKey, 'loading')
+            const gen = this.#spreadGeneration
             this.#activePreloads++
-            Promise.resolve().then(async () => {
-                try {
-                    if (spread.center) {
-                        const src = await spread.center?.load?.()
-                        this.#preloadCache.set(cacheKey, { center: src })
-
-                        const sectionIndex = this.book.sections.indexOf(spread.center)
-                        const frame = await this.#createFrame({ index: sectionIndex, src, detached: true })
-
-                        this.#prerenderedSpreads.set(cacheKey, { center: frame })
-                        this.#spreadAccessTime.set(cacheKey, Date.now())
-                        if (frame.onZoom) {
-                            const doc = frame.iframe.contentDocument
-                            frame.onZoom({ doc, scale: this.#totalScaleFactor, pageColors: this.#pageColors })
-                        }
-                    } else {
-                        const srcL = await spread.left?.load?.()
-                        const srcR = await spread.right?.load?.()
-                        this.#preloadCache.set(cacheKey, { left: srcL, right: srcR })
-
-                        const indexL = this.book.sections.indexOf(spread.left)
-                        const indexR = this.book.sections.indexOf(spread.right)
-                        const leftFrame = await this.#createFrame({ index: indexL, src: srcL, detached: true })
-                        const rightFrame = await this.#createFrame({ index: indexR, src: srcR, detached: true })
-
-                        this.#prerenderedSpreads.set(cacheKey, { left: leftFrame, right: rightFrame })
-                        this.#spreadAccessTime.set(cacheKey, Date.now())
-
-                        if (leftFrame.onZoom) {
-                            const docL = leftFrame.iframe.contentDocument
-                            leftFrame.onZoom({ doc: docL, scale: this.#totalScaleFactor, pageColors: this.#pageColors })
-                        }
-                        if (rightFrame.onZoom) {
-                            const docR = rightFrame.iframe.contentDocument
-                            rightFrame.onZoom({ doc: docR, scale: this.#totalScaleFactor, pageColors: this.#pageColors })
-                        }
-                    }
-                } catch {
-                    this.#preloadCache.delete(cacheKey)
-                    this.#prerenderedSpreads.delete(cacheKey)
-                } finally {
-                    this.#activePreloads--
-                    this.#processPreloadQueue()
+            try {
+                const frames = await this.#loadSpread(spread, cacheKey, gen)
+                if (gen !== this.#spreadGeneration) continue
+                for (const frame of Object.values(frames)) {
+                    const doc = frame.iframe.contentDocument
+                    frame.onZoom?.({ doc, scale: this.#totalScaleFactor, pageColors: this.#pageColors })
                 }
-            })
+            } catch {
+                // A failed preload can be retried on navigation.
+            } finally {
+                this.#activePreloads--
+            }
         }
     }
     #cleanupPreloadCache() {
@@ -1077,7 +1028,6 @@ export class FixedLayout extends HTMLElement {
 
                 this.#prerenderedSpreads.delete(key)
                 this.#spreadAccessTime.delete(key)
-                this.#preloadCache.delete(key)
             })
         }
     }
@@ -1096,13 +1046,12 @@ export class FixedLayout extends HTMLElement {
             ? parseInt(frame.iframe.dataset.sectionIndex) : undefined
         if (index == null) return
         const stale = this.#overlayers.get(index)
-        if (!stale) return
         // Only refresh for frames currently visible; hidden frames keep their
         // overlayer untouched until they are shown again.
         const isVisible = frame.element?.parentNode
             && frame.element.style.visibility !== 'hidden'
         if (!isVisible) return
-        stale.element?.remove()
+        stale?.element.remove()
         this.#overlayers.delete(index)
         const doc = frame.iframe.contentDocument
         if (!doc) return
@@ -1125,8 +1074,14 @@ export class FixedLayout extends HTMLElement {
         if (this.#scrollMode) {
             const page = this.#scrollPages[resolved.index]
             if (page) {
+                // Publish the target before goTo resolves, even when the opening
+                // and a subsequent jump share one debounced scroll event.
+                const changed = this.index !== resolved.index
                 page.el.scrollIntoView()
+                this.#layoutScrollTop = this.scrollTop
+                this.#scrolledAway = false
                 this.#scrollCurrentIndex = resolved.index
+                this.#reportLocation(changed ? 'navigation' : 'anchor')
             }
             return
         }
@@ -1168,7 +1123,7 @@ export class FixedLayout extends HTMLElement {
     }
     async pan(dx, dy) {
         if (this.#scrollMode) {
-            this.scrollBy({ top: dy, left: dx, behavior: 'auto' })
+            this.#scrollForReader(() => this.scrollBy({ top: dy, left: dx, behavior: 'auto' }))
             return
         }
         if (this.#scrollLocked) return
@@ -1277,18 +1232,7 @@ export class FixedLayout extends HTMLElement {
                 this.#scrollContainer = null
             }
         }
-        for (const frames of this.#prerenderedSpreads.values()) {
-            if (frames.center) {
-                frames.center.element?.remove()
-            } else {
-                frames.left?.element?.remove()
-                frames.right?.element?.remove()
-            }
-        }
-        this.#prerenderedSpreads.clear()
-        this.#preloadCache.clear()
-        this.#spreadAccessTime.clear()
-        this.#overlayers.clear()
+        this.#clearSpreads()
     }
 }
 

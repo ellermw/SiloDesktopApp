@@ -1123,10 +1123,8 @@ public sealed partial class ItemDetailPage : Page
         if (ViewModel.Item is not { } item) return;
         if (item.Type == "series")
         {
-            var seasonCount = item.SeasonCount ?? ViewModel.Seasons.Count;
             var episodeCount = item.EpisodeCount ?? ViewModel.Seasons.Sum(season => Math.Max(0, season.EpisodeCount));
-            SiloPlayer.Controls.MediaItemCardActions.BindText(SeasonCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.seasons", new Dictionary<string, object?> { ["count_text"] = (seasonCount).ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = seasonCount })));
-            SeasonCountBadge.Visibility = seasonCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ShowSeasonCount(item);
             SiloPlayer.Controls.MediaItemCardActions.BindText(EpisodeCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.episodes", new Dictionary<string, object?> { ["count_text"] = (episodeCount).ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = episodeCount })));
             EpisodeCountBadge.Visibility = episodeCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -1904,7 +1902,7 @@ public sealed partial class ItemDetailPage : Page
         // Portrait poster column. Only show for non-episode items — episodes
         // inherit the series backdrop and don't have a dedicated portrait.
         HeroPosterImage.Source = null;
-        HeroPosterFallback.Text = _isEmbeddedSeason ? SeriesSeasonTitle(item.SeasonNumber, item.IsSpecials == true) : item.Title;
+        HeroPosterFallback.Text = _isEmbeddedSeason ? SeriesSeasonTitle(item.SeasonNumber, item.IsSpecials == true) : DisplayTitle(item);
         HeroPosterFallback.Visibility = item.Type is "series" or "season" ? Visibility.Visible : Visibility.Collapsed;
         if (_seriesScreen == null && item.Type != "episode" && !string.IsNullOrEmpty(item.PosterUrl))
         {
@@ -1922,8 +1920,8 @@ public sealed partial class ItemDetailPage : Page
         var useTitleArt = !_isEmbeddedSeason && !(_seriesScreen != null && item.Type == "episode");
         TitleArtPending.Visibility = !useTitleArt || string.IsNullOrWhiteSpace(item.LogoUrl) ? Visibility.Collapsed : Visibility.Visible;
         TitleText.Visibility = !useTitleArt || string.IsNullOrWhiteSpace(item.LogoUrl) ? Visibility.Visible : Visibility.Collapsed;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TitleArtPending, item.Title);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HeroLogoImage, item.Title);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TitleArtPending, DisplayTitle(item));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HeroLogoImage, DisplayTitle(item));
         if (useTitleArt) _ = LoadTitleArtPreferenceAsync(item, imageToken);
 
         // Studio/network kicker — uppercase line above the title. Networks
@@ -1983,7 +1981,7 @@ public sealed partial class ItemDetailPage : Page
             }
             YearText.Text = FormatDetailDate(item.AirDate);
 
-            if (_seriesScreen == null) TitleText.Text = item.Title;
+            if (_seriesScreen == null) TitleText.Text = DisplayTitle(item);
         }
         else if (item.Type == "season")
         {
@@ -1995,6 +1993,7 @@ public sealed partial class ItemDetailPage : Page
             TaglineText.Text = seasonLabel != seasonIndicator ? seasonLabel : "";
             TaglineText.Visibility = _isEmbeddedSeason || string.IsNullOrEmpty(TaglineText.Text) ? Visibility.Collapsed : Visibility.Visible;
             SeasonCountText.Text = seasonIndicator.ToUpperInvariant();
+            SeasonCountBadge.Opacity = 1;
             SeasonCountBadge.Visibility = _isEmbeddedSeason ? Visibility.Collapsed : Visibility.Visible;
             YearText.Text = !string.IsNullOrWhiteSpace(item.AirDate) && item.AirDate.Length >= 4
                 ? item.AirDate[..4]
@@ -2035,7 +2034,7 @@ public sealed partial class ItemDetailPage : Page
 
         // F7: set dynamic window title to the item's name
         if (!_isEmbeddedSeason && App.MainWindowInstance is MainWindow mw)
-            mw.SetDynamicTitle(item.Title);
+            mw.SetDynamicTitle(DisplayTitle(item));
 
         // Content rating in pill badge
         if (!string.IsNullOrEmpty(item.ContentRating) && item.Type is not ("episode" or "season"))
@@ -2069,11 +2068,7 @@ public sealed partial class ItemDetailPage : Page
             : Visibility.Visible;
         if (item.Type == "series")
         {
-            if (item.SeasonCount is > 0)
-            {
-                SiloPlayer.Controls.MediaItemCardActions.BindText(SeasonCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.seasons", new Dictionary<string, object?> { ["count_text"] = (item.SeasonCount.Value).ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = item.SeasonCount })));
-                SeasonCountBadge.Visibility = Visibility.Visible;
-            }
+            ShowSeasonCount(item);
             if (item.EpisodeCount is > 0)
             {
                 SiloPlayer.Controls.MediaItemCardActions.BindText(EpisodeCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.episodes", new Dictionary<string, object?> { ["count_text"] = (item.EpisodeCount.Value).ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = item.EpisodeCount })));
@@ -3195,7 +3190,7 @@ public sealed partial class ItemDetailPage : Page
                 if (!Current()) return;
                 await coordinator.SendTitleToPartyAsync(room, contentId, selected.Type, selected.Title, subtitle,
                     item.PosterUrl, library, item.Type is "movie" or "episode" ? fileId : null,
-                    suggest.Value, XamlRoot, Current);
+                    suggest.Value, XamlRoot, Current, DisplayTitle(selected));
                 return;
             }
             var api = App.Services.GetRequiredService<PlaybackApi>();
@@ -3259,7 +3254,7 @@ public sealed partial class ItemDetailPage : Page
             if (item.Type == "season")
                 episodeMembership = seasonEpisodes.Select(episode => (episode.ContentId, episode.EpisodeNumber)).ToArray();
             var panel = new StackPanel { Spacing = 14, Width = Math.Min(400, Math.Max(240, XamlRoot.Size.Width - 100)) };
-            panel.Children.Add(new TextBlock { Text = item.Title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new TextBlock { Text = DisplayTitle(item), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
             var detailRange = _episodeRangeRow?.ContentId == target ? _episodeRangeRow : null;
             if (detailRange is not null)
             {
@@ -3277,8 +3272,9 @@ public sealed partial class ItemDetailPage : Page
             void AddPartyEpisode(Episode episode, string numberedLabel)
             {
                 var dateLabel = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, episode.AirDate);
+                var name = EpisodeLabels.Name(episode.EpisodeNumber, episode.Title);
                 object content = dateLabel is not null
-                    ? EpisodeLabels.WithTitle(dateLabel, episode.Title) : $"{numberedLabel} · {episode.Title}";
+                    ? EpisodeLabels.WithTitle(dateLabel, name) : $"{numberedLabel} · {name}";
                 if (EpisodeRange.Count(episode) > 1)
                 {
                     var label = new TextBlock
@@ -3470,8 +3466,8 @@ public sealed partial class ItemDetailPage : Page
                     {
                         var chosen = pickedEpisode ?? detailRange;
                         await RecentPartyStore.SetTitleAsync(client, App.Services.GetRequiredService<AuthService>(),
-                            response.Room.RoomId, response.RoomAccessToken!, target, libraryId, chosen == null ? item.Title
-                                : $"{chosen.Title} · {EpisodeLabels.PartySubtitle(item.EpisodeLabels, chosen.AirDate, chosen.SeasonNumber, chosen.EpisodeNumber, EpisodeRange.End(chosen))}", suggest);
+                            response.Room.RoomId, response.RoomAccessToken!, target, libraryId, chosen == null ? DisplayTitle(item)
+                                : $"{EpisodeLabels.Name(chosen.EpisodeNumber, chosen.Title)} · {EpisodeLabels.PartySubtitle(item.EpisodeLabels, chosen.AirDate, chosen.SeasonNumber, chosen.EpisodeNumber, EpisodeRange.End(chosen))}", suggest);
                     }
                     if (capabilities.PartyUpgrades && client.IsCurrentContext(authority))
                         WatchTogetherCoordinator.CopyInvite(response.Room);
@@ -3877,7 +3873,7 @@ public sealed partial class ItemDetailPage : Page
         var item = ViewModel.Item;
         if (item == null) return;
         var toast = App.Services.GetRequiredService<Services.ToastService>();
-        var dialog = new Controls.AddToCollectionDialog(item.ContentId, item.Title)
+        var dialog = new Controls.AddToCollectionDialog(item.ContentId, DisplayTitle(item))
         {
             XamlRoot = XamlRoot,
         };
@@ -3921,7 +3917,7 @@ public sealed partial class ItemDetailPage : Page
         var body = new StackPanel { Spacing = 14, Width = dialogWidth };
         body.Children.Add(new TextBlock
         {
-            Text = ViewModel.Item?.Title ?? _watchDetail?.Title ?? "",
+            Text = ViewModel.Item is { } shown ? DisplayTitle(shown) : _watchDetail?.Title ?? "",
             FontSize = 12 * textScale,
             Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -4256,7 +4252,7 @@ public sealed partial class ItemDetailPage : Page
         if (item == null || item.Versions.Count == 0 || !CanCurrentUserDownload()) return;
 
         var files = DetailVersionRanking.DownloadFiles(_selectedVersion, _watchDetail?.PlaybackVariants ?? item.PlaybackVariants, _detailVersions.Quality);
-        if (files.Count > 0) await ShowDownloadDialogAsync(item.Title, files, preserveOrder: true);
+        if (files.Count > 0) await ShowDownloadDialogAsync(DisplayTitle(item), files, preserveOrder: true);
     }
 
     private CancellationTokenSource? _directDownloadAttempt;
@@ -5391,6 +5387,7 @@ public sealed partial class ItemDetailPage : Page
         var next = episodes[currentIdx + 1];
         // Match the current WebUI post-roll episode label.
         var label = $"S{next.SeasonNumber}:E{next.EpisodeNumber}";
+        // The label and the title travel as stored; the player leaves a placeholder "Episode N" off on screen.
         playerService.SetNextEpisodeHint(
             currentContentId,
             next.ContentId,
@@ -8750,9 +8747,10 @@ public sealed partial class ItemDetailPage : Page
         {
             ContentId = episode.ContentId,
             Type = "episode",
-            Title = string.IsNullOrEmpty(episode.Title)
-                ? DateTimeDisplay.EpisodeAirDate(ViewModel.Item?.EpisodeLabels, episode.AirDate) ?? episode.Title
-                : episode.Title,
+            // The card's menu and spoken name use this title.
+            Title = EpisodeLabels.OwnTitle(episode.EpisodeNumber, episode.Title)
+                ?? DateTimeDisplay.EpisodeAirDate(ViewModel.Item?.EpisodeLabels, episode.AirDate)
+                ?? EpisodeLabels.Name(episode.EpisodeNumber, episode.Title),
             SeriesId = ViewModel.Item?.Type == "series" ? ViewModel.Item.ContentId : ViewModel.Item?.SeriesId,
             SeasonNumber = episode.SeasonNumber,
             EpisodeNumber = episode.EpisodeNumber,
@@ -9182,15 +9180,29 @@ public sealed partial class ItemDetailPage : Page
         }
     }
 
+    /// <summary>
+    /// A series' season count leaves out Specials (official #7199), so it is counted from the loaded seasons. The
+    /// server's number may include Specials: until they are read it only holds the badge's place, unseen.
+    /// </summary>
+    private void ShowSeasonCount(MediaItemDetail item)
+    {
+        var loaded = ViewModel.Seasons.Count > 0;
+        var count = loaded ? SeasonLabels.RegularCount(ViewModel.Seasons) : ViewModel.SeasonsLoadFailed ? 0 : item.SeasonCount ?? 0;
+        SiloPlayer.Controls.MediaItemCardActions.BindText(SeasonCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.seasons", new Dictionary<string, object?> { ["count_text"] = count.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = count })));
+        SeasonCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SeasonCountBadge.Opacity = loaded ? 1 : 0;
+    }
+
+    /// <summary>What the page calls the title: an untitled episode reads "Episode 2" in the viewer's language.</summary>
+    private static string DisplayTitle(MediaItemDetail item) => EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title);
+
     private void UpdateSeriesCountsFromLoadedSeasons()
     {
         if (ViewModel.Item?.Type != "series" || ViewModel.SeasonsLoadFailed)
             return;
 
-        var seasonCount = ViewModel.Seasons.Count;
         var episodeCount = ViewModel.Seasons.Sum(season => Math.Max(0, season.EpisodeCount));
-        SiloPlayer.Controls.MediaItemCardActions.BindText(SeasonCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.seasons", new Dictionary<string, object?> { ["count_text"] = (seasonCount).ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = seasonCount })));
-        SeasonCountBadge.Visibility = seasonCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowSeasonCount(ViewModel.Item);
         SiloPlayer.Controls.MediaItemCardActions.BindText(EpisodeCountText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Uppercase(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.badges.episodes", new Dictionary<string, object?> { ["count_text"] = (episodeCount).ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture),  ["count"] = episodeCount })));
         EpisodeCountBadge.Visibility = episodeCount > 0 ? Visibility.Visible : Visibility.Collapsed;
     }

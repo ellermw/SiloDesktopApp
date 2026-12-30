@@ -22,11 +22,13 @@ public sealed partial class AdminLibrariesPage
 
     private AdminUnmatchedPanel? _unmatched;
     private AdminMatcherQueuesPanel? _matcher;
+    private AdminAppendList<AdminUnlinkedEpisodeFile>? _unlinked;
     private AdminAppendList<AdminLibraryRoot>? _ambiguous;
     private AdminAppendList<AdminSkippedRoot>? _skipped;
     private AdminAppendList<AdminStaleMediaId>? _stale;
     private UnmatchedView? _unmatchedView;
     private MatcherView? _matcherView;
+    private UnlinkedView? _unlinkedView;
     private AmbiguousView? _ambiguousView;
     private SkippedView? _skippedView;
     private StaleView? _staleView;
@@ -58,9 +60,10 @@ public sealed partial class AdminLibrariesPage
     }
 
     // The Ambiguous, Skipped and Stale sections read lazily when their tile is chosen and live inside the Catalog Health panel, which unmounts when its
-    // tab is left (the unmatched and matcher totals are the page's own and stay).
+    // tab is left (the unmatched and matcher totals are the page's own and stay). Unlinked Episode Files lives there too, but reads when the tab opens.
     private void CreateLazyHealthPanels(AdminLibrariesController controller)
     {
+        _unlinked = new AdminAppendList<AdminUnlinkedEpisodeFile>(controller, (lease, _, search, cursor, ct) => controller.Api.ListUnlinkedEpisodeFilesAsync(lease, search, cursor, ct), file => file.FileId, trackUnfilteredTotal: true);
         _ambiguous = new AdminAppendList<AdminLibraryRoot>(controller, (lease, scope, search, cursor, ct) =>
             scope == null ? Task.FromResult(new AdminTotalCursorPage<AdminLibraryRoot>([], null, 0)) : controller.Api.ListRootsAsync(lease, scope, "ambiguous", search, cursor, ct), root => root.LibraryId + "\n" + root.RootPath);
         _skipped = new AdminAppendList<AdminSkippedRoot>(controller, (lease, _, search, cursor, ct) => controller.Api.ListSkippedRootsAsync(lease, search, cursor, ct), root => root.LibraryId + "\n" + root.RootPath);
@@ -69,6 +72,7 @@ public sealed partial class AdminLibrariesPage
 
     private void CreateLazyHealthViews()
     {
+        _unlinkedView = new UnlinkedView(this, _unlinked!);
         _ambiguousView = new AmbiguousView(this, _ambiguous!);
         _skippedView = new SkippedView(this, _skipped!);
         _staleView = new StaleView(this, _stale!);
@@ -76,12 +80,13 @@ public sealed partial class AdminLibrariesPage
 
     private void AddLazyHealthCards()
     {
+        _healthCards[AdminHealthSection.Unlinked] = HealthCard(_unlinkedView!.Section);
         _healthCards[AdminHealthSection.Ambiguous] = HealthCard(_ambiguousView!.Section);
         _healthCards[AdminHealthSection.Skipped] = HealthCard(_skippedView!.Section);
         _healthCards[AdminHealthSection.Stale] = HealthCard(_staleView!.Section);
     }
 
-    private void SubscribeLazyHealthPanels() { _ambiguous!.Changed += OnHealthChanged; _skipped!.Changed += OnHealthChanged; _stale!.Changed += OnHealthChanged; }
+    private void SubscribeLazyHealthPanels() { _unlinked!.Changed += OnHealthChanged; _ambiguous!.Changed += OnHealthChanged; _skipped!.Changed += OnHealthChanged; _stale!.Changed += OnHealthChanged; }
 
     /// <summary>
     /// Leaving Catalog Health (official: the panel unmounts): it comes back on Unmatched, and the tiles that read lazily say "Inspect" again until
@@ -92,13 +97,13 @@ public sealed partial class AdminLibrariesPage
         var controller = _controller;
         _health = AdminHealthSection.Unmatched;
         _tileStatus.Clear();
-        if (controller == null || _ambiguous == null || _skipped == null || _stale == null) return;
-        _ambiguousView?.Detach(); _skippedView?.Detach(); _staleView?.Detach();
-        _ambiguous.Dispose(); _skipped.Dispose(); _stale.Dispose();
-        _ambiguous = null; _skipped = null; _stale = null;
-        _ambiguousView = null; _skippedView = null; _staleView = null;
+        if (controller == null || _unlinked == null || _ambiguous == null || _skipped == null || _stale == null) return;
+        _unlinkedView?.Detach(); _ambiguousView?.Detach(); _skippedView?.Detach(); _staleView?.Detach();
+        _unlinked.Dispose(); _ambiguous.Dispose(); _skipped.Dispose(); _stale.Dispose();
+        _unlinked = null; _ambiguous = null; _skipped = null; _stale = null;
+        _unlinkedView = null; _ambiguousView = null; _skippedView = null; _staleView = null;
         try { CreateLazyHealthPanels(controller); }
-        catch (OperationCanceledException) { _ambiguous = null; _skipped = null; _stale = null; _healthCards.Remove(AdminHealthSection.Ambiguous); _healthCards.Remove(AdminHealthSection.Skipped); _healthCards.Remove(AdminHealthSection.Stale); return; }
+        catch (OperationCanceledException) { _unlinked = null; _ambiguous = null; _skipped = null; _stale = null; _healthCards.Remove(AdminHealthSection.Unlinked); _healthCards.Remove(AdminHealthSection.Ambiguous); _healthCards.Remove(AdminHealthSection.Skipped); _healthCards.Remove(AdminHealthSection.Stale); return; }
         CreateLazyHealthViews();
         AddLazyHealthCards();
         SubscribeLazyHealthPanels();
@@ -108,31 +113,41 @@ public sealed partial class AdminLibrariesPage
 
     private void CloseDiagnostics()
     {
-        _unmatchedView?.Detach(); _matcherView?.Detach(); _ambiguousView?.Detach(); _skippedView?.Detach(); _staleView?.Detach();
-        _unmatched?.Dispose(); _matcher?.Dispose(); _ambiguous?.Dispose(); _skipped?.Dispose(); _stale?.Dispose();
-        _unmatched = null; _matcher = null; _ambiguous = null; _skipped = null; _stale = null;
-        _unmatchedView = null; _matcherView = null; _ambiguousView = null; _skippedView = null; _staleView = null;
+        _unmatchedView?.Detach(); _matcherView?.Detach(); _unlinkedView?.Detach(); _ambiguousView?.Detach(); _skippedView?.Detach(); _staleView?.Detach();
+        _unmatched?.Dispose(); _matcher?.Dispose(); _unlinked?.Dispose(); _ambiguous?.Dispose(); _skipped?.Dispose(); _stale?.Dispose();
+        _unmatched = null; _matcher = null; _unlinked = null; _ambiguous = null; _skipped = null; _stale = null;
+        _unmatchedView = null; _matcherView = null; _unlinkedView = null; _ambiguousView = null; _skippedView = null; _staleView = null;
         _healthCards.Clear();
         _healthBody.Content = null;
+        _tileStatus.Clear();
+        _tileOrder = AdminLibraryTabs.Tiles(null);
+        if (!_tileOrder.Contains(_health)) _health = AdminHealthSection.Unmatched;
+        LayoutHealthTiles();
     }
 
     private void RenderDiagnosticsLayout()
     {
         foreach (var card in _healthCards.Values) card.Padding = new(_phone ? 16 : 20);
-        foreach (var section in new[] { _unmatchedView?.Section, _matcherView?.Section, _ambiguousView?.Section, _skippedView?.Section, _staleView?.Section }) section?.SetWide(_wide);
-        _unmatchedView?.Render(); _matcherView?.Render(); _ambiguousView?.Render(); _skippedView?.Render(); _staleView?.Render();
+        foreach (var section in new[] { _unmatchedView?.Section, _matcherView?.Section, _unlinkedView?.Section, _ambiguousView?.Section, _skippedView?.Section, _staleView?.Section }) section?.SetWide(_wide);
+        _unmatchedView?.Render(); _matcherView?.Render(); _unlinkedView?.Render(); _ambiguousView?.Render(); _skippedView?.Render(); _staleView?.Render();
     }
 
     private void OnDiagnosticsStale()
     {
         var matcher = _matcher;
-        EnqueueUi(() => { if (matcher != null && ReferenceEquals(matcher, _matcher)) matcher.InvalidateSummary(); });
+        var unlinked = _unlinked;
+        EnqueueUi(() =>
+        {
+            if (matcher != null && ReferenceEquals(matcher, _matcher)) matcher.InvalidateSummary();
+            // A scan is what links a renamed file.
+            if (ReferenceEquals(unlinked, _unlinked)) unlinked?.Invalidate();
+        });
     }
 
     private Task RefreshMatchDiagnosticsAsync(LibraryUiOwner owner)
     {
         if (!owner.IsCurrent) return Task.CompletedTask;
-        return Task.WhenAll(_unmatched?.RefreshAfterMatchAsync() ?? Task.CompletedTask, _stale?.ReloadAsync() ?? Task.CompletedTask);
+        return Task.WhenAll(_unmatched?.RefreshAfterMatchAsync() ?? Task.CompletedTask, _stale?.ReloadAsync() ?? Task.CompletedTask, _unlinked?.RefreshAsync() ?? Task.CompletedTask);
     }
 
     /// <summary>The library list for the sections that name or pick libraries.</summary>
@@ -486,7 +501,7 @@ public sealed partial class AdminLibrariesPage
                 AutomationProperties.SetName(ignore, T(state.Ignored ? "web.admin.libraries.unmatched.restoreLabel" : "web.admin.libraries.unmatched.ignoreLabel", ("title", item.Title)));
                 ToolTipService.SetToolTip(ignore, T(state.Ignored ? "web.admin.libraries.unmatched.restoreTitle" : "web.admin.libraries.unmatched.ignoreTitle"));
                 ignore.IsEnabled = !state.Pending.Contains(item.ContentId);
-                ignore.Click += (_, _) => _ = _panel.SetIgnoredAsync(item, !state.Ignored);
+                ignore.Click += async (_, _) => { await _panel.SetIgnoredAsync(item, !state.Ignored); if (UiOwner.IsCurrent) _ = Page._unlinked?.RefreshAsync(); };
                 actions.Children.Add(ignore);
             }
             return card ? CardActionRow(actions) : actions;
@@ -502,7 +517,7 @@ public sealed partial class AdminLibrariesPage
             text.Children.Add(Text(T(change.Ignored ? "web.admin.libraries.toast.ignoredDescription" : "web.admin.libraries.toast.restoredDescription"), 12, true));
             grid.Children.Add(text);
             var undo = Action(T("web.admin.libraries.toast.undo"), "UnmatchedUndo");
-            undo.Click += (_, _) => _ = _panel.UndoAsync();
+            undo.Click += async (_, _) => { await _panel.UndoAsync(); if (UiOwner.IsCurrent) _ = Page._unlinked?.RefreshAsync(); };
             Grid.SetColumn(undo, 1); grid.Children.Add(undo);
             var dismiss = IconButton("x", Core.Localization.AppStrings.Get("web.ui.close", fallback: "Close"), "UnmatchedUndoDismiss", 28, 14);
             dismiss.Click += (_, _) => _panel.DismissChange();

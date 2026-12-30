@@ -43,7 +43,7 @@ public sealed partial class AdminIntegrationsPage
                 : "Supports chat only, not speech or embeddings.";
             var description = tagline + (pill != null ? " · " + pill : "") + " · " + meta;
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            AddAction(actions, account != null ? "Manage" : "Connect", "AdminAiProviderChatGptManage", Ready && _capabilities?.ChatGptSignIn == true, () =>
+            AddAction(actions, account != null ? "Manage" : "Connect", "AdminAiProviderChatGptManage", Ready && CanChooseChatGpt, () =>
             {
                 OpenChatGptSetup();
                 return Task.CompletedTask;
@@ -204,8 +204,8 @@ public sealed partial class AdminIntegrationsPage
                 _providers = _providers.Where(existing => existing.Id != provider.Id).Append(provider).ToArray();
                 if (target != null)
                 {
-                    _controller!.Set(target, provider.Id);
-                    if (target == "ai.text_provider_id") _controller.Set("ai.auth_mode", "api_key");
+                    if (target == "ai.text_provider_id") _controller!.SelectTextProvider(provider.Id);
+                    else _controller!.Set(target, provider.Id);
                     await CommitFieldAsync(target);
                 }
                 ClearProviderEditor(); SetDomainStatus(lease, target == null ? "Provider connected. Choose it for a job below." : "Provider connected and selected for this job.");
@@ -219,7 +219,7 @@ public sealed partial class AdminIntegrationsPage
         foreach (var action in _providerEditorActions) action.IsEnabled = Ready;
         if (_chatGptChoice is { } choice)
         {
-            var supported = _capabilities?.ChatGptSignIn == true;
+            var supported = CanChooseChatGpt;
             choice.Row.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
             choice.Action.IsEnabled = Ready && supported;
         }

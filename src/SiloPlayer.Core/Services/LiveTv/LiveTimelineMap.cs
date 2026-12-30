@@ -16,7 +16,11 @@ public enum LiveTimelineChange
 /// <param name="Segment">Its target duration: about how far its end moves at a time.</param>
 /// <param name="HoldBack">How far before its end the playlist itself says to play, when it does.</param>
 /// <param name="ReliableSeeks">Every segment so far could be put on the timeline.</param>
-public sealed record LiveWindow(double Start, double End, double Segment, double? HoldBack, bool ReliableSeeks);
+public sealed record LiveWindow(double Start, double End, double Segment, double? HoldBack, bool ReliableSeeks)
+{
+    /// <summary>The player's own window. The source has already chosen where to begin.</summary>
+    public bool Direct { get; init; }
+}
 
 /// <summary>One uninterrupted run of distinct picture deliveries, in seconds. Failed remembers any failed transfer on this load.</summary>
 public readonly record struct LivePictureDelivery(long Generation, double Seconds, double LastDuration, bool Failed);

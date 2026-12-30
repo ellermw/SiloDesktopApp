@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Collections;
@@ -21,13 +22,16 @@ public sealed record CollectionPageAccess(CollectionPageAccessKind Kind, string?
 }
 
 /// <summary>
-/// The description, backdrop and access a collection page shows besides its name.
+/// The description, backdrop, default sort and access a collection page shows besides its name.
 /// </summary>
 public sealed record CollectionPageHeader(string? Description, string? BackdropUrl, string? BackdropThumbhash, CollectionPageAccess Access)
 {
     public static CollectionPageHeader Empty { get; } = new(null, null, null, CollectionPageAccess.None);
     /// <summary>The description and backdrop couldn't be read; access is still usable.</summary>
     public bool ReadFailed { get; init; }
+    /// <summary>The field and order of the default sort the collection's creator set, if any.</summary>
+    public string? DefaultSortField { get; init; }
+    public string? DefaultSortOrder { get; init; }
     public bool HasBackdrop => !string.IsNullOrWhiteSpace(BackdropUrl) || !string.IsNullOrWhiteSpace(BackdropThumbhash);
 }
 
@@ -70,6 +74,23 @@ public static class CollectionPageHeaderLoader
         Collection collection;
         try { collection = await collections.GetCollectionAsync(id, ct); }
         catch (Exception ex) when (!reportReadFailure && ex is not OperationCanceledException) { return CollectionPageHeader.Empty; }
+        var header = await LoadPersonalHeaderAsync(collections, catalog, auth, collection, profileId, ct);
+        var sort = collection.SortConfig;
+        return header with { DefaultSortField = SortText(sort?.GetValueOrDefault("field")), DefaultSortOrder = SortText(sort?.GetValueOrDefault("order")) };
+    }
+
+    private static string? SortText(object? value) => Clean(value switch
+    {
+        string text => text,
+        JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+        _ => null,
+    });
+
+    private static string? SortText(JsonElement? sortConfig, string name)
+        => sortConfig is { ValueKind: JsonValueKind.Object } config && config.TryGetProperty(name, out var value) ? SortText(value) : null;
+
+    private static async Task<CollectionPageHeader> LoadPersonalHeaderAsync(CollectionsApi collections, CatalogApi catalog, AuthApi? auth, Collection collection, string? profileId, CancellationToken ct)
+    {
         var description = Clean(collection.Description);
         if (string.IsNullOrEmpty(profileId)) return new(description, null, null, CollectionPageAccess.None);
         if (PersonalCollectionOwnership.IsOwn(collection, profileId))
@@ -122,11 +143,13 @@ public static class CollectionPageHeaderLoader
                 var tab = await catalog.GetLibraryCollectionsAsync(candidate, ct);
                 var found = tab.Collections.FirstOrDefault(collection => collection.Id == id);
                 if (found != null)
-                    return new(Clean(found.Description), Clean(found.BackdropUrl), Clean(found.BackdropThumbhash), access);
+                    return new(Clean(found.Description), Clean(found.BackdropUrl), Clean(found.BackdropThumbhash), access)
+                        { DefaultSortField = SortText(found.SortConfig, "field"), DefaultSortOrder = SortText(found.SortConfig, "order") };
                 var grouped = tab.Groups.SelectMany(group => group.Collections)
                     .Concat(tab.Ungrouped?.Collections ?? []).FirstOrDefault(collection => collection.Id == id);
                 if (grouped != null)
-                    return new(Clean(grouped.Description), Clean(grouped.BackdropUrl), Clean(grouped.BackdropThumbhash), access);
+                    return new(Clean(grouped.Description), Clean(grouped.BackdropUrl), Clean(grouped.BackdropThumbhash), access)
+                        { DefaultSortField = SortText(grouped.SortConfig, "field"), DefaultSortOrder = SortText(grouped.SortConfig, "order") };
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { headerReadFailed = true; }
         }

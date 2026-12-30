@@ -138,6 +138,8 @@ internal sealed class CompanionHarness : IWatchCompanionHost, IDisposable
     public void AcceptPause(long number, double position) => Session.NoteProgressAccepted(new("session-1", position, true, number));
     public void Resume() => Session.SetPaused(false, _pauses);
     public void HoldPause(double position) { Pause(position); Advance(2); }
+    /// <summary>The viewer seeks, and the playhead is there at once.</summary>
+    public void SeekTo(double position) { Session.NoteViewerSeek(position); At(position); }
 
     public Task<AcceptedProgressReport> ReportPositionAsync() { Reports++; return OnReport(); }
 
@@ -145,7 +147,7 @@ internal sealed class CompanionHarness : IWatchCompanionHost, IDisposable
     {
         Seeks.Add((seconds, line));
         if (!SeekAccepted) return false;
-        Session.NoteViewerSeek(seconds);
+        Session.NoteViewerSeek(seconds, replay: true);
         return true;
     }
 

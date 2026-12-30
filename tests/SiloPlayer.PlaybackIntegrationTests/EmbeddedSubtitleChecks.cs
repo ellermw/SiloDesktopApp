@@ -327,7 +327,7 @@ internal static class EmbeddedSubtitleChecks
             // Refresh/download appends TrackId-less rows without a replan. A
             // same-session native reload must still execute a granted Off.
             session.SelectedSubtitleTrackId = null;
-            Call(manager, "ResetLocalTrackIntent");
+            Call(manager, "ResetLocalTrackIntent", session.MediaFileId, null);
             if (manager.SubtitleSelectionForLoad != -1)
                 throw new InvalidOperationException("A downloaded row overrode the plan's Off selection.");
             await LoadNativeFileAsync(mpv, media);

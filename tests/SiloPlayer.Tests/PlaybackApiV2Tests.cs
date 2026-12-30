@@ -103,16 +103,17 @@ public sealed class PlaybackApiV2Tests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task EveryStartOfAChannelsProgramSaysSoAndNoOtherStartDoes(bool channel)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task EveryStartOfAChannelsProgramSaysSoAndNoOtherStartDoes(bool channel, bool pinned)
     {
         var handler = new FixtureHandler { FixedSource = true, AdvertiseMultipart = true, ReplaceOnReplan = true };
         using var http = new HttpClient(handler);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test");
         using var auth = new AuthService(client, new AuthApi(client));
-        // Even one that may choose its version stays on the file the channel named.
-        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client) { ForChannel = channel, SourceVersionPinned = false };
+        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client)
+            { ForChannel = channel, SourceVersionPinned = pinned };
         manager.UseWatchDetail(new() { Type = "movie", Versions = [new() { FileId = 42 }], UserData = new() { PositionSeconds = 900 } });
         await manager.StartSessionAsync(42, 2045.25, forceStartPosition: true, videoStartIntent: VideoStartIntent.FilePosition);
         // The server asks for a new session in place of the replan, and then the player asks for one.
@@ -123,6 +124,8 @@ public sealed class PlaybackApiV2Tests
         var starts = handler.Requests.Where(entry => entry.Path.EndsWith("/start")).Select(entry => entry.Body).ToArray();
         Assert.Equal(3, starts.Length);
         Assert.Equal([2045.25, 2100, 2150], starts.Select(start => start.GetProperty("start_position").GetDouble()));
+        // A replacement requested by the seek replan always keeps the accepted file.
+        Assert.Equal([!pinned, false, !pinned], starts.Select(start => start.GetProperty("allow_alternate_versions").GetBoolean()));
         Assert.All(starts, start =>
         {
             Assert.Equal(channel, start.TryGetProperty("origin", out var origin));
@@ -130,7 +133,6 @@ public sealed class PlaybackApiV2Tests
             if (!channel) return;
             Assert.Equal("tv", origin.GetString());
             Assert.Equal("client", progress.GetString());
-            Assert.False(start.GetProperty("allow_alternate_versions").GetBoolean());
             Assert.DoesNotContain(start.GetProperty("client_features").EnumerateArray(), feature => feature.GetString() == PlaybackStartRequestV3.MultipartTimelineFeature);
         });
     }

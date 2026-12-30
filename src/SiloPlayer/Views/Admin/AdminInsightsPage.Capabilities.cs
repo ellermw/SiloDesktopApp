@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 
@@ -52,9 +53,10 @@ public sealed partial class AdminInsightsPage
         string? error = null;
         var pages = false;
         var downloads = false;
+        AdminInsightsCapabilities? wrapped = null;
         try
         {
-            var capabilities = await _insights.GetCapabilitiesAsync(lease, lease.Token);
+            var capabilities = wrapped = await _insights.GetCapabilitiesAsync(lease, lease.Token);
             pages = capabilities?.ProblemsPage == true;
             downloads = capabilities?.Downloads == true;
             answer = capabilities?.Problems == true ? ProblemsSupport.Present : ProblemsSupport.Absent;
@@ -71,6 +73,7 @@ public sealed partial class AdminInsightsPage
         _problemsSupport = answer;
         _problemPages = pages;
         HasDownloads = downloads;
+        OfferWrapped(wrapped);
         // A location waiting on the answer is drawn now; on any other tab only the strip can change.
         if (UrlTab is AdminInsightsTab.Problems or AdminInsightsTab.Downloads) RenderLocation();
         else RenderTabStrip(Filters.Tab);
@@ -107,5 +110,6 @@ public sealed partial class AdminInsightsPage
         _problemsSupport = ProblemsSupport.NotRead;
         _problemPages = false;
         HasDownloads = false;
+        OfferWrapped(null);
     }
 }

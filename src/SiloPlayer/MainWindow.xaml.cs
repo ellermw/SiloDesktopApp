@@ -854,7 +854,8 @@ public sealed partial class MainWindow : Window
             // Live: the slot under the native preview. Ended: its artwork, or no rectangle at all.
             UpdatePlayingNextFinishingArt();
             _playingNextVideoBounds = null;
-            PlayingNextFinishingTitle.Text = _playerService.WatchDetail?.Title ?? "Finishing episode";
+            PlayingNextFinishingTitle.Text = _playerService.WatchDetail is { } finishing
+                ? EpisodeLabels.DisplayTitle(finishing.Type, finishing.EpisodeNumber, finishing.Title) : "Finishing episode";
             PlayingNextComposition.UpdateLayout();
             PositionPlayingNextVideo();
             PlayingNextPlayNowButton.IsEnabled = true;
@@ -1335,14 +1336,15 @@ public sealed partial class MainWindow : Window
                     var episodeMeta = item.SeasonNumber.HasValue && item.EpisodeNumber.HasValue
                         ? $"S{item.SeasonNumber}:E{item.EpisodeNumber}"
                         : "";
+                    var ownTitle = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title);
                     var displayTitle = string.IsNullOrWhiteSpace(item.SeriesTitle)
-                        ? item.Title
+                        ? EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title)
                         : item.SeriesTitle;
                     var subtitle = episodeMeta;
                     if (episodeMeta.Length > 0 && DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate) is { } dateLabel)
-                        subtitle = EpisodeLabels.WithTitle(dateLabel, string.IsNullOrWhiteSpace(item.SeriesTitle) ? null : item.Title);
-                    else if (!string.IsNullOrWhiteSpace(item.SeriesTitle) && !string.IsNullOrWhiteSpace(item.Title))
-                        subtitle = string.IsNullOrWhiteSpace(subtitle) ? item.Title : $"{subtitle} · {item.Title}";
+                        subtitle = EpisodeLabels.WithTitle(dateLabel, string.IsNullOrWhiteSpace(item.SeriesTitle) ? null : ownTitle);
+                    else if (!string.IsNullOrWhiteSpace(item.SeriesTitle) && ownTitle is not null)
+                        subtitle = string.IsNullOrWhiteSpace(subtitle) ? ownTitle : $"{subtitle} · {ownTitle}";
                     else if (string.IsNullOrWhiteSpace(subtitle) && item.Year > 0)
                         subtitle = item.Year.ToString();
 
@@ -1455,6 +1457,7 @@ public sealed partial class MainWindow : Window
     private async void GlobalSearchAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
+        if (Views.WrappedStory.WrappedOverlay.IsAnyOpen) return;
         await ToggleGlobalSearchAsync();
     }
 
@@ -2564,7 +2567,7 @@ public sealed partial class MainWindow : Window
         Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
         Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
-        args.Handled = TryHandleShellBack();
+        args.Handled = Views.WrappedStory.WrappedOverlay.IsAnyOpen || TryHandleShellBack();
     }
 
     private void RootGrid_PointerPressed(
@@ -2827,7 +2830,7 @@ public sealed partial class MainWindow : Window
         Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
         Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (!_playerService.IsAudiobook || _playerService.State == PlayerState.Idle)
+        if (!_playerService.IsAudiobook || _playerService.State == PlayerState.Idle || Views.WrappedStory.WrappedOverlay.IsAnyOpen)
             return;
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Content.XamlRoot);
         if (focused is TextBox or PasswordBox or ComboBox)

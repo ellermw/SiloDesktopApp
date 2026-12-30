@@ -255,7 +255,8 @@ internal static class RoomNavigationOwnershipNativeFixture
                 if (id == "a" && mode is "held-join" or "end-join") { Started.TrySetResult(); await Release.Task.WaitAsync(ct); }
                 return Json(JsonSerializer.Serialize(new { room = new { room_id = id, phase = "lobby", guest_control_policy = "host_only" } }));
             }
-            if (path.Contains("ticket", StringComparison.Ordinal)) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
+            // The fixture has no socket service, but the lobby still exists. A 404 would retire it.
+            if (path.Contains("ticket", StringComparison.Ordinal)) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
             return Json("{\"items\":[],\"suggestions\":[]}");
         }
         private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };

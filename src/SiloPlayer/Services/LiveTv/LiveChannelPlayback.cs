@@ -5,6 +5,7 @@ using SiloPlayer.Core.Models.LiveTv;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
 using LiveBrowse = SiloPlayer.Core.Services.Tv.LiveBrowse;
+using LiveTimeText = SiloPlayer.Core.Services.Tv.LiveTimeText;
 
 namespace SiloPlayer.Services.LiveTv;
 
@@ -13,7 +14,8 @@ public interface ILivePlayerSurface
 {
     /// <summary>Plays this relay in place of what mpv has. Returns at once; calls keep their order.</summary>
     /// <param name="load">Comes back with a failure of this load.</param>
-    void Load(string url, long load);
+    void Load(string url, long load, bool direct);
+    void SelectLiveCaptions(string url);
     void SetPaused(bool paused);
     /// <summary>Seconds on the timeline of the relay.</summary>
     double Position { get; }
@@ -27,6 +29,7 @@ public interface ILivePlayerSurface
     void SetRefill(double seconds);
     /// <summary>False once mpv has given up on the picture of the file it opened, and plays the sound alone.</summary>
     bool HasVideo => true;
+    bool HasDirectVideo(string url) => HasVideo;
     /// <summary>Whether mpv plays this address now. Called from mpv's own thread.</summary>
     bool IsCurrentInput(string url);
     /// <summary>
@@ -96,6 +99,7 @@ public interface IScheduledChannelPlayer
     IReadOnlyList<LogoQuietSpan> Marked => [];
     /// <summary>To this second of the file, to play on from there.</summary>
     void PlayFrom(double seconds);
+    Task<WatchDetailResponse?> ReadAheadAsync(string contentId, CancellationToken token) => Task.FromResult<WatchDetailResponse?>(null);
 }
 
 /// <summary>What is known of the session on screen, for the playback information.</summary>
@@ -112,7 +116,7 @@ public sealed class LiveChannelDeps
     public required Func<LiveSessionHooks, LiveSessionDeps> Session { get; init; }
     /// <summary>The session's relative address on its server, absolute; null when it cannot be one.</summary>
     public required Func<string?, Uri?> Resolve { get; init; }
-    public required Func<Uri, long, ILiveRelay> Relay { get; init; }
+    public required Func<Uri, long, TvPlaySession, ILiveRelay> Relay { get; init; }
     /// <summary>The viewer stayed on this channel: it is where Live opens next time.</summary>
     public required Action<string> Remember { get; init; }
     /// <summary>What trying the channel showed: it plays here, or its stream cannot be played.</summary>
@@ -193,9 +197,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         public ILiveRelay Relay { get; } = relay;
         /// <summary>mpv received a whole picture segment and no picture failure explains its loss.</summary>
         public bool PictureDelivered => Relay.PicturesSent > 0 && !Relay.PictureDeliveryFailed;
-        public string Url { get; } = url;
+        public string Url { get; set; } = url;
         /// <summary>It is the source's own HEVC.</summary>
         public bool Hevc { get; set; }
+        public bool Direct => Relay is ILiveDirectRelay;
+        public bool WatchPicture => Direct || Hevc;
         /// <summary>mpv has been given the address.</summary>
         public bool Submitted { get; set; }
         public bool FileLoaded { get; set; }
@@ -431,6 +437,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _retryAfterProgram = null;
         // The list is of the channel it was opened from.
         var previous = _channelId;
+        CancelProgramReadAhead();
         _channelId = channelId;
         if (previous != null && previous != channelId)
             _deps.Tray?.ChannelChanged(channelId, restore);
@@ -456,6 +463,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         switch (state)
         {
             case TunerLive live:
+                CancelProgramReadAhead();
                 _programs?.Off();
                 Remember(state.ChannelId);
                 _startingBrowse = (state.ChannelId, _pendingBrowse ?? Browse);
@@ -565,7 +573,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
                 return;
             case LivePlaying same:
                 // Its stream may have been set up anew in the other form.
-                if (_load is { } load) load.Hevc = same.Session.IsHevc;
+                if (_load is { } load)
+                {
+                    load.Hevc = same.Session.IsHevc;
+                    if (load.Relay is ILiveDirectRelay direct) direct.SetWindow(same.Session.TimeshiftWindowSeconds);
+                }
                 FitWindow();
                 break;
             case LiveEnded { Reason: "outranked" }:
@@ -622,45 +634,49 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private void Load(TvPlaySession session, ILiveRelay? previous = null)
     {
         DropPicture();
-        if (_deps.Resolve(session.MasterUrl) is not { } master)
+        if (_deps.Resolve(session.MediaUrl) is not { } address)
         {
-            FailLater();
+            FailLater(session.IsDirect);
             return;
         }
         ILiveRelay relay;
         string url;
         try
         {
-            relay = _deps.Relay(master, ++_loads);
+            relay = _deps.Relay(address, ++_loads, session);
             if (previous != null) relay.ContinueFrom(previous);
             relay.Raised += OnRelay;
-            url = relay.Start();
+            url = relay is ILiveDirectRelay ? "" : relay.Start();
         }
         catch (Exception error) when (error is System.Net.Sockets.SocketException or IOException or InvalidOperationException or ArgumentException)
         {
-            FailLater();
+            FailLater(session.IsDirect);
             return;
         }
         var load = _load = new(_loads, relay, url, _clock.NowMs) { Hevc = session.IsHevc };
         _lastWindow = SessionWindow;
-        AfterHold(() =>
+        void Submit(string local) => AfterHold(() =>
         {
             if (_load != load) return;
+            load.Url = local;
             load.Submitted = true;
             load.LastAdvanceMs = load.LastSampleMs = _clock.NowMs;
-            _surface.Load(url, load.Number);
+            _surface.Load(local, load.Number, load.Direct);
         });
+        if (relay is ILiveDirectRelay opening)
+            _clock.Observe(opening.StartAsync, Submit, _ => { if (_load == load) Fail(load, noPicture: true); });
+        else Submit(url);
         _sampler?.Dispose();
         _sampler = _clock.After(SampleMs, Sample);
         Publish();
     }
 
-    private void FailLater()
+    private void FailLater(bool direct)
     {
         var key = _loadKey;
         _clock.Post(() =>
         {
-            if (!_stopped && _load == null && _loadKey == key) _controller.PlayerFailed();
+            if (!_stopped && _load == null && _loadKey == key) _controller.PlayerFailed(noPicture: direct);
         });
         Publish();
     }
@@ -699,7 +715,13 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         else _surface.SetPaused(true);
         _surface.SetRunning(false);
         load.Relay.Raised -= OnRelay;
-        AfterHold(load.Relay.Stop);
+        if (load.Relay is ILiveDirectRelay direct)
+        {
+            // The old picture is copied from mpv. Its source can be released at once.
+            direct.Stop();
+            Track(direct.Stopped);
+        }
+        else AfterHold(load.Relay.Stop);
     }
 
     private void HoldPicture()
@@ -726,6 +748,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     public void OnFileLoaded() => OfLoad(load =>
     {
         load.FileLoaded = true;
+        if (load.Direct) _surface.SelectLiveCaptions(load.Url);
         if (!_paused) _surface.SetPaused(false);
     });
 
@@ -735,11 +758,14 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         // A restart can be for an earlier seek or cache recovery. Check the actual picture,
         // not At (which can still be the requested second), and keep its identity across Post.
         var seek = _pendingSeek;
-        if (seek != null && (_surface.RestartPosition is not { } at || Math.Abs(at - seek.Target) > SeekNamedSeconds)) return;
-        OfLoad(load => PictureShown(load, seek));
+        var restart = seek == null ? null : _surface.RestartPosition;
+        // A direct seek has a new file identity and starts on the preceding random access picture.
+        if (seek != null && _load?.Direct != true &&
+            (restart is not { } at || Math.Abs(at - seek.Target) > SeekNamedSeconds)) return;
+        OfLoad(load => PictureShown(load, seek, restart));
     }
 
-    private void PictureShown(Loaded load, PendingSeek? seek)
+    private void PictureShown(Loaded load, PendingSeek? seek, double? restart = null)
     {
         if (!ReferenceEquals(seek, _pendingSeek)) return;
         // A seek of a paused picture shows it and runs nothing.
@@ -748,6 +774,15 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         {
             if (seek == null) return;
             _pendingSeek = null;
+            if (load.Direct)
+            {
+                // The observed time-pos briefly reads zero when the local file changes. Keep the
+                // thumb on the actual restart picture until mpv's position event catches up.
+                if (restart is > 0) _seekTo = restart;
+                load.LastAdvanceMs = load.LastSampleMs = _clock.NowMs;
+                load.LastPosition = At;
+                _surface.SetRunning(!_paused);
+            }
             EndWait();
             // What it was sent to is there, and more is still waited for.
             if (_buffering) BeginStall();
@@ -776,8 +811,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     public void OnInputFailed(long number, PlaybackRouteFailure failure = PlaybackRouteFailure.MediaLoad) => _clock.Post(() =>
     {
         if (_load is { } load && load.Number == number)
-            Fail(load, noPicture: load.Hevc && (failure == PlaybackRouteFailure.Decoder ||
-                failure == PlaybackRouteFailure.NothingToPlay && !load.Started && load.PictureDelivered));
+            Fail(load, noPicture: load.WatchPicture && (failure == PlaybackRouteFailure.Decoder ||
+                failure == PlaybackRouteFailure.NothingToPlay && (!load.Started || load.Direct) && load.PictureDelivered));
     });
 
     /// <summary>mpv came to the end of a file: a live stream has none. Called from its thread.</summary>
@@ -803,7 +838,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private void OfLoad(Action<Loaded> run)
     {
         var load = _load;
-        if (load == null || !_surface.IsCurrentInput(load.Url)) return;
+        if (load is not { Submitted: true } || !_surface.IsCurrentInput(load.Url)) return;
         _clock.Post(() =>
         {
             if (_load == load) run(load);
@@ -823,6 +858,18 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             if (what == LiveRelayEvent.SessionGone)
             {
                 Fail(load);
+                return;
+            }
+            if (what == LiveRelayEvent.Captions)
+            {
+                if (load.FileLoaded) _surface.SelectLiveCaptions(load.Url);
+                if (!_controlsShown) SettleCaptionsButton();
+                Publish();
+                return;
+            }
+            if (what is LiveRelayEvent.NoPicture or LiveRelayEvent.DirectUnavailable)
+            {
+                Fail(load, noPicture: true, directUnavailable: what == LiveRelayEvent.DirectUnavailable);
                 return;
             }
             // The stream was set up anew under the session, and the master names where it is now.
@@ -855,13 +902,13 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     /// <summary>This stream plays no further: the session is read before anything is loaded again.</summary>
     /// <param name="noPicture">Its picture could not be shown.</param>
-    private void Fail(Loaded load, bool noPicture = false)
+    private void Fail(Loaded load, bool noPicture = false, bool directUnavailable = false)
     {
         if (load.Over) return;
         // A paused picture stays as it is, and Play goes on from it.
         if (_paused) load.Over = true;
         else DropPicture();
-        _controller.PlayerFailed(noPicture);
+        _controller.PlayerFailed(noPicture, directUnavailable, (load.Relay as ILiveDirectRelay)?.RetryAtMs ?? 0);
         Publish();
     }
 
@@ -936,10 +983,10 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         }
         else if (now - load.LastAdvanceMs >= GiveUpMs)
         {
-            Fail(load);
+            Fail(load, noPicture: load.Direct && !load.Started && load.PictureDelivered);
             return;
         }
-        if (load.Hevc && load.FileLoaded && !_surface.HasVideo)
+        if (load.WatchPicture && load.FileLoaded && !(load.Direct ? _surface.HasDirectVideo(load.Url) : _surface.HasVideo))
         {
             // mpv can drop the track while the relay is still sending the first segment.
             if (load.Relay.PicturesSent == 0 && !load.Relay.PictureDeliveryFailed)
@@ -947,7 +994,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
                 load.NoVideoSinceMs ??= now;
                 if (now - load.NoVideoSinceMs.Value < PictureMissingMs) return;
             }
-            Fail(load, noPicture: load.PictureDelivered);
+            Fail(load, noPicture: load.Direct || load.PictureDelivered);
             return;
         }
         load.NoVideoSinceMs = null;
@@ -957,7 +1004,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             return;
         }
         // Until it has played, mpv may still name a second of the file before.
-        if (load.PlayedMs <= 0 || Followed is not { } window || Place() is not { } place) return;
+        if (load.PlayedMs <= 0 || (load.Direct && _pendingSeek != null) ||
+            Followed is not { } window || Place() is not { } place) return;
         KeepInWindow(window, place);
         PublishBar();
     }
@@ -970,8 +1018,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_following)
         {
             // Far behind after stalls that added up, or no longer held at all.
-            if (now.At < window.Start - slack) GoLive();
-            else if (!_refill.Active && now.End - now.At > LiveFollow.For(window.Segment, window.HoldBack).Lost) JumpToLive();
+            // A direct follower reads its own buffered input. Without a store, Start is
+            // just the nominal live point, not a boundary on what the decoder still has.
+            if (!window.Direct && now.At < window.Start - slack) GoLive();
+            else if (!_refill.Active && now.End - now.At > LiveFollow.For(window.Segment, window.HoldBack).Lost &&
+                (!window.Direct || MayReload())) JumpToLive();
         }
         else if (now.LiveNow - now.At < 1)
         {
@@ -1006,6 +1057,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         {
             var position = _surface.Position;
             if (_seekTo is not { } to) return position;
+            if (_load?.Direct == true && _pendingSeek != null) return to;
             if (Math.Abs(position - to) > SeekNamedSeconds && _clock.NowMs - _seekAtMs < SeekNamedMs) return to;
             _seekTo = null;
             return position;
@@ -1027,7 +1079,21 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _shownBehind = null;
         _pendingSeek = new(seconds);
         BeginWait();
-        _surface.Seek(seconds);
+        if (load.Relay is ILiveDirectRelay direct) OpenDirect(load, direct, seconds);
+        else _surface.Seek(seconds);
+    }
+
+    /// <summary>A plain stream has no byte ranges. Replace just the decoder input, keeping the
+    /// session, its relay, timeline, controls, paused picture and caption choice.</summary>
+    private void OpenDirect(Loaded previous, ILiveDirectRelay direct, double? seconds)
+    {
+        var load = _load = new Loaded(++_loads, direct, direct.PlayAt(seconds), _clock.NowMs)
+        {
+            Started = true, Submitted = true, Settled = previous.Settled, PlayedMs = previous.PlayedMs,
+            LastPosition = _surface.Position, Hevc = previous.Hevc,
+        };
+        _buffering = false;
+        _surface.Load(load.Url, load.Number, direct: true);
     }
 
     /// <summary>
@@ -1181,7 +1247,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             var behind = place != null ? place.Live - place.At : (_clock.NowMs - _pausedAtMs) / 1000d;
             if (behind > follow.TooFar || (!window.ReliableSeeks && _pausedBehind))
                 _surface.Toast(AppStrings.Get("web.tv.live.pausedNoWindow", null, "This channel has no rewind, so it picks up at live."), false);
-            else if (WindowSeconds <= 0 || behind <= 0) return;
+            else if (_load?.Direct != true && (WindowSeconds <= 0 || behind <= 0)) return;
             _cushion = 0;
             JumpToLive();
         }
@@ -1217,7 +1283,9 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _paused = false;
         if (resume) _controller.SetPaused(false);
         // Never back, and not for less than the end of the playlist moves at a time. A time past the end is an old one.
-        if (load.Relay.Window is { } window && (Place() is { } now ? now.At < now.Live - window.Segment || now.At > now.End : resume || !wasFollowing)) JumpToLive();
+        if (load.Direct && (resume || !wasFollowing) ||
+            load.Relay.Window is { } window && (Place() is { } now ? now.At < now.Live - window.Segment || now.At > now.End : resume || !wasFollowing))
+            JumpToLive();
         if (resume && _load == load)
         {
             load.LastAdvanceMs = load.LastSampleMs = _clock.NowMs;
@@ -1282,7 +1350,16 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private void JumpToLive()
     {
         if (_load?.Relay.Window is not { } window) return;
-        if (window.ReliableSeeks) Seek(LivePosition.Of(Followed ?? window, null, 0, 0).Live);
+        if (_load is { Relay: ILiveDirectRelay direct } load)
+        {
+            EndStall(count: false);
+            _seekTo = window.End;
+            _seekAtMs = _clock.NowMs;
+            _pendingSeek = new(window.End);
+            BeginWait();
+            OpenDirect(load, direct, null);
+        }
+        else if (window.ReliableSeeks) Seek(LivePosition.Of(Followed ?? window, null, 0, 0).Live);
         else if (MayReload()) Reload();
         else _following = false;
     }
@@ -1377,7 +1454,12 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_stopped || shown == _shown) return;
         _shown = shown;
         _nowPlaying.SetShown(shown);
-        if (shown) _tuner.Verify();
+        if (shown)
+        {
+            _tuner.Verify();
+            PlanProgramReadAhead();
+        }
+        else CancelProgramReadAhead();
     }
 
     /// <summary>The controls came up or went: their clock runs only while they are seen.</summary>
@@ -1451,6 +1533,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             _load = null;
             load.Relay.Raised -= OnRelay;
             load.Relay.Stop();
+            if (load.Relay is ILiveDirectRelay direct) Track(direct.Stopped);
         }
         // So does the one before it, which waits for a copy nobody will look at.
         if (_afterHold is { } waiting)
@@ -1459,6 +1542,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             foreach (var run in waiting) run();
         }
         StopPrograms();
+        CancelProgramReadAhead();
         _tuner.Stop();
         _switching.Stop();
         _nowPlaying.Stop();
@@ -1499,6 +1583,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (channel != _saidChannel) _surface.ShowChannel(_saidChannel = channel);
         // The name first: the cover is drawn as it is told of.
         PublishHead(channel);
+        PlanProgramReadAhead();
         // The library's controls are up before the cover goes, and the cover is before they go.
         if (_programs is { HasPicture: true }) PublishProgram();
         PublishCover();
@@ -1589,7 +1674,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         if (_stopped || _moving > 0 || _channelId == null) return;
         // A paused picture is not at live, wherever it stands: live moves on without it.
-        var view = LiveTimelineView.Of(Place(), _following && !_paused, WindowSeconds);
+        var view = LiveTimelineView.Of(Place(), _following && !_paused, WindowSeconds, _load?.Direct == true);
         _shownBehind = view.AtLive ? null : LiveTimelineView.Steady(_shownBehind, view.Behind, !_paused);
         var behind = Math.Round(_shownBehind ?? 0, MidpointRounding.AwayFromZero);
         var available = _controlsShown || _saidBar == null ? Math.Round(view.Available, MidpointRounding.AwayFromZero) : _saidBar.Available;
@@ -1623,17 +1708,36 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["busy"] = cover?.Busy == true,
             ["title"] = cover?.Title ?? "",
             ["detail"] = cover?.Detail ?? "",
+            ["reason"] = cover?.Reason ?? "",
+            ["next_label"] = cover?.Next == null ? "" : AppStrings.Get("web.tv.onNow.upNext", null, "Up next"),
+            ["next_time"] = cover?.Next?.Time ?? "",
+            ["next_title"] = cover?.Next?.Title ?? "",
             ["status"] = cover?.Status ?? "",
             ["retry"] = cover?.Retry == true ? AppStrings.Get("web.tv.live.retry", null, "Try again") : "",
         }, ref _saidCover);
     }
 
+    private sealed record CoverNext(string Time, string Title);
+
     /// <param name="Busy">Something is being waited for: a progress line shows once the wait has lasted a moment.</param>
-    private sealed record CoverText(bool Busy, string Title = "", string Detail = "", string Status = "", bool Retry = false)
+    private sealed record CoverText(bool Busy, string Title = "", string Detail = "", string Status = "", bool Retry = false,
+        string? Reason = null, CoverNext? Next = null)
     {
         public static CoverText Waiting(string key, string english) => new(true, Status: AppStrings.Get(key, null, english));
         public static CoverText Of(LiveMessage message, bool busy = false)
             => new(busy, message.Title.Localized, message.Detail?.Localized ?? "", Retry: message.Retry);
+    }
+
+    private CoverNext? NextOnCover(TvPlayProgram? onAir)
+    {
+        var schedule = _nowPlaying.View;
+        var next = onAir == null ? schedule.Upcoming.FirstOrDefault() : LiveHudText.NextAfter(onAir, schedule.Listed);
+        if (next == null || next.Program.IsUnlisted) return null;
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(_serverClock.NowMs);
+        var times = _deps.Times();
+        var words = new LiveTimeText(times.Zone.Id, times.ClockPreference);
+        return new(words.Upcoming(next.Program.StartAt, now),
+            ProgramHeading.WithYear(next.Program.Title, next.Summary?.Year ?? next.Program.Year));
     }
 
     private CoverText Cover()
@@ -1646,9 +1750,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
                 return CoverText.Of(new(new LiveText("web.tv.player.unreachable.title", "Can’t reach the channel"),
                     new LiveText("web.tv.player.unreachable.body", "Trying again…")), busy: true);
             case TunerUnavailable unavailable:
-                return CoverText.Of(new(new LiveText("web.tv.player.nothingPlaying.title", "Nothing playing right now"), unavailable.Between
-                    ? new LiveText("web.tv.player.nothingPlaying.between", "The next program starts soon.")
-                    : new LiveText("web.tv.player.nothingPlaying.body", "This channel has nothing scheduled. It starts by itself when something comes on.")));
+                var next = NextOnCover(null);
+                return CoverText.Of(new(new LiveText("web.tv.player.nothingPlaying.title", "Nothing playing right now"),
+                    next != null ? null : unavailable.Between
+                        ? new LiveText("web.tv.player.nothingPlaying.between", "The next program starts soon.")
+                        : new LiveText("web.tv.player.nothingPlaying.body", "This channel has nothing scheduled. It starts by itself when something comes on."))) with { Next = next };
             case TunerNotFound:
                 // Not said gone while its place is still being found out: the first channel may yet take over.
                 return _restored && _lineup.View.ResolvingFirst ? tuning : CoverText.Of(LiveRefusalText.ChannelGone);

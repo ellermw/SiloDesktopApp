@@ -30,6 +30,8 @@ public sealed class AdminInsightsCapabilities
     [JsonPropertyName("client_build")] public bool ClientBuild { get; set; }
     /// <summary>Media sent outside a playback session is recorded and listed (official 8007b626d, #6964). Absent on an older server and while stream telemetry is off.</summary>
     [JsonPropertyName("downloads")] public bool Downloads { get; set; }
+    /// <summary>This session can claim or dismiss the administrator's Server Wrapped invitation (official #7124). Absent on an older server.</summary>
+    [JsonPropertyName("invitations")] public bool Invitations { get; set; }
     /// <summary>The Library read is served.</summary>
     [JsonRequired, JsonPropertyName("library")] public bool Library { get; set; }
     [JsonRequired, JsonPropertyName("node_egress_daily")] public bool NodeEgressDaily { get; set; }

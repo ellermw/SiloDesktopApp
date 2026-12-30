@@ -5194,6 +5194,28 @@ local function update_skip_button_rect()
         btn_y = math.min(btn_y, state.layout.seek_bar.y - math.floor(12 * sc) - btn_h)
     end
 
+    -- The open companion panel is a window above the picture and would cover the pill: it stands beside
+    -- the panel, or over the top of it where the panel is a sheet (player-hud.css .hud-skip-pill).
+    if state.companion and state.companion.open then
+        local cs = tonumber(state.companion.scale) or 1
+        local w, h = W / cs, H / cs
+        if w > h and h <= 512 then
+            btn_x = W - math.floor((math.min(384, w * 0.55) + 12) * cs) - btn_w
+            if state.layout.floating_transport then
+                for _, name in ipairs({'btn_play', 'btn_skip_back', 'btn_skip_fwd', 'btn_prev_ep', 'btn_next_ep'}) do
+                    local r = state.layout[name]
+                    if r and btn_x < r.x + r.w and r.x < btn_x + btn_w and btn_y < r.y + r.h and r.y < btn_y + btn_h then
+                        btn_y = math.max(0, r.y - math.floor(8 * sc) - btn_h)
+                    end
+                end
+            end
+        elseif w < 640 then
+            btn_y = math.min(btn_y, H - math.floor((math.min(470, h * 0.75) + 8) * cs) - btn_h)
+        else
+            btn_x = W - math.floor(396 * cs) - btn_w
+        end
+    end
+
     state.skip_rect = { x = btn_x, y = btn_y, w = btn_w, h = btn_h }
     return state.skip_rect
 end
@@ -7831,6 +7853,7 @@ local function observe_properties()
         if (focus == "btn_companion" or focus == "btn_chip" or focus == "btn_back" or focus == "btn_back_x")
             and not state.layout[focus] then state.controller_focus_name = nil end
         state.render_companion_chip()
+        if state.skip_visible then render_skip_button() end
         request_tick()
     end)
     -- The pointer moves on the panel: the controls stay up as they do for a move on the video.
@@ -8892,9 +8915,18 @@ function state.define_live_tv()
         local names, programs = 32 * sc, 45.5 * sc
         local column = c.tile + 16 * sc + names + 16 * sc + programs + 24 * sc + 35 * sc
         local top = math.max(16 * sc, (32 * sc + H - column) / 2)
-        c.lines = live.wrap(cover.detail, math.min(448 * sc, W - 48 * sc), math.floor(14 * sc))
+        local wrap_width, font = math.min(448 * sc, W - 48 * sc), math.floor(14 * sc)
+        c.reason = live.wrap(cover.reason, wrap_width, font)
+        c.lines = live.wrap(cover.detail, wrap_width, font)
+        c.next = {}
+        if tostring(cover.next_title or "") ~= "" then
+            c.next = live.wrap((cover.next_label or "") .. "  " .. (cover.next_time or "") .. "  " .. cover.next_title, wrap_width, font)
+        end
         local message = (cover.busy and 15 * sc or 0) + (title ~= "" and 28 * sc or 0)
-            + (#c.lines > 0 and (8 + 22.75 * #c.lines) * sc or 0) + (tostring(cover.status or "") ~= "" and 28 * sc or 0)
+            + (#c.reason > 0 and (8 + 22.75 * #c.reason) * sc or 0)
+            + (#c.lines > 0 and (8 + 22.75 * #c.lines) * sc or 0)
+            + (#c.next > 0 and (8 + 22.75 * #c.next) * sc or 0)
+            + (tostring(cover.status or "") ~= "" and 28 * sc or 0)
             + (tostring(cover.retry or "") ~= "" and 68 * sc or 0)
         -- A refusal stands where the program's lines would, when there are none.
         local told = title ~= "" and tostring(live.hud.program or "") == ""
@@ -8977,7 +9009,8 @@ function state.define_live_tv()
         local RW, RH = room_of(W, H)
         local signature = table.concat({ W, H, RW, RH, tostring(live.browsing), tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
             tostring(hud.live_text), tostring(hud.golive_text), tostring(live.bar.seekable), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
-            tostring(cover.detail), tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
+            tostring(cover.detail), tostring(cover.reason), tostring(cover.next_label), tostring(cover.next_time), tostring(cover.next_title),
+            tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
         signature = signature .. "\0" .. tostring((hud.info or "") ~= "") .. live.info_hole()
         if live.signature == signature and state.layout == live.rects then return end
         remeasure(W, H)
@@ -9699,11 +9732,13 @@ function state.define_live_tv()
             draw_text(ass, W / 2, y + 14 * sc, ass_escape_text(live.fit(cover.title, room, font, true, bolder_weight.label)), font, paper, "00", alpha, 5, nil, true, bolder_weight.label)
             y = y + 28 * sc
         end
-        if #c.lines > 0 then
-            y = y + 8 * sc
-            for _, line in ipairs(c.lines) do
-                draw_text(ass, W / 2, y + 11 * sc, ass_escape_text(line), math.floor(14 * sc), ash, "00", alpha, 5)
-                y = y + 22.75 * sc
+        for _, lines in ipairs({ c.reason, c.lines, c.next }) do
+            if #lines > 0 then
+                y = y + 8 * sc
+                for _, line in ipairs(lines) do
+                    draw_text(ass, W / 2, y + 11 * sc, ass_escape_text(line), math.floor(14 * sc), ash, "00", alpha, 5)
+                    y = y + 22.75 * sc
+                end
             end
         end
         if tostring(cover.status or "") ~= "" then

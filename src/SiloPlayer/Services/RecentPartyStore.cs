@@ -103,7 +103,7 @@ internal static class RecentPartyStore
         if (item.Type == "episode" && !string.IsNullOrEmpty(item.SeriesTitle))
         {
             var code = $"{item.SeriesTitle} — S{item.SeasonNumber?.ToString() ?? "?"} E{item.EpisodeNumber?.ToString() ?? "?"}";
-            return string.IsNullOrEmpty(item.Title) ? code : $"{code} \"{item.Title}\"";
+            return EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title) is { } title ? $"{code} \"{title}\"" : code;
         }
         return item.Year > 0 ? $"{item.Title} ({item.Year})" : item.Title;
     }

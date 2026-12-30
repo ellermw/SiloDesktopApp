@@ -17,15 +17,15 @@ namespace SiloPlayer.Views.Admin;
 
 /// <summary>
 /// The page's three tabs (official <c>pages/AdminLibraries.tsx</c> at 93794454b): Libraries (the live-activity summary strip and the
-/// list), Scan Activity (<c>LibraryActivityPanel</c>) and Catalog Health (<c>LibraryCatalogHealthPanel</c>, five tiles over the
+/// list), Scan Activity (<c>LibraryActivityPanel</c>) and Catalog Health (<c>LibraryCatalogHealthPanel</c>, its tiles over the
 /// diagnostics sections). The selected tab is kept in the route's <c>tab</c> query value (absent for Libraries) and replaces the history
 /// entry; a tab change swaps the panel in place with no entrance, slide or opacity animation.
 /// </summary>
 public sealed partial class AdminLibrariesPage
 {
     private static readonly AdminLibrariesTab[] TabOrder = [AdminLibrariesTab.Libraries, AdminLibrariesTab.Activity, AdminLibrariesTab.Health];
-    private static readonly AdminHealthSection[] TileOrder =
-        [AdminHealthSection.Unmatched, AdminHealthSection.Matcher, AdminHealthSection.Ambiguous, AdminHealthSection.Skipped, AdminHealthSection.Stale];
+    /// <summary>The tiles this server has; the others are built but not in the grid.</summary>
+    private IReadOnlyList<AdminHealthSection> _tileOrder = AdminLibraryTabs.Tiles(null);
 
     private AdminLibrariesTab _tab = AdminLibrariesTab.Libraries;
     private AdminHealthSection _health = AdminHealthSection.Unmatched;
@@ -817,6 +817,7 @@ public sealed partial class AdminLibrariesPage
 
     private static string TileLabel(AdminHealthSection section) => T(section switch
     {
+        AdminHealthSection.Unlinked => "web.admin.libraries.unlinkedEpisodeFiles.title",
         AdminHealthSection.Matcher => "web.admin.common.libraryEditor.matcher.title",
         AdminHealthSection.Ambiguous => "web.admin.libraries.ambiguousRoots.title",
         AdminHealthSection.Skipped => "web.admin.libraries.skippedRoots.title",
@@ -826,11 +827,11 @@ public sealed partial class AdminLibrariesPage
 
     private void BuildHealthTiles()
     {
-        for (var index = 0; index < TileOrder.Length; index++)
+        foreach (var section in Enum.GetValues<AdminHealthSection>())
         {
-            var section = TileOrder[index];
             var (icon, tone, tint) = section switch
             {
+                AdminHealthSection.Unlinked => ("file-question", Amber, Amber),
                 AdminHealthSection.Matcher => ("wrench", Amber, Amber),
                 AdminHealthSection.Ambiguous => ("folder-open", Amber, Amber),
                 AdminHealthSection.Skipped => ("alert-triangle", Amber, Amber),
@@ -859,30 +860,45 @@ public sealed partial class AdminLibrariesPage
                 SelectionContainer = _healthTiles, // a Radix tab list: the tiles are tabs (role=tab)
             };
             AutomationProperties.SetAutomationId(button, "LibrariesTile_" + section);
-            AutomationProperties.SetPositionInSet(button, index + 1);
-            AutomationProperties.SetSizeOfSet(button, TileOrder.Length);
-            var captured = section; var position = index;
+            var captured = section;
             button.Choose = () => SelectHealth(captured);
             button.Click += (_, _) => { SelectHealth(captured); if (button.FocusState == FocusState.Unfocused) button.Focus(FocusState.Pointer); };
-            button.KeyDown += (_, args) => OnTabKey(args, position, TileOrder.Select(entry => (Button)_tiles[entry].Button).ToArray(), target => SelectHealth(TileOrder[target]));
+            button.KeyDown += (_, args) => OnTabKey(args, _tileOrder.ToList().IndexOf(captured), _tileOrder.Select(entry => (Button)_tiles[entry].Button).ToArray(), target => SelectHealth(_tileOrder[target]));
             _tiles[section] = (button, count, iconTile);
-            _healthTiles.Children.Add(button);
         }
         AutomationProperties.SetName(_healthTiles, T("web.admin.libraries.tabs.health")); // the tab list's aria-label
         LayoutHealthTiles();
     }
 
-    /// <summary>grid-cols-2 below sm (640 px), 3 from sm, 5 from lg (1024 px).</summary>
+    /// <summary>The server's capabilities arrived or changed: its tiles take their places, and Unlinked Episode Files reads its total when Catalog Health is shown.</summary>
+    private void FollowTiles(AdminLibrariesSnapshot state)
+    {
+        var tiles = AdminLibraryTabs.Tiles(state.Capabilities);
+        if (tiles.Count == _tileOrder.Count) return;
+        _tileOrder = tiles;
+        if (!tiles.Contains(_health)) _health = AdminHealthSection.Unmatched;
+        LayoutHealthTiles();
+        UpdateHealthOpen();
+    }
+
+    /// <summary>grid-cols-2 below sm (640 px), 3 from sm, one row from lg (1024 px) with five tiles or from xl (1280 px) with six.</summary>
     private void LayoutHealthTiles()
     {
-        var columns = _wide ? 5 : _phone ? 2 : 3;
+        var columns = AdminLibraryTabs.TileColumns(_tileOrder.Count, _phone, _wide, _wideTable);
+        var buttons = _tileOrder.Select(section => _tiles[section].Button).ToArray();
+        if (!_healthTiles.Children.SequenceEqual(buttons))
+        {
+            _healthTiles.Children.Clear();
+            foreach (var button in buttons) _healthTiles.Children.Add(button);
+        }
         _healthTiles.ColumnDefinitions.Clear(); _healthTiles.RowDefinitions.Clear();
         for (var column = 0; column < columns; column++) _healthTiles.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        for (var row = 0; row < (TileOrder.Length + columns - 1) / columns; row++) _healthTiles.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        for (var index = 0; index < TileOrder.Length; index++)
+        for (var row = 0; row < (buttons.Length + columns - 1) / columns; row++) _healthTiles.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        for (var index = 0; index < buttons.Length; index++)
         {
-            var button = _tiles[TileOrder[index]].Button;
-            Grid.SetRow(button, index / columns); Grid.SetColumn(button, index % columns);
+            Grid.SetRow(buttons[index], index / columns); Grid.SetColumn(buttons[index], index % columns);
+            AutomationProperties.SetPositionInSet(buttons[index], index + 1);
+            AutomationProperties.SetSizeOfSet(buttons[index], buttons.Length);
         }
     }
 
@@ -899,6 +915,8 @@ public sealed partial class AdminLibrariesPage
     {
         bool Shown(AdminHealthSection section) => _tab == AdminLibrariesTab.Health && _health == section;
         _ = _unmatched?.SetOpenAsync(Shown(AdminHealthSection.Unmatched));
+        // Its total shows before its tile is chosen: nothing else reports these files.
+        _ = _unlinked?.SetOpenAsync(_tab == AdminLibrariesTab.Health && AdminLibraryTabs.Tiles(_controller?.State.Capabilities).Contains(AdminHealthSection.Unlinked));
         _matcher?.SetOpen(Shown(AdminHealthSection.Matcher));
         _ = _ambiguous?.SetOpenAsync(Shown(AdminHealthSection.Ambiguous));
         _ = _skipped?.SetOpenAsync(Shown(AdminHealthSection.Skipped));
@@ -917,6 +935,11 @@ public sealed partial class AdminLibrariesPage
                 return _unmatched == null ? (null, false) : (AdminLibraryTabs.UnmatchedTotal(_unmatched.State), AdminLibraryTabs.UnmatchedTileError(_unmatched.State));
             case AdminHealthSection.Matcher:
                 return _matcher == null ? (null, false) : (AdminLibraryTabs.MatcherTotal(_matcher.State), AdminLibraryTabs.MatcherTileError(_matcher.State));
+            case AdminHealthSection.Unlinked when _unlinked != null:
+            {
+                var state = _unlinked.State;
+                return (state.UnfilteredTotal, state.UnfilteredError);
+            }
             case AdminHealthSection.Ambiguous when _ambiguous != null:
             {
                 var state = _ambiguous.State;
@@ -942,7 +965,7 @@ public sealed partial class AdminLibrariesPage
 
     private void RenderHealthTiles()
     {
-        foreach (var section in TileOrder)
+        foreach (var section in _tileOrder)
         {
             var (button, host, _) = _tiles[section];
             var (count, error) = TileStatus(section);

@@ -59,7 +59,7 @@ public static class DownloadPresentation
         // A sports league's numbers are synthetic: its air date stands where the numbers would.
         var code = EpisodeLabels.AirDate(card.EpisodeLabels, card.AirDate, _ => formatDate(card.AirDate!))
             ?? (card is { SeasonNumber: { } season, EpisodeNumber: { } number } ? $"S{season} E{number}" : "");
-        return string.Join(" · ", new[] { code, card.Title }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        return string.Join(" · ", new[] { code, EpisodeLabels.DetailTitle(code, card.EpisodeNumber, card.Title) }.Where(part => !string.IsNullOrWhiteSpace(part)));
     }
 
     public static string Status(string? status, bool saving) => saving ? "Downloading" : status switch

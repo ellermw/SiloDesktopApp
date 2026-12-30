@@ -170,13 +170,14 @@ public sealed partial class ItemDetailPage
         var date = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels ?? screen.Series?.EpisodeLabels, item.AirDate);
         if (date != null)
         {
-            TitleText.Text = string.IsNullOrWhiteSpace(item.Title) ? date : item.Title;
+            TitleText.Text = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title) ?? date;
             return;
         }
         var code = _episodeRangeRow is { } row && row.ContentId == item.ContentId ? EpisodeRange.Code(row)
             : item.SeasonNumber is int season && item.EpisodeNumber is int episode ? EpisodeLabels.Code(season, episode) : null;
-        TitleText.Text = string.IsNullOrEmpty(code) || string.IsNullOrWhiteSpace(item.Title) ? code ?? item.Title
-            : $"\u200E{code}\u200E {AppStrings.Get("web.detail.separator.dot")} {item.Title}";
+        var own = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title);
+        TitleText.Text = string.IsNullOrEmpty(code) || own is null ? code ?? EpisodeLabels.Name(item.EpisodeNumber, item.Title)
+            : $"\u200E{code}\u200E {AppStrings.Get("web.detail.separator.dot")} {own}";
     }
 
     private void RenderSeriesSections(MediaItemDetail series)

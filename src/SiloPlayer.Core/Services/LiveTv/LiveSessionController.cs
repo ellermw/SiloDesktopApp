@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.LiveTv;
 using static SiloPlayer.Core.Services.LiveTv.LiveSessionRules;
 
@@ -12,9 +13,9 @@ namespace SiloPlayer.Core.Services.LiveTv;
 /// <item>Every start the viewer makes has a new attempt id. The same id is sent again only to repeat
 /// a start that got no answer, for ten minutes, further apart each time.</item>
 /// <item>The address is handed out only once the session is ready.</item>
-/// <item>Going to another live channel is a start that names the session with the picture, the one it
-/// replaces. That session is kept alive until the new one is ready. When the change is refused
-/// instead, the state names the channel to go back to.</item>
+/// <item>Going to another channel releases the source as soon as the server supports it. Otherwise
+/// the start names the session to replace and keeps it alive until the new one is ready. In either
+/// case, a refusal names the channel to go back to.</item>
 /// <item>A pick never waits for the one before. A start the viewer moved on from is let go, and what
 /// it made is stopped when it answers. So every start ends adopted, replaced or stopped, and none is
 /// left holding a stream nobody watches.</item>
@@ -40,8 +41,12 @@ public sealed class LiveSessionController
         public long SinceMs { get; set; } = sinceMs;
         public IDisposable? Heartbeat { get; set; }
         public TvPlayStalls Stalls { get; set; }
-        /// <summary>Its reads so far: only the answer of the last one is heard.</summary>
-        public int Reads { get; set; }
+        // Ended answers can omit the delivery. Remember what actually played.
+        public bool Direct { get; set; } = session.IsDirect;
+        public CancellationTokenSource? Reading { get; set; }
+        public bool RefusesHeld { get; set; }
+        public long RetryAtMs { get; set; }
+        public bool NotHeld { get; set; }
         /// <summary>It may have ended, or its player failed, since it was last read: read before it is loaded again.</summary>
         public bool Suspect { get; set; }
         /// <summary>A start the viewer moved on from named it as the one to replace and may still end it: going back to its channel is a start.</summary>
@@ -60,6 +65,7 @@ public sealed class LiveSessionController
         /// <summary>Asked once: a repeat has to say the same.</summary>
         public Task<IReadOnlyDictionary<string, object?>> Capabilities { get; } = capabilities;
         public bool Hevc { get; set; }
+        public bool Direct { get; set; }
         /// <summary>How many requests went out: only one that did can have made a session.</summary>
         public int Requests { get; set; }
         /// <summary>Requests in a row with no answer, for the wait before the next.</summary>
@@ -100,6 +106,9 @@ public sealed class LiveSessionController
     private int _playerFailures;
     private long? _playerFailingSinceMs;
     private int _loads;
+    // A direct failure lasts for this selection, including automatic restarts and the viewer's Retry.
+    private bool _withoutDirect;
+    private Task _releasing = Task.CompletedTask;
 
     public LiveSessionController(LiveSessionDeps deps, ILiveClock clock)
     {
@@ -117,7 +126,10 @@ public sealed class LiveSessionController
     {
         // Back on a channel that says what it is: nothing is waiting to be given up.
         Clear(Wait.Away);
-        if (_target == channelId && State is not LiveIdle) return;
+        if (_target == channelId && State is not LiveIdle &&
+            !(State is LivePlaying && _held?.Session.HasEnded == true)) return;
+        ReleaseForChange(channelId);
+        _withoutDirect = false;
         var now = _clock.NowMs;
         // Close on the heels of a pick that has not been answered: more may follow.
         var quick = (_flight != null || _opening != null || _timers.ContainsKey(Wait.Settle))
@@ -158,9 +170,21 @@ public sealed class LiveSessionController
             return;
         }
         if (_target == null) return;
+        ReleaseForChange(channelId);
         // Nothing to keep: a channel that was refused is not tried again behind the viewer's back.
-        if (Kept != null || _opening != null || _flight != null) LeaveLater();
+        if (Kept != null || State is LivePlaying || _opening != null || _flight != null) LeaveLater();
         else Leave();
+    }
+
+    /// <summary>The picture is gone already. Let the provider see the disconnect while the next tune settles.</summary>
+    private void ReleaseForChange(string channelId)
+    {
+        if (Kept is not { } held || held.ChannelId == channelId || (!held.Direct && !_deps.Capabilities.SupportsDirect)) return;
+        Drop(held);
+        Clear(Wait.Recover);
+        if (_opening == null) Clear(Wait.Poll);
+        held.Session = held.Session with { State = TvPlaySessionStates.Ended, EndReason = "stopped" };
+        _releasing = StopAsync(held.Session.Id, release: true);
     }
 
     private void LeaveLater()
@@ -198,7 +222,7 @@ public sealed class LiveSessionController
         foreach (var mine in new[] { _opening, _held })
         {
             Drop(mine);
-            if (mine != null && !mine.Session.HasEnded) Stop(mine.Session.Id);
+            if (mine != null && !mine.Session.HasEnded) Stop(mine.Session.Id, mine.Direct);
         }
         _opening = null;
         _held = null;
@@ -253,7 +277,7 @@ public sealed class LiveSessionController
     {
         // One that never became ready says more than its reason: it is read.
         if (_opening?.Session.Id == sessionId) ReadAgain(_opening);
-        else if (_held?.Session.Id == sessionId) Ended(_held, reason);
+        else if (Kept is { } held && held.Session.Id == sessionId) Ended(held, reason);
     }
 
     /// <summary>
@@ -262,14 +286,21 @@ public sealed class LiveSessionController
     /// address is loaded in a new player. Each failure in a row waits longer, and after ten minutes of
     /// them the next try is the viewer's.
     /// </summary>
-    /// <param name="noPicture">This player could not show the picture. Of the source's own HEVC it is not asked for again: the channel starts anew as H.264.</param>
-    public void PlayerFailed(bool noPicture = false)
+    /// <param name="noPicture">The form the player was given failed to show a picture.</param>
+    /// <param name="directUnavailable">An older node did not recognize the direct stream route.</param>
+    /// <param name="retryAtMs">The direct stream asked not to be reopened before this time.</param>
+    public void PlayerFailed(bool noPicture = false, bool directUnavailable = false, long retryAtMs = 0)
     {
         if (_held is not { } held || _target != held.ChannelId || State is not LivePlaying playing) return;
-        if (noPicture && held.Session.IsHevc)
+        if ((noPicture || directUnavailable) && (held.Direct || held.Session.IsHevc))
         {
-            _deps.Capabilities.HevcFailed(held.ChannelId);
-            // Nothing to go back to when H.264 is refused: it would fail again.
+            if (held.Direct)
+            {
+                _withoutDirect = true;
+                if (directUnavailable) _deps.Capabilities.Invalidate();
+            }
+            else _deps.Capabilities.HevcFailed(held.ChannelId);
+            // Nothing to go back to when the replacement is refused: it would fail again.
             Drop(held);
             _held = null;
             _unfinishedId = held.Session.Id;
@@ -279,6 +310,7 @@ public sealed class LiveSessionController
                 return;
             }
         }
+        held.RetryAtMs = Math.Max(held.RetryAtMs, retryAtMs);
         held.Suspect = true;
         if (_paused)
         {
@@ -345,7 +377,7 @@ public sealed class LiveSessionController
         if (State is not LiveStarting starting || starting.ChannelId != channelId)
             Set(new LiveStarting(channelId, _clock.NowMs));
         Task<IReadOnlyDictionary<string, object?>> capabilities;
-        try { capabilities = _deps.Capabilities.ForStartAsync(channelId); }
+        try { capabilities = _deps.Capabilities.ForStartAsync(channelId, allowDirect: !_withoutDirect); }
         catch (Exception error) { capabilities = Task.FromException<IReadOnlyDictionary<string, object?>>(error); }
         // The server finds an unfinished one by itself; named only when there is no other.
         _flight = new Flight(channelId, _deps.NewId(), Kept?.Session.Id ?? _unfinishedId, capabilities);
@@ -369,6 +401,11 @@ public sealed class LiveSessionController
         async Task<(IReadOnlyDictionary<string, object?> Capabilities, string Installation)> Prepare()
         {
             var installation = _deps.InstallationId();
+            // Do not let a lost DELETE hold a channel change indefinitely. The tune, installation and
+            // capability reads can all run while the previous stream is being released.
+            if (!_releasing.IsCompleted)
+                try { await _releasing.WaitAsync(TimeSpan.FromSeconds(3), cancel.Token).ConfigureAwait(false); }
+                catch (TimeoutException) { }
             return (await flight.Capabilities.ConfigureAwait(false), await installation.ConfigureAwait(false));
         }
         void Failure(Exception error)
@@ -386,6 +423,7 @@ public sealed class LiveSessionController
             }
             flight.Requests++;
             flight.Hevc = ready.Capabilities.ContainsKey("video_codecs");
+            flight.Direct = ready.Capabilities.ContainsKey("direct");
             var start = new TvPlaySessionStart(ready.Installation, _playerInstanceId, flight.AttemptId, ready.Capabilities,
                 flight.ReplaceSessionId, _deps.MaxTimeshiftSeconds);
             _clock.Observe(() => _deps.Start(flight.ChannelId, start, cancel.Token), session =>
@@ -437,6 +475,15 @@ public sealed class LiveSessionController
             return;
         }
         Settle(flight);
+        // A node behind the one that supplied capabilities. Do this before HEVC refusal handling.
+        // A specific refusal such as tv_source_refused is still final.
+        if (flight.Direct && !_withoutDirect && error is ApiException { StatusCode: 422, ProblemType: null or "validation_failed" })
+        {
+            _withoutDirect = true;
+            _deps.Capabilities.Invalidate();
+            Begin(flight.ChannelId);
+            return;
+        }
         // The server may have refused it before it gave the unfinished one up.
         StopUnfinished();
         if (IsProblem(error, "installation_changed") && !_askedInstallation)
@@ -504,8 +551,9 @@ public sealed class LiveSessionController
             return;
         }
         // One without an address cannot be played, whatever it calls itself.
-        if (session.State != TvPlaySessionStates.Starting && !string.IsNullOrEmpty(session.MasterUrl))
+        if (session.State != TvPlaySessionStates.Starting && !string.IsNullOrWhiteSpace(session.MediaUrl))
         {
+            mine.Direct = session.IsDirect;
             if (mine == _opening)
             {
                 // The change is made: the session it replaced is over on the server.
@@ -519,7 +567,8 @@ public sealed class LiveSessionController
         if (State is not LiveStarting starting || starting.ChannelId != mine.ChannelId)
             Set(new LiveStarting(mine.ChannelId, _clock.NowMs));
         // From its own start, not from when the viewer picked it.
-        if (_clock.NowMs - mine.SinceMs >= StartGiveUpMs)
+        var remaining = StartGiveUpMs - (_clock.NowMs - mine.SinceMs);
+        if (remaining <= 0)
         {
             Drop(mine);
             if (mine == _opening) _opening = null;
@@ -529,29 +578,75 @@ public sealed class LiveSessionController
             return;
         }
         Clear(Wait.Poll);
-        _timers[Wait.Poll] = _clock.After(StartPollMs, () =>
+        _timers[Wait.Poll] = _clock.After(HeldRead(mine) && !mine.NotHeld ? 0 : Math.Min(StartPollMs, remaining), () =>
         {
             _timers.Remove(Wait.Poll);
             ReadAgain(mine);
         });
     }
 
-    /// <summary>Reads a session that is not ready, now: a read that is waiting, or on its way, is not heard.</summary>
+    private bool HeldRead(Held mine) => mine.Session.State == TvPlaySessionStates.Starting &&
+        !mine.RefusesHeld && _deps.Capabilities.HoldsReads;
+
+    /// <summary>Only the latest read owns the answer, even if the server ignores cancellation.</summary>
+    private void Read(Held mine, int? wait, Action<TvPlaySession> done, Action<Exception> failed)
+    {
+        CancelRead(mine);
+        var reading = mine.Reading = new CancellationTokenSource();
+        bool Latest()
+        {
+            if (mine.Reading != reading) return false;
+            mine.Reading = null;
+            reading.Dispose();
+            return true;
+        }
+        _clock.Observe(() => _deps.Read(mine.Session.Id, wait, reading.Token),
+            session => { if (Latest()) done(session); }, error => { if (Latest()) failed(error); });
+    }
+
+    private static void CancelRead(Held mine)
+    {
+        var reading = mine.Reading;
+        mine.Reading = null;
+        if (reading != null) _ = CancelAsync(reading);
+
+        static async Task CancelAsync(CancellationTokenSource previous)
+        {
+            using (previous) await previous.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>While starting, a capable server can wake the player as soon as the channel opens.</summary>
     private void ReadAgain(Held mine)
     {
         Clear(Wait.Poll);
         var generation = _generation;
-        var read = ++mine.Reads;
-        bool Current() => generation == _generation && read == mine.Reads && (mine == _opening || mine == _held);
-        _clock.Observe(() => _deps.Read(mine.Session.Id), next =>
+        var asked = _clock.NowMs;
+        var remaining = StartGiveUpMs - (asked - mine.SinceMs);
+        if (remaining <= 0)
+        {
+            Follow(mine);
+            return;
+        }
+        var held = HeldRead(mine);
+        bool Current() => generation == _generation && (mine == _opening || mine == _held);
+        // A plain GET can hang too, including after a node refused wait_seconds.
+        _timers[Wait.Poll] = _clock.After(remaining, () =>
+        {
+            if (Current()) Follow(mine);
+        });
+        Read(mine, held ? StartWaitSeconds : null, next =>
         {
             if (!Current()) return;
+            Clear(Wait.Poll);
+            mine.NotHeld = _clock.NowMs - asked < HeldReadMs;
             mine.Session = next;
             Follow(mine);
         }, _ =>
         {
-            // A read that failed in passing is made again; the give-up time still counts.
-            if (Current()) Follow(mine);
+            if (!Current()) return;
+            if (held) mine.RefusesHeld = true;
+            Follow(mine);
         });
     }
 
@@ -649,8 +744,10 @@ public sealed class LiveSessionController
     /// <summary>No longer this player's to keep alive.</summary>
     private static void Drop(Held? mine)
     {
-        mine?.Heartbeat?.Dispose();
-        if (mine != null) mine.Heartbeat = null;
+        if (mine == null) return;
+        mine.Heartbeat?.Dispose();
+        mine.Heartbeat = null;
+        CancelRead(mine);
     }
 
     private void Beat(Held mine)
@@ -704,7 +801,7 @@ public sealed class LiveSessionController
                 if (mine == _held && Current()) Ended(mine, reason ?? "expired");
             }
             // When the record is gone too, it ended and nobody can say why.
-            _clock.Observe(() => _deps.Read(mine.Session.Id), read => Over(read.EndReason), _ => Over(null));
+            Read(mine, null, read => Over(read.EndReason), _ => Over(null));
         });
     }
 
@@ -728,10 +825,11 @@ public sealed class LiveSessionController
     {
         var generation = _generation;
         bool Current() => _held == held && generation == _generation;
-        Later(Wait.Recover, delayMs, () =>
+        askedMs = Math.Max(askedMs, held.RetryAtMs - _clock.NowMs);
+        Later(Wait.Recover, Math.Max(delayMs, askedMs), () =>
         {
             if (!Current()) return;
-            _clock.Observe(() => _deps.Read(held.Session.Id), session =>
+            Read(held, null, session =>
             {
                 if (!Current()) return;
                 held.Session = session;
@@ -787,7 +885,7 @@ public sealed class LiveSessionController
             Refuse(held.ChannelId, new(LiveRefusalKind.Unsupported), held.Hevc);
             return;
         }
-        if ((Restarts(reason) || Overtaken(reason)) && _restarts < MaxRestarts)
+        if ((Restarts(reason) || Overtaken(reason) || (reason == "source_changed" && held.Direct)) && _restarts < MaxRestarts)
         {
             _restarts++;
             // Retire the old load now: the restart may wait indefinitely for the network.
@@ -798,11 +896,13 @@ public sealed class LiveSessionController
         Set(new LiveEnded(held.ChannelId, reason));
     }
 
-    private void Stop(string sessionId) => _clock.Observe(async () =>
+    private void Stop(string sessionId, bool release = false) => _ = StopAsync(sessionId, release);
+
+    private async Task StopAsync(string sessionId, bool release)
     {
-        await _deps.Stop(sessionId).ConfigureAwait(false);
-        return true;
-    }, static _ => { }, static _ => { });
+        try { await _deps.Stop(sessionId, release).ConfigureAwait(false); }
+        catch (Exception) { /* Without heartbeats a session the stop could not reach will expire. */ }
+    }
 
     /// <summary>
     /// Runs a retry after a wait. While there is no network, or nobody is looking and nothing was

@@ -376,25 +376,35 @@ public sealed class AskConversationTests : IDisposable
     }
 
     [Fact]
-    public void SubtitlesBeingPreparedAreAskedForTenTimesAboutTheSameMoment()
+    public void SubtitlesBeingPreparedAreAskedForFortyTimesAboutTheSameMoment()
     {
         Open(reported: 30.4);
         Api.OnAsk = (_, _) => Task.FromResult(Preparing());
         Send();
         Assert.Equal(AskPhase.Preparing, Exchange!.Phase);
         var playhead = 30d;
-        for (var poll = 0; poll < 12; poll++)
+        for (var poll = 0; poll < 42; poll++)
         {
             Player.Advance(2.5);
             // Playing on while a poll waits does not start its wait again.
-            Player.At(playhead += 0.5);
+            Player.At(playhead += 0.25);
             Player.Advance(2.5);
         }
-        Assert.Equal(11, Api.Questions.Count);
+        Assert.Equal(41, Api.Questions.Count);
         Assert.All(Api.Questions, asked => Assert.Equal(30.4, asked.Question.AtSeconds));
         Assert.Equal(AskPhase.Stopped, Exchange!.Phase);
         Assert.Equal(1, Player.Reports);
         Assert.True(Player.View.Ask!.CanSend);
+    }
+
+    [Fact]
+    public void TheFieldTakesNoMoreThanAQuestionHoldsCountedAsTheServerCounts()
+    {
+        var emoji = string.Concat(Enumerable.Repeat("🚢", AskConversation.MaxQuestionLength));
+        Assert.Equal(emoji, AskConversation.Cut(emoji));
+        Assert.Equal(emoji, AskConversation.Cut(emoji + "x"));
+        Assert.Equal("Who left?", AskConversation.Cut("Who left?"));
+        Assert.Equal(new string('a', 300), AskConversation.Cut(new string('a', 301)));
     }
 
     [Fact]

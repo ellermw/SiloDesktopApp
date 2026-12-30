@@ -103,7 +103,7 @@ public sealed partial class WatchTogetherCoordinator
 
     internal async Task SendTitleToPartyAsync(WatchTogetherRoomViewModel owner, string contentId, string type,
         string title, string? subtitle, string? posterUrl, int? libraryId, int? fileId, bool suggest,
-        XamlRoot? root, Func<bool> ownsSource)
+        XamlRoot? root, Func<bool> ownsSource, string? shownTitle = null)
     {
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var authority = client.CaptureContext();
@@ -121,7 +121,7 @@ public sealed partial class WatchTogetherCoordinator
                 XamlRoot = root,
                 Title = AppStrings.Get("web.detail.actions.playInRoom", new Dictionary<string, object?> { ["code"] = snapshot.Code }, $"Play in {snapshot.Code}"),
                 Content = AppStrings.Get("web.watchTogether.playing.hostNote", fallback: "Change what everyone is watching?"),
-                PrimaryButtonText = AppStrings.Get("web.watchTogether.voting.playForEveryone", new Dictionary<string, object?> { ["title"] = title }, $"Play {title} for everyone"),
+                PrimaryButtonText = AppStrings.Get("web.watchTogether.voting.playForEveryone", new Dictionary<string, object?> { ["title"] = shownTitle ?? title }, $"Play {shownTitle ?? title} for everyone"),
                 CloseButtonText = AppStrings.Get("common.cancel", fallback: "Cancel"),
                 DefaultButton = ContentDialogButton.Close,
             };

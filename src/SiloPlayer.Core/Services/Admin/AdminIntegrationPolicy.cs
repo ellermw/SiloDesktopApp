@@ -72,6 +72,19 @@ public static class AdminIntegrationPolicy
         new[] { "" }.Concat((supported ?? []).Append(saved).Append(draft).Where(tier => tier != "default"))
             .Distinct(StringComparer.Ordinal);
 
+    /// <summary>The text model check for Understory's own model: the text settings with its model, reasoning level and service tier in their place, sent as edits.</summary>
+    public static (IReadOnlyDictionary<string, string> Values, string[] DirtyKeys) UnderstoryCheck(IReadOnlyDictionary<string, string> textValues, AdminIntegrationSettingsState state)
+    {
+        string Own(string key) => state.Values.GetValueOrDefault(key, "");
+        var values = new Dictionary<string, string>(textValues, StringComparer.Ordinal)
+        {
+            ["ai.chat_model"] = Own(AdminIntegrationsSettings.UnderstoryModel).Trim(),
+            ["ai.reasoning_effort"] = Own(AdminIntegrationsSettings.UnderstoryReasoning),
+            ["ai.service_tier"] = Own(AdminIntegrationsSettings.UnderstoryTier),
+        };
+        return (values, [.. state.DirtyKeys.Where(textValues.ContainsKey).Union(["ai.chat_model", "ai.reasoning_effort", "ai.service_tier"])]);
+    }
+
     public static bool CanReset(AdminRecommendationStatus? status) => status != null && !status.Embeddings.Running && !status.TasteProfiles.Running && !status.Recommendations.Running;
     public static bool CanInstall(AdminJellyfinWebStatus? status, AdminIntegrationSettingsState state) =>
         state.Loaded && !state.Loading && !state.Saving && !state.Conflict && !state.OutcomeUnknown &&
@@ -103,7 +116,7 @@ public static class AdminIntegrationPolicy
     ];
 
     public static string? ValidateAi(AdminIntegrationSettingsState state, IEnumerable<AdminAiProvider> providers, AdminAiCapabilities? capabilities,
-        AdminChatGptStatus? connection, IReadOnlyList<AdminChatGptModel> models)
+        AdminChatGptStatus? connection, IReadOnlyList<AdminChatGptModel> models, AdminAiCapabilities? understoryCapabilities = null)
     {
         string Value(string key, string fallback = "")
         {
@@ -122,6 +135,23 @@ public static class AdminIntegrationPolicy
                 : ProviderReady(providers, Value("ai.text_provider_id"), "chat", Value("ai.chat_model", "gpt-6-luna"));
             if (!ready) return cleared ? "Turn off text features before removing their provider." : "Choose a connected text provider and available model.";
             if (capabilities != null && capabilities.Model == Value("ai.chat_model", "gpt-6-luna") && Value("ai.reasoning_effort") is { Length: > 0 } reasoning && !capabilities.ReasoningLevels.Contains(reasoning)) return "Choose a reasoning level supported by this model.";
+        }
+        // Only validate new overrides. Clearing one must also work after losing access to its provider or account.
+        var ownModel = Value(AdminIntegrationsSettings.UnderstoryModel).Trim();
+        var modelChanged = ownModel != "" && state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryModel);
+        var supported = understoryCapabilities?.Model == ownModel ? understoryCapabilities : null;
+        var checkReasoning = state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryReasoning) || (modelChanged && supported != null);
+        var effort = checkReasoning ? Value(AdminIntegrationsSettings.UnderstoryReasoning) : "";
+        var ownTier = state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryTier) ? Value(AdminIntegrationsSettings.UnderstoryTier) : "";
+        if (modelChanged || effort != "" || ownTier != "")
+        {
+            if (ownModel == "") return "Choose an Understory model or reset the edited reasoning level and service tier to Default.";
+            var ready = chatGpt ? connection?.Active is { Ready: true } && models.Any(model => model.Id == ownModel)
+                : ProviderReady(providers, Value("ai.text_provider_id"), "chat", ownModel);
+            if (!ready) return "Choose a connected text provider and an available Understory model.";
+            if (effort != "" && supported?.ReasoningLevels.Contains(effort) != true) return "Choose a reasoning level supported by the Understory model.";
+            if (ownTier != "" && (chatGpt || !providers.Any(provider => provider.Id == Value("ai.text_provider_id") && provider.Type == "openai") ||
+                ownTier is not ("priority" or "ultrafast") || supported?.ServiceTiers.Contains(ownTier) != true)) return "Choose a service tier available for the Understory model.";
         }
         if (Enabled("subtitle_ai.transcribe_enabled") && (state.DirtyKeys.Contains("subtitle_ai.transcribe_enabled") || state.DirtyKeys.Any(AdminIntegrationsSettings.SpeechKeys.Contains)) &&
             !ProviderReady(providers, Value("ai.speech_provider_id"), "speech", Value("ai.asr_model", "whisper-1"))) return "Choose a speech-capable provider and model before enabling transcription.";

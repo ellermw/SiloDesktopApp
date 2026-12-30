@@ -51,7 +51,8 @@ public sealed partial class CollectionEditorPage
         if (!string.IsNullOrWhiteSpace(item.PosterUrl)) poster.Child = new Image { Stretch = Stretch.UniformToFill, Source = (ImageSource)new UrlToImageSourceConverter().Convert(item.PosterUrl, typeof(ImageSource), null!, "") };
         row.Children.Add(poster);
         var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        copy.Children.Add(new TextBlock { Text = item.Title, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        var name = SiloPlayer.Core.Services.EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title);
+        copy.Children.Add(new TextBlock { Text = name, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         var type = item.Type is "movie" or "series" or "season" or "episode"
             ? CollectionText.Get("web.collections.manual.typeLabel", item.Type switch { "movie" => "Movie", "series" => "Show", "season" => "Season", _ => "Episode" }, ("type", item.Type))
             : SiloPlayer.Core.Localization.ItemTypeLabels.Label(item.Type);
@@ -63,7 +64,7 @@ public sealed partial class CollectionEditorPage
         action.Click += async (_, _) => await AddSearchedTitleAsync(item);
         Grid.SetColumn(action, 2); row.Children.Add(action);
         var border = new Border { Child = row, CornerRadius = new(10), Background = ViewModel.SearchResults.IndexOf(item) == _manualSearchHighlight ? CurrentBrush("SurfaceBrush") : null };
-        AutomationProperties.SetName(border, item.Title + " · " + type); AutomationProperties.SetHelpText(border, added ? inCollection : addLabel);
+        AutomationProperties.SetName(border, name + " · " + type); AutomationProperties.SetHelpText(border, added ? inCollection : addLabel);
         border.Tapped += async (_, args) =>
         {
             for (var source = args.OriginalSource as DependencyObject; source != null && source != border; source = VisualTreeHelper.GetParent(source))

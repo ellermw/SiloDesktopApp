@@ -100,10 +100,10 @@ public sealed class ChannelTunerTests
     public void AnEndJustBeforeTheSlotEndHoldsThePictureAndOneWellBeforeItSaysNothingIsPlaying()
     {
         var kit = new Kit(OnAir("first", "4217", T0 + Minute), OnAir("second", "4218", T0 + 31 * Minute, 0)).Start();
-        kit.Clock.Advance(Minute - 300);
+        kit.Clock.Advance(Minute - 5_000);
         kit.Tuner.ProgramEnded(kit.PlayKey);
         Assert.IsType<TunerOnAir>(kit.Last);
-        kit.Clock.Advance(5_000);
+        kit.Clock.Advance(5_500);
         Assert.Equal((4218L, 2), (kit.FileId, kit.Asked.Count));
 
         var early = new Kit(OnAir("first", "4217", T0 + Minute), OnAir("second", "4218", T0 + 31 * Minute, 0)).Start();

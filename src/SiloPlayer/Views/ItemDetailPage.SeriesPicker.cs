@@ -149,7 +149,7 @@ public sealed partial class ItemDetailPage
             }
             foreach (var match in matches.Take(limit))
             {
-                var button = LabeledButton($"\u200E{SeriesEpisodeCode(match.Row, match.ContentId)}\u200E  {match.Title}",
+                var button = LabeledButton($"\u200E{SeriesEpisodeCode(match.Row, match.ContentId)}\u200E  {(EpisodeLabels.UsesAirDate(labels) ? EpisodeLabels.Name(match.Number, match.Title) : EpisodeLabels.OwnTitle(match.Number, match.Title))}",
                     () => Choose(match.ContentId));
                 button.HorizontalAlignment = HorizontalAlignment.Stretch;
                 button.HorizontalContentAlignment = HorizontalAlignment.Left;

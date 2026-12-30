@@ -316,7 +316,7 @@ internal sealed partial class EpisodeOrderDialog
         }
         if (episode.AirDate is { } date)
             label.Inlines.Add(new Run { Text = "  " + date.ToString("yyyy", System.Globalization.CultureInfo.InvariantCulture) });
-        var title = Text(episode.Title, 14);
+        var title = Text(EpisodeLabels.Name(episode.ProviderEpisode, episode.Title), 14);
         title.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
         title.MaxLines = 1;
         title.TextTrimming = TextTrimming.CharacterEllipsis;

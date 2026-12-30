@@ -24,7 +24,7 @@ public partial class PlayerService : IWatchCompanionHost
     private ApiIdentityContext _companionOwner;
     private PlaybackStartResponse? _companionPlaying;
     private double _companionPosition = double.NaN;
-    private (bool InRoom, bool CanSeek) _companionRoom = (false, true);
+    private (bool InRoom, bool CanSeek, bool Waiting) _companionRoom = (false, true, false);
     private int _companionViewQueued;
     private bool _companionDisposed;
 
@@ -74,6 +74,7 @@ public partial class PlayerService : IWatchCompanionHost
             // A channel, an audiobook and a play for another person's device offer none.
             var offered = !_closing && _channel == null && !IsAudiobook && !HasRemoteAuthority && State != PlayerState.Idle && manager != null &&
                 detail is { Type: "movie" or "episode", ContentId.Length: > 0 };
+            var previousPosition = _companionPosition;
             _companionPosition = UserSeekPosition;
             var retired = manager != null && !_activeAuthority.ApiClient.IsCurrentIdentityContext(owner);
             if (!offered || retired)
@@ -98,7 +99,8 @@ public partial class PlayerService : IWatchCompanionHost
                 return;
             }
             var companion = Companion();
-            if (!ReferenceEquals(session, _companionPlaying))
+            var newSession = !ReferenceEquals(session, _companionPlaying);
+            if (newSession)
             {
                 _companionPlaying = session;
                 var version = CurrentMarkerVersion;
@@ -110,10 +112,12 @@ public partial class PlayerService : IWatchCompanionHost
             }
             companion.SetEnabled(enabled);
             companion.SetOverlayShowing(_markersShown);
-            companion.SetRoom(_companionRoom.InRoom || IsWatchTogetherPlayback, !(_companionRoom.InRoom || IsWatchTogetherPlayback) || _companionRoom.CanSeek);
+            companion.SetRoom(_companionRoom.InRoom || IsWatchTogetherPlayback, !(_companionRoom.InRoom || IsWatchTogetherPlayback) || _companionRoom.CanSeek, _companionRoom.Waiting);
             companion.SetSubtitleLanguage(_executedSubtitleTrack is { } track && _executedSubtitleFileId == session.MediaFileId &&
                 !IsBurnedInSubtitle(session, track) && !SubtitleAutoSelect.IsBitmapCodec(track.Codec) ? track.Language : null);
-            companion.SetPosition(_companionPosition);
+            // A restart can confirm a frame before the matching PositionChanged notification.
+            // A pause or overlay refresh must not feed the same old position back over it.
+            if (newSession || previousPosition != _companionPosition) companion.SetPosition(_companionPosition);
             FeedCompanionPause(companion, manager!);
         }
         catch (Exception ex) { LogToFile("state_trace.txt", $"Watch Companion state skipped: {ex.GetType().Name}"); }
@@ -132,8 +136,7 @@ public partial class PlayerService : IWatchCompanionHost
     {
         if (_switchingContent || IsLoading || TransportReloadPauseIntent.HasValue || _subtitleReplanPauseIntent.HasValue || _liveSubtitleResumeCts != null) return;
         var paused = IsPaused;
-        if (paused && _mpv?.GetPropertyFlag("eof-reached") == true) return;
-        companion.SetPaused(paused, manager.PauseNumber);
+        companion.SetPaused(paused, manager.PauseNumber, ended: paused && _mpv?.GetPropertyFlag("eof-reached") == true);
     }
 
     private ApiIdentityContext FollowCompanionReports(PlaybackManager? manager)
@@ -156,20 +159,37 @@ public partial class PlayerService : IWatchCompanionHost
     }
 
     /// <summary>A seek the viewer made. A guest's press in a Watch Party goes nowhere, so it is none.</summary>
-    private void NoteCompanionSeek(double target)
+    private Action<double?>? NoteCompanionSeek(double target)
     {
-        if (_companion is not { } companion || !companion.View.CanSeek) return;
+        if (_companion is not { } companion || !companion.View.CanSeek) return null;
         if (_companionReplayLine != null)
         {
             _companionReplayLine = null;
             SendCompanionHold();
         }
-        companion.NoteViewerSeek(Math.Max(0, target));
+        var finish = companion.NoteViewerSeek(Math.Max(0, target));
+        return IsWatchTogetherPlayback ? null : finish;
+    }
+
+    // A reanchor can start directly at the requested place or need a native seek after FILE_LOADED.
+    // Keep the callback with the input so a replacement can take it over, but only its own frame can finish it.
+    private void TrackCompanionSeek(MpvPlayer player, NativeOutputOwner? output, Action<double?> finish, double? position, bool fast)
+    {
+        var offset = _timelineOffsetSeconds;
+        void Landed(double? native)
+        {
+            if (!ReferenceEquals(player, _mpv) || !ReferenceEquals(output, _nativeOutputOwner)) return;
+            if (output != null && (!OwnsNativeOutput(output) ||
+                !ReferenceEquals(Interlocked.CompareExchange(ref output.CompanionLanding, null, finish), finish))) return;
+            finish(native is { } at ? PlaybackTimeline.ToMediaTime(at, offset) : null);
+        }
+        if (position is { } to) player.SeekTracked(to, fast, Landed);
+        else player.TrackLoadLanding(Landed);
     }
 
     private void SetCompanionRoom(WatchTogetherRoomSnapshot? room, string connectionState)
     {
-        _companionRoom = room == null ? (false, true) : (true, room.CanSeek && connectionState == "connected");
+        _companionRoom = room == null ? (false, true, false) : (true, room.CanSeek && connectionState == "connected", room.PlaybackState == "waiting");
         SyncCompanion();
     }
 
@@ -199,10 +219,10 @@ public partial class PlayerService : IWatchCompanionHost
         // Before the seek, so the controls know the line when the playhead arrives in the intro or recap that holds it.
         _companionReplayLine = line;
         SendCompanionHold();
-        companion.NoteViewerSeek(seconds);
+        var finish = companion.NoteViewerSeek(seconds, replay: true);
         if (IsWatchTogetherPlayback) RoomTransportRequested?.Invoke("seek", seconds, IsPaused);
         // Exact, as the official player's: a keyframe can lie seconds before the line.
-        else SeekCore(seconds, fast: false, forceResume: !mpv.IsPaused);
+        else SeekCore(seconds, fast: false, forceResume: !mpv.IsPaused, landing: finish);
         return true;
     }
 

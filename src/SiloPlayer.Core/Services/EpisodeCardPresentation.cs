@@ -22,7 +22,7 @@ public static class EpisodeCardPresentation
     {
         var files = (playbackEpisode ?? episode).Files;
         var overview = hideOverview ? "" : episode.Overview?.Trim() ?? "";
-        var title = episode.Title?.Trim();
+        var title = EpisodeLabels.OwnTitle(episode.EpisodeNumber, episode.Title);
         var end = EpisodeRange.End(episode);
         var code = end.HasValue ? EpisodeRange.Code(episode) : $"S{episode.SeasonNumber:D2}E{episode.EpisodeNumber:D2}";
         var season = episode.SeasonNumber == 0 ? "Specials" : $"Season {episode.SeasonNumber}";
@@ -30,11 +30,13 @@ public static class EpisodeCardPresentation
         var runtime = episode.Runtime <= 0 ? "" : episode.Runtime >= 60
             ? $"{episode.Runtime / 60}h {episode.Runtime % 60}m" : $"{episode.Runtime}m";
         var dateMode = EpisodeLabels.UsesAirDate(episodeLabels);
-        var heading = string.IsNullOrEmpty(title) ? airDateLabel ?? code : dateMode ? title : $"{code} · {title}";
+        var heading = title is null ? airDateLabel ?? code : dateMode ? title : $"{code} · {title}";
+        // An untitled episode of a date-labeled series is headed by its date: the line below does not repeat it.
+        var date = title is null && airDateLabel != null ? "" : airDateLabel ?? formattedAirDate ?? "";
         var spokenTitle = dateMode ? heading : end is { } last ? EpisodeRange.SpokenTitle(episode, last, title)
-            : string.IsNullOrEmpty(title) ? spoken : $"{spoken}, {title}";
+            : title is null ? spoken : $"{spoken}, {title}";
         return new(heading, spokenTitle,
-            string.Join("\u00a0\u00a0·\u00a0\u00a0", new[] { airDateLabel ?? formattedAirDate ?? "", runtime }.Where(value => value.Length > 0)),
+            string.Join("\u00a0\u00a0·\u00a0\u00a0", new[] { date, runtime }.Where(value => value.Length > 0)),
             overview, overview.Length > 0 && MachineTranslationPresentation.HasField(episode.MachineTranslatedFields),
             files is { Count: > 0 } && files.All(file => file.Unreadable == true))
         {

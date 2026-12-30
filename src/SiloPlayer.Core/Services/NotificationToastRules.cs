@@ -79,8 +79,14 @@ public static class NotificationToastRules
             case "episode.available" when seriesTitle != null:
             {
                 var description = new List<NotificationToastPart>();
-                if (EpisodeCode(notification) is { } code) description.Add(code);
-                if (Text(notification, "episode_title") is { } episodeTitle) description.Add(NotificationToastPart.Literal(episodeTitle));
+                var code = EpisodeCode(notification);
+                if (code != null) description.Add(code);
+                var number = Integer(notification, "episode_number");
+                if (EpisodeLabels.OwnTitle(number, Text(notification, "episode_title")) is { } episodeTitle)
+                    description.Add(NotificationToastPart.Literal(episodeTitle));
+                else if (code == null && number is { } episode)
+                    description.Add(NotificationToastPart.Message("web.detail.episodes.numbered", $"Episode {episode}",
+                        new Dictionary<string, object?> { ["episode"] = episode }));
                 return new(
                     NotificationToastPart.Message(NewEpisodeKey, "New episode of " + seriesTitle, Args("series", seriesTitle)),
                     description);

@@ -154,7 +154,7 @@ internal static class Oct24UiControlsNativeFixture
             await Until(() => wire.MetadataPatch.HasValue);
             var patch = wire.MetadataPatch!.Value;
             Check(patch.GetProperty("title").GetString() == "Corrected" && !patch.TryGetProperty("status", out _), "Actual metadata save submitted lifecycle status.");
-            Check(patch.EnumerateObject().Select(p => p.Name).Order().SequenceEqual(new[] { "locked_fields", "title" }), "Metadata save sent unchanged fields.");
+            Check(patch.EnumerateObject().Select(p => p.Name).Order().SequenceEqual(new[] { "lock_fields", "title" }), "Metadata save sent unchanged fields.");
         }
         finally { dialog.Hide(); await showing; }
     }

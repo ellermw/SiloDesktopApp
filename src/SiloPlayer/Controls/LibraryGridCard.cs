@@ -287,7 +287,9 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         ContextRequested += OnContextRequested;
         AppLocalization.Register(this, () =>
         {
-            if (MediaItem is { } item) UpdateQuickActionState(item);
+            if (MediaItem is not { } item) return;
+            if (item.Type == "episode") UpdateTitles(item);
+            UpdateQuickActionState(item);
         });
         Loaded += (_, _) =>
         {
@@ -317,6 +319,16 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (!IsLoaded || MediaItem is not { } item) return;
         UpdateQuickActionState(item);
         UpdateOverlays(item);
+    }
+
+    private void UpdateTitles(MediaItem item)
+    {
+        _titleText.Text = MediaItemDisplayText.BuildTitle(item);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, _titleText.Text);
+        var episodeTitle = MediaItemDisplayText.BuildEpisodeTitle(item, SiloPlayer.Helpers.DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate));
+        _episodeTitleText.Text = episodeTitle ?? "";
+        _episodeTitleText.Visibility = episodeTitle is null ? Visibility.Collapsed : Visibility.Visible;
+        SetTop(_subtitleText, _posterHeight + (episodeTitle is null ? 34 : 56));
     }
 
     public void Bind(MediaItem item, string? sortKey)
@@ -349,14 +361,9 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             _artworkFallback.Visibility = Visibility.Collapsed; // A preserved poster is already showing.
         else if (!_artworkFallback.ShowLoadingThumbhash())
             _artworkFallback.Visibility = Visibility.Collapsed;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, MediaItemDisplayText.BuildTitle(item));
-        _titleText.Text = MediaItemDisplayText.BuildTitle(item);
-        var episodeTitle = MediaItemDisplayText.BuildEpisodeTitle(item);
-        _episodeTitleText.Text = episodeTitle ?? "";
-        _episodeTitleText.Visibility = episodeTitle is null ? Visibility.Collapsed : Visibility.Visible;
+        UpdateTitles(item);
         BindLibrarySubtitle(item);
         FollowAddedAgo();
-        SetTop(_subtitleText, _posterHeight + (episodeTitle is null ? 34 : 56));
         ApplyCardPresentation();
         UpdateOverlays(item);
         UpdateQuickActionState(item);

@@ -681,6 +681,46 @@ public sealed partial class MpvPlayer : IDisposable
         Command("seek", FormatSeconds(seconds), "absolute+keyframes");
     }
 
+    // Command replies share the event queue with SEEK and PLAYBACK_RESTART. The high bit
+    // separates these replies from input (zero) and the ascending subtitle request IDs.
+    private const ulong SeekCommand = 1UL << 63;
+    private long _seekNumber;
+    private sealed record TrackedSeek(ulong Id, Action<double?> Finish)
+    {
+        // Advanced only on the event thread.
+        internal bool Accepted, Started, Restarted;
+    }
+    private TrackedSeek? _trackedSeek;
+
+    /// <summary>Reports the decoded position of the latest seek on this input, or null if refused.</summary>
+    public void SeekTracked(double seconds, bool fast, Action<double?> finish)
+    {
+        var seek = new TrackedSeek(SeekCommand | (ulong)Interlocked.Increment(ref _seekNumber), finish);
+        Volatile.Write(ref _trackedSeek, seek);
+        if (!CommandCore(["seek", FormatSeconds(seconds), fast ? "absolute+keyframes" : "absolute+exact"], null, seek.Id))
+            FinishSeek(seek, null);
+    }
+
+    /// <summary>Called from FILE_LOADED when the load itself, rather than a subsequent seek, chose the start.</summary>
+    public void TrackLoadLanding(Action<double?> finish) =>
+        Volatile.Write(ref _trackedSeek, new TrackedSeek(0, finish) { Accepted = true, Started = true });
+
+    private void FinishSeek(TrackedSeek seek, double? position)
+    {
+        if (ReferenceEquals(Interlocked.CompareExchange(ref _trackedSeek, null, seek), seek))
+            InvokeSafely(seek.Finish, position, nameof(SeekTracked));
+    }
+
+    // Read directly: the time-pos notification can still be queued behind PLAYBACK_RESTART.
+    // An unavailable property during a reload is not a landing at zero.
+    private double? ReadLandedPosition()
+    {
+        if (!TryGetPropertyFlag("seeking", out var seeking) || seeking) return null;
+        using var lease = EnterNative();
+        return lease.Active && mpv_get_property_double(_mpvHandle, "time-pos", MPV_FORMAT_DOUBLE, out var value) == 0 && double.IsFinite(value)
+            ? value : null;
+    }
+
     /// <summary>
     /// Sets the volume (0-100).
     /// </summary>
@@ -946,7 +986,7 @@ public sealed partial class MpvPlayer : IDisposable
     private bool Command(params string[] args)
         => CommandCore(args, null);
 
-    private bool CommandCore(string[] args, long? fileGeneration)
+    private bool CommandCore(string[] args, long? fileGeneration, ulong seekId = 0)
     {
         ThrowIfNotInitialized();
 
@@ -977,7 +1017,9 @@ public sealed partial class MpvPlayer : IDisposable
             using (var lease = EnterNative())
             {
                 if (!lease.Active) throw new ObjectDisposedException(nameof(MpvPlayer));
-                if (fileGeneration is { } generation)
+                if (seekId != 0)
+                    err = mpv_command_async(_mpvHandle, seekId, ptrs);
+                else if (fileGeneration is { } generation)
                 {
                     // An asynchronous end-file event may arrive before the
                     // command returns. Publish the entry before handing it off.
@@ -1118,11 +1160,24 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_COMMAND_REPLY:
-                        if (ev.ReplyUserdata != 0) CompleteAsyncSubtitleCommand(ev);
+                        if ((ev.ReplyUserdata & SeekCommand) != 0)
+                        {
+                            if (Volatile.Read(ref _trackedSeek) is { } submitted && submitted.Id == ev.ReplyUserdata)
+                            {
+                                if (ev.Error < 0) FinishSeek(submitted, null);
+                                else submitted.Accepted = true;
+                            }
+                        }
+                        else if (ev.ReplyUserdata != 0) CompleteAsyncSubtitleCommand(ev);
                         break;
 
                     case MPV_EVENT_START_FILE:
                     case MPV_EVENT_SEEK:
+                        if (Volatile.Read(ref _trackedSeek) is { Accepted: true } accepted)
+                        {
+                            if (ev.EventId == MPV_EVENT_START_FILE) Interlocked.CompareExchange(ref _trackedSeek, null, accepted);
+                            else accepted.Started = true;
+                        }
                         ObserveDirectPlayback(ev.EventId);
                         break;
 
@@ -1146,6 +1201,11 @@ public sealed partial class MpvPlayer : IDisposable
                         {
                             pipelineSnapshotPending = false;
                             _diagnostics?.Record("video_pipeline", GetVideoPipelineSnapshot());
+                        }
+                        if (Volatile.Read(ref _trackedSeek) is { Started: true } started)
+                        {
+                            started.Restarted = true;
+                            if (ReadLandedPosition() is { } landed) FinishSeek(started, landed);
                         }
                         InvokeSafely(PlaybackRestarted, nameof(PlaybackRestarted));
                         break;
@@ -1250,6 +1310,8 @@ public sealed partial class MpvPlayer : IDisposable
                 {
                     double pos = Marshal.PtrToStructure<double>(prop.Data);
                     Position = pos;
+                    if (Volatile.Read(ref _trackedSeek) is { Restarted: true } restarted && ReadLandedPosition() is { } at)
+                        FinishSeek(restarted, at);
                     InvokeSafely(PositionChanged, pos, nameof(PositionChanged));
                 }
                 break;

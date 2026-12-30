@@ -39,9 +39,19 @@ public sealed class NotificationToastRulesTests
     [InlineData("""{"type":"episode.available","series_title":"Show","episode_title":"Pilot"}""", "New episode of Show\nPilot")]
     [InlineData("""{"type":"episode.available","series_title":"Show","season_number":1,"episode_number":2}""", "New episode of Show\nS1E2")]
     [InlineData("""{"type":"episode.available","series_title":"Show","season_number":1,"episode_title":""}""", "New episode of Show")]
-    [InlineData("""{"type":"episode.available","series_title":"Show","season_number":null,"episode_number":3,"episode_title":null}""", "New episode of Show")]
+    [InlineData("""{"type":"episode.available","series_title":"Show","season_number":null,"episode_number":3,"episode_title":null}""", "New episode of Show\nEpisode 3")]
     public void EpisodeDescriptionDropsMissingPieces(string json, string expected)
         => Assert.Equal(expected, Text(For(json)!));
+
+    [Fact]
+    public void MissingSeasonUsesALocalizableEpisodeNameInsteadOfTheStoredPlaceholder()
+    {
+        var toast = For("""{"type":"episode.available","series_title":"Show","episode_number":7,"episode_title":"Episode 7"}""")!;
+        var name = Assert.Single(toast.Description);
+        Assert.Equal("web.detail.episodes.numbered", name.Key);
+        Assert.Equal(7L, name.Arguments!["episode"]);
+        Assert.Equal("New episode of Show\nEpisode 7", Text(toast));
+    }
 
     [Theory]
     [InlineData("""{"type":"episode.available"}""")]

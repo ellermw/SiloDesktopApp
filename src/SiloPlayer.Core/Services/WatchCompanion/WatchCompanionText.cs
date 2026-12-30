@@ -174,6 +174,7 @@ public static class WatchCompanionText
         SoFarBody.Writing or SoFarBody.Loading => T("state.preparingSoFar", "Writing recap…"),
         SoFarBody.Failed => RecapFailed,
         SoFarBody.Off => RecapsOff,
+        SoFarBody.Empty when soFar.Section?.Reason == WatchCompanionStates.NoSubtitles => NoSubtitles,
         SoFarBody.Empty => T("state.nothingSoFar", "Nothing to recap yet."),
         _ => T("soFar.notStarted", "Pause for a moment to summarize what’s happened so far."),
     };

@@ -129,8 +129,9 @@ public static class AdminPlaybackHistoryPresentation
     {
         if (row.SeriesTitle.Length > 0)
         {
-            var episodeTitle = row.MediaTitle == row.SeriesTitle ? "" : row.MediaTitle;
-            var detail = string.Join(" · ", new[] { EpisodeCode(row.SeasonNumber, row.EpisodeNumber), episodeTitle }.Where(part => part.Length > 0));
+            var code = EpisodeCode(row.SeasonNumber, row.EpisodeNumber);
+            var episodeTitle = EpisodeLabels.DetailTitle(code, row.EpisodeNumber, row.MediaTitle == row.SeriesTitle ? null : row.MediaTitle) ?? "";
+            var detail = string.Join(" · ", new[] { code, episodeTitle }.Where(part => part.Length > 0));
             return (row.SeriesTitle, detail);
         }
         var title = row.MediaTitle.Length > 0 ? row.MediaTitle : row.MediaItemId.Length > 0 ? row.MediaItemId : T("web.common.activity.title.file", ("id", row.MediaFileId));

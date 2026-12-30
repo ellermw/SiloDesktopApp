@@ -13,6 +13,7 @@ public partial class PlaybackManager
     private long _subtitleRevision, _subtitleSentRevision;
     private AudioTrackInfo? _viewerAudio;
     private bool _hasViewerAudio;
+    private bool _audioSelectionIsAutomatic;
     private int _viewerAudioIndex, _viewerAudioFile;
     private long _audioRevision, _audioSentRevision;
 
@@ -110,11 +111,18 @@ public partial class PlaybackManager
     {
         lock (_trackIntentGate)
         {
-            _viewerAudio = WatchDetail?.Versions.FirstOrDefault(v => v.FileId == CurrentSession?.MediaFileId)
-                ?.AudioTracks?.ElementAtOrDefault(audioIndex);
-            _hasViewerAudio = true; _viewerAudioIndex = audioIndex; _viewerAudioFile = CurrentSession?.MediaFileId ?? 0;
+            SetAudioSelection(CurrentSession?.MediaFileId ?? 0, audioIndex, isAutomatic: false);
             ++_audioRevision;
         }
+    }
+
+    private void SetAudioSelection(int fileId, int audioIndex, bool isAutomatic)
+    {
+        _viewerAudio = FindWatchVersion(fileId)?.AudioTracks?.ElementAtOrDefault(audioIndex);
+        _hasViewerAudio = !isAutomatic || _viewerAudio != null;
+        _audioSelectionIsAutomatic = isAutomatic;
+        _viewerAudioFile = fileId;
+        _viewerAudioIndex = audioIndex;
     }
 
     public int AudioSelectionForLoad
@@ -143,11 +151,12 @@ public partial class PlaybackManager
         }
     }
 
-    private void ResetLocalTrackIntent()
+    private void ResetLocalTrackIntent(int fileId, int? audioTrackIndex)
     {
         lock (_trackIntentGate)
         {
             _hasViewerSubtitle = _hasViewerAudio = false; _viewerSubtitle = null; _viewerAudio = null;
+            if (audioTrackIndex is >= 0) SetAudioSelection(fileId, audioTrackIndex.Value, isAutomatic: false);
             _subtitleSelectionIsAutomatic = false;
             _unavailableSubtitleReportedFile = null;
             ++_subtitleRevision; _subtitleSentRevision = _subtitleRevision;
@@ -340,22 +349,21 @@ public partial class PlaybackManager
         lock (_trackIntentGate)
         {
             if (_hasViewerAudio && fileId == _viewerAudioFile) return _viewerAudioIndex;
-            if (!_hasViewerAudio)
-            {
-                _viewerAudio = WatchDetail?.Versions.FirstOrDefault(v => v.FileId == CurrentSession?.MediaFileId)
-                    ?.AudioTracks?.ElementAtOrDefault(CurrentSession?.AudioTrackIndex ?? -1);
-                if (_viewerAudio != null)
-                {
-                    _hasViewerAudio = true; _viewerAudioFile = CurrentSession?.MediaFileId ?? 0;
-                    _viewerAudioIndex = CurrentSession?.AudioTrackIndex ?? 0;
-                }
-            }
+            if (!_hasViewerAudio && CurrentSession is { } session)
+                SetAudioSelection(session.MediaFileId, session.AudioTrackIndex, isAutomatic: true);
             if (_viewerAudio == null) return null;
             var desired = _viewerAudio;
-            return (WatchDetail?.Versions.FirstOrDefault(v => v.FileId == fileId)?.AudioTracks ?? [])
+            var tracks = FindWatchVersion(fileId)?.AudioTracks ?? [];
+            // An automatic grant can retain its language, but its position is not a viewer choice.
+            if (!_audioSelectionIsAutomatic && AudioPickPosition.On(FindWatchVersion(_viewerAudioFile)?.AudioTracks ?? [],
+                tracks, _viewerAudioIndex) is { } carried)
+                return carried;
+            var requireKnownCodec = tracks.Any(AudioPickPosition.HasKnownCodec);
+            return tracks
                 .Select((track, index) => (Track: track, Index: index))
-                .Where(t => SameLanguage(t.Track.Language, desired.Language) &&
-                    IsCommentary(t.Track) == IsCommentary(desired))
+                .Where(t => (!requireKnownCodec || AudioPickPosition.HasKnownCodec(t.Track)) &&
+                    SameLanguage(t.Track.Language, desired.Language) &&
+                    AudioPickPosition.IsCommentary(t.Track) == AudioPickPosition.IsCommentary(desired))
                 .OrderByDescending(t => (Equal(t.Track.Title, desired.Title) ? 8 : 0) +
                     (Equal(t.Track.EmbeddedTitle, desired.EmbeddedTitle) ? 4 : 0) +
                     (CanonicalLanguage(t.Track.Language) == CanonicalLanguage(desired.Language) ? 64 : 0) +
@@ -363,13 +371,9 @@ public partial class PlaybackManager
                 .Select(t => (int?)t.Index).FirstOrDefault();
         }
     }
-    private static bool IsCommentary(AudioTrackInfo track)
-        => $"{track.Title} {track.EmbeddedTitle}".Contains("commentary", StringComparison.OrdinalIgnoreCase);
     private static bool Equal(string? left, string? right) => string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
     private static bool SameLanguage(string? left, string? right)
-        => !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right) &&
-           !string.Equals(left.Trim(), "und", StringComparison.OrdinalIgnoreCase) &&
-           !string.Equals(right.Trim(), "und", StringComparison.OrdinalIgnoreCase) &&
+        => AudioPickPosition.NamesLanguage(left) && AudioPickPosition.NamesLanguage(right) &&
            MediaLanguageCatalog.Normalize(left) == MediaLanguageCatalog.Normalize(right);
     private static bool MatchesSubtitleLanguage(string? language, string? source, string? codec, string? label, SubtitleTrackInfo desired)
         => !UnknownSubtitleLanguage(language) && !UnknownSubtitleLanguage(desired.Language) &&

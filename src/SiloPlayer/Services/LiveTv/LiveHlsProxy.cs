@@ -20,6 +20,12 @@ public enum LiveRelayEvent
     EpochRetired,
     /// <summary>The session is over, or this address is no longer good for it: the session is to be read for the reason.</summary>
     SessionGone,
+    /// <summary>The node serving media does not understand direct delivery.</summary>
+    DirectUnavailable,
+    /// <summary>Direct delivery has repeatedly failed to supply a playable program.</summary>
+    NoPicture,
+    /// <summary>The video has started carrying closed captions.</summary>
+    Captions,
 }
 
 /// <summary>What the player of a channel needs of the relay of one load.</summary>
@@ -665,7 +671,7 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
         catch (Exception error) when (error is SocketException or ObjectDisposedException) { return true; }
     }
 
-    private static Task HeaderAsync(NetworkStream stream, int status, string reason, string? type, long? length, CancellationToken ct)
+    internal static Task HeaderAsync(NetworkStream stream, int status, string reason, string? type, long? length, CancellationToken ct)
     {
         var header = new StringBuilder();
         header.Append(CultureInfo.InvariantCulture, $"HTTP/1.1 {status} {reason}\r\n");

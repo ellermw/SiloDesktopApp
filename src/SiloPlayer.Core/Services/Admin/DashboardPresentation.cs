@@ -486,7 +486,7 @@ public static class DashboardPresentation
     /// <summary>The Recent activity row's title (unchanged by #5106): the item's own title, the episode code when an episode has none.</summary>
     public static string SessionTitle(DashboardSession session, string widgetKey)
         => IsEpisode(session)
-            ? !string.IsNullOrEmpty(session.MediaTitle) ? session.MediaTitle
+            ? EpisodeLabels.OwnTitle(session.EpisodeNumber, session.MediaTitle) is { } title ? title
                 : T($"web.admin.dashboard.widgets.{widgetKey}.episodeFallback", ("season", session.SeasonNumber.ToString()), ("episode", session.EpisodeNumber.ToString()))
             : !string.IsNullOrEmpty(session.MediaTitle) ? session.MediaTitle
                 : T($"web.admin.dashboard.widgets.{widgetKey}.fileFallback", ("id", session.MediaFileId));

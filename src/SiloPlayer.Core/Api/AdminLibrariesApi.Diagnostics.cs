@@ -132,6 +132,15 @@ public sealed partial class AdminLibrariesApi
         return Total(body, DiagnosticsPageSize, cursor, root => string.IsNullOrEmpty(root.RootPath) ? null : root.LibraryId + "\n" + root.RootPath);
     }
 
+    /// <summary>Only for a server whose capabilities name <c>unlinked_episode_files</c> (0.24.0).</summary>
+    public async Task<AdminTotalCursorPage<AdminUnlinkedEpisodeFile>> ListUnlinkedEpisodeFilesAsync(MonitorAuthorityLease lease, string? search, string? cursor,
+        CancellationToken ct = default)
+    {
+        var path = Query("/api/v2/libraries/unlinked-episode-files", ("limit", Number(DiagnosticsPageSize)), ("q", Search(search)), ("cursor", Cursor(cursor)));
+        var body = await client.AdminLibrarySendAsync<AdminTotalPage<AdminUnlinkedEpisodeFile>>(lease, HttpMethod.Get, path, ct: ct).ConfigureAwait(false);
+        return Total(body, DiagnosticsPageSize, cursor, file => file.FileId);
+    }
+
     public async Task<AdminTotalCursorPage<AdminStaleMediaId>> ListStaleIdsAsync(MonitorAuthorityLease lease, string? search, string? cursor,
         CancellationToken ct = default)
     {
