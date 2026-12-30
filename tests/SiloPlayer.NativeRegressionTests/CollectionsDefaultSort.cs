@@ -101,6 +101,9 @@ internal static partial class CollectionsPresentationNativeFixture
             DependencyObject? list = row;
             while (list is not null and not Border { Name: "PopupBorder" }) list = VisualTreeHelper.GetParent(list);
             Check(list is FrameworkElement, "The open sort list has no surface to capture.");
+            // It opens at the selected sort: show the top, where the Default choice leads.
+            Descendants<ScrollViewer>(list!).First().ChangeView(null, 0, null, true);
+            await Task.Delay(200);
             await Capture((FrameworkElement)list!, name);
             combo.IsDropDownOpen = false;
             await Task.Delay(200);
