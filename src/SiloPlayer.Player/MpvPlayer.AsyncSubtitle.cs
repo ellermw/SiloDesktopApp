@@ -259,14 +259,13 @@ public sealed partial class MpvPlayer
         completion.TrySetResult(reply.Error >= 0);
     }
 
-    private void CancelAsyncSubtitleCommands()
+    private void CancelAsyncSubtitleCommands(IntPtr retiringHandle)
     {
         lock (_asyncSubtitleGate)
         {
-            using var lease = EnterNative();
             foreach (var (id, completion) in _asyncSubtitleCommands)
             {
-                if (lease.Active) mpv_abort_async_command(_mpvHandle, id);
+                if (retiringHandle != IntPtr.Zero) mpv_abort_async_command(retiringHandle, id);
                 completion.TrySetResult(false);
             }
             _asyncSubtitleCommands.Clear();

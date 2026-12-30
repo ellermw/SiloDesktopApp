@@ -25,8 +25,8 @@ internal static partial class OscHudStatesNativeFixture
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
         owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1280, 720));
-        using var video = new MpvVideoWindow();
-        using var player = new MpvPlayer();
+        await using var host = new VideoHost();
+        var (video, player) = (host.Video, host.Player);
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner)); video.Show();
         player.InitializeWithWindow(video.Hwnd); video.SetMpv(player);
         player.SetProperty("ao", "null"); player.SetProperty("loop-file", "inf");

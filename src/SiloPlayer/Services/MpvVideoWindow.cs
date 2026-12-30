@@ -107,6 +107,12 @@ public sealed class MpvVideoWindow : IDisposable
     [DllImport("user32.dll")]
     private static extern bool DestroyWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hwnd, int index, IntPtr value);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
+
     [DllImport("user32.dll", EntryPoint = "ShowWindow")]
     private static extern bool NativeShowWindow(IntPtr hWnd, int nCmdShow);
 
@@ -278,6 +284,13 @@ public sealed class MpvVideoWindow : IDisposable
         if (!s_windows.TryGetValue(hWnd, out var window))
             return DefWindowProcW(hWnd, msg, wParam, lParam);
 
+        if (msg == 0x0082 /* WM_NCDESTROY */)
+        {
+            // Thread shutdown can destroy a detached popup after dispatch stops.
+            s_windows.TryRemove(hWnd, out _);
+            window._hwnd = IntPtr.Zero;
+        }
+
         try
         {
             return window.WndProcInstance(hWnd, msg, wParam, lParam);
@@ -313,6 +326,7 @@ public sealed class MpvVideoWindow : IDisposable
     private struct RECT { public int Left, Top, Right, Bottom; }
 
     public IntPtr Hwnd => _hwnd;
+    internal Microsoft.UI.Dispatching.DispatcherQueue? Dispatcher { get; private set; }
     internal bool CoversShell => !_isMiniBar && !_isPictureInPicture;
 
     public void SetMpv(SiloPlayer.Player.MpvPlayer? mpv) => _mpv = mpv;
@@ -347,6 +361,7 @@ public sealed class MpvVideoWindow : IDisposable
 
     public void Create(IntPtr parentHwnd)
     {
+        Dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         _parentHwnd = parentHwnd;
 
         lock (s_classRegistrationLock)
@@ -999,6 +1014,28 @@ public sealed class MpvVideoWindow : IDisposable
         >= 0x60 and <= 0x69 => ((char)(vk - 0x30)).ToString(), // 0-9 of the number pad
         _ => null
     };
+
+    internal void HideForRetirement()
+    {
+        SetMpv(null);
+        _isFullscreen = false; // Cancel the delayed fullscreen position reassertion.
+        Hide();
+    }
+
+    // A timed-out renderer still owns this HWND. Break WS_POPUP ownership so
+    // closing the shell cannot destroy it while the cleanup worker is running.
+    internal void DetachRetiredOwner()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        HideForRetirement();
+        const int GWLP_HWNDPARENT = -8;
+        var previous = IntPtr.Size == 8
+            ? SetWindowLongPtrW(_hwnd, GWLP_HWNDPARENT, IntPtr.Zero)
+            : new IntPtr(SetWindowLongW(_hwnd, GWLP_HWNDPARENT, 0));
+        if (previous == IntPtr.Zero && Marshal.GetLastPInvokeError() != 0)
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "Cannot detach the retiring video window.");
+        _parentHwnd = IntPtr.Zero;
+    }
 
     public void Dispose()
     {
