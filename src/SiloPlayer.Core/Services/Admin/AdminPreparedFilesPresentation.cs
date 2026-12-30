@@ -207,8 +207,9 @@ public static class AdminPreparedFilesPresentation
         if (file.SeasonNumber != null && file.EpisodeNumber != null)
         {
             var values = new Dictionary<string, object?> { ["season"] = file.SeasonNumber, ["episode"] = file.EpisodeNumber };
-            if (!string.IsNullOrEmpty(file.EpisodeTitle)) values["title"] = file.EpisodeTitle;
-            return Text.T(string.IsNullOrEmpty(file.EpisodeTitle)
+            var title = EpisodeLabels.OwnTitle(file.EpisodeNumber, file.EpisodeTitle);
+            if (title != null) values["title"] = title;
+            return Text.T(title == null
                 ? "web.admin.downloads.presentation.file.episode" : "web.admin.downloads.presentation.file.episodeWithTitle", values);
         }
         return file.Year is { } year && year != 0 ? year.ToString(CultureInfo.InvariantCulture) : "";

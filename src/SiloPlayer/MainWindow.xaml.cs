@@ -854,7 +854,8 @@ public sealed partial class MainWindow : Window
             // Live: the slot under the native preview. Ended: its artwork, or no rectangle at all.
             UpdatePlayingNextFinishingArt();
             _playingNextVideoBounds = null;
-            PlayingNextFinishingTitle.Text = _playerService.WatchDetail?.Title ?? "Finishing episode";
+            PlayingNextFinishingTitle.Text = _playerService.WatchDetail is { } finishing
+                ? EpisodeLabels.DisplayTitle(finishing.Type, finishing.EpisodeNumber, finishing.Title) : "Finishing episode";
             PlayingNextComposition.UpdateLayout();
             PositionPlayingNextVideo();
             PlayingNextPlayNowButton.IsEnabled = true;
@@ -1335,14 +1336,15 @@ public sealed partial class MainWindow : Window
                     var episodeMeta = item.SeasonNumber.HasValue && item.EpisodeNumber.HasValue
                         ? $"S{item.SeasonNumber}:E{item.EpisodeNumber}"
                         : "";
+                    var ownTitle = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title);
                     var displayTitle = string.IsNullOrWhiteSpace(item.SeriesTitle)
-                        ? item.Title
+                        ? EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title)
                         : item.SeriesTitle;
                     var subtitle = episodeMeta;
                     if (episodeMeta.Length > 0 && DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate) is { } dateLabel)
-                        subtitle = EpisodeLabels.WithTitle(dateLabel, string.IsNullOrWhiteSpace(item.SeriesTitle) ? null : item.Title);
-                    else if (!string.IsNullOrWhiteSpace(item.SeriesTitle) && !string.IsNullOrWhiteSpace(item.Title))
-                        subtitle = string.IsNullOrWhiteSpace(subtitle) ? item.Title : $"{subtitle} · {item.Title}";
+                        subtitle = EpisodeLabels.WithTitle(dateLabel, string.IsNullOrWhiteSpace(item.SeriesTitle) ? null : ownTitle);
+                    else if (!string.IsNullOrWhiteSpace(item.SeriesTitle) && ownTitle is not null)
+                        subtitle = string.IsNullOrWhiteSpace(subtitle) ? ownTitle : $"{subtitle} · {ownTitle}";
                     else if (string.IsNullOrWhiteSpace(subtitle) && item.Year > 0)
                         subtitle = item.Year.ToString();
 

@@ -306,17 +306,19 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             else if (hasEpisodeMeta && (!string.IsNullOrEmpty(item.SeriesTitle) || dateLabel is not null))
             {
                 ResetTextPresentation();
-                TitleText.Text = string.IsNullOrEmpty(item.SeriesTitle) ? item.Title : item.SeriesTitle;
+                var ownTitle = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title);
+                TitleText.Text = string.IsNullOrEmpty(item.SeriesTitle)
+                    ? EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title) : item.SeriesTitle;
                 string epLine = dateLabel is not null
-                    ? EpisodeLabels.WithTitle(dateLabel, string.IsNullOrEmpty(item.SeriesTitle) ? null : item.Title)
-                    : SiloPlayer.Core.Localization.AppStrings.Get(string.IsNullOrWhiteSpace(item.Title) ? "web.home.continueWatching.episodeLabel" : "web.home.continueWatching.episodeLabelWithTitle", new Dictionary<string, object?> { ["season"] = item.SeasonNumber, ["episode"] = item.EpisodeNumber, ["title"] = item.Title });
+                    ? EpisodeLabels.WithTitle(dateLabel, string.IsNullOrEmpty(item.SeriesTitle) ? null : ownTitle)
+                    : SiloPlayer.Core.Localization.AppStrings.Get(ownTitle is null ? "web.home.continueWatching.episodeLabel" : "web.home.continueWatching.episodeLabelWithTitle", new Dictionary<string, object?> { ["season"] = item.SeasonNumber, ["episode"] = item.EpisodeNumber, ["title"] = ownTitle });
                 SubtitleText.Text = epLine;
                 SubtitleText.Visibility = Visibility.Visible;
             }
             else
             {
                 ResetTextPresentation();
-                TitleText.Text = item.Title;
+                TitleText.Text = EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title);
                 SubtitleText.Visibility = Visibility.Collapsed;
             }
 
@@ -394,7 +396,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         TitleText.FontSize = 12;
         TitleText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         TitleText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"];
-        SubtitleText.Text = string.IsNullOrWhiteSpace(item.Title) ? TitleText.Text : item.Title;
+        SubtitleText.Text = EpisodeLabels.Name(item.EpisodeNumber, item.Title) is { Length: > 0 } name ? name : TitleText.Text;
         SubtitleText.FontSize = 14;
         SubtitleText.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         SubtitleText.Foreground = isCurrent

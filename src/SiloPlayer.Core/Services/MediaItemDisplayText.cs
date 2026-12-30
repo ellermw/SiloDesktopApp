@@ -10,27 +10,22 @@ public static class MediaItemDisplayText
         if (item.UpcomingEvent is not null)
             return item.Title;
 
-        return BuildEpisodeTitle(item) is not null && !string.IsNullOrWhiteSpace(item.SeriesTitle)
-            ? item.SeriesTitle
-            : item.Title;
+        return HasEpisodeLines(item) ? item.SeriesTitle! : EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title);
     }
 
-    public static string? BuildEpisodeTitle(MediaItem item)
+    /// <summary>Whether a card heads itself with the series and names the episode beneath (official <c>buildEpisodeCardLabels</c>).</summary>
+    public static bool HasEpisodeLines(MediaItem item) => item.UpcomingEvent is null && item.Type == "episode"
+        && !string.IsNullOrWhiteSpace(item.SeriesTitle) && !string.Equals(item.SeriesTitle, item.Title, StringComparison.Ordinal)
+        && (item.EpisodeNumber.HasValue || EpisodeLabels.ParseAirDate(item.EpisodeLabels, item.AirDate).HasValue);
+
+    /// <summary>The line under the series: the episode's own title, else its air date or code.</summary>
+    public static string? BuildEpisodeTitle(MediaItem item, string? airDateLabel = null)
     {
-        if (item.UpcomingEvent is not null)
-            return null;
-
-        if (item.Type != "episode" ||
-            !item.SeasonNumber.HasValue ||
-            !item.EpisodeNumber.HasValue ||
-            string.IsNullOrWhiteSpace(item.Title) ||
-            string.IsNullOrWhiteSpace(item.SeriesTitle) ||
-            string.Equals(item.SeriesTitle, item.Title, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        return item.Title;
+        if (!HasEpisodeLines(item)) return null;
+        return EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title) ?? airDateLabel
+            ?? EpisodeLabels.AirDate(item.EpisodeLabels, item.AirDate, day => day.ToString("d", AppStrings.FormatCulture))
+            ?? (item.SeasonNumber is { } season && item.EpisodeNumber is { } number
+                ? EpisodeLabels.Code(season, number) : EpisodeLabels.Name(item.EpisodeNumber, null));
     }
 
     public static string FormatUpcomingSubtitle(SectionItemUpcomingEvent upcoming)
@@ -44,7 +39,8 @@ public static class MediaItemDisplayText
         {
             // A season premiere without an episode carries the season's name in its episode title.
             if (type == "season_premiere" && episodeNumber is null) return SeasonLabels.DisplayName(season);
-            var titled = !string.IsNullOrWhiteSpace(episodeTitle);
+            episodeTitle = EpisodeLabels.OwnTitle(episodeNumber, episodeTitle);
+            var titled = episodeTitle != null;
             var values = new Dictionary<string, object?> { ["season"] = Number(season) };
             if (titled) values["title"] = episodeTitle;
             if (episodeNumber is { } episode)
@@ -153,7 +149,9 @@ public static class MediaItemDisplayText
 
     private static string? BuildEpisodeCode(MediaItem item)
     {
-        if (item.Type != "episode" || !item.SeasonNumber.HasValue || !item.EpisodeNumber.HasValue)
+        // An untitled episode under its series already shows its code on the episode line.
+        if (item.Type != "episode" || !item.SeasonNumber.HasValue || !item.EpisodeNumber.HasValue
+            || HasEpisodeLines(item) && EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title) is null)
             return null;
         return $"S{item.SeasonNumber:00}E{item.EpisodeNumber:00}";
     }

@@ -239,7 +239,8 @@ internal sealed partial class EpisodeOrderDialog
         {
             if (drag.Season) return;
             var count = _model.Selected.Contains(drag.Key) ? _model.Selected.Count : 1;
-            var label = count > 1 ? A("dragMany", ("count", count)) : _model.Episode(drag.Key).Title;
+            var label = count > 1 ? A("dragMany", ("count", count))
+                : EpisodeLabels.Name(_model.Episode(drag.Key).ProviderEpisode, _model.Episode(drag.Key).Title);
             var preview = drag.Preview = new Border
             {
                 Child = ArtworkLine(WebUiIcon.Create("grip-vertical", 16, Brush("SecondaryTextBrush")), 8, _owner.Text(label, 13, bold: true)),

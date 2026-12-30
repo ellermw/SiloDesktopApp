@@ -877,7 +877,7 @@ public partial class CollectionEditorViewModel : ObservableObject
             // without re-reading the whole collection for every add.
             var position = ManualItems.Count == 0 ? 0 : ManualItems.Max(existing => existing.Position) + 1;
             if (IsEditing && !string.IsNullOrWhiteSpace(CollectionId)) await _collectionsApi.AddCollectionItemAtAsync(CollectionId, item.ContentId, position);
-            ManualItems.Add(new CollectionItem { MediaItemId = item.ContentId, ContentId = item.ContentId, Title = item.Title, Year = item.Year, Type = item.Type, PosterUrl = item.PosterUrl, Position = position });
+            ManualItems.Add(new CollectionItem { MediaItemId = item.ContentId, ContentId = item.ContentId, Title = item.Title, EpisodeNumber = item.EpisodeNumber, Year = item.Year, Type = item.Type, PosterUrl = item.PosterUrl, Position = position });
             if (IsEditing) _originalManualItemIds.Add(item.ContentId);
             await RefreshManualOrderEligibilityAsync();
         }

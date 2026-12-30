@@ -28,7 +28,7 @@ public partial class PlayerService
             // Navigation labels may already contain S1:E2. Keep the raw server
             // title for the card, which has its own season/episode line.
             var title = rawEpisodeTitle ?? (_creditsEpisodeTitle is { } saved && saved.ContentId == next?.ContentId
-                ? saved.Title : next?.Title ?? "");
+                ? saved.Title : next?.EpisodeTitle ?? next?.Title ?? "");
             RetireCreditsStill();
             if (next == null) return;
             _creditsEpisodeTitle = (next.ContentId, title);
@@ -38,7 +38,9 @@ public partial class PlayerService
             if (_creditsSpoilers != null) _creditsSpoilers.Changed += OnCreditsSpoilersChanged;
             _mpv?.SendScriptMessage(artworkOnly ? "osc-update-next-episode-still-source" : "osc-set-next-episode-detail", System.Text.Json.JsonSerializer.Serialize(new
             {
-                season_number = next.SeasonNumber, episode_number = next.EpisodeNumber, title,
+                season_number = next.SeasonNumber, episode_number = next.EpisodeNumber,
+                // The card has its own season/episode line: a placeholder "Episode N" adds nothing to it.
+                title = SiloPlayer.Core.Services.EpisodeLabels.OwnTitle(next.EpisodeNumber, title) ?? "",
                 still_key = _creditsStillKey, still_url = next.PosterUrl,
             }));
         }

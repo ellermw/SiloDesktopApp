@@ -150,7 +150,8 @@ public sealed class AdminPreparedFilesPresentationTests
         Assert.Equal(3, AdminPreparationPresentation.ActiveCount(new() { Running = 1, Queued = 1, Retrying = 1, Paused = 5, FailedRecent = 5 }));
         var episode = Job();
         episode.SeriesName = "Severance"; episode.SeasonNumber = 2; episode.EpisodeNumber = 1; episode.EpisodeName = "";
-        Assert.Equal("S02E01", AdminPreparationPresentation.Title(episode));
+        // Official #7242: an unnamed episode is "Episode 1"; its code is on the line below.
+        Assert.Equal("Episode 1", AdminPreparationPresentation.Title(episode));
         Assert.Equal("S02E01 · Severance", AdminPreparationPresentation.Subtitle(episode));
         Assert.Equal("Severance S02E01", AdminPreparationPresentation.CompactTitle(episode));
     }

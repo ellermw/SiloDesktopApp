@@ -72,6 +72,25 @@ internal static partial class MediaLocalizationNativeFixture
                 Title = "Raw episode", SeasonNumber = 1, EpisodeNumber = 3 };
             Apply("en"); await Task.Delay(150);
             Require(caption.Visibility == Visibility.Visible && caption.Text == "Raw episode", "Recycled poster lost its episode title");
+
+            var episode = new MediaItem { ContentId = "untitled", Type = "episode", Title = "Episode 3", SeasonNumber = 1, EpisodeNumber = 3 };
+            poster.MediaItem = episode;
+            var library = new LibraryGridCard();
+            library.Bind(episode, null);
+            parent.Children.Add(library);
+            try
+            {
+                var gridTitle = (TextBlock)typeof(LibraryGridCard).GetField("_titleText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(library)!;
+                await Task.Delay(150);
+                Require(library.IsLoaded && gridTitle.Text == "Episode 3", "Library episode was not bound in English");
+                Apply("ja"); await Task.Delay(150);
+                var expected = AppStrings.Get("web.detail.episodes.numbered", new Dictionary<string, object?> { ["episode"] = 3 });
+                Require(expected != episode.Title && ((TextBlock)poster.FindName("TitleText")).Text == expected && gridTitle.Text == expected,
+                    "Retained poster and grid headings did not translate");
+                Require(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(poster) == expected
+                    && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(library) == expected, "Retained spoken headings did not translate");
+            }
+            finally { parent.Children.Remove(library); }
         }
         finally { parent.Children.Remove(poster); }
     }

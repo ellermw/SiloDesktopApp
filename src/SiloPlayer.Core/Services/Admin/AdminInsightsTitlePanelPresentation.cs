@@ -72,7 +72,7 @@ public static class AdminInsightsTitlePanelPresentation
     {
         if (viewer.LastEpisode is { } episode)
         {
-            var label = string.Join(" · ", new[] { EpisodeCode(episode.SeasonNumber, episode.EpisodeNumber), episode.Title }.Where(part => part.Length > 0));
+            var label = string.Join(" · ", new[] { EpisodeCode(episode.SeasonNumber, episode.EpisodeNumber), EpisodeLabels.OwnTitle(episode.EpisodeNumber, episode.Title) ?? "" }.Where(part => part.Length > 0));
             return AdminInsightsText.T("web.admin.insights.titleDetail.viewers.lastEpisode", ("episode", label));
         }
         if (viewer.FurthestPositionSeconds is > 0 and { } position)
@@ -103,7 +103,8 @@ public static class AdminInsightsTitlePanelPresentation
     public sealed record EpisodeRow(string ContentId, string Code, string Title, string Plays, string Viewers);
 
     public static IReadOnlyList<EpisodeRow> Episodes(AdminInsightsTitle data)
-        => data.Episodes.Select(episode => new EpisodeRow(episode.ContentId, EpisodeCode(episode.SeasonNumber, episode.EpisodeNumber), episode.Title,
+        => data.Episodes.Select(episode => new EpisodeRow(episode.ContentId, EpisodeCode(episode.SeasonNumber, episode.EpisodeNumber),
+            EpisodeLabels.Name(episode.EpisodeNumber, episode.Title),
             AdminInsightsRules.PlayCount(episode.Plays), AdminInsightsRules.ViewerCount(episode.Viewers))).ToArray();
 
     /// <summary>Plays per bucket across the panel's window with quiet buckets filled, or null when there is no play (official <c>InsightsPlaysChart</c>).</summary>

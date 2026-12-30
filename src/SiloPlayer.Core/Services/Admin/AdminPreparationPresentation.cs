@@ -48,7 +48,7 @@ public static class AdminPreparationPresentation
     /// <summary>Row title: the episode's own name, or the movie title.</summary>
     public static string Title(AdminDownloadPreparation job)
     {
-        if (IsEpisode(job)) return string.IsNullOrEmpty(job.EpisodeName) ? EpisodeCode(job) : job.EpisodeName;
+        if (IsEpisode(job)) return EpisodeLabels.Name(job.EpisodeNumber, job.EpisodeName) is { Length: > 0 } name ? name : EpisodeCode(job);
         return string.IsNullOrEmpty(job.MediaTitle) ? Text.T($"{K}.fileFallback", new { id = job.MediaFileId }) : job.MediaTitle;
     }
 

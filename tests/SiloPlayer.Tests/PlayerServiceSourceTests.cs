@@ -1584,11 +1584,14 @@ public sealed class PlayerServiceSourceTests
             "Services",
             "PlayerService.cs"));
 
-        Assert.Contains("Title = watchDetail.SeriesTitle ?? watchDetail.Title;", source, StringComparison.Ordinal);
-        // The subtitle formatter receives both the numbered fallback and the optional air-date fields.
-        Assert.Contains("_hudEpisode = (watchDetail.SeasonNumber.Value, watchDetail.EpisodeNumber.Value, watchDetail.Title,\n                watchDetail.EpisodeLabels, watchDetail.AirDate);",
+        var localization = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.Localization.cs"));
+        // Both initial display and locale changes use the raw series/episode inputs and optional air-date fields.
+        Assert.Contains("_hudEpisode = (watchDetail.SeasonNumber.Value, watchDetail.EpisodeNumber.Value, watchDetail.Title,\n                watchDetail.EpisodeLabels, watchDetail.AirDate, watchDetail.SeriesTitle);\n            UpdateHudEpisodeText();",
             source.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        Assert.Contains("Subtitle = HudEpisodeLine();", source, StringComparison.Ordinal);
+        Assert.Contains("Title = string.IsNullOrWhiteSpace(episode.SeriesTitle)\n            ? EpisodeLabels.Name(episode.Episode, episode.Title) : episode.SeriesTitle;",
+            localization.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("Subtitle = HudEpisodeLine();", localization, StringComparison.Ordinal);
+        Assert.Contains("UpdateHudEpisodeText();", localization, StringComparison.Ordinal);
     }
 
     [Fact]

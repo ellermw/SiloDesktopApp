@@ -65,8 +65,8 @@ public sealed partial class ItemDetailPage
                 TextReadingOrder = TextReadingOrder.DetectFromContent,
                 VerticalAlignment = VerticalAlignment.Center,
             }, "Text", element => element.Text = AppStrings.Get("web.detail.episodes.partOf",
-                new Dictionary<string, object?> { ["code"] = EpisodeRange.Code(row), ["title"] = row.Title },
-                $"Part of {EpisodeRange.Code(row)} · {row.Title}"));
+                new Dictionary<string, object?> { ["code"] = EpisodeRange.Code(row), ["title"] = EpisodeLabels.Name(row.EpisodeNumber, row.Title) },
+                $"Part of {EpisodeRange.Code(row)} · {EpisodeLabels.Name(row.EpisodeNumber, row.Title)}"));
             var content = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
             content.Children.Add(EpisodeRangeBadge.Create(EpisodeRange.Count(row)));
             content.Children.Add(label);
@@ -152,10 +152,7 @@ public sealed partial class ItemDetailPage
         }
     }
 
-    private static string EpisodePartName(SpannedEpisode part) => !string.IsNullOrWhiteSpace(part.Title)
-        ? part.Title.Trim()
-        : AppStrings.Get("web.detail.episodes.numbered",
-            new Dictionary<string, object?> { ["episode"] = part.EpisodeNumber }, $"Episode {part.EpisodeNumber}");
+    private static string EpisodePartName(SpannedEpisode part) => EpisodeLabels.Name(part.EpisodeNumber, part.Title);
 
     private void AddEpisodePartTab(int season, SpannedEpisode part)
     {
