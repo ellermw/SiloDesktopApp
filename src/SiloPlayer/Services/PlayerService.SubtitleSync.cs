@@ -58,6 +58,7 @@ public partial class PlayerService
             lock (_subtitleTrackStateLock)
             {
                 _prefetchedSubtitleFiles.Clear();
+                _directionalSubtitleAttempts.Clear();
                 foreach (var ready in _prefetchedSubtitleSids.Values)
                     if (ready.FileGeneration == Volatile.Read(ref _fileLoadGeneration)) _mpv?.RemoveSubtitle(ready.Sid);
                 _prefetchedSubtitleSids.Clear();
@@ -469,7 +470,9 @@ public partial class PlayerService
             }
             var bytes = buffer.ToArray();
             if (bytes.Length == 0) throw new InvalidDataException("Empty subtitle cues.");
-            var extension = state.Format.ToLowerInvariant() switch { "ass" => ".ass", "ssa" => ".ssa", "vtt" => ".vtt", _ => ".srt" };
+            var extension = SubtitleSidecarFile.Extension(response.Content.Headers.ContentType?.MediaType,
+                new Uri(pair.Value.FullUrl), state.Format) ?? ".srt";
+            bytes = LtrAuthoredSubtitles.Mark(bytes, extension, bounded.Token);
             path = Path.Combine(Path.GetTempPath(), "silo-subtitle-sync-" + Guid.NewGuid().ToString("N") + extension);
             await File.WriteAllBytesAsync(path, bytes, bounded.Token);
             // Notifications may start this worker while holding the sync gate.

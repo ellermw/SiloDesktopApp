@@ -7542,6 +7542,8 @@ public partial class PlayerService : IDisposable
     // Remote sidecars downloaded for this file, keyed by server track
     // index. The files are deleted with the subtitle-sync files.
     private readonly Dictionary<int, string> _prefetchedSubtitleFiles = [];
+    // Choice guard while probing; null after a completed probe (including busy/timeout).
+    private readonly Dictionary<SubtitleTrackInfo, Func<bool>?> _directionalSubtitleAttempts = [];
     private long _subtitleSidecarGeneration;
 
     private void LoadSubtitles()
@@ -7554,6 +7556,7 @@ public partial class PlayerService : IDisposable
         {
             _loadedExternalSubtitleSids.Clear();
             _prefetchedSubtitleSids.Clear();
+            _directionalSubtitleAttempts.Clear();
             _staleExternalSubtitleIndices.Clear();
             // The session's attached fonts stay for its reloads; another session's folder is gone.
             if (_attachedSubtitleFonts != null) _attachedSubtitleFonts.Load++;
@@ -8499,9 +8502,8 @@ public partial class PlayerService : IDisposable
 
     private void CycleSubtitle(bool forward)
     {
-        // Like mpv's local cycle, this gesture neither downloads subtitles nor
-        // changes the saved series preference. Only demonstrated, loaded SIDs
-        // participate; raw native cycling could select an unavailable row.
+        // Only loaded SIDs participate, without changing the saved preference.
+        // Like a menu choice, a native SID can receive a direction fix later.
         if (_mpv == null || _playbackManager?.CurrentSession == null || _closing || _switchingContent || IsLoading ||
             !IsSubtitleMenuCurrent() || _playbackManager.CurrentSession.IsSubtitleBurnedIn) return;
         RetireLiveSubtitleBufferForManualSelection();
@@ -8668,6 +8670,8 @@ public partial class PlayerService : IDisposable
         _executedSubtitleSessionId = _playbackManager?.CurrentSession?.SessionId;
         _executedSubtitleContext = _activeAuthority.ApiClient.CaptureContext();
         _pendingExplicitInitialSubtitleOwner = null;
+        if (track != null && PrefersDirectionalSubtitleSidecar(track) && CanUseNativeEmbeddedSubtitleTrack())
+            RequestDirectionalSubtitleUpgrade(track);
     }
 
     private bool RestoreExecutedSubtitleSelection(bool reapply, SubtitleTrackInfo? failedTrack = null, Func<bool>? currentSelection = null)
@@ -8780,6 +8784,71 @@ public partial class PlayerService : IDisposable
         !string.IsNullOrWhiteSpace(track.Url) &&
         MediaLanguageCatalog.Normalize(track.Language) is ("ar" or "arb" or "he" or "iw" or "fa" or "pes" or "ur" or "urd") &&
         track.Codec?.Trim().ToLowerInvariant() is ("srt" or "subrip" or "webvtt" or "vtt" or "text" or "mov_text");
+
+    private void RequestDirectionalSubtitleUpgrade(SubtitleTrackInfo track)
+    {
+        lock (_subtitleTrackStateLock)
+        {
+            if (_mpv is not { } mpv || _playbackManager?.CurrentSession is not { } session || session.IsSubtitleBurnedIn ||
+                _activeSubtitleServerIndex != track.Index || !session.SubtitleUrls.Contains(track) ||
+                _directionalSubtitleAttempts.TryGetValue(track, out var attempt) && (attempt == null || attempt()) ||
+                CaptureSubtitleOperationOwner(session) is not { } owner || _executedSubtitleContext is not { } context) return;
+            var sid = ResolveNativeEmbeddedSid(track);
+            if (sid <= 0 || (int)Math.Round(mpv.GetPropertyDouble("sid")) != sid) return;
+            var file = Volatile.Read(ref _fileLoadGeneration);
+            var play = Volatile.Read(ref _playRequestGeneration);
+            var generation = CurrentSubtitleSidecarGeneration();
+            var selection = Volatile.Read(ref _subtitleSelectionOperation);
+            // An initializer can apply the previous grant during a manual preflight.
+            // Its optional read must never cancel the viewer's pending download.
+            if (selection is { Accepted: false }) return;
+            // A same-file inventory application can replace the row and its URL,
+            // but may not lend the old read to a new viewer choice or authority.
+            bool SameChoice() => !owner.Token.IsCancellationRequested && owner.HasCurrentSubtitleChoice &&
+                _activeAuthority.ApiClient.IsCurrentContext(context) && play == Volatile.Read(ref _playRequestGeneration) &&
+                ReferenceEquals(mpv, _mpv) && ReferenceEquals(selection, Volatile.Read(ref _subtitleSelectionOperation)) &&
+                file == Volatile.Read(ref _fileLoadGeneration) && generation == CurrentSubtitleSidecarGeneration();
+            bool Current()
+            {
+                lock (_subtitleTrackStateLock)
+                    return owner.IsCurrent && SameChoice() && !_switchingContent && !IsLoading &&
+                        ReferenceEquals(track, _executedSubtitleTrack) && _activeSubtitleServerIndex == track.Index &&
+                        !track.Unplayable && session.SubtitleUrls.Contains(track);
+            }
+
+            // Preflight, draft validation and execution can all inspect one choice.
+            // Only the committed native selection starts a bounded optional read.
+            Func<bool> pending = SameChoice;
+            _directionalSubtitleAttempts[track] = pending;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await ReadSubtitleSidecarAsync(track, Current, directionalUpgrade: true);
+                    lock (_subtitleTrackStateLock)
+                        if (result != SubtitlePrefetchOutcome.Ready || !Current() || !_prefetchedSubtitleFiles.ContainsKey(track.Index)) return;
+                    // The non-selecting add checks ownership again before switching SIDs.
+                    SelectSubtitleSidecar(track, () => Current() && (int)Math.Round(mpv.GetPropertyDouble("sid")) == sid);
+                }
+                catch (Exception ex)
+                {
+                    LogToFile("state_trace.txt", $"Optional subtitle direction upgrade skipped: {ex.GetType().Name}");
+                }
+                finally
+                {
+                    lock (_subtitleTrackStateLock)
+                    {
+                        // A published replacement may still be waiting to remap this attempt.
+                        if (ReferenceEquals(_directionalSubtitleAttempts.GetValueOrDefault(track), pending))
+                        {
+                            if (Current()) _directionalSubtitleAttempts[track] = null;
+                            else if (!SameChoice()) _directionalSubtitleAttempts.Remove(track);
+                        }
+                    }
+                }
+            });
+        }
+    }
 
     private bool SelectSubtitleTrackForOwner(SubtitleTrackInfo track, Func<bool>? selectionOwner)
     {
@@ -8953,6 +9022,9 @@ public partial class PlayerService : IDisposable
         => WithAttachedSubtitleFontsAsync(track, current, PrefetchSubtitleSidecarForOwnerAsync(track, current));
 
     private async Task<SubtitlePrefetchOutcome> PrefetchSubtitleSidecarForOwnerAsync(SubtitleTrackInfo track, Func<bool>? currentOwner)
+        => await ReadSubtitleSidecarAsync(track, currentOwner, directionalUpgrade: false);
+
+    private async Task<SubtitlePrefetchOutcome> ReadSubtitleSidecarAsync(SubtitleTrackInfo track, Func<bool>? currentOwner, bool directionalUpgrade)
     {
         if (currentOwner?.Invoke() == false || _mpv == null) return SubtitlePrefetchOutcome.Retired;
         if (track.Unplayable) return SubtitlePrefetchOutcome.Error;
@@ -8966,8 +9038,9 @@ public partial class PlayerService : IDisposable
             return currentOwner?.Invoke() == false || !CurrentInventory() ? SubtitlePrefetchOutcome.Retired : SubtitlePrefetchOutcome.Ready;
         var native = string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
             CanUseNativeEmbeddedSubtitleTrack() && ResolveNativeEmbeddedSid(track) > 0;
-        if (native && !PrefersDirectionalSubtitleSidecar(track))
+        if (native && !directionalUpgrade)
             return currentOwner?.Invoke() == false || !CurrentInventory() ? SubtitlePrefetchOutcome.Retired : SubtitlePrefetchOutcome.Ready;
+        if (directionalUpgrade && !native) return SubtitlePrefetchOutcome.Retired;
         long generation;
         var mpv = _mpv;
         var authority = _activeAuthority;
@@ -9119,7 +9192,7 @@ public partial class PlayerService : IDisposable
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             // Known bitmap sidecars stream straight to disk for local probing,
             // without a redundant text probe or the text buffering cap.
-            if (SubtitleSidecarFile.DownloadExtension(null, url, track.Codec) == ".sup")
+            if (!native && SubtitleSidecarFile.DownloadExtension(null, url, track.Codec) == ".sup")
                 return await ReadUrlFallbackAsync();
             // Same URL mpv would request; never attach account Authorization
             // to server-advertised CDN/worker sidecars.
@@ -9127,7 +9200,8 @@ public partial class PlayerService : IDisposable
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             allowUrlFallback = !read.WasBusy;
             // An optional sidecar leaves the exact embedded track usable on a slow or older server.
-            if (native && read.Outcome != SubtitleSidecarReadOutcome.Ready) return SubtitlePrefetchOutcome.Ready;
+            if (native && (read.Outcome != SubtitleSidecarReadOutcome.Ready || !read.DirectionMarked))
+                return SubtitlePrefetchOutcome.Ready;
             if (read.Outcome == SubtitleSidecarReadOutcome.Busy) return SubtitlePrefetchOutcome.Busy;
             if (read.Outcome == SubtitleSidecarReadOutcome.Error)
             {

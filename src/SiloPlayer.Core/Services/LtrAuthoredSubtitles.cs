@@ -30,7 +30,11 @@ public static partial class LtrAuthoredSubtitles
         {
             cancellationToken.ThrowIfCancellationRequested();
             var end = start;
-            while (end < text.Length && text[end] is not ('\r' or '\n')) end++;
+            while (end < text.Length && text[end] is not ('\r' or '\n'))
+            {
+                if ((end & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                end++;
+            }
             var next = end;
             if (next < text.Length && text[next] == '\r') next++;
             if (next + 1 < text.Length && text[next] == '\r' && text[next + 1] == '\n') next++;
@@ -57,8 +61,9 @@ public static partial class LtrAuthoredSubtitles
                 cue = true;
                 continue;
             }
-            if (!cue) continue;
-            var visible = WebUtility.HtmlDecode(Markup().Replace(line.ToString(), "")).Trim();
+            // Leave implausibly long lines intact; bound entity decoding as well as tag scanning.
+            if (!cue || line.Length > 4096) continue;
+            var visible = WebUtility.HtmlDecode(StripMarkup(line)).Trim();
             if (!FirstStrongIsRtl(visible)) continue;
 
             if (SentencePunctuation(visible[0]) && visible.Any(ch => !SentencePunctuation(ch) && !char.IsWhiteSpace(ch)) ||
@@ -78,6 +83,7 @@ public static partial class LtrAuthoredSubtitles
         var from = 0;
         foreach (var offset in insertions)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             marked.Append(text.AsSpan(from, offset - from)).Append(LeftToRight);
             from = offset;
         }
@@ -91,8 +97,9 @@ public static partial class LtrAuthoredSubtitles
         foreach (var rune in line.EnumerateRunes())
         {
             var value = rune.Value;
-            if (value == LeftToRight) return false;
-            if (value is 0x200f or 0x061c or 0x05be or 0x05c0 or 0x05c3 or 0x05c6 or 0x05f3 or 0x05f4
+            // Never prepend a competing direction to an explicitly directed line.
+            if (value is LeftToRight or 0x200f or 0x061c or >= 0x202a and <= 0x202e or >= 0x2066 and <= 0x2069) return false;
+            if (value is 0x05be or 0x05c0 or 0x05c3 or 0x05c6 or 0x05f3 or 0x05f4
                 or 0x0608 or 0x060b or 0x060d or >= 0x061b and <= 0x061f or 0x066d or 0x06d4) return true;
             if (!Rune.IsLetter(rune)) continue;
             return value is >= 0x0590 and <= 0x08ff or >= 0xfb1d and <= 0xfdff or >= 0xfe70 and <= 0xfefe
@@ -105,6 +112,21 @@ public static partial class LtrAuthoredSubtitles
         RegexOptions.CultureInvariant)]
     private static partial Regex Timing();
 
-    [GeneratedRegex(@"<[^>]*>|\{[^}]*\}", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
-    private static partial Regex Markup();
+    private static string StripMarkup(ReadOnlySpan<char> line)
+    {
+        // Only search for a closing delimiter if it exists. Every successful
+        // search consumes the whole tag, even among unmatched opening braces.
+        var lastAngle = line.LastIndexOf('>');
+        var lastBrace = line.LastIndexOf('}');
+        StringBuilder? visible = null;
+        var start = 0;
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (!(line[i] == '<' && i < lastAngle || line[i] == '{' && i < lastBrace)) continue;
+            (visible ??= new StringBuilder(line.Length)).Append(line[start..i]);
+            i += line[i..].IndexOf(line[i] == '<' ? '>' : '}');
+            start = i + 1;
+        }
+        return visible == null ? line.ToString() : visible.Append(line[start..]).ToString();
+    }
 }

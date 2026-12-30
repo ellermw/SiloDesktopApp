@@ -35,6 +35,27 @@ public sealed class LtrAuthoredSubtitlesTests
     }
 
     [Fact]
+    public void ExplicitDirectionSurvivesTrackWideMarking()
+    {
+        var moved = string.Concat(Enumerable.Repeat("!" + Hebrew + "\n", 4));
+        var directed = "\u200f" + Hebrew + ".\n\u061c" + Arabic + ".\n<i>&rlm;" + Hebrew + "</i>\n&#x61c;" + Arabic;
+        var timing = "WEBVTT\n\n00:01.000 --> 00:02.000\n";
+        var marked = LtrAuthoredSubtitles.Mark(Encoding.UTF8.GetBytes(timing + moved + directed), ".vtt");
+        Assert.Equal(timing + moved.Replace("!", Mark + "!") + directed, Encoding.UTF8.GetString(marked));
+    }
+
+    [Fact]
+    public async Task UnmatchedBracesDoNotStallCueDetection()
+    {
+        var timing = "1\n00:00:00,000 --> 00:00:02,000\n";
+        var malformed = string.Concat(Enumerable.Repeat("{<>", 800_000));
+        var moved = string.Concat(Enumerable.Repeat("\n!" + Hebrew, 3));
+        var bytes = Encoding.UTF8.GetBytes(timing + malformed + moved);
+        var marked = await Task.Run(() => LtrAuthoredSubtitles.Mark(bytes, ".srt")).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(timing + malformed + moved.Replace("!", Mark + "!"), Encoding.UTF8.GetString(marked));
+    }
+
+    [Fact]
     public void ExactlyThreeTimesAsMuchEvidenceDoesNotMarkTheTrack()
     {
         var input = Encoding.UTF8.GetBytes("1\n00:00:00,000 --> 00:00:02,000\n"

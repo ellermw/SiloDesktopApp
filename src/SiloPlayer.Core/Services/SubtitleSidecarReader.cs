@@ -8,6 +8,8 @@ public enum SubtitleSidecarReadFailure { None, DownloadLimit, Timeout }
 public sealed record SubtitleSidecarRead(SubtitleSidecarReadOutcome Outcome, byte[]? Bytes = null, string? Extension = null,
     bool WasBusy = false, SubtitleSidecarReadFailure Failure = SubtitleSidecarReadFailure.None)
 {
+    public bool DirectionMarked { get; init; }
+
     // Error describes this bounded prefetch, not refusal of the playback
     // choice. Only a non-busy failure may try the longer disk-streaming URL read.
     public bool CanUseUrlFallback => !WasBusy && Outcome is SubtitleSidecarReadOutcome.Error or SubtitleSidecarReadOutcome.Fallback;
@@ -76,7 +78,10 @@ public static class SubtitleSidecarReader
                     buffer.Write(chunk, 0, read);
                 }
                 if (buffer.Length == 0) return Failure();
-                return new(SubtitleSidecarReadOutcome.Ready, LtrAuthoredSubtitles.Mark(buffer.ToArray(), extension, bounded.Token), extension, wasBusy);
+                var original = buffer.ToArray();
+                var marked = LtrAuthoredSubtitles.Mark(original, extension, bounded.Token);
+                return new(SubtitleSidecarReadOutcome.Ready, marked, extension, wasBusy)
+                    { DirectionMarked = !ReferenceEquals(original, marked) };
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Failure(SubtitleSidecarReadFailure.Timeout); }
