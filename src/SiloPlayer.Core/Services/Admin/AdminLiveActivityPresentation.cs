@@ -215,7 +215,11 @@ public static class AdminLiveActivityPresentation
     /// moment, would read as a change.
     /// </summary>
     public static (string Delivered, string Source) CardBitrate(AdminLiveEntry entry) =>
-        (Bitrate(entry.Playback?.Health?.OutputBitrateKbps), entry.Method == "direct" ? "" : Bitrate(entry.Playback?.Source?.BitrateKbps));
+        (Bitrate(DeliveredKbps(entry.Playback)), entry.Method == "direct" ? "" : Bitrate(entry.Playback?.Source?.BitrateKbps));
+
+    /// <summary>The rate the player receives. An untouched stream leaves as it comes.</summary>
+    public static long? DeliveredKbps(AdminLivePlayback? playback) => playback?.Health?.OutputBitrateKbps is > 0 and var output ? output
+        : playback?.Method == "copy" ? playback.Source?.BitrateKbps : null;
 
     public static string Bitrate(long? kbps) => kbps is > 0
         ? Viewer("web.common.format.bitrate.mbps", "{rate} Mbps", ("rate", (kbps.Value / 1000d).ToString("0.0", AppStrings.FormatCulture))) : "";
@@ -239,6 +243,39 @@ public static class AdminLiveActivityPresentation
         if (playback.Video?.Scaled == true) tags.Add(Viewer("web.tv.live.info.scaled", "scaled down"));
         return tags;
     }
+
+    /// <summary>"HDR10" and "10-bit" of what comes in; nothing for an ordinary picture.</summary>
+    public static IReadOnlyList<string> SourceTags(AdminLivePlayback playback)
+    {
+        var tags = new List<string>(2);
+        if (playback.Source?.DynamicRange is { Length: > 0 } range) tags.Add(Hdr(range));
+        if (playback.Source?.BitDepth is > 8 and var depth) tags.Add(Viewer("web.tv.live.info.formatValue", "{depth}-bit {chroma}", ("depth", depth.ToString(AppStrings.FormatCulture)), ("chroma", "")).Trim());
+        return tags;
+    }
+
+    /// <summary>The details' video row. An untouched picture's tags are what the player gets; those of a converted one are the source's alone.</summary>
+    public static (string Source, IReadOnlyList<string> Tags) DetailedVideo(AdminLivePlayback playback)
+    {
+        var source = SourceVideo(playback, true);
+        var tags = SourceTags(playback);
+        return playback.Video?.Action == "copy" ? (source, [.. VideoTags(playback), .. tags]) : (Listed([source, .. tags]), VideoTags(playback));
+    }
+
+    /// <summary>What the player is given it as.</summary>
+    public static string Container(AdminLiveViewer viewer) => viewer.PassedOn ? Viewer("web.tv.live.info.inputTs", "Transport stream") : "HLS";
+
+    public static string StartupLabel => AdminLiveActivityText.T("activity.startup");
+    public static string StartBufferLabel => AdminLiveActivityText.T("activity.startBuffer");
+    public static string StallsLabel => Viewer("web.tv.live.info.stalls", "Playback stalls");
+
+    /// <summary>"1.4 s".</summary>
+    public static string Seconds(long milliseconds) => Viewer("web.tv.live.info.seconds", "{seconds} s", ("seconds", Decimals(milliseconds)));
+
+    /// <summary>"2 times (3.5 s)"; "" when it never stalled.</summary>
+    public static string Stalls(AdminLiveViewer viewer) => viewer.StallCount is > 0 and var count
+        ? Viewer("web.tv.live.info.stallsValue", "{count, plural, one {# time ({seconds} s)} other {# times ({seconds} s)}}", ("count", count), ("seconds", Decimals(viewer.StalledMs ?? 0))) : "";
+
+    private static string Decimals(long milliseconds) => (milliseconds / 1000d).ToString("0.0", AppStrings.FormatCulture);
 
     public static string EpochsLabel => Viewer("web.tv.live.info.epochs", "Stream restarts");
     public static string RedialsLabel => Viewer("web.tv.live.info.redials", "Source reconnects");
