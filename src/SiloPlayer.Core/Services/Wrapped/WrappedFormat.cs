@@ -56,14 +56,16 @@ public static class WrappedFormat
     /// <summary>1 is Monday.</summary>
     public static string WeekdayName(int iso) => Gregorian().GetDayName((DayOfWeek)(iso % 7));
 
-    private static DateTimeFormatInfo Gregorian()
+    private static DateTimeFormatInfo Gregorian() => GregorianCulture().DateTimeFormat;
+
+    internal static CultureInfo GregorianCulture()
     {
         var culture = AppStrings.FormatCulture;
-        if (culture.DateTimeFormat.Calendar is GregorianCalendar) return culture.DateTimeFormat;
-        if (culture.OptionalCalendars.OfType<GregorianCalendar>().FirstOrDefault() is not { } calendar) return CultureInfo.InvariantCulture.DateTimeFormat;
-        var format = (DateTimeFormatInfo)culture.DateTimeFormat.Clone();
-        format.Calendar = calendar;
-        return format;
+        if (culture.DateTimeFormat.Calendar is GregorianCalendar) return culture;
+        if (culture.OptionalCalendars.OfType<GregorianCalendar>().FirstOrDefault() is not { } calendar) return CultureInfo.InvariantCulture;
+        var display = (CultureInfo)culture.Clone();
+        display.DateTimeFormat.Calendar = calendar;
+        return display;
     }
 }
 
@@ -75,7 +77,7 @@ public sealed class WrappedDates(string? datePreference = null, string? timePref
         => TryDay(value, out var day) ? Date(day)
             : DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant) ? Date(instant.ToLocalTime().DateTime) : "";
 
-    public string Date(DateTime day) => DisplayDateFormatting.Date(day, datePreference, AppStrings.FormatCulture, AppStrings.Current.LocalizedFormats, medium: true);
+    public string Date(DateTime day) => DisplayDateFormatting.Date(day, datePreference, WrappedFormat.GregorianCulture(), AppStrings.Current.LocalizedFormats, medium: true);
 
     public string Time(DateTime time) => timePreference switch
     {

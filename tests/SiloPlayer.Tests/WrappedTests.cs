@@ -223,6 +223,33 @@ public sealed class WrappedTests
             Assert.Equal("يناير", WrappedFormat.MonthName(0));
     }
 
+    [Theory]
+    [InlineData("th-TH")]
+    [InlineData("ar-SA")]
+    public void TitleAndStreakDatesUseTheGregorianYear(string region)
+    {
+        using var scope = AppStrings.UseForCurrentFlow(new LocaleService().Create(AppLocaleResolution.Resolve(null, [region], region)));
+        var display = (System.Globalization.CultureInfo)AppStrings.FormatCulture.Clone();
+        display.DateTimeFormat.Calendar = display.OptionalCalendars.OfType<System.Globalization.GregorianCalendar>().First();
+        string Day(int day) => DisplayDateFormatting.Date(new DateTime(2026, 1, day), null, display, AppStrings.Current.LocalizedFormats, medium: true);
+        var scenes = Scenes(Official());
+        Assert.Equal(Day(2), Assert.Single(Body<WrappedFeatureBody>(scenes, "firstTitle").Lines));
+        Assert.Equal(Day(2) + " – " + Day(3), Body<WrappedStreakBody>(scenes, "streak").Range);
+        Assert.Equal("2026-01-02", new WrappedDates("YYYY-MM-DD").Date("2026-01-02"));
+    }
+
+    [Fact]
+    public void NullListEntriesNeverReachSceneRendering()
+    {
+        var report = JsonSerializer.Deserialize<WrappedReport>("""
+            {"year":2026,"watch_seconds":3600,"actor":"Mira","actor_titles":2,"actor_works":[null,{"title":"Still here"}],
+             "top_movies":[null],"top_series":[null],"monthly_winners":[null],"imports":[null]}
+            """, Snake)!;
+        var scenes = Scenes(report);
+        Assert.Equal("Still here", Assert.Single(Body<WrappedActorBody>(scenes, "actor").Works).Title);
+        Assert.False(Body<WrappedRhythmBody>(scenes, "rhythm").Interactive);
+    }
+
     // ----- Sizes ---------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -261,6 +288,60 @@ public sealed class WrappedTests
         var report = await api.GetReportAsync(api.Capture(), 2026, "America/New_York");
         Assert.Equal("GET /api/v2/history/wrapped?year=2026&tz=America%2FNew_York", Assert.Single(server.Sent).Line);
         Assert.Equal(("Glass Harbor", 0), (report.FirstTitle!.Title, report.UsualHour));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"year":2025,"watch_seconds":3600}""")]
+    public async Task AReportWithoutTheRequestedYearIsRefused(string json)
+    {
+        using var server = new Server { Answer = _ => Server.Json(json) };
+        var api = new WrappedApi(server.Client);
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GetReportAsync(api.Capture(), 2026, "UTC"));
+    }
+
+    [Fact]
+    public async Task AReportHeldAcrossAPermissionChangeIsRefused()
+    {
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new Server { Before = _ => held.Task, Answer = _ => Server.Json(OfficialReport) };
+        var api = new WrappedApi(server.Client);
+        var access = api.Capture();
+        var report = api.GetReportAsync(access, 2026, "UTC");
+        Assert.Single(server.Sent);
+        server.Client.InvalidateAccessContext();
+        held.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => report);
+        Assert.Equal(access.Identity, api.Capture().Identity);
+        Assert.False(access.IsCurrent);
+    }
+
+    [Fact]
+    public async Task OnlyTransportCatchUpPreservesPendingAndCachedCapabilities()
+    {
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new Server { Before = _ => held.Task, Answer = _ => Server.Json("""{"state":"available","allowed":true}""") };
+        var api = new WrappedApi(server.Client);
+        var pending = api.GetCapabilitiesAsync(api.Capture());
+        Assert.True(server.Client.TryInvalidateAccessContext(server.Client.CaptureContext(), out _, transportCatchUp: true));
+        var shared = api.GetCapabilitiesAsync(api.Capture());
+        Assert.Single(server.Sent);
+        server.Client.InvalidateAccessContext();
+        server.Before = null;
+        var current = api.Capture();
+        var fresh = api.GetCapabilitiesAsync(current);
+        held.SetResult();
+        Assert.False((await pending).CanOpen);
+        Assert.False((await shared).CanOpen);
+        Assert.True((await fresh).CanOpen);
+        Assert.True(server.Client.TryInvalidateAccessContext(server.Client.CaptureContext(), out _, transportCatchUp: true));
+        Assert.True((await api.GetCapabilitiesAsync(api.Capture())).CanOpen);
+        Assert.Equal(2, server.Sent.Count);
+        server.Client.InvalidateAccessContext();
+        server.Answer = _ => Server.Json("""{"state":"available","allowed":false}""");
+        Assert.False((await api.GetCapabilitiesAsync(current)).CanOpen);
+        Assert.False((await api.GetCapabilitiesAsync(api.Capture())).CanOpen);
+        Assert.Equal(3, server.Sent.Count);
     }
 
     [Fact]
@@ -355,6 +436,44 @@ public sealed class WrappedTests
         // The access token may have been replaced meanwhile: the profile is the same.
         server.Client.SetAccessToken("rotated");
         Assert.Equal(WrappedInvitationState.Prompt, await Season(server, new DateTime(2027, 1, 10)).ClaimAsync(access, false, 2026));
+    }
+
+    [Theory]
+    [InlineData(200, WrappedInvitationState.Prompt)]
+    [InlineData(503, WrappedInvitationState.Hidden)]
+    public async Task SwitchingProfilesPreservesTheClaimOnlyWithinItsSession(int status, WrappedInvitationState expected)
+    {
+        using var server = new Server { Answer = _ => Server.Json("""{"state":"prompt"}""", (HttpStatusCode)status) };
+        var invitations = Season(server);
+        var api = new WrappedApi(server.Client);
+        var original = api.Capture();
+        Assert.Equal(expected, await invitations.ClaimAsync(original, false, 2026));
+        server.Client.SetProfile("other");
+        Assert.Equal(WrappedInvitationState.Unasked, invitations.StateOf(api.Capture(), false, 2026));
+        server.Client.SetProfile("me");
+        invitations.Hide(original, false, 2026);
+        Assert.Equal(expected, await invitations.ClaimAsync(api.Capture(), false, 2026));
+        Assert.Single(server.Sent);
+        server.Client.BeginAuthenticationSession("different-session");
+        server.Client.SetProfile("me");
+        Assert.Equal(WrappedInvitationState.Unasked, invitations.StateOf(api.Capture(), false, 2026));
+    }
+
+    [Fact]
+    public async Task AClaimWonDuringAPermissionChangeWaitsForFreshAccess()
+    {
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new Server { Before = _ => held.Task, Answer = _ => Server.Json("""{"state":"prompt"}""") };
+        var invitations = Season(server);
+        var api = new WrappedApi(server.Client);
+        var old = api.Capture();
+        var claim = invitations.ClaimAsync(old, false, 2026);
+        server.Client.InvalidateAccessContext();
+        held.SetResult();
+        Assert.NotEqual(WrappedInvitationState.Prompt, await claim);
+        Assert.Equal(WrappedOfferStep.Done, new WrappedOffer(invitations, old, false, 2026).Look(true));
+        Assert.Equal(WrappedInvitationState.Prompt, await invitations.ClaimAsync(api.Capture(), false, 2026));
+        Assert.Single(server.Sent);
     }
 
     [Fact]

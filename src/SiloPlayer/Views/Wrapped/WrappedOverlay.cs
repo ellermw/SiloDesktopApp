@@ -13,7 +13,7 @@ namespace SiloPlayer.Views.WrappedStory;
 
 /// <summary>
 /// The whole window for a story, or a card over the dimmed page. It holds the focus while it is open and gives it back, and it
-/// closes when the profile it belongs to is no longer the active one.
+/// closes when the active profile, its verification or its permissions change.
 /// </summary>
 public sealed class WrappedOverlay
 {
@@ -41,9 +41,12 @@ public sealed class WrappedOverlay
         _popup.Closed += (_, _) => Close();
         Fit();
         root.Changed += OnRootChanged;
+        _access.ContextInvalidated += OnOwnerChanged;
         _auth = App.Services.GetService<AuthService>();
         if (_auth == null) return;
         _auth.ProfileChanged += OnOwnerChanged;
+        _auth.ProfileVerificationRequired += OnOwnerChanged;
+        _auth.UserChanged += OnOwnerChanged;
         _auth.LoggedOut += OnOwnerChanged;
         _auth.ViewAsChanged += OnViewAsChanged;
     }
@@ -61,6 +64,8 @@ public sealed class WrappedOverlay
         void Settle(object sender, RoutedEventArgs args)
         {
             content.Loaded -= Settle;
+            // A change just before subscription has no event for us. Let the caller attach its Closed handlers first.
+            if (!access.IsCurrent) { content.DispatcherQueue.TryEnqueue(overlay.Close); return; }
             if (focus?.Invoke() is not { } first || first.Focus(FocusState.Programmatic)) return;
             // The card is loaded before the buttons in it are.
             void Late(object late, RoutedEventArgs loaded)
@@ -80,7 +85,7 @@ public sealed class WrappedOverlay
     public static WrappedOverlay OpenStory(XamlRoot root, WrappedStorySource source, SiloApiClient client, WrappedAccess access, int year, Func<Control?>? returnTo = null)
     {
         WrappedOverlay? overlay = null;
-        var story = new WrappedStoryView(source, client, year, DateTime.Now.Year, AdminInsightsRules.DetectTimezone(), () => overlay?.Close());
+        var story = new WrappedStoryView(source, client, year, WrappedSeasonal.For(client).CurrentYear, AdminInsightsRules.DetectTimezone(), () => overlay?.Close());
         overlay = Open(root, story, source.Title, access, dimmed: false, () => story, returnTo);
         overlay.Closed += story.Retire;
         return overlay;
@@ -92,9 +97,12 @@ public sealed class WrappedOverlay
         _closed = true;
         s_open--;
         _root.Changed -= OnRootChanged;
+        _access.ContextInvalidated -= OnOwnerChanged;
         if (_auth != null)
         {
             _auth.ProfileChanged -= OnOwnerChanged;
+            _auth.ProfileVerificationRequired -= OnOwnerChanged;
+            _auth.UserChanged -= OnOwnerChanged;
             _auth.LoggedOut -= OnOwnerChanged;
             _auth.ViewAsChanged -= OnViewAsChanged;
         }

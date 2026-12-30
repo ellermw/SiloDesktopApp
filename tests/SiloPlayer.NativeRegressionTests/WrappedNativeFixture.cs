@@ -75,11 +75,12 @@ internal static class WrappedNativeFixture
         client.SetBaseUrl(WrappedFixtureData.Host);
         using var auth = new AuthService(client, new AuthApi(client));
         auth.SelectProfile("viewer");
+        var now = Season;
         slot.SetValue(null, new Services(original, new()
         {
             [typeof(SiloApiClient)] = client, [typeof(AuthService)] = auth, [typeof(HttpClient)] = http, [typeof(ImageService)] = images,
             [typeof(SettingsService)] = new SettingsService(System.IO.Path.Combine(Program.ResultDirectory, "wrapped-settings")),
-            [typeof(WrappedInvitations)] = new WrappedInvitations(new WrappedApi(client), () => Season, () => "America/New_York"),
+            [typeof(WrappedInvitations)] = new WrappedInvitations(new WrappedApi(client), () => now, () => "America/New_York"),
         }));
         try
         {
@@ -95,10 +96,11 @@ internal static class WrappedNativeFixture
                 Pass("a laptop", () => TellAsync(client, "1280x640", WrappedFixtureData.Kind.Rich, 1280, 640, "time origins mix topMovies episodeRun rhythm habits style finale")),
                 Pass("an empty year", () => TellAsync(client, "empty-1440", WrappedFixtureData.Kind.Empty, 1440, 900, null)),
                 Pass("an empty year, narrow", () => TellAsync(client, "empty-460", WrappedFixtureData.Kind.Empty, 460, 900, null)));
+            await Pass("null actor work and mixed monthly artwork", () => MixedArtworkAsync(client));
             await Pass("tickets", TicketsAsync);
             await Pass("the card's shapes", CardsAsync);
             await Pass("the button, the keys and the overlay", () => OverlayAsync(client, auth, wire));
-            await Pass("the invitation", () => InvitationAsync(client, auth, wire));
+            await Pass("the invitation", () => InvitationAsync(client, auth, wire, date => now = date));
             await Pass("right to left", () => ArabicAsync(client));
             await Pass("the mark", MarkAsync);
         }
@@ -216,6 +218,42 @@ internal static class WrappedNativeFixture
     private static Windows.Foundation.Rect Bounds(FrameworkElement element, UIElement root) => element.TransformToVisual(root).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
     private static bool Moved(Windows.Foundation.Rect a, Windows.Foundation.Rect b) => Math.Abs(a.X - b.X) > 1 || Math.Abs(a.Y - b.Y) > 1;
 
+    private static async Task MixedArtworkAsync(SiloApiClient client)
+    {
+        var (window, root) = await OpenWindowAsync(1100, 760);
+        try
+        {
+            var report = Tell(WrappedFixtureData.Kind.Rich);
+            report.ActorWorks!.Insert(0, null!);
+            var winners = report.MonthlyWinners!;
+            winners.Single(item => item.Month == 2).BackdropUrl = "/art/missing/february";
+            winners.Single(item => item.Month == 4).BackdropUrl = "/art/missing/april";
+            var story = new WrappedStoryView(new Teller(client, WrappedApi.For(client).Capture()) { Report = report }, client, 2026, 2026, "UTC", () => { });
+            root.Children.Add(story);
+            await Until(() => story.Scenes.Count > 1 && story.Shown?.IsLoaded == true, "the mixed report");
+            var actor = story.Scenes.ToList().FindIndex(scene => scene.Id == "actor");
+            story.GoTo(actor - 1);
+            await SettledAsync(story); // Read-ahead builds the actor before direct navigation.
+            story.GoTo(actor);
+            await SettledAsync(story);
+            Check(Says(story.Shown!, "Mira Vale") && Says(story.Shown!, "Glass Harbor"), "a null work does not lose the actor or the remaining works.");
+            story.GoTo(story.Scenes.ToList().FindIndex(scene => scene.Id == "rhythm"));
+            await SettledAsync(story);
+            var still = (Canvas)((Grid)story.Shown!).Children[0];
+            void Choose(string month) => Invoke(All<Button>(story.Shown!).Single(button => AutomationProperties.GetName(button).StartsWith(month, StringComparison.Ordinal)));
+            bool Loaded() => still.Children.Count == 1 && ((Grid)still.Children[0]).Children[0].Opacity == 1;
+            Choose("January");
+            await Until(Loaded, "January's still");
+            Choose("February");
+            await Until(() => still.Children.Count == 0, "a failed February still clears January");
+            Choose("April");
+            Choose("January");
+            await Task.Delay(500);
+            Check(Loaded() && Visible(story, "31h 0m total in January"), "an older failed request cannot clear January's still.");
+        }
+        finally { window.Close(); }
+    }
+
     private static async Task TicketsAsync()
     {
         foreach (var (name, kind, portrait) in new[] { ("wide", WrappedFixtureData.Kind.Rich, false), ("tall", WrappedFixtureData.Kind.Rich, true) })
@@ -315,7 +353,7 @@ internal static class WrappedNativeFixture
             await Task.Delay(500);
             var years = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Select(popup => popup.Child).OfType<FrameworkElement>().First(child => !All<WrappedStoryView>(child).Any());
             await MediaParityNativeFixture.CaptureAsync(All<Border>(years).First(border => border.Name == "PopupBorder"), "wrapped-years.png");
-            Check(All<ComboBoxItem>(years).Select(item => (string)item.Content).SequenceEqual([DateTime.Now.Year.ToString(), (DateTime.Now.Year - 1).ToString()]) || DateTime.Now.Year != 2026, "the year offers this one and the last.");
+            Check(All<ComboBoxItem>(years).Select(item => (string)item.Content).SequenceEqual(["2026", "2025"]), "the year offers this one and the last.");
             story.YearChoice.IsDropDownOpen = false;
             await Task.Delay(200);
             Invoke(story.NextButton);
@@ -362,17 +400,54 @@ internal static class WrappedNativeFixture
             wire.FailReport = false;
             Invoke(All<Button>(story.Shown!).Single());
             await SettledAsync(story);
-            Check(!story.Failed && story.Year == 2025 && story.Scenes.Count > 1, "Retry reads the year.");
-            await KeyAsync(window, VirtualKey.Escape, () => !launcher.Overlay.IsOpen, "Escape closes the story");
+            Check(!story.Failed && story.Year == 2025 && story.Scenes.Count > 1 && story.Scenes[^1].Body is WrappedFinaleBody { Card.Year: 2025 }, "Retry reads the year.");
+            var first = launcher.Overlay!;
+            await KeyAsync(window, VirtualKey.Escape, () => !first.IsOpen && launcher.Overlay == null, "Escape closes and releases the story");
             await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), launcher), "the focus back on the button");
             Program.Log("PASS: closing gives the focus back to the button.");
 
+            Invoke(launcher);
+            var open = launcher.Overlay!;
+            await Until(() => ((WrappedStoryView)open.Content).Scenes.Count > 1, "the loaded story");
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true) && open.IsOpen,
+                "a transport reconnect keeps the story open.");
+            await Task.Run(() => client.InvalidateAccessContext());
+            await Until(() => !open.IsOpen, "the story closed after a permission change");
+            Check(!WrappedOverlay.IsAnyOpen && ((WrappedStoryView)open.Content).Scenes.Count == 0, "permission loss retires the loaded scenes.");
+
+            auth.SelectProfile("viewer", "fixture-proof");
+            await launcher.OfferAsync();
+            Invoke(launcher);
+            var verified = launcher.Overlay!;
+            await Until(() => ((WrappedStoryView)verified.Content).Scenes.Count > 1, "the verified profile's story");
+            auth.ClearSelectedProfile();
+            await Until(() => !verified.IsOpen && !WrappedOverlay.IsAnyOpen, "the story uncovered the PIN chooser");
+
+            auth.SelectProfile("viewer");
+            await launcher.OfferAsync();
             Invoke(launcher);
             var overlay = launcher.Overlay!;
             await SettledAsync((WrappedStoryView)overlay.Content);
             auth.SelectProfile("somebody-else");
             await Until(() => !overlay.IsOpen, "the closed story");
             Check(!WrappedOverlay.IsAnyOpen, "another profile closes the story.");
+
+            var generation = auth.SetTokens("admin", "admin-refresh", 3600);
+            auth.SetCurrentUser(new() { Id = "admin", Role = "admin" });
+            if (!await auth.BeginViewAsAsync(new() { AccessToken = "view", RefreshToken = "view-refresh", ExpiresIn = 3600, User = new() { Id = "target" } }, "admin", generation))
+                throw new InvalidOperationException("View as did not start.");
+            try
+            {
+                auth.SelectProfile("viewed-profile");
+                wire.Requests.Clear();
+                await launcher.OfferAsync();
+                Invoke(launcher);
+                var viewed = launcher.Overlay!;
+                await Until(() => ((WrappedStoryView)viewed.Content).Scenes.Count > 1, "the viewed profile's story");
+                Check(viewed.IsOpen && wire.Claims.Length == 0, "view as opens the recap without answering the invitation.");
+                viewed.Close();
+            }
+            finally { auth.Logout(); }
         }
         finally { window.Close(); }
     }
@@ -386,7 +461,7 @@ internal static class WrappedNativeFixture
 
     // ----- The invitation ------------------------------------------------------------------------------------------------
 
-    private static async Task InvitationAsync(SiloApiClient client, AuthService auth, Wire wire)
+    private static async Task InvitationAsync(SiloApiClient client, AuthService auth, Wire wire, Action<DateTime> setNow)
     {
         var (window, root) = await OpenWindowAsync(1100, 760);
         try
@@ -438,12 +513,28 @@ internal static class WrappedNativeFixture
             playing = false; quiet = true;
             await Until(() => host.Card is { IsOpen: true }, "the card after playback");
             Check(wire.Claims.Length == 1, "the card makes way for playback and comes back without a second claim.");
+            client.InvalidateAccessContext();
+            await Until(() => host.Card == null && !WrappedOverlay.IsAnyOpen, "permissions changed while the card was open");
+            host.Start();
+            await Until(() => host.Card is { IsOpen: true, Content.IsLoaded: true }, "the won prompt after fresh permission checks");
+            Check(wire.Claims.Length == 1 && wire.Count("GET /api/v2/history/wrapped/capabilities") == 2, "retiring a card is not the viewer's answer.");
+            auth.ClearSelectedProfile();
+            await Until(() => host.Card == null && !WrappedOverlay.IsAnyOpen, "the card uncovered the PIN chooser");
+            auth.SelectProfile("busy");
+            setNow(new DateTime(2027, 1, 1));
+            host.Start();
+            await Until(() => host.Card is { IsOpen: true, Content.IsLoaded: true }, "the card after re-verification");
+            Check(wire.Claims.Length == 1, "re-verification preserves the won prompt.");
             card = (WrappedInvitationCard)host.Card!.Content;
             Invoke(card.WatchButton!);
             await Until(() => host.Story is { IsOpen: true } && host.Card == null, "the story");
-            await SettledAsync((WrappedStoryView)host.Story!.Content);
-            Check(((WrappedStoryView)host.Story.Content).Year == 2026 && wire.Count("GET /api/v2/history/wrapped?year=2026") == 1, "Watch opens the year of the season.");
+            var watched = (WrappedStoryView)host.Story!.Content;
+            await SettledAsync(watched);
+            Check(watched.Year == 2026 && wire.Count("GET /api/v2/history/wrapped?year=2026") == 1, "Watch opens the year of the season.");
+            Check(watched.YearChoice.Items.Cast<ComboBoxItem>().Select(item => (int)item.Tag).SequenceEqual([2027, 2026]) && watched.YearChoice.SelectedIndex == 1,
+                "January offers the new year with the previous year's recap selected.");
             host.Story.Close();
+            Check(host.Story == null && watched.Shown == null && watched.Scenes.Count == 0, "cached Home releases the closed story and its scenes.");
             host.Stop(); host.Start();
             await Task.Delay(1800);
             Check(wire.Claims.Length == 1 && host.Card == null, "an answered card does not come back.");
@@ -469,6 +560,20 @@ internal static class WrappedNativeFixture
             await Task.Delay(1300);
             Check(host.Card == null && wire.Claims.Length == 1, "a prompt that was used elsewhere shows nothing.");
             host.Stop(); wire.Invitation = "prompt";
+
+            foreach (var watch in new[] { false, true })
+            {
+                setNow(new DateTime(2027, 1, 16, 23, 59, 59));
+                Fresh(watch ? "expiry-watch" : "expiry-tick"); quiet = true;
+                host = Host(); host.Start();
+                await Until(() => host.Card is { IsOpen: true, Content.IsLoaded: true }, "the last day of the season");
+                card = (WrappedInvitationCard)host.Card!.Content;
+                setNow(new DateTime(2027, 1, 17));
+                if (watch) Invoke(card.WatchButton!);
+                await Until(() => host.Card == null && !host.IsWaiting, "the expired invitation");
+                Check(host.Story == null && !WrappedOverlay.IsAnyOpen && wire.Count("GET /api/v2/history/wrapped?") == 0, "an expired card cannot open the old season.");
+            }
+            setNow(Season);
         }
         finally { window.Close(); }
     }
@@ -538,8 +643,25 @@ internal static class WrappedNativeFixture
         await Until(() => frame.Content is SiloPlayer.Views.HomePage home && ShellWire.Count("GET /api/v2/onboarding/state") == 1, "Home and its introduction");
         await Task.Delay(2200);
         Check(ShellWire.Claims.Length == 0 && !WrappedOverlay.IsAnyOpen, "a dialog over Home keeps the invitation from being asked for.");
+        var pane = (NavigationView)root.FindName("NavView");
+        var size = window.AppWindow.Size;
+        window.AppWindow.Resize(new((int)(860 * root.XamlRoot.RasterizationScale), size.Height));
+        await Until(() => pane.PaneDisplayMode == NavigationViewPaneDisplayMode.LeftMinimal, "the narrow shell");
         dialog.Hide();
         await showing;
+        pane.IsPaneOpen = true;
+        await Task.Delay(1600);
+        Check(pane.IsPaneOpen && ShellWire.Claims.Length == 0 && !WrappedOverlay.IsAnyOpen, "the drawer prevents a claim.");
+        ShellWire.HoldClaim = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pane.IsPaneOpen = false;
+        await Until(() => ShellWire.Claims.Length == 1, "the claim after closing the drawer");
+        pane.IsPaneOpen = true;
+        ShellWire.HoldClaim.SetResult();
+        ShellWire.HoldClaim = null;
+        await Task.Delay(1600);
+        Check(pane.IsPaneOpen && !WrappedOverlay.IsAnyOpen, "the won prompt waits for the drawer to close.");
+        pane.IsPaneOpen = false;
+        window.AppWindow.Resize(size);
         await Until(() => WrappedOverlay.IsAnyOpen, "the card on Home");
         await Task.Delay(1750);
         var card = Popups<WrappedInvitationCard>(root).Single();

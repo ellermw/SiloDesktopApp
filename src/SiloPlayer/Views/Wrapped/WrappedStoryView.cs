@@ -149,6 +149,14 @@ public sealed partial class WrappedStoryView : UserControl
     {
         _retired = true;
         _load?.Cancel();
+        _words = null;
+        Scenes = [];
+        Shown = null;
+        SaveButton = null;
+        _still = null;
+        _stage.Children.Clear();
+        _tickets.Clear();
+        _artwork.Clear();
     }
 
     private static void Place(Grid row, params FrameworkElement[] elements)
@@ -202,6 +210,7 @@ public sealed partial class WrappedStoryView : UserControl
 
     private void Read()
     {
+        if (_retired) return;
         _load?.Cancel();
         _load = new();
         (_words, _failed, Scenes) = (null, false, []);
@@ -215,8 +224,8 @@ public sealed partial class WrappedStoryView : UserControl
         {
             var words = await _source.ReadAsync(Year, _tz, ct);
             if (ct.IsCancellationRequested || _retired) return;
-            _words = words;
             Scenes = words();
+            _words = words;
         }
         catch (Exception error)
         {
@@ -384,10 +393,18 @@ public sealed partial class WrappedStoryView : UserControl
     {
         if (_retired || !ReferenceEquals(m, _metrics) || Index + 1 >= Scenes.Count) return;
         var next = Scenes[Index + 1];
-        _ = _artwork.Get(next.Backdrop, StillWidth(m));
-        new WrappedSceneFactory(m, _artwork, false, new() { Month = _memory.Month }) { Finale = Finale }.Build(next, true);
-        var near = Scenes.Skip(Index - 1).Take(3).SelectMany(scene => scene.Body is WrappedRhythmBody rhythm ? rhythm.Months.Select(month => month.Winner?.BackdropUrl) : [scene.Backdrop]);
-        _artwork.Keep(near.OfType<string>().ToHashSet(), 600);
+        try
+        {
+            _ = _artwork.Get(next.Backdrop, StillWidth(m));
+            new WrappedSceneFactory(m, _artwork, false, new() { Month = _memory.Month }) { Finale = Finale }.Build(next, true);
+            var near = Scenes.Skip(Index - 1).Take(3).SelectMany(scene => scene.Body is WrappedRhythmBody rhythm ? rhythm.Months.Select(month => month.Winner?.BackdropUrl) : [scene.Backdrop]);
+            _artwork.Keep(near.OfType<string>().ToHashSet(), 600);
+        }
+        catch (Exception error)
+        {
+            // Speculative drawing runs on the dispatcher, outside the report read.
+            LocalLog.AppendLine("errors.txt", $"wrapped_preload_failed | type={error.GetType().Name}");
+        }
     }
 
     private double StillWidth(WrappedMetrics m) => Math.Max(640, Math.Min(Math.Max(m.Width, 1.36 * m.Height * 16 / 9), 1920 / (XamlRoot?.RasterizationScale ?? 1)));
@@ -466,8 +483,14 @@ public sealed partial class WrappedStoryView : UserControl
         {
             var loaded = await picture.Loaded;
             if (_retired || !ReferenceEquals(canvas, _still) || !canvas.Children.Contains(layer)) return;
-            // A still that cannot be shown counts as none: the scene is drawn as it is without one.
-            if (!loaded) { if (scene.Body is WrappedRhythmBody { Interactive: true }) canvas.Children.Remove(layer); else Show(enter: false); return; }
+            // The last layer is the current request. A late answer must not replace a newer month.
+            if (!ReferenceEquals(canvas.Children.LastOrDefault(), layer)) { canvas.Children.Remove(layer); return; }
+            if (!loaded)
+            {
+                if (scene.Body is WrappedRhythmBody { Interactive: true }) canvas.Children.Clear();
+                else Show(enter: false);
+                return;
+            }
             if (WrappedMotion.Enabled) image.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(WrappedMotion.Glacial) };
             image.Opacity = 1;
             Drop();

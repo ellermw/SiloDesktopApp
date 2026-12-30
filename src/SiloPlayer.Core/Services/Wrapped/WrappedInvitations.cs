@@ -17,26 +17,31 @@ public sealed class WrappedInvitations(WrappedApi api, Func<DateTime>? now = nul
     private readonly Func<DateTime> _now = now ?? (() => DateTime.Now);
     private readonly Func<string> _zone = zone ?? AdminInsightsRules.DetectTimezone;
     private readonly object _gate = new();
-    private readonly Dictionary<(ApiIdentityContext, bool, int), WrappedInvitationState> _states = [];
+    // A profile switch retires request authority, but not the profile's one prompt in this session.
+    private readonly record struct Key(string BaseUrl, long Session, string? Profile, bool Server, int Year);
+    private static Key KeyFor(WrappedAccess access, bool server, int year) => new(access.Identity.BaseUrl,
+        access.Identity.AuthenticationGeneration, access.Identity.ProfileId, server, year);
+    private readonly Dictionary<Key, WrappedInvitationState> _states = [];
 
     public static WrappedInvitations For(SiloApiClient client) => Instances.GetValue(client, static value => new WrappedInvitations(WrappedApi.For(value)));
 
     /// <summary>The year the season is about today, or null outside it.</summary>
     public int? Season => WrappedSeason.YearFor(_now());
+    public int CurrentYear => _now().Year;
 
     public WrappedInvitationState StateOf(WrappedAccess access, bool server, int year)
     {
-        lock (_gate) return _states.GetValueOrDefault((access.Identity, server, year));
+        lock (_gate) return _states.GetValueOrDefault(KeyFor(access, server, year));
     }
 
     /// <summary>Asks for the prompt. Any later call, and any failure, asks nothing again.</summary>
     public async Task<WrappedInvitationState> ClaimAsync(WrappedAccess access, bool server, int year)
     {
-        var key = (access.Identity, server, year);
+        var key = KeyFor(access, server, year);
         lock (_gate)
         {
-            if (_states.TryGetValue(key, out var known)) return known;
             if (Season != year || !access.HasProfile || !access.IsCurrent) return WrappedInvitationState.Unasked;
+            if (_states.TryGetValue(key, out var known)) return known;
             _states[key] = WrappedInvitationState.Asking;
         }
         var won = false;
@@ -46,21 +51,22 @@ public sealed class WrappedInvitations(WrappedApi api, Func<DateTime>? now = nul
         {
             // Opening the recap by hand meanwhile has already answered the invitation.
             if (_states[key] == WrappedInvitationState.Asking) _states[key] = won ? WrappedInvitationState.Prompt : WrappedInvitationState.Hidden;
-            return _states[key];
+            return access.IsCurrent ? _states[key] : WrappedInvitationState.Hidden;
         }
     }
 
     /// <summary>The viewer has answered the card.</summary>
     public void Hide(WrappedAccess access, bool server, int year)
     {
-        lock (_gate) _states[(access.Identity, server, year)] = WrappedInvitationState.Hidden;
+        lock (_gate)
+            if (access.IsCurrent) _states[KeyFor(access, server, year)] = WrappedInvitationState.Hidden;
     }
 
     /// <summary>The recap was opened by hand in its season: no card for it any more. A failed save leaves the invitation for the next visit.</summary>
     public async Task DismissAsync(WrappedAccess access, bool server, int year)
     {
+        if (Season != year || !access.IsCurrent) return;
         Hide(access, server, year);
-        if (Season != year) return;
         try { await api.SendInvitationAsync(access, PathFor(server), year, _zone(), "dismiss").ConfigureAwait(false); }
         catch (Exception error) when (error is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException or IOException or InvalidOperationException) { }
     }

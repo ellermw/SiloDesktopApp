@@ -108,7 +108,8 @@ internal static class WrappedFixtureData
             }
             if (HoldReport is { } hold) await hold.Task.ConfigureAwait(false);
             if (FailReport) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"status\":503}", Encoding.UTF8, "application/json") };
-            return Json(Report(Tells));
+            var year = request.RequestUri.Query.TrimStart('?').Split('&').Single(field => field.StartsWith("year=", StringComparison.Ordinal));
+            return Json(Report(Tells, int.Parse(year[5..], System.Globalization.CultureInfo.InvariantCulture)));
         }
 
         private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };

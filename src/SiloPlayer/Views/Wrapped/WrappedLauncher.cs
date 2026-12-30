@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Automation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Wrapped;
 using SiloPlayer.Services;
 
@@ -36,7 +37,7 @@ public sealed partial class WrappedLauncher : Button
         Click += (_, _) => Open();
     }
 
-    /// <summary>The story last opened here.</summary>
+    /// <summary>The story currently open here.</summary>
     public WrappedOverlay? Overlay { get; private set; }
 
     /// <summary>Shows the button once this profile may use it.</summary>
@@ -67,15 +68,18 @@ public sealed partial class WrappedLauncher : Button
     {
         if (_access is not { IsCurrent: true } access || XamlRoot == null || Overlay?.IsOpen == true) return;
         var client = App.Services.GetRequiredService<SiloApiClient>();
-        var season = WrappedSeasonal.For(client).Season;
-        // Whoever opens the recap in its season needs no invitation any more.
-        if (season is { } year && _invitations) _ = WrappedSeasonal.For(client).DismissAsync(access, server: false, year);
-        Overlay = WrappedOverlay.OpenStory(XamlRoot, new PersonalWrappedSource(WrappedApi.For(client), access), client, access, season ?? DateTime.Now.Year, () => this);
+        var invitations = WrappedSeasonal.For(client);
+        var season = invitations.Season;
+        // Only the viewer can answer their invitation, not an administrator viewing as them.
+        if (season is { } year && _invitations && WrappedSeasonal.CanAnswer) _ = invitations.DismissAsync(access, server: false, year);
+        var overlay = Overlay = WrappedOverlay.OpenStory(XamlRoot, new PersonalWrappedSource(WrappedApi.For(client), access), client, access, season ?? invitations.CurrentYear, () => this);
+        overlay.Closed += () => { if (ReferenceEquals(Overlay, overlay)) Overlay = null; };
     }
 }
 
 /// <summary>The app's own invitations; a fixture brings ones with a date of their own.</summary>
 internal static class WrappedSeasonal
 {
+    internal static bool CanAnswer => App.Services.GetService<AuthService>()?.IsViewingAs != true;
     internal static WrappedInvitations For(SiloApiClient client) => App.Services.GetService<WrappedInvitations>() ?? WrappedInvitations.For(client);
 }

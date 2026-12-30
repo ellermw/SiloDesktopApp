@@ -38,6 +38,8 @@ internal sealed class WrappedArtwork(SiloApiClient client)
         return picture.Failed ? null : picture;
     }
 
+    internal void Clear() => _pictures.Clear();
+
     /// <summary>Lets go of the large stills no scene near the shown one uses.</summary>
     internal void Keep(IReadOnlySet<string> stills, double from)
     {

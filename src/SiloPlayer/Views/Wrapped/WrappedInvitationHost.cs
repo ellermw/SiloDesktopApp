@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Dispatching;
 using SiloPlayer.Core.Api;
-using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Wrapped;
 using SiloPlayer.Services;
 
@@ -56,6 +55,7 @@ public sealed class WrappedInvitationHost
         if (App.Services.GetService<SiloApiClient>() is not { } client) return;
         _invitations = WrappedSeasonal.For(client);
         var visit = _visit = new();
+        if (Card is { } open && _invitations.Season != _year) open.Close();
         if (_invitations.Season is not { } year)
         {
             // The season may begin while the page stays open.
@@ -65,7 +65,7 @@ public sealed class WrappedInvitationHost
         }
         var api = WrappedApi.For(client);
         var access = api.Capture();
-        if (!access.HasProfile || App.Services.GetService<AuthService>()?.IsViewingAs == true
+        if (!access.HasProfile || !WrappedSeasonal.CanAnswer
             || _invitations.StateOf(access, _place.Server, year) == WrappedInvitationState.Hidden) return;
         _ = PrepareAsync(api, access, year, visit.Token);
     }
@@ -73,7 +73,8 @@ public sealed class WrappedInvitationHost
     /// <summary>The page is left. A card or a story that is open stays until the viewer closes it.</summary>
     public void Stop()
     {
-        _timer.Stop();
+        // An open card still needs the season and playback checks while its page is away.
+        if (Card == null) _timer.Stop();
         _visit?.Cancel();
         _visit = null;
         _offer = null;
@@ -98,13 +99,19 @@ public sealed class WrappedInvitationHost
 
     private void OnTick()
     {
+        if ((Card != null || _offer != null) && _invitations?.Season != _year)
+        {
+            Card?.Close();
+            Stop();
+            return;
+        }
         if (Card is { IsOpen: true } card)
         {
             // Playback took the window: the card makes way and comes back when it is quiet again.
             if (_place.Playing()) { Card = null; card.Close(); }
             return;
         }
-        if (_offer is not { } offer) { if (_visit != null) Start(); return; }
+        if (_offer is not { } offer) { _timer.Stop(); if (_visit != null) Start(); return; }
         if (_access is not { } access || _invitations is not { } invitations) return;
         switch (offer.Look(_place.Quiet()))
         {
@@ -134,18 +141,20 @@ public sealed class WrappedInvitationHost
         overlay.Closed += () =>
         {
             root.Changed -= Refit;
-            // Closed by the viewer in any way: that is the answer. Made way for playback: the prompt is still to be shown.
+            // Playback, season expiry and loss of authority are not answers from the viewer.
             if (!ReferenceEquals(Card, overlay)) return;
             Card = null;
-            invitations.Hide(access, _place.Server, year);
+            if (access.IsCurrent && invitations.Season == year) invitations.Hide(access, _place.Server, year);
         };
         card.Later += overlay.Close;
         card.Watch += () =>
         {
-            invitations.Hide(access, _place.Server, year);
+            if (!ReferenceEquals(Card, overlay) || !overlay.IsOpen) return;
+            if (!access.IsCurrent || invitations.Season != year) { overlay.Close(); Stop(); return; }
             var client = App.Services.GetRequiredService<SiloApiClient>();
             // The story first, so that the page does not show between the two.
-            Story = WrappedOverlay.OpenStory(root, _place.Story(WrappedApi.For(client), access), client, access, year, FirstControl);
+            var story = Story = WrappedOverlay.OpenStory(root, _place.Story(WrappedApi.For(client), access), client, access, year, FirstControl);
+            story.Closed += () => { if (ReferenceEquals(Story, story)) Story = null; };
             overlay.Close();
         };
     }

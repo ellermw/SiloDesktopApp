@@ -122,6 +122,18 @@ internal static class HomeOnNowNativeFixture
                 await MediaParityNativeFixture.CaptureAsync(root, "home-on-now-560.png");
             });
 
+            // Wrapped waits for the first row, including a Home with only On Now.
+            var onlyLive = new Wire(art, logo) { OnlyOnNow = true, OnNowGate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+            await VisitAsync(window, field, original, local, player, page, art, logo, 1440, 900, onlyLive, async (root, home, sections, wire) =>
+            {
+                var ready = typeof(HomePage).GetProperty("HasFirstContent", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                await Until(() => sections.Children.Count == 1 && OnNow(sections).Count == 1, "Home with only On Now");
+                Check(ready.GetValue(home) is false, "Wrapped treated a pending On Now row as ready.");
+                wire.OnNowGate!.SetResult();
+                await Until(() => Cards(OnNow(sections).Single()).Count > 0, "the only row's channels");
+                Check(ready.GetValue(home) is true, "Wrapped did not recognize a populated On Now row.");
+            });
+
             // A server without Live TV: Home as before.
             await VisitAsync(window, field, original, local, player, page, art, logo, 1440, 900, new Wire(art, logo) { Capabilities = null }, async (root, home, sections, wire) =>
             {
@@ -495,7 +507,7 @@ internal static class HomeOnNowNativeFixture
         internal string? Capabilities = """{"state":"available","allowed":true,"home_rows":true,"supported_modes":["scheduled"],"revision":"1"}""";
         internal TaskCompletionSource? RowsGate, OnNowGate;
         internal TaskCompletionSource? PutGate, SectionGate;
-        internal bool RejectPut, NullEditingRead, HiddenNullType;
+        internal bool RejectPut, NullEditingRead, HiddenNullType, OnlyOnNow;
         internal int CapabilityReads, RowReads, SectionWrites;
         internal readonly List<string> LibraryTopRows = [];
         internal readonly List<string> Favorites = [];
@@ -529,7 +541,8 @@ internal static class HomeOnNowNativeFixture
                 if (RowsGate is { } gate) await gate.Task.WaitAsync(ct);
                 var editing = uri.Query.Contains("editing=true", StringComparison.Ordinal);
                 if (editing && NullEditingRead) return Json("null");
-                var answer = Json(editing ? EditorRows() : """
+                var answer = Json(editing ? EditorRows() : OnlyOnNow
+                    ? """{"items":[{"id":"live-favorites","title":"Evening channels","source":"favorites","item_limit":12,"own":false,"hidden":false,"available":true}]}""" : """
                     {"items":[
                     {"id":"live-favorites","title":"Evening channels","source":"favorites","item_limit":12,"after":"continue","own":false,"hidden":false,"available":true},
                     {"id":"live-empty","title":"Empty collection","source":"collection","collection_id":"c-empty","item_limit":12,"after":"recent","own":true,"hidden":false,"available":true},
@@ -555,7 +568,7 @@ internal static class HomeOnNowNativeFixture
             if (path == "/api/v2/tv/groups") return Json("""{"lineup_revision":"1","items":[{"name":"Kids","channel_count":3}]}""");
             if (path == "/api/v2/settings/values/effective") return Json("""{"items":[],"revision":39}""");
             if (path == "/api/v2/home/layout")
-                return Json("""
+                return Json(OnlyOnNow ? """{"sections":[]}""" : """
                     {"sections":[
                     {"id":"continue","title":"Continue Watching","section_type":"continue_watching","item_limit":20},
                     {"id":"recent","title":"Recently Added Movies","section_type":"recently_added","item_limit":20}]}
