@@ -85,12 +85,15 @@ public sealed class AdminPlaybackHardware
     public string[]? TransportFeatures { get; set; }
     public AdminPlaybackHardwareNode[]? Nodes { get; set; }
     public AdminPlaybackToneMap[]? ToneMapCapabilities { get; set; }
+    /// <summary>The machine's own graphics cards, those Silo cannot reach too (official #7220); null from an older server, on a Mac, or when they are not told.</summary>
+    public AdminPlaybackHostGpu[]? HostGpus { get; set; }
 }
+public sealed class AdminPlaybackHostGpu { public string Vendor { get; set; } = ""; public string? PciAddress { get; set; } public string Access { get; set; } = ""; }
 public sealed class AdminPlaybackDevice { public string Path { get; set; } = ""; public string Description { get; set; } = ""; public string? PciAddress { get; set; } }
 public sealed class AdminPlaybackBackend
 {
     public string Backend { get; set; } = ""; public bool Verified { get; set; } public bool Skipped { get; set; }
-    public string? Device { get; set; } public string? Reason { get; set; }
+    public string? Device { get; set; } public string[]? Devices { get; set; } public string? Reason { get; set; }
 }
 public sealed class AdminPlaybackToneMap { public string Mode { get; set; } = ""; public string? Backend { get; set; } }
 public sealed class AdminPlaybackHardwareNode

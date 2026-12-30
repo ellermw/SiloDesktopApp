@@ -422,6 +422,7 @@ public static class AdminPlaybackAdministrationText
         ["web.admin.settings.playback.hwAccel.needsNativeMac"] = "{backend} needs Silo running natively on macOS, not in Docker",
         ["web.admin.settings.playback.hwAccel.needsNativeMacNode"] = "{backend} requires the transcode node to run natively on macOS, not in Docker",
         ["web.admin.settings.playback.hwAccel.noneFound"] = "No supported graphics hardware found",
+        ["web.admin.settings.playback.hwAccel.outOfReach"] = "{vendor} graphics card found, but Silo can’t use it.",
         ["web.admin.settings.playback.hwAccel.notAccessible"] = "{backend} devices aren't accessible to this server",
         ["web.admin.settings.playback.hwAccel.notAccessibleNode"] = "{backend} devices aren’t accessible on the transcode node",
         ["web.admin.settings.playback.hwAccel.notFound"] = "{backend} not found on this server",
