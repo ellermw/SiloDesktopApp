@@ -154,7 +154,7 @@ public sealed class LiveTsRetimer(long? offset, Func<long, long?> learn) : ILive
     }
 
     /// <summary>The presentation time of a picture that begins in this packet.</summary>
-    private static long? FirstPicture(ReadOnlySpan<byte> packet)
+    internal static long? FirstPicture(ReadOnlySpan<byte> packet)
         => Header(packet) is { IsPicture: true } header && packet.Length >= header.Times + 5 ? ReadTime(packet.Slice(header.Times, 5)) : null;
 
     private readonly record struct PesHeader(bool IsPicture, int Times, int Count);

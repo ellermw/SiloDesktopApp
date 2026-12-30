@@ -14,6 +14,7 @@ public sealed partial class LiveChannelPlayback
 
     /// <summary>The moment the viewer had gone back to in the HEVC that another stream takes over from.</summary>
     private long? _leftAtMs;
+    private bool _leftDirect;
 
     /// <summary>
     /// Whether a decoder gives no picture and reports no error: segments of the source's HEVC keep coming,
@@ -21,7 +22,7 @@ public sealed partial class LiveChannelPlayback
     /// </summary>
     private bool PictureMissing(Loaded load, long now)
     {
-        if (!load.Hevc) return false;
+        if (!load.WatchPicture) return false;
         var delivery = load.Relay.PictureDelivery;
         var advanced = _arriving.Load != load || _arriving.AdvancedMs != load.LastAdvanceMs;
         if (advanced || _arriving.Delivery.Generation != delivery.Generation)
@@ -58,7 +59,9 @@ public sealed partial class LiveChannelPlayback
     private void NotePlace(Loaded load)
     {
         // The two streams can have different hold-backs. Date the picture from the media edge, not the live button.
-        if (load.Hevc) _leftAtMs = !_following && !_paused && Place() is { } now
+        if (!load.WatchPicture) return;
+        _leftDirect = load.Direct;
+        _leftAtMs = !_following && !_paused && Place() is { } now
             ? _clock.NowMs - (long)(((_edge.End(_clock.NowMs) ?? now.End) - now.At) * 1000) : null;
     }
 
@@ -68,7 +71,7 @@ public sealed partial class LiveChannelPlayback
     /// </summary>
     private bool ReturnsToPlace(Loaded load)
     {
-        if (load.Hevc || _leftAtMs is not { } left) return false;
+        if (load.Direct || load.Hevc && !_leftDirect || _leftAtMs is not { } left) return false;
         _leftAtMs = null;
         if (Followed is not { ReliableSeeks: true } window || WindowSeconds < LiveTimelineView.MinWindowSeconds)
         {

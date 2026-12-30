@@ -71,7 +71,12 @@ public sealed record LiveRefused(string ChannelId, LiveRefusal Refusal, string? 
 public interface ILiveCapabilityProvider
 {
     /// <summary>The start's <c>client_capabilities</c>; empty for H.264 alone.</summary>
-    Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId);
+    Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId, bool allowDirect = true);
+
+    /// <summary>Only a server accepting direct also accepts release on an HLS session.</summary>
+    bool SupportsDirect => false;
+    bool HoldsReads => false;
+    void Invalidate() { }
 
     /// <summary>A channel is being tuned: what its start will need can be read meanwhile.</summary>
     void Prepare() { }
@@ -87,7 +92,7 @@ public sealed class H264LiveCapabilities : ILiveCapabilityProvider
 {
     public static readonly H264LiveCapabilities Instance = new();
     private static readonly IReadOnlyDictionary<string, object?> Nothing = new Dictionary<string, object?>();
-    public Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId) => Task.FromResult(Nothing);
+    public Task<IReadOnlyDictionary<string, object?>> ForStartAsync(string channelId, bool allowDirect = true) => Task.FromResult(Nothing);
     public void HevcFailed(string channelId) { }
     public LiveRefusal AfterRefusal(string channelId, LiveRefusal refusal, bool hevc) => refusal;
 }
@@ -96,9 +101,9 @@ public sealed class H264LiveCapabilities : ILiveCapabilityProvider
 public sealed class LiveSessionDeps
 {
     public required Func<string, TvPlaySessionStart, CancellationToken, Task<TvPlaySession>> Start { get; init; }
-    public required Func<string, Task<TvPlaySession>> Read { get; init; }
+    public required Func<string, int?, CancellationToken, Task<TvPlaySession>> Read { get; init; }
     public required Func<string, bool, TvPlayStalls, CancellationToken, Task<TvPlaySession>> Heartbeat { get; init; }
-    public required Func<string, Task> Stop { get; init; }
+    public required Func<string, bool, Task> Stop { get; init; }
     /// <summary>The installation playback is checked against.</summary>
     public required Func<Task<string>> InstallationId { get; init; }
     /// <summary>The server said it is another installation now: the next <see cref="InstallationId"/> is read anew.</summary>
@@ -131,11 +136,11 @@ public sealed class LiveSessionDeps
         return new()
         {
             Start = (channelId, start, ct) => api.StartSessionAsync(owner, channelId, start, ct),
-            Read = id => api.ReadSessionAsync(owner, id),
+            Read = (id, wait, ct) => api.ReadSessionAsync(owner, id, wait, ct),
             Heartbeat = (id, paused, stalls, ct) => api.HeartbeatAsync(owner, id, paused, takesStalls() ? stalls : null, ct),
-            Stop = id =>
+            Stop = (id, release) =>
             {
-                var stopping = api.StopSessionAsync(owner, id);
+                var stopping = api.StopSessionAsync(owner, id, release);
                 onStopping?.Invoke(stopping);
                 return stopping;
             },
@@ -157,6 +162,8 @@ public static class LiveSessionRules
 {
     /// <summary>How often a starting session is read.</summary>
     public const long StartPollMs = 1_000;
+    public const int StartWaitSeconds = 10;
+    public const long HeldReadMs = 500;
     /// <summary>A channel may take this long to become ready before the start is given up.</summary>
     public const long StartGiveUpMs = 45_000;
     /// <summary>How long a start may take to answer. The server gives a channel 30 s, so one later than a little over that is not coming.</summary>
