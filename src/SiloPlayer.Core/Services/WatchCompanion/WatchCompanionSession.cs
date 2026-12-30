@@ -372,7 +372,9 @@ public sealed class WatchCompanionSession : IDisposable
         // while the chip, the card or the panel waits for them.
         var offered = Live && (_capability!.Recaps || _capability.Ask == true);
         if (offered) Keep(ref _sections, "", () => SectionsRead(play!));
-        _sections?.Drive(offered, _open || CardShowing || _position < ChipWindowSeconds);
+        var pendingRead = PendingSectionRead(WatchRecapRequest.Previously, _sections?.Data?.Previously)
+            || PendingSectionRead(WatchRecapRequest.LastSeason, _sections?.Data?.LastSeason);
+        _sections?.Drive(offered, _open || CardShowing || _position < ChipWindowSeconds, pendingRead);
         if (_sections is { Data: { } answer, Failed: false })
             _library = (!(answer.Previously.State == WatchCompanionStates.Off && answer.LastSeason.State == WatchCompanionStates.Off), IsMovie(answer));
 
@@ -444,6 +446,11 @@ public sealed class WatchCompanionSession : IDisposable
 
     // The read of the moment, which can be a newer one than the request saw.
     private Task ReadSections() => _sections?.Start() ?? Task.CompletedTask;
+
+    // A failed follow-up can leave the not_started answer from before the request was accepted.
+    private bool PendingSectionRead(string kind, WatchRecapSection? section) =>
+        section?.State == WatchCompanionStates.NotStarted && _play is { } play &&
+        _accepted.TryGetValue(RecapKey(play, kind), out var accepted) && _sections?.DataOrder < accepted;
 
     private void FollowPreviously()
     {
@@ -786,7 +793,9 @@ public sealed class WatchCompanionSession : IDisposable
             return new(closed.Range, true, null, RecapNotice.Failed, default);
         if (translated == null) return new(closed.Range, true, null, RecapNotice.Preparing, default);
         var section = _originalLastSeason && _lastSeasonOriginal?.Data is { } original ? original.LastSeason : translated;
-        return new(closed.Range, true, section, NoticeFor(section, true, Unwritable(WatchRecapRequest.LastSeason, read => read.LastSeason)),
+        var notice = section.State == WatchCompanionStates.NotStarted && PollStopped(_sections, section) ? RecapNotice.Failed
+            : NoticeFor(section, true, Unwritable(WatchRecapRequest.LastSeason, read => read.LastSeason));
+        return new(closed.Range, true, section, notice,
             section.State == WatchCompanionStates.Ready
                 ? TranslationOf(translated, _originalLastSeason, _lastSeasonOriginal, read => read.LastSeason) : default);
     }

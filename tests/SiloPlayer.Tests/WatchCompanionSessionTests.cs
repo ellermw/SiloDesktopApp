@@ -342,6 +342,50 @@ public sealed class WatchCompanionSessionTests : IDisposable
         Assert.Equal(2, Api.SectionReads.Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnAcceptedRecapRecoversAfterTheFollowUpReadExhaustsItsRetries(bool lastSeason)
+    {
+        Api.OnSections = _ => Task.FromResult(lastSeason ? Sections(lastSeason: LastSeason(NotStarted)) : Sections(Section(NotStarted)));
+        Player.Start(accepted: false);
+        Open(CompanionTab.Previously);
+        if (lastSeason) Session.SetLastSeasonOpen(true);
+
+        var reads = 0;
+        Api.OnSections = request => !request.OpenLastSeason && ++reads <= 3
+            ? Task.FromException<WatchCompanionSections>(Refused(503))
+            : Task.FromResult(lastSeason ? Sections(lastSeason: LastSeason(opened: request.OpenLastSeason)) : Sections(Previously()));
+        Session.NoteProgressAccepted(CompanionHarness.Playing(31));
+        Player.Advance(3);
+        Assert.Equal(3, reads);
+        Assert.Equal(RecapNotice.Preparing, lastSeason ? View.Previously!.LastSeason!.Notice : View.Previously!.Notice);
+
+        Player.Advance(3);
+        Assert.Equal(RecapNotice.None, lastSeason ? View.Previously!.LastSeason!.Notice : View.Previously!.Notice);
+        Player.Advance(30);
+        Assert.Equal(4, reads);
+        Assert.Single(Api.Recaps);
+    }
+
+    [Fact]
+    public void ARefusedClosedReadEndsTheOpenedLastSeasonWait()
+    {
+        Api.OnSections = _ => Task.FromResult(Sections(lastSeason: LastSeason(NotStarted)));
+        Player.Start(accepted: false);
+        Open(CompanionTab.Previously);
+        Session.SetLastSeasonOpen(true);
+        Assert.Equal(RecapNotice.Preparing, View.Previously!.LastSeason!.Notice);
+
+        Api.OnSections = request => request.OpenLastSeason ? Task.FromResult(Sections(lastSeason: LastSeason(NotStarted)))
+            : Task.FromException<WatchCompanionSections>(Refused(403));
+        Session.NoteProgressAccepted(CompanionHarness.Playing(31));
+        Assert.Equal(RecapNotice.Failed, View.Previously!.LastSeason!.Notice);
+        Player.Advance(30);
+        Assert.Equal(3, Api.SectionReads.Count);
+        Assert.Single(Api.Recaps);
+    }
+
     [Fact]
     public void NobodyWaitingMeansNoPoll()
     {
