@@ -12,10 +12,16 @@ public sealed record ServerWrappedSnapshot(int Year, AdminInsightsActivity Activ
 /// <summary>The reads behind Server Wrapped (official <c>ServerWrapped.tsx</c>): the existing Insights reads over one calendar year.</summary>
 public sealed class ServerWrappedReads(AdminInsightsApi api)
 {
-    private int _year;
-    private AdminInsightsActivity? _activity;
-    private AdminInsightsPeople? _people;
-    private AdminInsightsTitles? _titles;
+    private sealed class Reads(MonitorAuthorityLease lease, int year, string tz)
+    {
+        public bool Matches(MonitorAuthorityLease owner, int requestedYear, string zone) =>
+            lease.Owner == owner.Owner && lease.Epoch == owner.Epoch && year == requestedYear && tz == zone;
+        public AdminInsightsActivity? Activity;
+        public AdminInsightsPeople? People;
+        public AdminInsightsTitles? Titles;
+    }
+
+    private Reads? _current;
 
     /// <summary>A whole calendar year, so that the activity comes by month even in January.</summary>
     public static AdminInsightsWindow Window(int year, string tz) => new()
@@ -29,23 +35,27 @@ public sealed class ServerWrappedReads(AdminInsightsApi api)
     /// </summary>
     public async Task<ServerWrappedSnapshot> ReadAsync(MonitorAuthorityLease lease, int year, string tz, bool titles, CancellationToken ct = default)
     {
-        if (_year != year) (_year, _activity, _people, _titles) = (year, null, null, null);
+        lease.ThrowIfRetired();
+        ct.ThrowIfCancellationRequested();
+        // Keep completions in their original snapshot even if the viewer switches years while a read finishes.
+        if (_current is not { } reads || !reads.Matches(lease, year, tz)) _current = reads = new(lease, year, tz);
         var window = Window(year, tz);
-        var activity = _activity is { } heldActivity ? Task.FromResult(heldActivity) : api.GetActivityAsync(lease, window, ct: ct);
-        var people = _people is { } heldPeople ? Task.FromResult(heldPeople) : api.GetPeopleAsync(lease, window, new() { Limit = 1 }, ct: ct);
-        var ranking = titles && _titles == null ? RankingAsync(lease, window, ct) : Task.FromResult(titles ? _titles : null);
-        try { await Task.WhenAll(activity, people).ConfigureAwait(false); }
+        var activity = reads.Activity is { } heldActivity ? Task.FromResult(heldActivity) : api.GetActivityAsync(lease, window, ct: ct);
+        var people = reads.People is { } heldPeople ? Task.FromResult(heldPeople) : api.GetPeopleAsync(lease, window, new() { Limit = 1 }, ct: ct);
+        var ranking = titles && reads.Titles == null ? RankingAsync(lease, window, ct) : Task.FromResult(titles ? reads.Titles : null);
+        try { await Task.WhenAll(activity, people, ranking).ConfigureAwait(false); }
         finally
         {
-            if (_year == year)
+            if (lease.IsCurrent && !ct.IsCancellationRequested)
             {
-                if (activity.IsCompletedSuccessfully) _activity = activity.Result;
-                if (people.IsCompletedSuccessfully) _people = people.Result;
+                if (activity.IsCompletedSuccessfully) reads.Activity = activity.Result;
+                if (people.IsCompletedSuccessfully) reads.People = people.Result;
+                if (ranking.IsCompletedSuccessfully && ranking.Result != null) reads.Titles = ranking.Result;
             }
         }
-        var ranked = await ranking.ConfigureAwait(false);
-        if (_year == year) _titles = ranked;
-        return new(year, activity.Result, people.Result, ranked);
+        lease.ThrowIfRetired();
+        ct.ThrowIfCancellationRequested();
+        return new(year, activity.Result, people.Result, ranking.Result);
     }
 
     private async Task<AdminInsightsTitles?> RankingAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, CancellationToken ct)

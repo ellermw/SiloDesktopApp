@@ -119,6 +119,43 @@ public sealed class ServerWrappedTests
     }
 
     [Fact]
+    public async Task RetryKeepsSuccessfulRankingsOnlyForTheOriginalAuthority()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var titles = 0;
+        var failPeople = true;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.Split('/')[^1];
+            if (path == "titles") Interlocked.Increment(ref titles);
+            if (path == "people" && failPeople)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{\"status\":500}") });
+            return Task.FromResult(AdminMonitorKit.Json(path switch
+            {
+                "people" => AdminInsightsWire.People,
+                "titles" => AdminInsightsWire.Titles,
+                _ => AdminInsightsWire.Activity,
+            }));
+        };
+        using var lease = authority.Capture();
+        var reads = new ServerWrappedReads(new AdminInsightsApi(kit.Client));
+        await Assert.ThrowsAsync<ApiException>(() => reads.ReadAsync(lease, 2026, "UTC", titles: true));
+        failPeople = false;
+        var snapshot = await reads.ReadAsync(lease, 2026, "UTC", titles: true);
+        Assert.NotNull(snapshot.Titles);
+        Assert.Equal(1, titles);
+
+        authority.Retire();
+        await Assert.ThrowsAsync<MonitorAuthorityRetiredException>(() => reads.ReadAsync(lease, 2026, "UTC", titles: true));
+        using var renewed = authority.Capture();
+        var next = await reads.ReadAsync(renewed, 2026, "UTC", titles: true);
+        Assert.Equal(2, titles);
+        Assert.NotSame(snapshot.Activity, next.Activity);
+        Assert.NotSame(snapshot.People, next.People);
+    }
+
+    [Fact]
     public async Task TheServersInvitationGoesToItsOwnRoute()
     {
         var sent = new List<string>();

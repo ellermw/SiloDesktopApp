@@ -44,6 +44,7 @@ public sealed class WrappedOverlay
         _auth = App.Services.GetService<AuthService>();
         if (_auth == null) return;
         _auth.ProfileChanged += OnOwnerChanged;
+        _auth.ProfileVerificationRequired += OnOwnerChanged;
         _auth.LoggedOut += OnOwnerChanged;
         _auth.ViewAsChanged += OnViewAsChanged;
     }
@@ -95,6 +96,7 @@ public sealed class WrappedOverlay
         if (_auth != null)
         {
             _auth.ProfileChanged -= OnOwnerChanged;
+            _auth.ProfileVerificationRequired -= OnOwnerChanged;
             _auth.LoggedOut -= OnOwnerChanged;
             _auth.ViewAsChanged -= OnViewAsChanged;
         }

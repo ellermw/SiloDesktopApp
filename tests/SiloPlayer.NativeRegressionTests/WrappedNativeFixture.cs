@@ -335,6 +335,21 @@ internal static class WrappedNativeFixture
             await Task.Delay(900);
             await MediaParityNativeFixture.CaptureAsync(story, "wrapped-rhythm-january.png");
 
+            var still = (Canvas)((Grid)story.Shown!).Children[0];
+            var february = ((WrappedRhythmBody)story.Scenes[rhythm].Body).Months[1].Winner!;
+            var original = february.BackdropUrl;
+            Check(still.Children.Count == 1, "January has a backdrop.");
+            february.BackdropUrl = "/art/missing/february";
+            Invoke(bars[1]);
+            await Until(() => still.Children.Count == 0, "a failed February backdrop clears January");
+            Invoke(bars[0]);
+            february.BackdropUrl = "/art/missing/late-february";
+            Invoke(bars[1]);
+            Invoke(bars[0]);
+            await Task.Delay(500);
+            Check(still.Children.Count == 1 && Visible(story, "31h 0m total in January"), "a late February failure leaves the new January backdrop alone.");
+            february.BackdropUrl = original;
+
             // A resize keeps the scene and the month.
             await SizeAsync(window, root, 640, 760);
             await Task.Delay(900);
@@ -360,9 +375,16 @@ internal static class WrappedNativeFixture
             Check(story.Failed && Says(story, "Couldn\u2019t load Wrapped.") && wire.Count("GET /api/v2/history/wrapped?year=2025") == 1, "a failed year says so and is not read again by itself.");
             await MediaParityNativeFixture.CaptureAsync(story, "wrapped-failed.png");
             wire.FailReport = false;
+            wire.ReportYear = 2026;
+            Invoke(All<Button>(story.Shown!).Single());
+            await story.Reading;
+            await Until(() => story.Shown is { IsLoaded: true }, "the year mismatch retry");
+            Check(story.Failed && story.Scenes.Count == 0 && Says(story, "Couldn\u2019t load Wrapped."), "another year's report cannot produce scenes or a ticket.");
+            wire.ReportYear = null;
             Invoke(All<Button>(story.Shown!).Single());
             await SettledAsync(story);
             Check(!story.Failed && story.Year == 2025 && story.Scenes.Count > 1, "Retry reads the year.");
+            Check(((WrappedFinaleBody)story.Scenes[^1].Body).Card.Year == 2025, "the ticket belongs to the selected year.");
             await KeyAsync(window, VirtualKey.Escape, () => !launcher.Overlay.IsOpen, "Escape closes the story");
             await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), launcher), "the focus back on the button");
             Program.Log("PASS: closing gives the focus back to the button.");
@@ -373,6 +395,15 @@ internal static class WrappedNativeFixture
             auth.SelectProfile("somebody-else");
             await Until(() => !overlay.IsOpen, "the closed story");
             Check(!WrappedOverlay.IsAnyOpen, "another profile closes the story.");
+
+            auth.SelectProfile("viewer", "pin-proof");
+            await launcher.OfferAsync();
+            Invoke(launcher);
+            await SettledAsync((WrappedStoryView)launcher.Overlay!.Content);
+            var context = client.CaptureContext();
+            auth.HandleProfileVerificationRequired(new(context.AuthenticationGeneration, context.RequestContextGeneration, context.ProfileId));
+            await Until(() => !WrappedOverlay.IsAnyOpen, "PIN verification closes the story");
+            Check(!launcher.Overlay.IsOpen && auth.SelectedProfileId == null, "the PIN picker is not covered by the retired profile's story.");
         }
         finally { window.Close(); }
     }

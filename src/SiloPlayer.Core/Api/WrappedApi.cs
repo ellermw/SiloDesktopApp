@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Wrapped;
 
 namespace SiloPlayer.Core.Api;
@@ -11,10 +12,12 @@ public sealed class WrappedAccess
 {
     private readonly SiloApiClient _client;
     private readonly string? _proof;
+    private readonly MonitorAuthorityLease? _authority;
 
-    internal WrappedAccess(SiloApiClient client)
+    internal WrappedAccess(SiloApiClient client, MonitorAuthorityLease? authority = null)
     {
         _client = client;
+        _authority = authority;
         // The proof is read between two looks at the identity, so the pair belongs together.
         do { Identity = client.CaptureIdentityContext(); _proof = client.ProfileToken; }
         while (!client.IsCurrentIdentityContext(Identity));
@@ -22,7 +25,7 @@ public sealed class WrappedAccess
 
     public ApiIdentityContext Identity { get; }
     public bool HasProfile => !string.IsNullOrEmpty(Identity.ProfileId);
-    public bool IsCurrent => _client.IsCurrentIdentityContext(Identity) && string.Equals(_client.ProfileToken, _proof, StringComparison.Ordinal);
+    public bool IsCurrent => _authority?.IsCurrent != false && _client.IsCurrentIdentityContext(Identity) && string.Equals(_client.ProfileToken, _proof, StringComparison.Ordinal);
     public override string ToString() => nameof(WrappedAccess);
 }
 
@@ -43,6 +46,7 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
     public static WrappedApi For(SiloApiClient client) => Instances.GetValue(client, static value => new WrappedApi(value));
 
     public WrappedAccess Capture() => new(client);
+    public WrappedAccess Capture(MonitorAuthorityLease authority) => new(client, authority);
 
     /// <summary>
     /// What this profile may open. A server without Wrapped, or one that does not answer, offers nothing, which is not an error;
@@ -79,7 +83,10 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
         var path = $"/api/v2/history/wrapped?year={year.ToString(System.Globalization.CultureInfo.InvariantCulture)}&tz={Uri.EscapeDataString(tz)}";
         var report = await client.SendIdentityBoundRequestAsync<WrappedReport>(access.Identity, HttpMethod.Get, path, null, ct).ConfigureAwait(false);
         Require(access);
-        return report ?? throw new InvalidDataException("Empty Wrapped report");
+        if (report == null) throw new InvalidDataException("Empty Wrapped report");
+        // An omitted year deserializes as zero. Neither it nor a different year can label a ticket.
+        if (report.Year == 0 || report.Year != year) throw new InvalidDataException("Unexpected Wrapped report year");
+        return report;
     }
 
     /// <summary>Whether the profile has finished the web's introduction, which the invitation waits for.</summary>

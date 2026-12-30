@@ -10,6 +10,8 @@ namespace SiloPlayer.Views.WrappedStory;
 /// <summary>What the invitation asks of the page and the window it waits in.</summary>
 public sealed class WrappedInvitationPlace
 {
+    /// <summary>Server invitations share the launcher's authority for the lifetime of the capabilities answer.</summary>
+    public WrappedAccess? Access { get; init; }
     /// <summary>Whether this profile may be invited at all (capability, introduction). A failure counts as no.</summary>
     public required Func<WrappedApi, WrappedAccess, CancellationToken, Task<bool>> MayInvite { get; init; }
     /// <summary>The page has its content and nothing lies over the window.</summary>
@@ -64,7 +66,7 @@ public sealed class WrappedInvitationHost
             return;
         }
         var api = WrappedApi.For(client);
-        var access = api.Capture();
+        var access = _place.Access ?? api.Capture();
         if (!access.HasProfile || App.Services.GetService<AuthService>()?.IsViewingAs == true
             || _invitations.StateOf(access, _place.Server, year) == WrappedInvitationState.Hidden) return;
         _ = PrepareAsync(api, access, year, visit.Token);
@@ -142,6 +144,7 @@ public sealed class WrappedInvitationHost
         card.Later += overlay.Close;
         card.Watch += () =>
         {
+            if (!overlay.IsOpen || !access.IsCurrent) { overlay.Close(); return; }
             invitations.Hide(access, _place.Server, year);
             var client = App.Services.GetRequiredService<SiloApiClient>();
             // The story first, so that the page does not show between the two.

@@ -263,6 +263,16 @@ public sealed class WrappedTests
         Assert.Equal(("Glass Harbor", 0), (report.FirstTitle!.Title, report.UsualHour));
     }
 
+    [Theory]
+    [InlineData(OfficialReport)]
+    [InlineData("{\"watch_seconds\":18000}")]
+    public async Task AReportWithoutTheRequestedYearIsRefused(string answer)
+    {
+        using var server = new Server { Answer = _ => Server.Json(answer) };
+        var api = new WrappedApi(server.Client);
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GetReportAsync(api.Capture(), 2025, "UTC"));
+    }
+
     [Fact]
     public async Task AReportForAnotherProfileIsRefused()
     {

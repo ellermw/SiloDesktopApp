@@ -468,9 +468,15 @@ public sealed partial class WrappedStoryView : UserControl
         async Task RevealAsync()
         {
             var loaded = await picture.Loaded;
-            if (_retired || !ReferenceEquals(canvas, _still) || !canvas.Children.Contains(layer)) return;
+            // Only the top layer belongs to the current selection. Earlier months can finish in any order.
+            if (_retired || !ReferenceEquals(canvas, _still) || !ReferenceEquals(canvas.Children.LastOrDefault(), layer)) return;
             // A still that cannot be shown counts as none: the scene is drawn as it is without one.
-            if (!loaded) { if (scene.Body is WrappedRhythmBody { Interactive: true }) canvas.Children.Remove(layer); else Show(enter: false); return; }
+            if (!loaded)
+            {
+                if (scene.Body is WrappedRhythmBody { Interactive: true }) canvas.Children.Clear();
+                else Show(enter: false);
+                return;
+            }
             if (WrappedMotion.Enabled) image.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(WrappedMotion.Glacial) };
             image.Opacity = 1;
             Drop();

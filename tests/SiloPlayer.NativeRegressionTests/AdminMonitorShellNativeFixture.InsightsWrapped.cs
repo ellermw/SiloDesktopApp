@@ -1,13 +1,16 @@
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Core.Services.Wrapped;
 using SiloPlayer.Helpers;
 using SiloPlayer.Views.Admin;
 using SiloPlayer.Views.WrappedStory;
@@ -48,6 +51,29 @@ internal static partial class AdminMonitorShellNativeFixture
         }
         static bool Says(DependencyObject root, string text) => Descendants(root).OfType<TextBlock>().Any(block => block.Text.Contains(text, StringComparison.Ordinal));
         static void Press(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+
+        const System.Reflection.BindingFlags instance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var wrappedApi = WrappedApi.For(SiloPlayer.App.Services.GetRequiredService<SiloApiClient>());
+        WrappedInvitationPlace Invitation(AdminInsightsPage page) => (WrappedInvitationPlace)Field(Field(page, "_wrappedInvitation")!, "_place")!;
+
+        // The fixture has a plain Window. Exercise the admin part of the quiet check with the real drawer and session sheet.
+        await Resize(460);
+        var (activityPage, activityLauncher) = await OpenAsync("activity");
+        await Until(() => activityLauncher.Visibility == Visibility.Visible && Find<AdminActivityPage>(activityPage)?.RenderedSessionIds.Count > 0);
+        var shell = (AdminShellPage)frame.Content;
+        var offer = new WrappedOffer(new WrappedInvitations(wrappedApi, () => WrappedNativeFixture.Season), Invitation(activityPage).Access!, true, 2026);
+        WrappedOfferStep Look() => offer.Look(typeof(AdminShellPage).GetProperty("HasOpenMonitorOverlay", instance)!.GetValue(shell) is false);
+        Press((Button)((Grid)Field(shell, "_narrowLeft")!).Children[0]);
+        Check(Look() == WrappedOfferStep.Wait && Look() == WrappedOfferStep.Wait, "the open drawer blocks the invitation");
+        shell.TryGoBack();
+        var streams = Find<AdminActivityPage>(activityPage)!;
+        typeof(AdminActivityPage).GetMethod("ChooseLayout", instance)!.Invoke(streams, [AdminActivityLayout.Cards]);
+        Button? Detail() => Descendants(streams).OfType<Button>().FirstOrDefault(b => AutomationProperties.GetAutomationId(b)?.StartsWith("AdminActivityCardOpen:", StringComparison.Ordinal) == true);
+        await Until(() => Detail() != null);
+        Press(Detail()!);
+        Check(Look() == WrappedOfferStep.Wait && Look() == WrappedOfferStep.Wait, "an Activity session sheet blocks the invitation");
+        typeof(AdminActivityPage).GetMethod("CloseCardDetails", instance)!.Invoke(streams, [false]);
+        Check(Look() == WrappedOfferStep.Wait && Look() == WrappedOfferStep.Claim, "only two quiet looks after the sheet closes allow the claim");
 
         await Resize(1440);
         foreach (var (state, name) in new[] { ("no-breakdowns", "without breakdowns"), ("refused", "that does not allow it") })
@@ -110,6 +136,22 @@ internal static partial class AdminMonitorShellNativeFixture
         Check(filters.Tab == AdminInsightsTab.People && filters.Range == AdminInsightsRange.Custom && filters.FromDate == open.Year + "-01-01" && filters.ToDate == open.Year + "-12-31", $"the link opens the year in People ({filters.Tab}, {filters.FromDate} to {filters.ToDate})");
         await CaptureAsync(frame, "server-wrapped-people.png");
 
+        // Already on the exact target route, with an applied search and another edit awaiting debounce.
+        TextBox? Search() => Descendants(insights).OfType<TextBox>().FirstOrDefault(box => AutomationProperties.GetAutomationId(box) == "AdminInsightsPeopleSearch");
+        Search()!.Text = "alice";
+        await Until(() => Reads("search=alice") > 0);
+        Check(Reads("search=alice") > 0, "the People search was applied before opening Wrapped");
+        Press(button);
+        var searched = (WrappedStoryView)button.Overlay!.Content;
+        await WrappedNativeFixture.SettledAsync(searched);
+        searched.GoTo(1);
+        await WrappedNativeFixture.SettledAsync(searched);
+        Search()!.Text = "pending";
+        Press(Descendants(searched.Shown!).OfType<Button>().Single());
+        await Until(() => !button.Overlay.IsOpen && Search()?.Text == "");
+        await Task.Delay(600);
+        Check(Reads("search=pending") == 0 && Search()?.Text == "", "View all profiles clears the applied and pending People searches");
+
         // Retry reads only what failed.
         data.Wrapped.FailPeople = true;
         data.Calls.Clear();
@@ -146,6 +188,24 @@ internal static partial class AdminMonitorShellNativeFixture
         await CaptureAsync(empty, "server-wrapped-empty.png");
         Check(empty.Scenes.Count == 1 && Says(empty, "No recorded viewing for this year."), "a year without viewing says only that");
         button.Overlay.Close();
+
+        // Both notifications queue before the UI sees either. The original lease must not revive.
+        data.Wrapped.WatchSeconds = 3600;
+        data.Wrapped.FailPeople = true;
+        Press(button);
+        var retry = (WrappedStoryView)button.Overlay!.Content;
+        await Until(() => retry.Failed);
+        Check(retry.Failed, "the old authority has a retry screen open");
+        var previous = Invitation(insights);
+        data.Wrapped.FailPeople = false;
+        data.Wrapped.Capabilities = "full";
+        auth.SetCurrentUser(new SiloPlayer.Core.Models.Auth.UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
+        auth.SetCurrentUser(new SiloPlayer.Core.Models.Auth.UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
+        await Until(() => !button.Overlay.IsOpen && button.Visibility == Visibility.Visible);
+        Check(!WrappedOverlay.IsAnyOpen && !previous.Access!.IsCurrent, "restoring admin cannot revive an old retry or invitation");
+        var current = Invitation(insights);
+        var tell = await current.Story(wrappedApi, current.Access!).ReadAsync(2026, "UTC", default);
+        Check(tell().Any(scene => scene.Id == "topMovies"), "the refreshed invitation uses the new titles capability");
         data.Wrapped = null;
         Program.Log("PASS: SERVER_WRAPPED_COMPLETED");
     }
