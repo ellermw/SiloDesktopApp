@@ -157,8 +157,17 @@ internal static class CatchMeUpNativeFixture
             var line = (Button)page.FindName("CatchUpLine");
             await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1, "The series page has no offer line.");
             await NoDialogAsync(page);
+            var trail = new List<string>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            void Follow(object? sender, Microsoft.UI.Xaml.Input.FocusManagerGotFocusEventArgs args)
+            {
+                var held = args.NewFocusedElement as FrameworkElement;
+                trail.Add($"+{clock.ElapsedMilliseconds} {held?.GetType().Name} {(held == null ? "" : AutomationProperties.GetAutomationId(held))} {(held as Control)?.FocusState}");
+            }
+            Microsoft.UI.Xaml.Input.FocusManager.GotFocus += Follow;
             Invoke(line);
             var dialog = await DialogAsync(page);
+            trail.Add($"+{clock.ElapsedMilliseconds} dialog loaded");
             var previously = () => Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpPreviously");
             var current = () => Arrivals(Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpCurrent")).Single();
             await Until(() => Flag(previously(), "Waiting") && Flag(current(), "Waiting") && Number(previously(), "WaitOpacity") > .99
@@ -181,7 +190,14 @@ internal static class CatchMeUpNativeFixture
                 var held = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot) as FrameworkElement;
                 return held == null ? "nothing" : $"{held.GetType().Name} {AutomationProperties.GetAutomationId(held)} {held.Name}";
             }
-            await Until(() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), play), "Focus did not start on Play: " + Focused());
+            try { await Until(() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), play), "Focus did not start on Play: " + Focused()); }
+            catch (InvalidOperationException error)
+            {
+                var took = ((Control)play).Focus(FocusState.Programmatic);
+                await Task.Delay(100);
+                throw new InvalidOperationException($"{error.Message}; Play takes focus={took}, then {Focused()}; trail: {string.Join(" | ", trail)}");
+            }
+            finally { Microsoft.UI.Xaml.Input.FocusManager.GotFocus -= Follow; }
             var frame = (surface.ActualWidth, surface.ActualHeight, Bounds(play, surface));
             var standing = () => Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpCurrent");
             var from = Bounds(standing(), surface).Y;
