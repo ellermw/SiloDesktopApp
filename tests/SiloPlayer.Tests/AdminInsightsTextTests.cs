@@ -20,14 +20,14 @@ public sealed class AdminInsightsTextTests
     [Fact]
     public void EveryNewKeyIsCarriedByTheCatalogOfItsDomain()
     {
-        Assert.Equal(534, AdminInsightsTextKeys.AdminText.Length + AdminInsightsTextKeys.Dashboard.Length + AdminInsightsTextKeys.History.Length + AdminInsightsTextKeys.Insights.Length);
+        Assert.Equal(557, AdminInsightsTextKeys.AdminText.Length + AdminInsightsTextKeys.Dashboard.Length + AdminInsightsTextKeys.History.Length + AdminInsightsTextKeys.Insights.Length);
         Assert.All(AdminInsightsTextKeys.AdminText, key => Assert.True(AdminText.Has(key), key));
         Assert.All(AdminInsightsTextKeys.Dashboard, key => Assert.True(DashboardText.Has(key), key));
         Assert.All(AdminInsightsTextKeys.History, key => Assert.True(AdminPlaybackAuditText.Has(key), key));
         Assert.All(AdminInsightsTextKeys.Insights, key => Assert.True(AdminInsightsText.Has(key), key));
         // The Insights catalog holds exactly its own keys, so nothing is carried twice.
         Assert.Equal(AdminInsightsTextKeys.Insights.Order(StringComparer.Ordinal), AdminInsightsText.Keys.Order(StringComparer.Ordinal));
-        Assert.Equal(432, AdminInsightsText.Keys.Count);
+        Assert.Equal(455, AdminInsightsText.Keys.Count);
         Assert.Empty(AdminInsightsTextKeys.Insights.Where(AdminText.Has));
         Assert.Empty(AdminInsightsTextKeys.Insights.Where(DashboardText.Has));
         Assert.Empty(AdminInsightsTextKeys.Insights.Where(AdminPlaybackAuditText.Has));

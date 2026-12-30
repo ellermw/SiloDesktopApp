@@ -11,6 +11,9 @@ namespace SiloPlayer.Views.WrappedStory;
 /// <summary>What the seasonal card says, worded when it is drawn.</summary>
 public sealed record WrappedInvitationText(string Title, string Description, string Watch)
 {
+    public static WrappedInvitationText Server(int year) => new(Core.Services.Admin.AdminInsightsText.T("web.admin.insights.wrapped.inviteTitle", ("year", WrappedFormat.Number(year))),
+        Core.Services.Admin.AdminInsightsText.T("web.admin.insights.wrapped.inviteDescription"), Core.Services.Admin.AdminInsightsText.T("web.admin.insights.wrapped.inviteWatch"));
+
     public static WrappedInvitationText Personal(int year)
     {
         var label = WrappedFormat.Number(year);

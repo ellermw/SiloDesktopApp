@@ -950,6 +950,16 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ProfileMenuNavigationNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "wrapped")
+            {
+                await WrappedNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "wrapped-shell")
+            {
+                await ProfileMenuNavigationNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "catch-me-up")
             {
                 await CatchMeUpNativeFixture.RunAsync(parent);
@@ -1701,6 +1711,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-monitor-logs")
             {
                 await AdminMonitorLogsNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "server-wrapped")
+            {
+                Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "insights-wrapped");
+                await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-insights-problems")

@@ -21,6 +21,8 @@ namespace SiloPlayer.Views.WrappedStory;
 public abstract class WrappedStorySource
 {
     public abstract string Title { get; }
+    /// <summary>Shows the profiles behind a year outside the story, which closes for it; null where there are none to show.</summary>
+    public virtual Action<int>? OpenPeople => null;
     /// <summary>Reads one year. What comes back words its scenes, again when the interface language changes.</summary>
     public abstract Task<Func<IReadOnlyList<WrappedScene>>> ReadAsync(int year, string tz, CancellationToken ct);
 
@@ -384,6 +386,7 @@ public sealed partial class WrappedStoryView : UserControl
     private WrappedSceneFactory Factory(WrappedMetrics m, bool enter, WrappedScene? scene) => new(m, _artwork, enter, _memory)
     {
         Finale = Finale,
+        OpenPeople = _source.OpenPeople is { } open ? () => { var year = Year; _close(); open(year); } : null,
         // The month's own still lies behind the months.
         ShowStill = url => { if (scene != null && _still != null) SetStill(_artwork.Get(url, StillWidth(m)), m, scene, fade: true); },
     };

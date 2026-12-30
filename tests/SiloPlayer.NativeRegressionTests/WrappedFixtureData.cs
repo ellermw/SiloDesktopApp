@@ -80,6 +80,7 @@ internal static class WrappedFixtureData
         internal string? Capabilities = """{"revision":"1","state":"available","allowed":true,"invitations":true}""";
         internal string Invitation = "prompt";
         internal bool Introduced = true, FailReport;
+        internal int? ReportYear;
         internal TaskCompletionSource? HoldReport, HoldClaim;
         internal int Count(string start) => Requests.Count(request => request.StartsWith(start, StringComparison.Ordinal));
         internal string[] Claims => [.. Requests.Where(request => request.StartsWith("POST /api/v2/history/wrapped/invitation", StringComparison.Ordinal))];
@@ -108,8 +109,8 @@ internal static class WrappedFixtureData
             }
             if (HoldReport is { } hold) await hold.Task.ConfigureAwait(false);
             if (FailReport) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"status\":503}", Encoding.UTF8, "application/json") };
-            var year = request.RequestUri.Query.TrimStart('?').Split('&').Single(field => field.StartsWith("year=", StringComparison.Ordinal));
-            return Json(Report(Tells, int.Parse(year[5..], System.Globalization.CultureInfo.InvariantCulture)));
+            var year = request.RequestUri.Query.TrimStart('?').Split('&').Single(part => part.StartsWith("year=", StringComparison.Ordinal));
+            return Json(Report(Tells, ReportYear ?? int.Parse(year.AsSpan(5), System.Globalization.CultureInfo.InvariantCulture)));
         }
 
         private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };

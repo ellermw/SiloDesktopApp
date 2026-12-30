@@ -398,6 +398,12 @@ internal static class WrappedNativeFixture
             Check(story.Failed && Says(story, "Couldn\u2019t load Wrapped.") && wire.Count("GET /api/v2/history/wrapped?year=2025") == 1, "a failed year says so and is not read again by itself.");
             await MediaParityNativeFixture.CaptureAsync(story, "wrapped-failed.png");
             wire.FailReport = false;
+            wire.ReportYear = 2026;
+            Invoke(All<Button>(story.Shown!).Single());
+            await story.Reading;
+            await Until(() => story.Shown is { IsLoaded: true }, "the year mismatch retry");
+            Check(story.Failed && story.Scenes.Count == 0 && Says(story, "Couldn\u2019t load Wrapped."), "another year's report cannot produce scenes or a ticket.");
+            wire.ReportYear = null;
             Invoke(All<Button>(story.Shown!).Single());
             await SettledAsync(story);
             Check(!story.Failed && story.Year == 2025 && story.Scenes.Count > 1 && story.Scenes[^1].Body is WrappedFinaleBody { Card.Year: 2025 }, "Retry reads the year.");
@@ -431,6 +437,16 @@ internal static class WrappedNativeFixture
             auth.SelectProfile("somebody-else");
             await Until(() => !overlay.IsOpen, "the closed story");
             Check(!WrappedOverlay.IsAnyOpen, "another profile closes the story.");
+
+            auth.SelectProfile("viewer", "pin-proof");
+            await launcher.OfferAsync();
+            Invoke(launcher);
+            var pinOverlay = launcher.Overlay!;
+            await SettledAsync((WrappedStoryView)pinOverlay.Content);
+            var context = client.CaptureContext();
+            auth.HandleProfileVerificationRequired(new(context.AuthenticationGeneration, context.RequestContextGeneration, context.ProfileId));
+            await Until(() => !WrappedOverlay.IsAnyOpen, "PIN verification closes the story");
+            Check(!pinOverlay.IsOpen && auth.SelectedProfileId == null, "the PIN picker is not covered by the retired profile's story.");
 
             var generation = auth.SetTokens("admin", "admin-refresh", 3600);
             auth.SetCurrentUser(new() { Id = "admin", Role = "admin" });
@@ -714,6 +730,6 @@ internal static class WrappedNativeFixture
 
     [DllImport("user32.dll")] private static extern nint GetFocus();
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint which);
-    [DllImport("user32.dll")] private static extern nint SetActiveWindow(nint window);
+    [DllImport("user32.dll")] private static extern bool SetActiveWindow(nint window);
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint window, uint message, nuint key, nint position);
 }

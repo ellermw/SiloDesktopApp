@@ -27,6 +27,11 @@ public sealed record WrappedRhythmBody(string Heading, IReadOnlyList<WrappedMont
 public sealed record WrappedHabitsBody(string Heading, IReadOnlyList<WrappedHabit> Habits) : WrappedBody(Heading);
 public sealed record WrappedStyleBody(string Heading, string Name, string Proof, string Tease, IReadOnlyList<WrappedTitle> Wall) : WrappedBody(Heading);
 public sealed record WrappedFinaleBody(string Heading, WrappedCard Card) : WrappedBody(Heading);
+public sealed record WrappedPerson(string Name, string Account, string Time);
+/// <summary>The server's most active profiles, with the way to all of them.</summary>
+public sealed record WrappedAudienceBody(string Heading, IReadOnlyList<WrappedPerson> People, string Link) : WrappedBody(Heading);
+/// <summary>One large fact and what is to be said about it.</summary>
+public sealed record WrappedStatementBody(string Heading, string Stat, string? Line, string? Note) : WrappedBody(Heading);
 
 /// <param name="Id">The official scene name, which its colours and layout go by.</param>
 /// <param name="Backdrop">A still that belongs to the fact on the scene; null leaves it out.</param>

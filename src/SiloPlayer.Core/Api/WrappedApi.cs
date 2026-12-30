@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Wrapped;
 
 namespace SiloPlayer.Core.Api;
@@ -16,17 +17,19 @@ public sealed class WrappedAccess
 {
     private readonly SiloApiClient _client;
     private readonly (ApiIdentityContext Identity, long AccessGeneration, string? Proof) _authority;
+    private readonly MonitorAuthorityLease? _lease;
 
-    internal WrappedAccess(SiloApiClient client)
+    internal WrappedAccess(SiloApiClient client, MonitorAuthorityLease? authority = null)
     {
         _client = client;
+        _lease = authority;
         _authority = client.CaptureWrappedAuthority();
     }
 
     public ApiIdentityContext Identity => _authority.Identity;
     public bool HasProfile => !string.IsNullOrEmpty(Identity.ProfileId);
-    public bool IsCurrent => _client.CaptureWrappedAuthority() == _authority;
-    internal bool SameOwner(WrappedAccess other) => _client == other._client && _authority == other._authority;
+    public bool IsCurrent => _lease?.IsCurrent != false && _client.CaptureWrappedAuthority() == _authority;
+    internal bool SameOwner(WrappedAccess other) => _client == other._client && _authority == other._authority && ReferenceEquals(_lease, other._lease);
     internal bool SameProfileGrant
     {
         get
@@ -62,6 +65,7 @@ public sealed class WrappedApi(SiloApiClient client, Func<DateTimeOffset>? now =
     public static WrappedApi For(SiloApiClient client) => Instances.GetValue(client, static value => new WrappedApi(value));
 
     public WrappedAccess Capture() => new(client);
+    public WrappedAccess Capture(MonitorAuthorityLease authority) => new(client, authority);
 
     /// <summary>
     /// What this profile may open. A server without Wrapped, or one that does not answer, offers nothing, which is not an error;

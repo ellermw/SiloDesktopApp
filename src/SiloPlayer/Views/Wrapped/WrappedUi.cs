@@ -28,6 +28,7 @@ internal static class WrappedUi
     private const string ReplayIcon = "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5";
     private const string DownloadIcon = "M12 15V3 M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5";
     private const string PlayIcon = "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z";
+    private const string OutIcon = "M7 7h10v10 M7 17 17 7";
     internal const string ClapperIcon = "m12.296 3.464 3.02 3.956 M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M6.18 5.276l3.1 3.899";
 
     internal static Color Rgb(uint value, byte alpha = 255) => Color.FromArgb(alpha, (byte)(value >> 16), (byte)(value >> 8), (byte)value);
@@ -104,13 +105,13 @@ internal static class WrappedUi
     {
         var path = WebUiIcon.CreatePath(name switch
         {
-            "x" => XIcon, "left" => LeftIcon, "right" => RightIcon, "replay" => ReplayIcon, "download" => DownloadIcon, "play" => PlayIcon, _ => ClapperIcon,
+            "x" => XIcon, "left" => LeftIcon, "right" => RightIcon, "replay" => ReplayIcon, "download" => DownloadIcon, "play" => PlayIcon, "out" => OutIcon, _ => ClapperIcon,
         });
         path.Stroke = brush;
         path.StrokeThickness = stroke;
         if (filled) path.Fill = brush;
         // Only what points along the reading turns with it.
-        var direction = name is "left" or "right" or "replay" && AppStrings.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        var direction = name is "left" or "right" or "replay" or "out" && AppStrings.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         return new Viewbox { Width = size, Height = size, IsHitTestVisible = false, FlowDirection = direction, Child = new Canvas { Width = 24, Height = 24, Children = { path } } };
     }
 

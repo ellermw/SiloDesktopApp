@@ -317,6 +317,8 @@ public sealed partial class AdminShellPage : Page
 
     /// <summary>Back within admin pages first (Alt+Left, mouse back, gamepad B).</summary>
     internal Grid MonitorOverlayRoot => _root;
+    internal bool HasOpenMonitorOverlay => _drawerLayer.Visibility == Visibility.Visible ||
+        MonitorOverlayRoot.Children.OfType<LogsDetailSheet>().Any(sheet => sheet.Visibility == Visibility.Visible);
     private AdminLoggingSettingsPage? _loggingHealthSource;
     private bool _loggingRestartObserved;
 

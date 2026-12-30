@@ -88,6 +88,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         _refresh = ActionButton("web.admin.insights.filter.refresh", "refresh-cw", "AdminInsightsRefresh");
         _refresh.MinWidth = 120;
         _refresh.Click += (_, _) => _ = RefreshAsync();
+        actions.Children.Add(_wrapped);
         actions.Children.Add(history);
         actions.Children.Add(_reset);
         actions.Children.Add(_refresh);
@@ -162,10 +163,14 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         CloseDetailSheet(restoreFocus: false);
     }
 
-    internal void ReplaceLocation(AdminRouteRequest request)
+    internal void ReplaceLocation(AdminRouteRequest request) => ReplaceLocationCore(request, remountTab: false);
+
+    private void ReplaceLocationCore(AdminRouteRequest request, bool remountTab)
     {
-        if (!_active || request.Route != AdminRoute.Insights || request.Equals(Location)) return;
+        if (!_active || request.Route != AdminRoute.Insights || (!remountTab && request.Equals(Location))) return;
         if (!AdminShellPage.TryReplace(this, request)) return;
+        // The Wrapped audience link clears even a pending People search, which isn't in the URL.
+        if (remountTab) LeaveTab();
         RememberProblems(request);
         Location = request;
         RenderLocation();
