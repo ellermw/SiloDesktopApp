@@ -176,6 +176,12 @@ internal static class CatchMeUpNativeFixture
                 animations ? "No light sweeps the waiting line." : "The waiting line sweeps with animations off.");
             var surface = Surface(dialog);
             var play = (FrameworkElement)ById(dialog, "catch-up-play");
+            string Focused()
+            {
+                var held = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot) as FrameworkElement;
+                return held == null ? "nothing" : $"{held.GetType().Name} {AutomationProperties.GetAutomationId(held)} {held.Name}";
+            }
+            await Until(() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), play), "Focus did not start on Play: " + Focused());
             var frame = (surface.ActualWidth, surface.ActualHeight, Bounds(play, surface));
             var standing = () => Descendants<FrameworkElement>(dialog).Single(element => element.Name == "CatchUpCurrent");
             var from = Bounds(standing(), surface).Y;
@@ -217,7 +223,7 @@ internal static class CatchMeUpNativeFixture
             Check(Math.Abs(resumed - Bounds(Stops(dialog)[^1], surface).Bottom) < 1 && Math.Abs(Bounds(standing(), surface).Y - from) > 20,
                 $"The episode Play resumes does not stand under the arrived recap: {from} then {Bounds(standing(), surface).Y}.");
             Check(glided == animations, animations ? "The episode Play resumes jumped to its place." : "The episode Play resumes glided with animations off.");
-            Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), play), "Play lost the focus.");
+            Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), play), "Play lost the focus to " + Focused());
             await MediaParityNativeFixture.CaptureAsync(surface, $"catch-up-arrived-{tag}.png");
 
             // The same text again plays nothing again, and keeps its rows.
