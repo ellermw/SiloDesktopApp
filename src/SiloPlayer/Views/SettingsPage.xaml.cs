@@ -3518,18 +3518,25 @@ _webhookPlexAuthCts?.Cancel();
         }
         var info = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         var title = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 4 };
+        var serverTitle = SectionTitles.IsServerTitle(section);
+        title.Children.Add(new TextBlock
+        {
+            Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = serverTitle ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            MaxLines = serverTitle ? SectionTitles.WrappedLines : 1,
+        });
         if (section.Hidden)
         {
             var page = CurrentHomePageName();
             var pageKind = ViewModel.SelectedScope == "home" || page == "Home" ? "home" : "library";
             var sentence = page == null ? "· " + L("web.home.rows.sections.hidden", "Hidden")
                 : AppStrings.Get("web.home.rows.describe.collapsedProfile", Args(("page_kind", pageKind), ("page", page)));
-            var heading = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap };
-            heading.Inlines.Add(new Run { Text = section.DisplayTitle, FontWeight = FontWeights.SemiBold });
-            heading.Inlines.Add(new Run { Text = " " + sentence, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
-            title.Children.Add(heading);
+            title.Children.Add(new TextBlock
+            {
+                Text = sentence, FontSize = 14, TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
+            });
         }
-        else title.Children.Add(new TextBlock { Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         if (section.Featured) title.Children.Add(BuildHomeSectionBadge(L("web.home.rows.line.heroBanner", "Hero banner"), true));
         // Official #4702: every row says whose it is, the server's or this profile's own.
         title.Children.Add(SiloPlayer.Controls.RowOriginBadge.Create(SiloPlayer.Core.Services.HomeRowCollections.OriginOf(section.IsCustom)));
