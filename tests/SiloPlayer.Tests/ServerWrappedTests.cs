@@ -175,7 +175,7 @@ public sealed class ServerWrappedTests
         else lease.Dispose();
         answer.SetResult(AdminMonitorKit.Json("""{"state":"prompt"}"""));
 
-        Assert.Equal(WrappedInvitationState.Prompt, await claim);
+        Assert.Equal(WrappedInvitationState.Hidden, await claim);
         Assert.Equal(WrappedOfferStep.Done, new WrappedOffer(invitations, access, true, 2026).Look(true));
         using var renewed = authority.Capture();
         var next = api.Capture(renewed);

@@ -130,7 +130,7 @@ internal static partial class AdminMonitorShellNativeFixture
         open.GoTo(1);
         await WrappedNativeFixture.SettledAsync(open);
         Press(Descendants(open.Shown!).OfType<Button>().Single());
-        await Until(() => !button.Overlay.IsOpen);
+        await Until(() => button.Overlay is null);
         await Task.Delay(600);
         var filters = insights.Filters;
         Check(filters.Tab == AdminInsightsTab.People && filters.Range == AdminInsightsRange.Custom && filters.FromDate == open.Year + "-01-01" && filters.ToDate == open.Year + "-12-31", $"the link opens the year in People ({filters.Tab}, {filters.FromDate} to {filters.ToDate})");
@@ -148,7 +148,7 @@ internal static partial class AdminMonitorShellNativeFixture
         await WrappedNativeFixture.SettledAsync(searched);
         Search()!.Text = "pending";
         Press(Descendants(searched.Shown!).OfType<Button>().Single());
-        await Until(() => !button.Overlay.IsOpen && Search()?.Text == "");
+        await Until(() => button.Overlay is null && Search()?.Text == "");
         await Task.Delay(600);
         Check(Reads("search=pending") == 0 && Search()?.Text == "", "View all profiles clears the applied and pending People searches");
 
@@ -168,7 +168,7 @@ internal static partial class AdminMonitorShellNativeFixture
 
         // Another account role ends the story with the page.
         auth.SetCurrentUser(new SiloPlayer.Core.Models.Auth.UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
-        await Until(() => !button.Overlay.IsOpen);
+        await Until(() => button.Overlay is null);
         Check(!WrappedOverlay.IsAnyOpen, "an account that is no administrator any more loses the story");
         auth.SetCurrentUser(new SiloPlayer.Core.Models.Auth.UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
 
@@ -201,7 +201,7 @@ internal static partial class AdminMonitorShellNativeFixture
         data.Wrapped.Capabilities = "full";
         auth.SetCurrentUser(new SiloPlayer.Core.Models.Auth.UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
         auth.SetCurrentUser(new SiloPlayer.Core.Models.Auth.UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
-        await Until(() => !button.Overlay.IsOpen && button.Visibility == Visibility.Visible);
+        await Until(() => button.Overlay is null && button.Visibility == Visibility.Visible);
         Check(!WrappedOverlay.IsAnyOpen && !previous.Access!.IsCurrent, "restoring admin cannot revive an old retry or invitation");
         var current = Invitation(insights);
         var tell = await current.Story(wrappedApi, current.Access!).ReadAsync(2026, "UTC", default);
