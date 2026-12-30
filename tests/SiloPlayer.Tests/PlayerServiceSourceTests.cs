@@ -1565,7 +1565,8 @@ public sealed class PlayerServiceSourceTests
             "Services",
             "PlayerService.cs"));
 
-        Assert.Contains("Title = watchDetail.SeriesTitle ?? watchDetail.Title;", source, StringComparison.Ordinal);
+        // Without a series title an untitled episode is named in the viewer's language (official #7242).
+        Assert.Contains("Title = watchDetail.SeriesTitle ?? EpisodeLabels.Name(watchDetail.EpisodeNumber, watchDetail.Title);", source, StringComparison.Ordinal);
         // The subtitle formatter receives both the numbered fallback and the optional air-date fields.
         Assert.Contains("_hudEpisode = (watchDetail.SeasonNumber.Value, watchDetail.EpisodeNumber.Value, watchDetail.Title,\n                watchDetail.EpisodeLabels, watchDetail.AirDate);",
             source.Replace("\r\n", "\n"), StringComparison.Ordinal);
