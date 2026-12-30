@@ -632,9 +632,10 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
                 break;
             }
             catch { /* swallow; reconnect with backoff */ }
+            if (!IsCurrentOwner(owner)) break;
             // 4002 credential_invalid: the sign-in, account or profile behind this room connection is
             // gone, so it must not mint another ticket with it (official socket_close.go).
-            if (!IsCurrentOwner(owner) || SiloPlayer.Core.Services.RealtimeCloseCodes.EndsCredential(closeCode)) break;
+            if (SiloPlayer.Core.Services.RealtimeCloseCodes.EndsCredential(closeCode)) break;
             backoffMs = SiloPlayer.Core.Services.ReconnectBackoff.AfterConnection(backoffMs, 500,
                 connectedAt is { } openedAt ? System.Diagnostics.Stopwatch.GetElapsedTime(openedAt) : TimeSpan.Zero);
             // 4004 authority_unavailable: the server could not recheck the credential; back off.
