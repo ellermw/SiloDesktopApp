@@ -97,6 +97,41 @@ window.runReaderChecks = async function(fixtureRoot) {
     check(pdf.location.startsWith('epubcfi(')||pdf.location.startsWith('fraction:'),'PDF emits shared location');
     await reader.chapter(0);const pdfOk=await reader.go(pdf.location);await settle();check(reader.snapshot().index===2,'PDF bookmark restores page three '+JSON.stringify({pdf,pdfOk,current:reader.snapshot()}));
     reader.close();await reader.open({url:fixtureRoot+'/four-pages.pdf',format:'pdf',location:pdf.location,settings:{spread:'none'}});await settle();check(reader.snapshot().index===2,'PDF reopen resumes page three');
+    // Highlights are drawn when a section's overlay appears, and only in the format they were made in.
+    const marks=index=>view().renderer.getContents().find(item=>item.index===index)?.overlayer?.element.children.length??-1;
+    const highlighted=async metadata=>{
+        await reader.open({...options,fileFormat:'epub',annotations:metadata===undefined?[]:[{kind:'highlight',cfiRange:annotation.cfi,color:'#facc15',metadata}]});
+        await reader.chapter(0);await settle();await reader.chapter(1);await settle();
+        return marks(1);
+    };
+    const unmarked=await highlighted(undefined);
+    check(await highlighted({format:'epub'})>unmarked,'a highlight of this format is drawn after a chapter change');
+    check(await highlighted(null)>unmarked,'a highlight saved without a format is drawn');
+    check(await highlighted({format:'pdf'})===unmarked,'a highlight of another format is not drawn');
+    // A file that cannot follow the saved location opens at its fraction and stays "at opening" until the reader moves.
+    const atOpening=()=>reader.snapshot().atOpening;
+    await reader.open({...options,fallback:.5});await settle();
+    check(reader.snapshot().index===1&&atOpening()===true,'another file opens at the saved fraction');
+    reader.appearance({flow:'scrolled',spread:'none',fontSize:150});await settle();await settle();
+    check(atOpening()===true,'a layout change is not a move '+JSON.stringify(reader.snapshot()));
+    await reader.next();await settle();await settle();
+    check(atOpening()===false,'turning a page is a move');
+    await reader.open({...options,location:'page:9',progress:.5,fallback:.5});await settle();
+    check(reader.snapshot()?.index===1&&atOpening()===true,"another client's location opens at the saved fraction");
+    await reader.open({...options,location:cfi,progress:.5,fallback:.5});await settle();
+    check(atOpening()===false,'an exact place is not approximate');
+    await reader.open({...options,fallback:0});await settle();
+    check(reader.snapshot().index===0&&atOpening()===true,'a finished book not yet shown opens at the start without saving');
+    await reader.chapter(1);await settle();
+    check(atOpening()===false,'a chapter choice is a move');
+    for(const flow of ['paginated','scrolled']) {
+        await reader.open({url:fixtureRoot+'/four-pages.pdf',format:'pdf',fallback:.5,settings:{flow,spread:'none'}});await settle();await settle();await settle();
+        check(atOpening()===true,flow+' PDF opening reports are not a move '+JSON.stringify(reader.snapshot()));
+        reader.appearance({flow,spread:'none',margin:8});await settle();await settle();
+        check(atOpening()===true,flow+' PDF layout change is not a move '+JSON.stringify(reader.snapshot()));
+        await reader.chapter(0);await settle();await settle();
+        check(atOpening()===false,flow+' PDF page choice is a move '+JSON.stringify(reader.snapshot()));
+    }
     reader.close();
     return {epubCfi:cfi,annotationCfi:annotation.cfi,pdfLocation:pdf.location,pdfProgress:pdf.progress,checks};
 };

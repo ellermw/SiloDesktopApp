@@ -86,6 +86,7 @@ internal static class ReaderInteropFixture
             parent.Children.Remove(web);
         }
         await RunPageWiringAsync(parent, fixtureDirectory);
+        await RunPlaceAsync(parent, fixtureDirectory);
     }
 
     // This gate exercises chrome and real native input only. It does not open a
@@ -494,6 +495,138 @@ internal static class ReaderInteropFixture
             if (page != null) parent.Children.Remove(page);
             serviceField.SetValue(null, originalServices);
         }
+    }
+
+    // A book with two files, through the page's own navigation: the file holding the saved place opens, another
+    // file opens near that place, and nothing is saved over it until the reader moves.
+    private static async Task RunPlaceAsync(StackPanel parent, string fixtures)
+    {
+        var serviceField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var originalServices = serviceField.GetValue(null);
+        var variables = new[] { "SILOPLAYER_READER_WEBVIEW_DIRECTORY", "SILOPLAYER_READER_CACHE_DIRECTORY" };
+        var previous = variables.Select(Environment.GetEnvironmentVariable).ToArray();
+        Environment.SetEnvironmentVariable(variables[0], Path.Combine(Program.ResultDirectory, "reader-place-webview"));
+        Environment.SetEnvironmentVariable(variables[1], Path.Combine(Program.ResultDirectory, "reader-place-cache"));
+        using var handler = new PlaceHandler(fixtures);
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://reader-place.invalid");
+        client.SetProfile("reader-place");
+        using var services = new ServiceCollection().AddSingleton(new EbooksApi(client)).AddSingleton(new CatalogApi(client)).AddSingleton(new ToastService()).BuildServiceProvider();
+        serviceField.SetValue(null, services);
+        var frame = new Frame { Width = 1100, Height = 740 };
+        parent.Children.Add(frame);
+        EbookReaderPage? page = null;
+        try
+        {
+            frame.Navigate(typeof(EbookReaderPage), "fixture-book");
+            page = (EbookReaderPage)frame.Content;
+            Set(page, "_readerSettingsDirectory", Path.Combine(Program.ResultDirectory, "reader-place-settings"));
+            handler.Item.SetResult();
+            var web = (WebView2)page.FindName("ReaderWebView");
+            var files = (ComboBox)page.FindName("FileSelector");
+            var highlight = (Button)page.FindName("HighlightButton");
+            async Task OpenedAsync(int file) => await WaitAsync(() => (int)Get(page, "_fileId")! == file && (bool)Get(page, "_rendererReady")! && Get(page, "_sharedLocation") != null,
+                $"Reader did not open file {file}.");
+            async Task<int> SaveAsync()
+            {
+                await Task.Delay(1200);
+                await (Task)Call(page, "ReadScrollFractionAsync")!;
+                await (Task)Call(page, "SaveProgressAsync")!;
+                return handler.Writes.Count;
+            }
+            void Choose(int file) => files.SelectedItem = files.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, file));
+
+            await OpenedAsync(43);
+            Program.Log($"TRACE reader place: opened file 43 at section {Get(page, "_chapterIndex")}, approximate={Get(page, "_openedApproximately")}.");
+            if (!(bool)Get(page, "_openedApproximately")! || (int)Get(page, "_chapterIndex")! < 1)
+                throw new InvalidOperationException("A saved page:9 place did not open its own file at the saved fraction.");
+            if (await SaveAsync() != 0) throw new InvalidOperationException("An approximately opened place replaced the saved one.");
+
+            await web.ExecuteScriptAsync("chrome.webview.postMessage(JSON.stringify({type:'selection',hostGeneration:" + Get(page, "_openGeneration") + ",text:'Selected'}))");
+            await WaitAsync(() => highlight.IsEnabled, "Highlight did not follow the selection.");
+            Choose(42);
+            await WaitAsync(() => !highlight.IsEnabled, "A file switch kept Highlight enabled for the old selection.");
+            await OpenedAsync(42);
+            if (highlight.IsEnabled || !(bool)Get(page, "_openedApproximately")! || (int)Get(page, "_chapterIndex")! != 1)
+                throw new InvalidOperationException("The other file did not open at the saved fraction.");
+            if (await SaveAsync() != 0) throw new InvalidOperationException("Switching files without moving saved progress.");
+
+            await web.ExecuteScriptAsync("(()=>{const {doc}=document.querySelector('foliate-view').renderer.getContents().find(item=>item.index===1);const range=doc.createRange();range.selectNodeContents(doc.getElementById('p50'));const selection=doc.getSelection();selection.removeAllRanges();selection.addRange(range);})()");
+            Call(page, "Highlight_Click", null, new RoutedEventArgs());
+            await WaitAsync(() => handler.Highlights.Count == 1, "The highlight was not sent.");
+            using (var sent = JsonDocument.Parse(handler.Highlights[0]))
+                if (sent.RootElement.GetProperty("metadata").GetProperty("format").GetString() != "epub")
+                    throw new InvalidOperationException("The highlight did not record its format: " + handler.Highlights[0]);
+
+            Call(page, "Next_Click", page, new RoutedEventArgs());
+            await WaitAsync(() => !(bool)Get(page, "_openedApproximately")!, "A page turn was not treated as a move.");
+            if (await SaveAsync() != 1 || handler.Writes[0].FileId != 42)
+                throw new InvalidOperationException("The place was not saved after the reader moved.");
+            var saved = handler.Writes[0].Progress;
+
+            Choose(43);
+            await OpenedAsync(43);
+            var writes = await SaveAsync();
+            if (!(bool)Get(page, "_openedApproximately")! || handler.Writes.Any(write => write.FileId != 42) || Math.Abs(handler.Writes[^1].Progress - saved) > .001)
+                throw new InvalidOperationException($"Returning to the other file without moving overwrote the saved place ({writes} writes).");
+            Program.Log($"PASS: reader place: the saved file opens without a file in the link, page:9 and the other file open by fraction, {writes} writes came only from the moved file, highlights record epub and a switch clears the selection.");
+        }
+        finally
+        {
+            if (page != null)
+            {
+                Set(page, "_leaving", true);
+                ((DispatcherTimer)Get(page, "_progressTimer")!).Stop();
+                ((DispatcherTimer)Get(page, "_contextTimer")!).Stop();
+                ((WebView2)page.FindName("ReaderWebView")).Close();
+            }
+            parent.Children.Remove(frame);
+            serviceField.SetValue(null, originalServices);
+            for (var index = 0; index < variables.Length; index++) Environment.SetEnvironmentVariable(variables[index], previous[index]);
+        }
+    }
+
+    private sealed class PlaceHandler(string fixtures) : HttpMessageHandler
+    {
+        internal readonly TaskCompletionSource Item = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly List<EbookReaderProgressInput> Writes = [];
+        internal readonly List<string> Highlights = [];
+        private string _progress = """{"file_id":"43","location":"page:9","progress":0.5}""";
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.StartsWith("/api/v2/catalog/items/", StringComparison.Ordinal))
+            {
+                await Item.Task.WaitAsync(cancellationToken);
+                return Json("""{"content_id":"fixture-book","type":"ebook","title":"Two formats","versions":[{"file_id":"42","file_name":"fixture.epub","container":"epub"},{"file_id":"43","file_name":"fixture.pdf","container":"pdf"}]}""");
+            }
+            if (path.EndsWith("/read", StringComparison.Ordinal))
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(await File.ReadAllBytesAsync(Path.Combine(fixtures, path.Contains("/files/43/") ? "four-pages.pdf" : "unequal.epub"), cancellationToken)) };
+            if (path.EndsWith("/reader-config", StringComparison.Ordinal))
+            {
+                var response = Json("""{"content_id":"fixture-book","config":{}}""");
+                response.Headers.ETag = new("\"place-config\"");
+                return response;
+            }
+            if (path.EndsWith("/progress", StringComparison.Ordinal))
+            {
+                if (request.Method == HttpMethod.Put)
+                {
+                    _progress = await request.Content!.ReadAsStringAsync(cancellationToken);
+                    Writes.Add(JsonSerializer.Deserialize<EbookReaderProgressInput>(_progress, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString })!);
+                }
+                return Json("{\"progress\":" + _progress + "}");
+            }
+            if (path.EndsWith("/annotations", StringComparison.Ordinal))
+            {
+                if (request.Method != HttpMethod.Post) return Json("""{"items":[],"page":{"has_more":false}}""");
+                Highlights.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return Json("""{"id":"h1","kind":"highlight","etag":"\"h1\""}""");
+            }
+            return Json("""{"items":[]}""");
+        }
+        private static HttpResponseMessage Json(string value) => new(HttpStatusCode.OK) { Content = new StringContent(value, Encoding.UTF8, "application/json") };
     }
 
     private static byte[] WithActualTableOfContents(byte[] source)
