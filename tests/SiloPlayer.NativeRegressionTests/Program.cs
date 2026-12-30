@@ -529,6 +529,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ActualTransportReloadNativeFixture.VerifyAbandonedHlsRequestAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-first-picture")
+            {
+                await LiveTvFirstPictureNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-playback")
             {
                 await LiveTvPlaybackNativeFixture.RunAsync();
