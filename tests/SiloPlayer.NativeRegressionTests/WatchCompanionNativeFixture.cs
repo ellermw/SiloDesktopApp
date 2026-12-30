@@ -374,8 +374,42 @@ internal static class WatchCompanionNativeFixture
             // A window that goes while a recap is still being written leaves nothing running behind it.
             setting.SetValue(null, true);
             await stage.PlayAtAsync(at);
+            server.Sections = _ => Server.Make(Server.State("preparing"), Server.State("preparing"), earlier: true);
+            stage.Session.Reload();
+            await stage.OpenAsync(CompanionTab.Previously);
+            stage.Session.SetLastSeasonOpen(true);
+            await Until(() => stage.Panel.Text("Writing last season") != null, "Last season did not start waiting.");
+            var main = Recap(stage)!;
+            var group = Descendants<FrameworkElement>(stage.Panel.Root).Single(element => element.GetType().Name == "RecapArrival"
+                && !ReferenceEquals(element, main) && Shows(element));
+            static bool Runs(object part) => Get(Get(part, "_frames")!, "Running") is true;
+            static bool Both(FrameworkElement arrival, bool running) => Runs(arrival) == running && Runs(Read(arrival, "Status")) == running;
+            await Until(() => Both(main, true) && Both(group, true), "Both recaps should be moving.");
+            stage.Session.ShowEarlier();
+            await Until(() => Both(main, false) && Both(group, false), "Hidden recaps still move on Earlier episodes.");
+            stage.Session.BackToRecap();
+            await Until(() => Both(main, true) && Both(group, true), "Returning to the recap did not resume the wait.");
             server.Sections = _ => Server.Make(Server.State("preparing"));
             stage.Session.Reload();
+            await Until(() => Both(main, true) && Both(group, false), "A removed last-season group still moves.");
+            stage.Session.SetLastSeasonOpen(false);
+
+            // Deliver both answers on one UI turn, before a leaving frame can finish.
+            server.Sections = _ => Server.Make(Server.Previously());
+            stage.Session.Reload();
+            Call(stage.Service, "ShowCompanionView");
+            Require(Read(main, "Phase").ToString() == "Leaving", "The waiting rows did not begin leaving.");
+            server.Sections = _ => Server.Make(Server.State("failed"));
+            stage.Session.Reload();
+            Call(stage.Service, "ShowCompanionView");
+            await Task.Delay(850);
+            Require(stage.Panel.Text(WatchCompanionText.RecapFailed) != null && Both(main, false), "The arrival cleared a newer failure.");
+
+            server.Sections = _ => Server.Make(Server.State("preparing"));
+            stage.Session.Reload();
+            await Until(() => Both(main, true), "The recap did not start waiting before native close.");
+            ((Window)Get(Get(stage.Service, "_companionPanel")!, "_window")!).Close();
+            await Until(() => !stage.View.Open && Both(main, false), "The natively closed window still draws waiting rows.");
             await stage.OpenAsync(CompanionTab.Previously);
             await Until(() => Recap(stage) is { } shown && Flag(shown, "Waiting"), "The wait did not show before the window went.");
             var left = Recap(stage)!;

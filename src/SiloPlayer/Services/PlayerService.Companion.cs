@@ -364,7 +364,11 @@ public partial class PlayerService : IWatchCompanionHost
             return;
         }
         if (_companionPanel is not { Closed: false })
+        {
+            _companionPanel?.Dispose();
+            _companionPanelOpen = false;
             _companionPanel = new PlaybackCompanionPanel(_companionVideo!, _companion!, CloseCompanionPanel, PlayCompanionLine, NoteCompanionActivity);
+        }
         _companionPanel.Metrics = _companionMetrics;
         _companionPanel.Apply(view);
         if (_companionPanelOpen) return;

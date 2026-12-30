@@ -329,6 +329,20 @@ public sealed class WatchCompanionSessionTests : IDisposable
     }
 
     [Fact]
+    public void ARefusedPollEndsThePreviouslyWait()
+    {
+        Api.OnSections = _ => Task.FromResult(Sections(Section(PreparingState)));
+        Player.Start();
+        Open(CompanionTab.Previously);
+        Assert.Equal(RecapNotice.Preparing, View.Previously!.Notice);
+        Api.OnSections = _ => Task.FromException<WatchCompanionSections>(Refused(403));
+        Player.Advance(3);
+        Assert.Equal(RecapNotice.Failed, View.Previously!.Notice);
+        Player.Advance(30);
+        Assert.Equal(2, Api.SectionReads.Count);
+    }
+
+    [Fact]
     public void NobodyWaitingMeansNoPoll()
     {
         Api.OnSections = _ => Task.FromResult(Sections(Section(PreparingState)));
@@ -691,6 +705,32 @@ public sealed class WatchCompanionSessionTests : IDisposable
         Player.Resume();
         Player.HoldPause(120);
         Assert.NotNull(View.Card);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AFailedPointEndsTheWaitWithoutLosingEarlierEvents(bool cached, bool failedSection)
+    {
+        var events = cached ? new[] { "Earlier." } : Array.Empty<string>();
+        var reads = 0;
+        Api.OnSections = request => request.AtSeconds == null ? Task.FromResult(Sections())
+            : ++reads == 1 ? Task.FromResult(Sections(soFar: SoFar(PreparingState, 1050, events)))
+            : failedSection ? Task.FromResult(Sections(soFar: SoFar("failed", 1050, events)))
+            : Task.FromException<WatchCompanionSections>(Refused(403));
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        Open(CompanionTab.SoFar);
+        Assert.Equal(cached ? SoFarBody.Events : SoFarBody.Writing, View.SoFar!.Body);
+        Player.Advance(3);
+        var point = View.SoFar!;
+        Assert.Equal(cached ? SoFarBody.Events : SoFarBody.Failed, point.Body);
+        Assert.Null(point.WritingUpTo);
+        Assert.Equal(WatchCompanionText.RecapFailed, WatchCompanionText.SoFarNotice(point));
+        if (cached) Assert.Equal("Earlier.", Assert.Single(point.Section!.Events!).Text);
+        Player.Advance(30);
+        Assert.Equal(2, reads);
     }
 
     [Fact]

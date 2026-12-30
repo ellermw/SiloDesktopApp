@@ -154,6 +154,12 @@ internal sealed class PlaybackCompanionPanel : CompanionSurface
     }
 
     // A window that closes does not unload its rows: what moves on them is stopped before it goes.
+    protected override void OnNativeClosed()
+    {
+        Leave();
+        _close(false);
+    }
+
     public override void Dispose()
     {
         Leave();

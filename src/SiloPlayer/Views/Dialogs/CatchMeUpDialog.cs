@@ -133,34 +133,48 @@ public sealed class CatchMeUpDialog : ContentDialog
         // Focus starts on Play, not on whichever recap row happens to come first. The dialog picks a first control
         // of its own, Close, before or after Play can take the focus: that choice is passed on to Play, until the
         // viewer presses something.
-        var opening = true;
+        var opened = false;
+        var interacted = false;
+        var closeQueued = false;
+        void PlayLoaded(object sender, RoutedEventArgs args)
+        {
+            _play.Loaded -= PlayLoaded;
+            FocusPlay();
+        }
         void FocusPlay()
         {
-            if (_play.IsLoaded) { _play.Focus(FocusState.Programmatic); return; }
-            void Loaded(object sender, RoutedEventArgs args)
+            if (!opened || interacted || XamlRoot is not { } root) return;
+            var focused = FocusManager.GetFocusedElement(root);
+            if (focused != null && !ReferenceEquals(focused, close) && !ReferenceEquals(focused, this)) return;
+            if (!_play.IsLoaded)
             {
-                _play.Loaded -= Loaded;
-                _play.Focus(FocusState.Programmatic);
+                _play.Loaded -= PlayLoaded;
+                _play.Loaded += PlayLoaded;
+                return;
             }
-            _play.Loaded += Loaded;
+            _play.Focus(FocusState.Programmatic);
         }
-        _root.PreviewKeyDown += (_, _) => opening = false;
-        _root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => opening = false), true);
+        _root.PreviewKeyDown += (_, _) => interacted = true;
+        _root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => interacted = true), true);
         close.GotFocus += (_, _) =>
         {
-            if (!opening) return;
-            opening = false;
+            if (closeQueued || interacted) return;
+            closeQueued = true;
             DispatcherQueue.TryEnqueue(FocusPlay);
         };
 
         Opened += (_, _) =>
         {
+            opened = true;
             if (XamlRoot != null) XamlRoot.Changed += RootChanged;
             // Queued, so it follows the dialog's own choice of a first control where that has been made.
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FocusPlay);
         };
+        Closing += (_, _) => opened = false;
         Closed += (_, _) =>
         {
+            opened = false;
+            _play.Loaded -= PlayLoaded;
             _session.Changed -= Render;
             if (XamlRoot != null) XamlRoot.Changed -= RootChanged;
         };
@@ -374,7 +388,7 @@ public sealed class CatchMeUpDialog : ContentDialog
         Reconcile(_content, rows);
 
         // Its room is kept while there is no recap, so the note's arrival moves nothing.
-        var summary = TitleRecapRules.SummaryShown(read, shown, _session.LastSeasonOpen);
+        var summary = TitleRecapRules.SummaryShown(_session.LastSeasonRead, shown, _session.LastSeasonOpen);
         _summary.Opacity = summary ? 1 : 0;
         AutomationProperties.SetAccessibilityView(_summary, summary
             ? Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content : Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
@@ -711,9 +725,8 @@ public sealed class CatchMeUpDialog : ContentDialog
         if (!open) { recap.Reset(); return; }
 
         var translated = _session.LastSeasonLoaded ? _session.Read?.LastSeason : null;
-        var answer = _session.ShowLastSeasonOriginal ? _session.Original?.LastSeason ?? translated : translated;
+        var answer = _session.LastSeasonRead?.LastSeason;
         var arrived = _session.Original?.LastSeason?.Bullets != null;
-        if (answer?.Bullets == null && _session.ShowLastSeasonOriginal) answer = translated;
         List<Row> rows = [];
         var refused = _session.IsRefused(TitleRecapSession.LastSeasonKind);
         var failed = _session.LastSeasonFailed && answer == null;

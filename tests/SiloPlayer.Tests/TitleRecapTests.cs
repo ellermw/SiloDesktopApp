@@ -305,6 +305,9 @@ public sealed class TitleRecapTests
         var translated = new TitleRecapRead { SoFar = Section("ready"), Previously = Section("empty") };
 
         Assert.True(TitleRecapRules.LostSubtitles(lost, lost));
+        var movie = new TitleRecapRead { SoFar = lost.SoFar };
+        Assert.True(TitleRecapRules.LostSubtitles(movie, movie));
+        Assert.False(TitleRecapRules.LostSubtitles(movie, new() { SoFar = lost.SoFar, Previously = Section("off") }));
         Assert.False(TitleRecapRules.LostSubtitles(earlier, earlier));
         Assert.False(TitleRecapRules.LostSubtitles(premiere, premiere));
         // Only the original's read found the track gone.
@@ -313,6 +316,39 @@ public sealed class TitleRecapTests
         Assert.False(TitleRecapRules.LostSubtitles(translated, new() { SoFar = Section("off"), Previously = Section("off") }));
         Assert.Equal("No text subtitles for this video.", TitleRecapRules.NoSubtitlesText);
     }
+
+    [Fact]
+    public Task OnlyAMatchingOriginalCanReportLostSubtitles() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        const string lost = """{"state":"empty","reason":"no_subtitles"}""";
+        var original = Movie(lost, "31");
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Path.Contains("original=true") ? Server.Json(original)
+            : Server.Json(Movie("""{"state":"ready","language":"es","translation":{"state":"ready"},"up_to_seconds":600,"events":[{"text":"Translated."}]}"""));
+        using var session = server.Session("movie", true, delay: Server.Never);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        await session.SetOriginalAsync(true);
+        Assert.True(session.OriginalFailed);
+        Assert.Null(session.Original);
+
+        original = Movie(lost).Replace("600", "300", StringComparison.Ordinal);
+        await session.SetOriginalAsync(true);
+        Assert.True(session.OriginalFailed);
+        Assert.Null(session.Original);
+
+        original = """{"target":{"content_id":"movie","file_id":"30","resume_seconds":600},"previously":{"state":"ready"},"so_far":{"state":"empty","reason":"no_subtitles"}}""";
+        await session.SetOriginalAsync(true);
+        Assert.True(session.OriginalFailed);
+        Assert.Null(session.Original);
+
+        original = """{"target":{"content_id":"movie","file_id":"30","resume_seconds":600},"so_far":{"state":"empty","reason":"no_subtitles"}}""";
+        await session.SetOriginalAsync(true);
+        Assert.False(session.OriginalFailed);
+        Assert.NotNull(session.Original);
+        Assert.True(TitleRecapRules.LostSubtitles(session.Read!, session.Original));
+    });
 
     [Fact]
     public void EventsOfAnEarlierPointSayWhereThoseOfTheResumePointStand()
@@ -339,6 +375,10 @@ public sealed class TitleRecapTests
         Assert.Equal([soFar, previously], Rows("ready", "failed"));
         Assert.Equal([previously, soFar], Rows("preparing", "failed"));
         Assert.Same(previously, Assert.Single(Rows("ready", "ready")));
+        soFar.Language = "es";
+        Assert.Same(soFar, Assert.Single(Rows("ready", "ready")));
+        previously.Language = "fr";
+        Assert.Same(previously, Assert.Single(Rows("ready", "ready")));
         Assert.Same(soFar, Assert.Single(Rows(null, "ready")));
         Assert.Empty(Rows(null, "not_started"));
         Assert.Empty(TitleRecapRules.TranslationRows(null, null, _ => "ready"));
@@ -349,12 +389,64 @@ public sealed class TitleRecapTests
     {
         var read = new TitleRecapRead { LastSeason = new() { State = "ready" }, Previously = new() { State = "empty" } };
 
+        Assert.False(TitleRecapRules.SummaryShown(read, read, lastSeasonOpen: true));
+        read.LastSeason.Bullets = [new() { Text = "Last season." }];
         Assert.False(TitleRecapRules.SummaryShown(read, read, lastSeasonOpen: false));
         Assert.True(TitleRecapRules.SummaryShown(read, read, lastSeasonOpen: true));
         Assert.True(TitleRecapRules.SummaryShown(read, new() { Previously = new() { State = "ready" } }, lastSeasonOpen: false));
         Assert.True(TitleRecapRules.SummaryShown(read, new() { SoFar = new() { State = "preparing", Events = [new()] } }, lastSeasonOpen: false));
         Assert.False(TitleRecapRules.SummaryShown(read, new() { SoFar = new() { State = "preparing" } }, lastSeasonOpen: false));
     }
+
+    [Fact]
+    public Task APremiereHasNoSummaryWhileLastSeasonIsPendingOrFailed() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.BeforeAnswer = request => request.Path.Contains("open=last_season") ? held.Task : Task.CompletedTask;
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Path.Contains("open=last_season") ? Server.Problem(HttpStatusCode.Forbidden)
+            : Server.Json("""{"target":{"content_id":"premiere","file_id":"30"},"previously":{"state":"empty"},"last_season":{"state":"ready","range":{"season":1}}}""");
+        using var session = server.Session("premiere", false, delay: Server.Never);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        var pending = session.SetLastSeasonOpenAsync(true);
+        Assert.True(session.LastSeasonOpen);
+        Assert.False(pending.IsCompleted);
+        Assert.False(TitleRecapRules.SummaryShown(session.LastSeasonRead, session.Read!, session.LastSeasonOpen));
+        held.SetResult();
+        await pending;
+        Assert.True(session.LastSeasonFailed);
+        Assert.False(TitleRecapRules.SummaryShown(session.LastSeasonRead, session.Read!, session.LastSeasonOpen));
+    });
+
+    [Fact]
+    public Task ADiscardedPostDoesNotReserveItsLanguageOnReturn() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var language = "es";
+        var posts = 0;
+        server.BeforeAnswer = request => request.Method == "POST" && ++posts == 1 ? held.Task : Task.CompletedTask;
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Method == "POST" ? Server.Json("""{"state":"preparing"}""", HttpStatusCode.Accepted)
+            : language == "en" ? Server.Json(Movie("""{"state":"ready","language":"en"}"""))
+            : Server.Json(Movie(posts < 2 ? """{"state":"not_started","language":"es"}""" : """{"state":"preparing","language":"es"}"""));
+        using var session = server.Session("movie", true, delay: Server.Never);
+        await session.LoadAsync();
+        var opening = session.OpenAsync();
+        await Until(() => posts == 1);
+        language = "en";
+        await session.RefreshAsync();
+        Assert.Equal("en", session.Read?.SoFar?.Language);
+        held.SetResult();
+        await opening;
+        language = "es";
+        await session.RefreshAsync();
+        await Until(() => session.Read?.SoFar?.State == "preparing");
+        Assert.Equal(2, posts);
+        Assert.False(session.IsRefused("so_far"));
+    });
 
     [Fact]
     public Task ARecapThatMovesToAnotherLanguageIsAskedForOnceMore() => OnOneThread(async () =>

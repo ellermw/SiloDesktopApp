@@ -257,7 +257,9 @@ internal sealed class RecapArrival : Panel
         }
         // A read that answers at once never shows its wait.
         if (busy && (first || !wasBusy)) _waitedSince = RecapMotion.Now;
-        if (!SystemMotion.AnimationsEnabled) Settle();
+        // A terminal notice can replace arriving rows without changing their version. No later frame
+        // of that arrival may hide the notice or clear its line.
+        if (!SystemMotion.AnimationsEnabled || notice != null && Phase != Stage.Still) Settle();
 
         var waiting = busy || Phase == Stage.Leaving;
         _line.Set(waiting ? label : notice, waiting);

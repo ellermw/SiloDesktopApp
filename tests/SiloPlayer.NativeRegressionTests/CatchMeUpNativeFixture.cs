@@ -299,6 +299,11 @@ internal static class CatchMeUpNativeFixture
             && Descendants<TextBlock>(dialog).First(text => text.Text == "AI summary of subtitles.").Opacity == 0,
             "Lost subtitles left more than their line: " + string.Join('|', Words(dialog)));
         await MediaParityNativeFixture.CaptureAsync(Surface(dialog), "catch-up-no-subtitles.png");
+        scope.Wire.OmitEmptySections = true;
+        var lostSession = (TitleRecapSession)Field(lost, "_titleRecap")!;
+        await lostSession.RefreshAsync();
+        Check(lostSession.Read is { Previously: null, LastSeason: null } && Shows(dialog, "No text subtitles for this video."),
+            "Omitting the movie's empty sections removed the lost-subtitles notice.");
         await CloseAsync(lost, dialog);
         await scope.LeaveAsync();
         Program.Log("PASS: a movie that lost its subtitles says so in one line.");
@@ -413,6 +418,33 @@ internal static class CatchMeUpNativeFixture
         await scope.LeaveAsync();
     }
 
+    private static async Task OpeningFocusAsync(ItemDetailPage page)
+    {
+        var session = (TitleRecapSession)Field(page, "_titleRecap")!;
+        var dialog = new CatchMeUpDialog(session, false);
+        Button? selected = null;
+        // Navigate after Opened but before its low-priority initial focus request.
+        dialog.Opened += (_, _) => dialog.DispatcherQueue.TryEnqueue(() =>
+        {
+            var button = (Button)ById(dialog, "catch-up-original");
+            if (button.Focus(FocusState.Keyboard)) selected = button;
+        });
+        var showing = dialog.OpenAsync(page.XamlRoot);
+        try
+        {
+            await Until(() => selected != null, "The original switch did not take keyboard focus during opening.");
+            await Task.Delay(400);
+            Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), selected),
+                "Initial Play focus overrode navigation to the original switch.");
+        }
+        finally
+        {
+            dialog.Hide();
+            await showing;
+            session.Close();
+        }
+    }
+
     private static async Task MovieAsync(Scope scope, Window window, Grid root)
     {
         var wire = scope.Wire;
@@ -422,6 +454,8 @@ internal static class CatchMeUpNativeFixture
         await Task.Delay(700);
         await MediaParityNativeFixture.CaptureAsync(root, "catch-up-movie-page.png");
         Check(wire.Count("/api/v2/watch/movie-cu/companion?") == 1, "The selected version was read twice: " + wire.Table());
+        await NoDialogAsync(page);
+        await OpeningFocusAsync(page);
 
         var entry = MenuItems(page).Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
         await NoDialogAsync(page);
@@ -795,7 +829,7 @@ internal static class CatchMeUpNativeFixture
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         private readonly List<string> _posts = [];
         internal TaskCompletionSource? Hold;
-        internal volatile bool SeriesReady, Older, Advanced, Empty, Translating, StandInFailed;
+        internal volatile bool SeriesReady, Older, Advanced, Empty, Translating, StandInFailed, OmitEmptySections;
         private readonly HashSet<string> _asked = [];
 
         internal List<string> Posts { get { lock (_gate) return [.. _posts]; } }
@@ -841,6 +875,7 @@ internal static class CatchMeUpNativeFixture
                     "series-cu" => SeriesRecap(),
                     "movie-cu" => MovieRecap(all.Contains("original=true", StringComparison.Ordinal)),
                     "movie-fail" => FailedRecap,
+                    "movie-lost" when OmitEmptySections => """{"target":{"content_id":"movie-lost","file_id":"7","resume_seconds":1830},"so_far":{"state":"empty","reason":"no_subtitles"}}""",
                     "movie-lost" => LostRecap(Asked(id)),
                     "movie-standin" => StandInRecap(Asked(id)),
                     "ep-second" => """{"target":{"content_id":"ep-second","file_id":"31","resume_seconds":120},"so_far":{"state":"ready","events":[{"text":"They leave."}]}}""",

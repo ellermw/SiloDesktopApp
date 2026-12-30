@@ -150,9 +150,9 @@ public static class TitleRecapRules
     /// </summary>
     public static bool LostSubtitles(TitleRecapRead read, TitleRecapRead shown)
         => (read.SoFar?.Reason == NoSubtitlesReason || shown.SoFar?.Reason == NoSubtitlesReason)
-            && shown.Previously?.State == "empty" && !HasRecap(read.LastSeason);
+            && (shown.Previously is null or { State: "empty" }) && !HasRecap(read.LastSeason);
 
-    private const string NoSubtitlesReason = "no_subtitles";
+    internal const string NoSubtitlesReason = "no_subtitles";
     private const int PointStepSeconds = 30;
 
     /// <summary>
@@ -178,15 +178,19 @@ public static class TitleRecapRules
         var rows = new List<TitleRecapSection>(2);
         foreach (var wanted in (string[])["preparing", "failed", "ready"])
         {
-            if (previously != null && state(previously) == wanted) rows.Add(previously);
+            // A ready row needs a source language to offer the original switch.
+            if (wanted == "ready" && string.IsNullOrWhiteSpace(previously?.Language)
+                && soFar != null && !string.IsNullOrWhiteSpace(soFar.Language) && state(soFar) == wanted) rows.Add(soFar);
+            else if (previously != null && state(previously) == wanted) rows.Add(previously);
             else if (soFar != null && state(soFar) == wanted) rows.Add(soFar);
         }
         return rows;
     }
 
     /// <summary>Whether a recap can be read, so the note about what wrote it stands under it. A closed group does not count.</summary>
-    public static bool SummaryShown(TitleRecapRead read, TitleRecapRead shown, bool lastSeasonOpen)
-        => shown.SoFar?.Events is { Count: > 0 } || shown.Previously?.State == "ready" || lastSeasonOpen && read.LastSeason?.State == "ready";
+    public static bool SummaryShown(TitleRecapRead? read, TitleRecapRead shown, bool lastSeasonOpen)
+        => shown.SoFar?.Events is { Count: > 0 } || shown.Previously?.State == "ready"
+            || lastSeasonOpen && read?.LastSeason is { State: "ready", Bullets.Count: > 0 };
 
     public static string LastSeasonTitle(TitleRecapRange? range)
         => range == null ? Text("web.player.companion.lastSeason.title", "Last season")

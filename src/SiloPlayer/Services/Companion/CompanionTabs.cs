@@ -225,20 +225,26 @@ internal sealed class PreviouslyTabView : CompanionTabView
         var focusLeaves = turned && CompanionParts.HasFocus(this);
         CompanionParts.SetText(_scope, paging != null ? WatchCompanionText.EarlierScope(paging.Items) : WatchCompanionText.PreviouslyScope(recap.Span));
 
-        var ready = recap.Notice == RecapNotice.None;
-        var busy = recap.Notice == RecapNotice.Preparing;
-        _recap.Show(busy, WatchCompanionText.Notice(RecapNotice.Preparing, lastSeason: false)!,
-            busy ? null : WatchCompanionText.Notice(recap.Notice, lastSeason: false), null,
-            () => _bullets.Set(ready ? recap.Section?.Bullets ?? [] : [], TextVersion));
-        CompanionParts.SetText(_earlierText, WatchCompanionText.EarlierButton);
-        CompanionParts.Show(_earlier, recap.EarlierAvailable);
-        ApplyGroup(recap.LastSeason);
-        _translation.Set(recap.Translation);
-        CompanionParts.SetText(_summary, WatchCompanionText.SummaryFooter);
+        if (paging != null)
+        {
+            if (turned) { _recap.Reset(); _groupRecap.Reset(); }
+            ApplyEarlier(paging);
+        }
+        else
+        {
+            var ready = recap.Notice == RecapNotice.None;
+            var busy = recap.Notice == RecapNotice.Preparing;
+            _recap.Show(busy, WatchCompanionText.Notice(RecapNotice.Preparing, lastSeason: false)!,
+                busy ? null : WatchCompanionText.Notice(recap.Notice, lastSeason: false), null,
+                () => _bullets.Set(ready ? recap.Section?.Bullets ?? [] : [], TextVersion));
+            CompanionParts.SetText(_earlierText, WatchCompanionText.EarlierButton);
+            CompanionParts.Show(_earlier, recap.EarlierAvailable);
+            ApplyGroup(recap.LastSeason);
+            _translation.Set(recap.Translation);
+            CompanionParts.SetText(_summary, WatchCompanionText.SummaryFooter);
+        }
         ShowFoot(_summaryFoot, paging == null && recap.SummaryShown, _drawn);
-        _drawn = true;
-
-        if (paging != null) ApplyEarlier(paging);
+        _drawn = paging == null;
         CompanionParts.Show(_scroll, paging == null);
         CompanionParts.Show(_earlierScroll, paging != null);
         CompanionParts.Show(_earlierFoot, paging != null);
@@ -262,7 +268,7 @@ internal sealed class PreviouslyTabView : CompanionTabView
     private void ApplyGroup(CompanionLastSeason? season)
     {
         CompanionParts.Show(_group, season != null);
-        if (season == null) return;
+        if (season == null) { _groupBullets.Reset(); _groupRecap.Reset(); return; }
         _groupRow.Open = season.Open;
         CompanionParts.SetText(_groupTitle, WatchCompanionText.LastSeasonTitle(season.Range));
         CompanionParts.SetText(_groupMeta, WatchCompanionText.LastSeasonMeta(season.Range, season.Open));
