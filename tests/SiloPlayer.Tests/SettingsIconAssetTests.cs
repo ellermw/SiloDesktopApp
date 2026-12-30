@@ -11,7 +11,7 @@ public sealed class SettingsIconAssetTests
     [InlineData("panel-top")]
     [InlineData("layers")]
     [InlineData("layout-dashboard")]
-    [InlineData("cast")]
+    [InlineData("plug")]
     [InlineData("cloud")]
     [InlineData("server")]
     [InlineData("key-round")]
