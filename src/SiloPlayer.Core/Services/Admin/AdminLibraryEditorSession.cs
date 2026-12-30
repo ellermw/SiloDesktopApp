@@ -331,18 +331,31 @@ public sealed class AdminLibraryEditorSession : IDisposable
         if (reload) _ = LoadDefaultsAsync(type);
     }
 
-    public void ReorderLevel(string level, IReadOnlyList<AdminProviderChainItem> remote) => Edit(state =>
+    public void ReorderLevel(string level, IReadOnlyList<AdminProviderChainItem> remote) => Edit(state => WithReorderedLevel(state, level, remote));
+
+    private static AdminLibraryEditorState WithReorderedLevel(AdminLibraryEditorState state, string level, IReadOnlyList<AdminProviderChainItem> remote)
     {
         var active = state.ActiveChains;
         var items = active.TryGetValue(level, out var existing) ? existing : [];
         var next = new Dictionary<string, IReadOnlyList<AdminProviderChainItem>>(active, StringComparer.Ordinal) { [level] = AdminLibraryPresentation.WithLocalFirst(items, remote) };
         return state with { EditedChains = next, ChainDirty = true };
-    });
+    }
 
-    public void MoveProvider(string level, int remoteIndex, int direction)
+    /// <summary>Returns the accepted move, or null if the rendered row is stale or the draft cannot be edited.</summary>
+    public (AdminProviderChainItem Provider, int Index, int Total)? MoveProvider(string level, int remoteIndex, int direction, AdminProviderChainItem? expected = null)
     {
-        var remote = State.RemoteChains.TryGetValue(level, out var items) ? items : [];
-        if (AdminLibraryPresentation.MoveProvider(remote, remoteIndex, direction) is { } moved) ReorderLevel(level, moved);
+        (AdminProviderChainItem Provider, int Index, int Total)? result = null;
+        Edit(state =>
+        {
+            if (!state.CanSave || !IsCurrent || !state.RemoteChains.TryGetValue(level, out var remote)
+                || remoteIndex < 0 || remoteIndex >= remote.Count || direction == 0) return state;
+            var provider = remote[remoteIndex];
+            if (expected is { } row && (provider.PluginInstallationId != row.PluginInstallationId || provider.CapabilityId != row.CapabilityId)) return state;
+            if (AdminLibraryPresentation.MoveProvider(remote, remoteIndex, direction) is not { } moved) return state;
+            result = (provider, remoteIndex + direction, moved.Count);
+            return WithReorderedLevel(state, level, moved);
+        });
+        return result;
     }
 
     public void ToggleProvider(string level, int remoteIndex) => Edit(state =>
