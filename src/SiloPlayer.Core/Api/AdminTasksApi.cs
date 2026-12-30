@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
@@ -246,7 +247,7 @@ public sealed partial class AdminTasksApi(SiloApiClient client)
         return new(id, taskKey, started, completed, status, execution.DurationMs!.Value, message, Array.AsReadOnly(steps), result)
         {
             StopReason = string.IsNullOrEmpty(execution.StopReason) ? null : Bound(execution.StopReason, 64),
-            MaxRuntimeMs = execution.MaxRuntimeMs is > 0 ? execution.MaxRuntimeMs : null,
+            MaxRuntimeMs = execution.MaxRuntimeMs,
         };
     }
 
@@ -391,8 +392,8 @@ public sealed partial class AdminTasksApi(SiloApiClient client)
         public string? Status { get; init; }
         public long? DurationMs { get; init; }
         public string? ErrorMessage { get; init; }
-        public string? StopReason { get; init; }
-        public long? MaxRuntimeMs { get; init; }
+        [JsonConverter(typeof(TaskStopReasonConverter))] public string? StopReason { get; init; }
+        [JsonConverter(typeof(TaskExecutionLimitConverter))] public long? MaxRuntimeMs { get; init; }
         public StepWire?[]? Steps { get; init; }
         public MarkerResultWire? ResultData { get; init; }
         public override string ToString() => nameof(ExecutionWire);

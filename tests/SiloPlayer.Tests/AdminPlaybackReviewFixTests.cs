@@ -76,6 +76,23 @@ public sealed class AdminPlaybackReviewFixTests
     }
 
     [Fact]
+    public void MalformedStopMetadataPreservesOtherMarkerTasksAndServerMessages()
+    {
+        var tasks = JsonSerializer.Deserialize<AdminPlaybackTask[]>("""
+            [
+              {"key":"sync_markers","last_execution":{"status":"cancelled","stop_reason":{},"max_runtime_ms":1000,"error_message":"stopped"}},
+              {"key":"detect_intro_markers","last_execution":{"status":"cancelled","stop_reason":"max_runtime","max_runtime_ms":9223372036854775808,"error_message":"cancelled"}},
+              {"key":"contribute_markers","last_execution":{"status":"cancelled","stop_reason":"max_runtime","max_runtime_ms":90000}}
+            ]
+            """, Wire)!;
+        Assert.Null(tasks[0].LastExecution!.StopReason);
+        Assert.Equal("stopped", AdminPlaybackMarkerTaskStatus.ErrorText(tasks[0]));
+        Assert.Null(tasks[1].LastExecution!.MaxRuntimeMs);
+        Assert.Equal("cancelled", AdminPlaybackMarkerTaskStatus.ErrorText(tasks[1]));
+        Assert.Equal("Stopped after reaching the max runtime of 1 min, 30 sec", AdminPlaybackMarkerTaskStatus.ErrorText(tasks[2]));
+    }
+
+    [Fact]
     public void ContributeRunWithFailedItemsIsCompletedWithErrorsAndSummarisesTheResult()
     {
         var task = TaskOf("{\"key\":\"contribute_markers\",\"last_execution\":{\"status\":\"completed\",\"completed_at\":\"2026-11-01T10:00:00Z\",\"result_data\":{\"submitted\":1200,\"skipped\":3,\"invalid\":0,\"failed\":2}}}");

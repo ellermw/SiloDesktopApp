@@ -486,6 +486,13 @@ public static partial class AdminTasksText
         }
     }
 
+    /// <summary>Show the limit alongside the cadence in both the saved schedule and conflict review.</summary>
+    public static string DescribeTriggerDetail(AdminTaskTrigger trigger)
+    {
+        var limit = trigger.MaxRuntimeMs is > 0 ? RuntimeLimit(trigger.MaxRuntimeMs.Value) : Message("web.admin.tasks.detail.maxRuntimeNone");
+        return DescribeTrigger(trigger) + " · " + Message("web.admin.tasks.detail.maxRuntimeLabel") + " " + limit;
+    }
+
     /// <summary>Official <c>describeSchedule</c>: the short triggers joined as a list, or null for none.</summary>
     public static string? DescribeSchedule(IReadOnlyList<AdminTaskTrigger> triggers) =>
         triggers.Count == 0 ? null : JoinList(triggers.Select(trigger => DescribeTrigger(trigger, shortStyle: true)).ToArray());
