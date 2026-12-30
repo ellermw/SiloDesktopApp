@@ -151,6 +151,48 @@ public sealed class AdminMonitorLogsStreamTests
         Assert.Equal(4, sockets.Count);
     }
 
+    // Official #7198.
+    [Fact]
+    public async Task ChangingTheTabKeepsTheOtherStreamsLoadedRowsForTheSameFiltersOnly()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json("""{"ticket":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","protocol":"silo.admin-logs.v2","expires_in":30,"max_connection_seconds":300}"""));
+        var sockets = Channel.CreateUnbounded<LogsSyntheticSocket>();
+        var api = new AdminMonitorApi(kit.Client);
+        using var controller = new LogsPageController(api, authority, new LogsStreamClient(api, () => { var socket = new LogsSyntheticSocket(); sockets.Writer.TryWrite(socket); return socket; }));
+        async Task<LogsSyntheticSocket> Next()
+        {
+            var socket = await sockets.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            await socket.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            return socket;
+        }
+        var query = new LogsQuery { PlaybackSessionId = "p" };
+        _ = controller.OpenAsync("app", query, false);
+        var app = await Next();
+        Assert.False(controller.State.RowsLoaded);
+        await app.Frames.Writer.WriteAsync("""{"type":"snapshot","stream":"app","entries":[{"id":1,"timestamp":"2026-11-14T12:00:00Z","level":"info","component":"ffmpeg","message":"one","playback_session_id":"p"}]}""");
+        await WaitFor(controller, () => controller.State.RowsLoaded);
+        _ = controller.SelectAsync("audit", query, false);
+        var audit = await Next();
+        Assert.Equal(["1"], controller.State.OtherAppRows!.Select(row => row.Id));
+        Assert.Empty(controller.State.AppRows);
+        Assert.Null(controller.State.OtherAuditRows);
+        Assert.False(controller.State.RowsLoaded);
+        await audit.Frames.Writer.WriteAsync("""{"type":"snapshot","stream":"audit","entries":[]}""");
+        await WaitFor(controller, () => controller.State.RowsLoaded);
+        _ = controller.SelectAsync("app", query, false);
+        await Next();
+        Assert.Empty(controller.State.OtherAuditRows!);
+        Assert.Null(controller.State.OtherAppRows);
+        // Other filters: nothing that was loaded answers them.
+        _ = controller.SelectAsync("audit", query with { Message = "needle" }, false);
+        await Next();
+        Assert.Null(controller.State.OtherAppRows);
+        Assert.Null(controller.State.OtherAuditRows);
+        kit.SetRole("user");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

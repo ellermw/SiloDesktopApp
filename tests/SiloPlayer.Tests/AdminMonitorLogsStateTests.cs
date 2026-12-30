@@ -71,6 +71,22 @@ public sealed class AdminMonitorLogsStateTests
         Assert.Equal(2, summary.ApplicationCount);
         Assert.Equal(1, summary.FFmpegCount);
         Assert.Equal(["node-a"], summary.Nodes);
+        Assert.Equal(0, summary.AuditCount);
+    }
+
+    // Official #7198: a list that has not arrived is not an empty one.
+    [Fact]
+    public void PlaybackSummaryTellsAnUnloadedListFromAnEmptyOne()
+    {
+        var row = Entry("3") with { PlaybackSessionId = "p", Component = "ffmpeg" };
+        static (int?, int?, int?) Counts(LogsPlaybackSummary summary) => (summary.ApplicationCount, summary.FFmpegCount, summary.AuditCount);
+        Assert.Equal((null, null, null), Counts(LogsPlaybackSummary.From("p", new LogsPageSnapshot { Stream = "app", Loading = true })));
+        Assert.Equal((1, 1, null), Counts(LogsPlaybackSummary.From("p", new LogsPageSnapshot { Stream = "app", RowsLoaded = true, AppRows = [row] })));
+        Assert.Equal((0, 0, null), Counts(LogsPlaybackSummary.From("p", new LogsPageSnapshot { Stream = "app", RowsLoaded = true })));
+        // The other tab, loaded before for the same filters: its rows still count, and still say when the session was last seen.
+        var audit = LogsPlaybackSummary.From("p", new LogsPageSnapshot { Stream = "audit", OtherAppRows = [row] });
+        Assert.Equal((1, 1, null), Counts(audit));
+        Assert.Equal(row.Timestamp, audit.LastSeen);
     }
 
     [Theory]

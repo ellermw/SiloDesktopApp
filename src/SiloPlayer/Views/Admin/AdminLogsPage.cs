@@ -198,8 +198,9 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
     }
     private void RenderSummary(LogsPageSnapshot state, string session)
     {
-        var summary = LogsPlaybackSummary.From(session, state.AppRows, state.AuditRows);
-        (string Key, string? Value)[] values = [("playbackSession", LogsPresentation.ShortId(session)), ("applicationLogs", summary.ApplicationCount.ToString()), ("ffmpegLogs", summary.FFmpegCount.ToString()), ("auditLogs", summary.AuditCount.ToString()), ("firstSeen", Date(summary.FirstSeen)), ("nodesSeen", summary.Nodes.Length > 0 ? string.Join(", ", summary.Nodes) : "-"), ("lastSeen", summary.LastSeen == null ? null : Date(summary.LastSeen))];
+        var summary = LogsPlaybackSummary.From(session, state);
+        string Count(int? count) => count?.ToString() ?? T("web.admin.common.diagnosticsSection.countNotLoaded");
+        (string Key, string? Value)[] values = [("playbackSession", LogsPresentation.ShortId(session)), ("applicationLogs", Count(summary.ApplicationCount)), ("ffmpegLogs", Count(summary.FFmpegCount)), ("auditLogs", Count(summary.AuditCount)), ("firstSeen", Date(summary.FirstSeen)), ("nodesSeen", summary.Nodes.Length > 0 ? string.Join(", ", summary.Nodes) : "-"), ("lastSeen", summary.LastSeen == null ? null : Date(summary.LastSeen))];
         if (_summaryLayout == null)
         {
             var ffmpeg = Button("", "LogsFilterFFmpeg"); SetFFmpegButton(ffmpeg, state.Query.Component == "ffmpeg", "open"); ffmpeg.FontSize = 12; ffmpeg.VerticalAlignment = VerticalAlignment.Top; ffmpeg.Click += (_, _) => ToggleFFmpeg();

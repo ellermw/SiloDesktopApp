@@ -259,6 +259,7 @@ internal static partial class AdminMonitorLogsNativeFixture
         await socket.AppendAppAsync(100);
         await Until(() => ((TextBlock)Find<StackPanel>(logs, "LogsSummary_applicationLogs").Children[1]).Text == "2");
         Check(metric.Text == "2" && FFmpegFocused(), "a live append updates the count in place and retains focus on the FFmpeg action");
+        Check(((TextBlock)Find<StackPanel>(logs, "LogsSummary_auditLogs").Children[1]).Text == "Count not loaded", "the audit count says it is not loaded, not 0, while only Application logs are open");
         var summaryRows = logs.Controller!.State.AppRows;
         await socket.ReplayAppSnapshotAsync(summaryRows);
         await Until(() => !ReferenceEquals(logs.Controller.State.AppRows, summaryRows));

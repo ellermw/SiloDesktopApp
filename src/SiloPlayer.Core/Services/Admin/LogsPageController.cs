@@ -19,6 +19,11 @@ public sealed record LogsPageSnapshot
     public string? Error { get; init; }
     public IReadOnlyList<LogsOperationalEntry> AppRows { get; init; } = [];
     public IReadOnlyList<LogsAuditEntry> AuditRows { get; init; } = [];
+    /// <summary>True once a snapshot or a history page for this selection has arrived, even an empty one.</summary>
+    public bool RowsLoaded { get; init; }
+    /// <summary>The other live stream's rows for the same filters, from before the tab was changed; null when they were never loaded.</summary>
+    public IReadOnlyList<LogsOperationalEntry>? OtherAppRows { get; init; }
+    public IReadOnlyList<LogsAuditEntry>? OtherAuditRows { get; init; }
 }
 
 public sealed class LogsPageController : IDisposable
@@ -76,7 +81,15 @@ public sealed class LogsPageController : IDisposable
             else
             {
                 _history.Clear(); _app.Clear(); _audit.Clear();
-                _state = new() { Owner = owner, Selection = attempt, Stream = stream, Query = query, Connection = "connecting", Loading = true };
+                // Changing only the tab keeps what the other stream had shown, so the playback summary can still count it (official #7198).
+                var before = _state;
+                var sameFilters = ReferenceEquals(owner, before.Owner) && !before.History && before.Query == query;
+                _state = new()
+                {
+                    Owner = owner, Selection = attempt, Stream = stream, Query = query, Connection = "connecting", Loading = true,
+                    OtherAppRows = !sameFilters || stream == "app" ? null : before.Stream == "app" && before.RowsLoaded ? before.AppRows : before.OtherAppRows,
+                    OtherAuditRows = !sameFilters || stream == "audit" ? null : before.Stream == "audit" && before.RowsLoaded ? before.AuditRows : before.OtherAuditRows,
+                };
             }
         }
         Changed?.Invoke();
@@ -98,7 +111,7 @@ public sealed class LogsPageController : IDisposable
                         awaitingSnapshot = false;
                         pending.Clear(); flushScheduled = false; flushVersion++;
                         _app.Snapshot(frame.Entries); _audit.Snapshot(frame.AuditEntries);
-                        _state = _state with { Connection = "live", Loading = false, Error = null, NextCursor = frame.NextCursor, AppRows = _app.Rows.ToArray(), AuditRows = _audit.Rows.ToArray() };
+                        _state = _state with { Connection = "live", Loading = false, RowsLoaded = true, Error = null, NextCursor = frame.NextCursor, AppRows = _app.Rows.ToArray(), AuditRows = _audit.Rows.ToArray() };
                     }
                     else if (frame.Type == "append")
                     {
@@ -174,7 +187,7 @@ public sealed class LogsPageController : IDisposable
             (attempt, token) = BeginAttempt(owner!);
             cursor = _history.Cursor;
             _app.Clear(); _audit.Clear();
-            initial = _state = _state with { Selection = attempt, Loading = true, History = true, HistoryStale = false, Error = null, Connection = "disconnected", Page = _history.Page, CanNewer = _history.CanNewer, NextCursor = null, AppRows = [], AuditRows = [] };
+            initial = _state = _state with { Selection = attempt, Loading = true, History = true, HistoryStale = false, Error = null, Connection = "disconnected", Page = _history.Page, CanNewer = _history.CanNewer, NextCursor = null, AppRows = [], AuditRows = [], RowsLoaded = false, OtherAppRows = null, OtherAuditRows = null };
         }
         Changed?.Invoke();
         try
@@ -182,12 +195,12 @@ public sealed class LogsPageController : IDisposable
             if (initial.Stream == "app")
             {
                 var page = await _api.LogsGetOperationalAsync(owner!, initial.Query, cursor, 50, token).ConfigureAwait(false);
-                Update(owner!, attempt, state => state with { Loading = false, AppRows = page.Items, NextCursor = page.Page!.NextCursor });
+                Update(owner!, attempt, state => state with { Loading = false, RowsLoaded = true, AppRows = page.Items, NextCursor = page.Page!.NextCursor });
             }
             else
             {
                 var page = await _api.LogsGetAuditAsync(owner!, initial.Query, cursor, 50, token).ConfigureAwait(false);
-                Update(owner!, attempt, state => state with { Loading = false, AuditRows = page.Items, NextCursor = page.Page!.NextCursor });
+                Update(owner!, attempt, state => state with { Loading = false, RowsLoaded = true, AuditRows = page.Items, NextCursor = page.Page!.NextCursor });
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || owner?.IsCurrent != true) { }
