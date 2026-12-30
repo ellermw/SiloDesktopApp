@@ -85,6 +85,18 @@ window.runReaderChecks = async function(fixtureRoot) {
     check(await reader.chapter(1),'explicit chapter choice recovers invalid restore');check(reader.snapshot()!==null,'explicit recovery enables progress');
     await reader.open({...options,location:'fraction:invalid',progress:.5});await settle();check(reader.snapshot().index===1,'malformed fraction uses valid saved numeric progress like WebUI');
     await reader.open({...options,location:cfi});await settle();check(reader.snapshot().index===1,'reopen resumes CFI');
+    // Reopen the EPUB with fixed-layout metadata and two pages that would otherwise pair.
+    const fixedBook=view().book;
+    view().close();
+    fixedBook.rendition={layout:'pre-paginated',spread:'none',viewport:{width:500,height:700}};
+    fixedBook.sections[0].pageSpread='left';
+    await view().open(fixedBook);
+    reader.appearance({spread:'auto'});
+    await reader.chapter(0);
+    const singlePages=()=>view().renderer.pages===2&&view().renderer.getContents().length===1;
+    check(singlePages(),'Auto opens a fixed-layout EPUB with rendition:spread none as single pages');
+    reader.appearance({spread:'auto',margin:8});await settle();
+    check(singlePages(),'changing the margin respects the EPUB single-page layout');
     await reader.open({url:fixtureRoot+'/four-pages.pdf',format:'pdf',settings:{spread:'none'}});await settle();
     check(reader.snapshot().count===4,'PDF has four observable pages');
     check(view().renderer.getAttribute('spread')==='none','fixed-layout renderer receives the single-page preference');

@@ -793,15 +793,17 @@ export class FixedLayout extends HTMLElement {
         this.defaultViewport = book.rendition?.viewport
         this.rtl = book.dir === 'rtl'
 
-        this.#spread()
+        this.#spread(this.#spreadMode(this.getAttribute('spread')))
         if (this.#scrollMode) this.#initScrollMode()
+    }
+    #spreadMode(mode) {
+        return mode && mode !== 'auto' ? mode : this.book.rendition?.spread ?? 'auto'
     }
     #spread(mode) {
         const book = this.book
-        const { rendition } = book
         const rtl = this.rtl
         const ltr = !rtl
-        this.spread = mode || rendition?.spread
+        this.spread = mode
 
         if (this.spread === 'none')
             this.#spreads = book.sections.map(section => ({ center: section }))
@@ -838,8 +840,10 @@ export class FixedLayout extends HTMLElement {
             return arr
         }, [{}])
     }
-    #respread(spreadMode) {
-        if (!this.book || this.spread === (spreadMode || this.book.rendition?.spread)) return
+    #respread(mode) {
+        if (!this.book) return
+        const spreadMode = this.#spreadMode(mode)
+        if (this.spread === spreadMode) return
         const section = this.book.sections[this.index]
         this.#spread(spreadMode)
         if (!section || this.#scrollMode) return
