@@ -121,7 +121,10 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     private readonly SiloApiClient _apiClient;
     private readonly DispatcherQueue? _dispatcher;
 
-    private ClientWebSocket? _ws;
+    // One owner for the lifetime of a worker, including every socket it reconnects.
+    private sealed record RoomOwner(ApiIdentityContext Identity, string Id, string Proof, CancellationToken Cancellation);
+    private volatile RoomOwner? _roomOwner;
+    private volatile ClientWebSocket? _ws;
     private CancellationTokenSource? _wsCts;
     private Task? _wsRunTask;
     private readonly SemaphoreSlim _wsLifecycleGate = new(1, 1);
@@ -130,9 +133,13 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     private long _initializationGeneration;
     private long _adoptableInitializationGeneration;
     private ApiRequestContext? _initializationAuthority;
+    private bool OwnsRoom(RoomOwner owner) => !_disposed && !owner.Cancellation.IsCancellationRequested
+        && ReferenceEquals(_roomOwner, owner) && RoomId == owner.Id && RoomToken == owner.Proof;
+    private bool IsCurrentOwner(RoomOwner owner) => OwnsRoom(owner) && _apiClient.IsCurrentIdentityContext(owner.Identity);
     internal bool CanAdoptRoom => !_disposed && ClosedReason == null
-        && (_initializationAuthority is not { } authority ||
-            (_adoptableInitializationGeneration == _initializationGeneration && _apiClient.IsCurrentContext(authority)));
+        && _adoptableInitializationGeneration == _initializationGeneration
+        && (_roomOwner is { } owner ? IsCurrentOwner(owner)
+            : _initializationAuthority is not { } authority || _apiClient.IsCurrentContext(authority));
     private Microsoft.UI.Xaml.DispatcherTimer? _pingTimer;
 
     public WatchTogetherRoomViewModel(PlaybackApi playbackApi, SiloApiClient apiClient)
@@ -215,6 +222,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         if (_disposed || !ownsJoin()) return;
         var generation = ++_initializationGeneration;
         var authority = _apiClient.CaptureContext();
+        _roomOwner = null;
         _initializationAuthority = authority;
         _adoptableInitializationGeneration = generation;
         bool IsCurrent() => !_disposed && generation == _initializationGeneration && ownsJoin()
@@ -480,7 +488,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
             _ = SendWsMessageAsync(new Dictionary<string, object?>
             {
                 ["type"] = "ping", ["client_sent_at"] = DateTimeOffset.UtcNow.ToString("O"),
-            });
+            }, ws);
         }
         _pingTimer.Tick += (_, _) => Ping();
         Ping();
@@ -512,16 +520,20 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     private async Task<bool> SendWsMessageAsync(IDictionary<string, object?> body, ClientWebSocket? expectedSocket = null)
     {
         var ws = expectedSocket ?? _ws;
-        var ct = _wsCts?.Token ?? CancellationToken.None;
-        var authority = _apiClient.CaptureIdentityContext();
-        if (ws == null || ws.State != WebSocketState.Open) return false;
+        var owner = _roomOwner;
+        if (owner == null || ws == null || ws.State != WebSocketState.Open) return false;
+        var ct = owner.Cancellation;
         var entered = false;
         try
         {
             await _wsSendGate.WaitAsync(ct);
             entered = true;
-            if (!ReferenceEquals(ws, _ws) || ws.State != WebSocketState.Open || _disposed ||
-                !_apiClient.IsCurrentIdentityContext(authority)) return false;
+            if (!ReferenceEquals(ws, _ws) || ws.State != WebSocketState.Open) return false;
+            if (!IsCurrentOwner(owner))
+            {
+                ws.Abort(); // Wake the receive loop even if the server sends no more frames.
+                return false;
+            }
             if (body.TryGetValue("session_id", out var session) && session is string sessionId &&
                 sessionId != AttachedSessionId) return false;
             var json = JsonSerializer.Serialize(body);
@@ -541,12 +553,17 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         try
         {
             await StopWebSocketCoreAsync();
-            if (!isCurrent() || string.IsNullOrEmpty(RoomId) || string.IsNullOrEmpty(RoomToken))
-                return;
+            // Validate the initialization generation *after* capturing the identity.
+            var identity = _apiClient.CaptureIdentityContext();
+            var roomId = RoomId;
+            var proof = RoomToken;
+            if (!isCurrent() || string.IsNullOrEmpty(identity.BaseUrl) || string.IsNullOrEmpty(roomId) || string.IsNullOrEmpty(proof)) return;
 
             var cts = new CancellationTokenSource();
             _wsCts = cts;
-            _wsRunTask = Task.Run(() => WebSocketRunLoopAsync(cts.Token));
+            var owner = new RoomOwner(identity, roomId, proof, cts.Token);
+            _roomOwner = owner;
+            _wsRunTask = Task.Run(() => WebSocketRunLoopAsync(owner));
         }
         finally
         {
@@ -593,64 +610,65 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         SetConnectionState("disconnected");
     }
 
-    private async Task WebSocketRunLoopAsync(CancellationToken ct)
+    private async Task WebSocketRunLoopAsync(RoomOwner owner)
     {
+        var ct = owner.Cancellation;
+        int? refusal = null;
         var backoffMs = 500;
-        // The account and the profile are what this connection stands on (official #7004). A renewed token, a permission change or a catch-up of the event
-        // connection leaves both as they are, so the party goes on.
-        var identity = _apiClient.CaptureIdentityContext();
-        var room = RoomId;
-        while (!ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(identity))
+        // Permission changes and token renewal leave the account and profile intact.
+        while (IsCurrentOwner(owner))
         {
             long? connectedAt = null;
             int? closeCode = null;
             try
             {
-                closeCode = await ConnectAndRunOnceAsync(ct, () => connectedAt = System.Diagnostics.Stopwatch.GetTimestamp());
+                closeCode = await ConnectAndRunOnceAsync(owner, () => connectedAt = System.Diagnostics.Stopwatch.GetTimestamp());
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested || !_apiClient.IsCurrentIdentityContext(identity) || RoomId != room) { return; }
-            // A 401 outlasts the token renewal only when the server refused it, which signs this account out, or could not answer it just now.
-            catch (ApiException ex) when (SiloPlayer.Core.Services.WatchPartyReconnect.Ends(ex.StatusCode, _apiClient.GetAccessTokenForIdentity(identity) != null)) { return; }
+            catch (OperationCanceledException) when (!IsCurrentOwner(owner)) { break; }
+            catch (ApiException ex) when (WatchPartyReconnect.Ends(ex.StatusCode,
+                _apiClient.GetAccessTokenForIdentity(owner.Identity) != null, ex.RefreshReplayRejected))
+            {
+                refusal = ex.StatusCode;
+                break;
+            }
             catch { /* swallow; reconnect with backoff */ }
             // 4002 credential_invalid: the sign-in, account or profile behind this room connection is
             // gone, so it must not mint another ticket with it (official socket_close.go).
-            if (SiloPlayer.Core.Services.RealtimeCloseCodes.EndsCredential(closeCode))
-            {
-                SetConnectionState("disconnected");
-                return;
-            }
+            if (!IsCurrentOwner(owner) || SiloPlayer.Core.Services.RealtimeCloseCodes.EndsCredential(closeCode)) break;
             backoffMs = SiloPlayer.Core.Services.ReconnectBackoff.AfterConnection(backoffMs, 500,
                 connectedAt is { } openedAt ? System.Diagnostics.Stopwatch.GetElapsedTime(openedAt) : TimeSpan.Zero);
             // 4004 authority_unavailable: the server could not recheck the credential; back off.
             backoffMs = Math.Max(backoffMs,
                 (int)SiloPlayer.Core.Services.RealtimeCloseCodes.MinimumReconnectDelay(closeCode).TotalMilliseconds);
 
-            if (ct.IsCancellationRequested) return;
-            if (!string.IsNullOrEmpty(ClosedReason)) return;
+            if (!string.IsNullOrEmpty(ClosedReason)) break;
             try { await Task.Delay(backoffMs, ct); } catch { return; }
             backoffMs = Math.Min(backoffMs * 2, 5_000);
         }
+        await RunOnUiThreadAsync(() =>
+        {
+            if (!OwnsRoom(owner)) return;
+            SetConnectionState("disconnected");
+            if (refusal is 404 or 410 && IsCurrentOwner(owner))
+            {
+                Room = null;
+                ClosedReason = refusal == 410 ? "room_closed" : "not_found";
+            }
+        });
     }
 
     /// <summary>Runs one room connection; returns the server's close code when it closed the socket.</summary>
-    private async Task<int?> ConnectAndRunOnceAsync(CancellationToken ct, Action? onConnected = null)
+    private async Task<int?> ConnectAndRunOnceAsync(RoomOwner owner, Action? onConnected = null)
     {
-        var baseUrl = _apiClient.BaseUrl;
-        if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(RoomId) || string.IsNullOrEmpty(RoomToken))
-            return null;
-
-        var wsUrl = baseUrl
+        var ct = owner.Cancellation;
+        var wsUrl = owner.Identity.BaseUrl
             .Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase)
             .Replace("http://", "ws://", StringComparison.OrdinalIgnoreCase)
             .TrimEnd('/');
-        wsUrl += $"/api/v2/watch-together/rooms/{Uri.EscapeDataString(RoomId)}/ws";
-        var authority = _apiClient.CaptureIdentityContext();
-        var roomId = RoomId;
-        var roomToken = RoomToken;
-        var ticket = await _playbackApi.CreateRoomControlTicketAsync(roomId, roomToken, ct);
-        if (!_apiClient.IsCurrentIdentityContext(authority) || RoomId != roomId || RoomToken != roomToken)
-            throw new OperationCanceledException("Room authority changed.", ct);
-        await RunOnUiThreadAsync(() => ConnectionState = "connecting");
+        wsUrl += $"/api/v2/watch-together/rooms/{Uri.EscapeDataString(owner.Id)}/ws";
+        var ticket = await _playbackApi.CreateRoomControlTicketAsync(owner.Identity, owner.Id, owner.Proof, ct);
+        await RunOnUiThreadAsync(() => { if (IsCurrentOwner(owner)) ConnectionState = "connecting"; });
+        if (!IsCurrentOwner(owner)) return null;
         var ws = new ClientWebSocket();
         InstalledClientVersion.ApplyTo(ws.Options);
         ws.Options.AddSubProtocol(ticket.Protocol);
@@ -659,19 +677,22 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         try
         {
             await ws.ConnectAsync(new Uri(wsUrl), ct);
-            if (_disposed || !_apiClient.IsCurrentIdentityContext(authority) || RoomId != roomId ||
-                RoomToken != roomToken || !ReferenceEquals(_ws, ws)) return null;
+            if (!IsCurrentOwner(owner) || !ReferenceEquals(_ws, ws)) return null;
             if (ws.SubProtocol != ticket.Protocol) throw new InvalidOperationException("Room socket protocol was not negotiated.");
             onConnected?.Invoke();
             if (Capabilities.PartyUpgrades && !await SendWsMessageAsync(new Dictionary<string, object?>
                 { ["type"] = "party_features", ["preparation"] = true }, ws)) return null;
-            await RunOnUiThreadAsync(() => ConnectionState = "connected");
-            await RunOnUiThreadAsync(() => StartClockPings(ws));
+            await RunOnUiThreadAsync(() =>
+            {
+                if (!IsCurrentOwner(owner) || !ReferenceEquals(_ws, ws)) return;
+                ConnectionState = "connected";
+                StartClockPings(ws);
+            });
 
             var buffer = new byte[16 * 1024];
             using var message = new MemoryStream();
 
-            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            while (IsCurrentOwner(owner) && ws.State == WebSocketState.Open)
             {
                 WebSocketReceiveResult result;
                 try
@@ -691,10 +712,9 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
                 var json = Encoding.UTF8.GetString(message.GetBuffer(), 0, checked((int)message.Length));
                 message.SetLength(0);
 
-                if (!_apiClient.IsCurrentIdentityContext(authority) || RoomId != roomId || RoomToken != roomToken) return null;
                 await RunOnUiThreadAsync(() =>
                 {
-                    if (ReferenceEquals(_ws, ws) && _apiClient.IsCurrentIdentityContext(authority) && RoomId == roomId && RoomToken == roomToken)
+                    if (ReferenceEquals(_ws, ws) && IsCurrentOwner(owner))
                         HandleFrameAt(json, receivedAt);
                 });
             }
@@ -704,9 +724,13 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         {
             if (ReferenceEquals(_ws, ws))
             {
-                await RunOnUiThreadAsync(() => { _pingTimer?.Stop(); _pingTimer = null; });
+                await RunOnUiThreadAsync(() =>
+                {
+                    _pingTimer?.Stop();
+                    _pingTimer = null;
+                    if (IsCurrentOwner(owner) && ClosedReason == null) SetConnectionState("reconnecting");
+                });
                 _ws = null;
-                SetConnectionState(ct.IsCancellationRequested ? "disconnected" : "reconnecting");
             }
             try { ws.Abort(); } catch { }
             ws.Dispose();

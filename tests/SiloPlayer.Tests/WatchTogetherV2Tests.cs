@@ -65,6 +65,24 @@ public sealed class WatchTogetherV2Tests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetiredRoomOwnerCannotSendProofToAnotherProfileOrServer(bool switchServer)
+    {
+        using var handler = new RoomHandler();
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://example.test");
+        client.SetProfile("viewer");
+        var owner = client.CaptureIdentityContext();
+        if (switchServer) client.SetBaseUrl("https://replacement.test");
+        else client.SetProfile("replacement");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new PlaybackApi(client).CreateRoomControlTicketAsync(owner, "room", "proof"));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
     [InlineData(401, true, false)]
     [InlineData(401, false, true)]
     [InlineData(403, true, true)]
