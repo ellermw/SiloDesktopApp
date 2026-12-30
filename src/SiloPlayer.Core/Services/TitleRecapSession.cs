@@ -256,12 +256,15 @@ public sealed class TitleRecapSession : IDisposable
         _dialog = null;
     }
 
-    // What was accepted for one episode says nothing about the next.
+    // What was accepted for one episode says nothing about the next. A recap that moves to another language,
+    // because the server could not read the subtitles it meant to use, is another recap: it is asked for in its turn,
+    // and what was refused or accepted for the first says nothing about it.
     private string AskedFor(string kind)
     {
         var target = Read?.Target;
         var point = kind == SoFarKind ? target?.ResumeSeconds.ToString(CultureInfo.InvariantCulture) : null;
-        return $"{target?.ContentId}:{target?.FileId}:{kind}:{point}";
+        var language = kind == EpisodeKind ? null : Section(Read, kind)?.Language;
+        return $"{target?.ContentId}:{target?.FileId}:{kind}:{point}:{language}";
     }
     private string TranslationKey(string kind) => $"{AskedFor(kind)}:{_language}";
     private string EpisodeKey(TitleRecapEarlierItem item) => $"{AskedFor(EpisodeKind)}:{item.Episode?.Id}:{_language}";

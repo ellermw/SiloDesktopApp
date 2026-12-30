@@ -294,20 +294,28 @@ public sealed class CatchMeUpDialog : ContentDialog
         // An episode's subtitle keeps its line while the episode's name is still being read.
         _subtitle.Visibility = subtitle != null || !_session.IsMovie ? Visibility.Visible : Visibility.Collapsed;
 
-        var translated = read.Previously?.Translation != null ? read.Previously : read.SoFar;
-        var translation = TranslationRow(translated, _session.ShowOriginal, _session.Original != null,
-            _session.OriginalFailed, asked => _ = _session.SetOriginalAsync(asked), "catch-up-original");
-        var stripSignature = TranslationSignature(translated, _session.ShowOriginal, _session.Original != null, _session.OriginalFailed);
+        // One recap can be translated while the other still is not, or could not be: each says so.
+        var translations = TitleRecapRules.TranslationRows(read.Previously, read.SoFar, _session.TranslationState);
+        var arrived = _session.Original != null;
+        var stripSignature = string.Join('\u001d', translations.Select(section =>
+            TranslationSignature(section, _session.ShowOriginal, arrived, _session.OriginalFailed)));
         if (_strip.Tag as string != stripSignature)
         {
             _strip.Tag = stripSignature;
-            _strip.Child = translation;
+            var lines = new StackPanel();
+            foreach (var section in translations)
+                if (TranslationRow(section, _session.ShowOriginal, arrived, _session.OriginalFailed,
+                        asked => _ = _session.SetOriginalAsync(asked), "catch-up-original") is { } line)
+                    lines.Children.Add(line);
+            _strip.Child = lines.Children.Count > 0 ? lines : null;
         }
         _strip.Visibility = _strip.Child == null ? Visibility.Collapsed : Visibility.Visible;
 
         // The recap as the viewer asked to see it: translated, or as written.
         var shown = _session.ShowOriginal ? _session.Original ?? read : read;
         List<Row> rows = [];
+        var lost = TitleRecapRules.LostSubtitles(read, shown);
+        if (lost) rows.Add(new("lost-subtitles", "", LostSubtitlesLine));
         var premiere = read.Previously?.State == "empty" && TitleRecapRules.HasRecap(read.LastSeason);
         if (premiere && episode?.Season is { } season)
             rows.Add(new("premiere", season.ToString(CultureInfo.InvariantCulture), () => Premiere(season)));
@@ -317,27 +325,37 @@ public sealed class CatchMeUpDialog : ContentDialog
             rows.Add(new("last-season", Signature(range?.Season, range?.FirstEpisode, range?.LastEpisode), () => LastSeasonGroup(range), UpdateLastSeason));
         }
 
-        var current = TitleRecapRules.HasRecap(read.SoFar) && shown.SoFar != null ? CurrentRow(shown.SoFar, target, episode) : null;
+        // A file that lost its subtitles has nothing of this title to show, so no row stands for it.
+        var current = TitleRecapRules.HasRecap(read.SoFar) && shown.SoFar is { } soFar && soFar.State != "empty" ? soFar : null;
+        void UpdateCurrentIn(FrameworkElement element) => UpdateCurrent(Descendant(element), current!, read.SoFar, target, episode);
         if (_session.IsMovie)
         {
-            if (current != null) rows.Add(current with { Build = () => Inset(current.Build()) });
+            if (current != null) rows.Add(new("current", "", () => Inset(new CurrentRecap()), UpdateCurrentIn));
         }
         else
         {
             var previously = shown.Previously;
-            if (TitleRecapRules.HasRecap(read.Previously) && previously != null && previously.State != "ready"
-                && TitleRecapRules.Notice(previously, TitleRecapSession.PreviouslyKind, _session.IsRefused(TitleRecapSession.PreviouslyKind)) is { } notice)
-                rows.Add(new("previously-notice", notice, () => Notice(notice)));
+            var named = !lost && TitleRecapRules.HasRecap(read.Previously) && previously != null;
+            var refused = _session.IsRefused(TitleRecapSession.PreviouslyKind);
+            var busy = named && TitleRecapRules.IsWriting(previously, refused);
+            var notice = named && !busy ? TitleRecapRules.Notice(previously!, TitleRecapSession.PreviouslyKind, refused) : null;
             var stops = TitleRecapRules.Timeline(previously?.State == "ready" ? previously.Bullets : [], _session.Earlier);
             var entries = stops.Select((stop, index) => StopRow(stop, last: index == stops.Count - 1 && current == null)).ToList();
-            if (current != null) entries.Add(current with { Build = () => Stop(current.Build(), current: true, last: true) });
-            rows.Add(new("timeline", "", () => new StackPanel { Padding = new Thickness(20, 0, 20, 0) },
-                panel => Reconcile((Panel)panel, entries)));
+            if (current != null) entries.Add(new("current", "", () => Stop(new CurrentRecap(), current: true, last: true), UpdateCurrentIn));
+            rows.Add(new("previously", "", PreviouslyRecap, element =>
+            {
+                var recap = (RecapArrival)element;
+                var timeline = (Panel)recap.Children[1];
+                recap.Show(busy, TitleRecapRules.WritingLabel(TitleRecapSession.PreviouslyKind), notice, null, () => Reconcile(timeline, entries));
+            }));
         }
         Reconcile(_content, rows);
 
-        var readable = shown.SoFar?.Events is { Count: > 0 } || shown.Previously?.State == "ready" || read.LastSeason?.State == "ready";
-        _summary.Visibility = readable ? Visibility.Visible : Visibility.Collapsed;
+        // Its room is kept while there is no recap, so the note's arrival moves nothing.
+        var summary = TitleRecapRules.SummaryShown(read, shown, _session.LastSeasonOpen);
+        _summary.Opacity = summary ? 1 : 0;
+        AutomationProperties.SetAccessibilityView(_summary, summary
+            ? Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content : Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         _play.Tag = target;
         _play.Visibility = target == null ? Visibility.Collapsed : Visibility.Visible;
         _playText.Text = TitleRecapRules.PlayLabel(target, episode);
@@ -371,29 +389,85 @@ public sealed class CatchMeUpDialog : ContentDialog
         return notice;
     }
 
+    private static FrameworkElement LostSubtitlesLine()
+    {
+        var line = Notice(TitleRecapRules.NoSubtitlesText);
+        line.Name = "CatchUpNoSubtitles";
+        line.Padding = new Thickness(20, 12, 20, 12);
+        return line;
+    }
+
+    // ----- The wait and the arrival ---------------------------------------------------------------------------------
+
+    private static SolidColorBrush Ink => (SolidColorBrush)Brush("PrimaryTextBrush");
+
+    private static RecapArrival Arrival(FrameworkElement content, Func<IEnumerable<FrameworkElement>> rows, int placeholderRows = 3,
+        bool timed = true, Func<FrameworkElement?>? standing = null)
+    {
+        var recap = new RecapArrival(Ink, content, rows, placeholderRows, timed, standing);
+        recap.Status.Font = (FontFamily)Application.Current.Resources["ThemeFontFamily"];
+        return recap;
+    }
+
+    private static string? KeyOf(UIElement element) => ((element as FrameworkElement)?.Tag as RowMark)?.Key;
+
+    // "Previously on" is the timeline; the episode Play resumes stands under it from the start and glides.
+    private static FrameworkElement PreviouslyRecap()
+    {
+        var timeline = new StackPanel { Name = "CatchUpTimeline", Padding = new Thickness(20, 0, 20, 0) };
+        var recap = Arrival(timeline, () => timeline.Children.OfType<FrameworkElement>().Where(stop => KeyOf(stop) != "current"), timed: false,
+            standing: () => timeline.Children.OfType<FrameworkElement>().FirstOrDefault(stop => KeyOf(stop) == "current"));
+        recap.Name = "CatchUpPreviously";
+        return recap;
+    }
+
     // ----- What Play resumes ----------------------------------------------------------------------------------------
 
-    private Row CurrentRow(TitleRecapSection soFar, TitleRecapTarget? target, TitleRecapPlayEpisode? episode)
+    private sealed class CurrentRecap : StackPanel
     {
-        var heading = TitleRecapRules.SoFarHeading(soFar, target, _session.IsMovie, _splitFilm, episode);
-        var events = soFar.Events ?? [];
-        var notice = events.Count > 0 ? null
-            : TitleRecapRules.Notice(soFar, TitleRecapSession.SoFarKind, _session.IsRefused(TitleRecapSession.SoFarKind));
-        return new("current", Signature(heading, notice, SentencesSignature(events)), () =>
+        internal TextBlock Heading { get; }
+        internal StackPanel Body { get; } = new();
+        internal RecapArrival Recap { get; }
+
+        internal CurrentRecap()
         {
-            var panel = new StackPanel { Name = "CatchUpCurrent", Spacing = 2 };
-            var title = Words(heading, 13);
-            title.FontWeight = FontWeights.SemiBold;
-            panel.Children.Add(title);
-            if (events.Count > 0) panel.Children.Add(RecapRead("current", events));
-            else if (notice != null)
+            Name = "CatchUpCurrent";
+            Spacing = 2;
+            Heading = Words("", 13);
+            Heading.FontWeight = FontWeights.SemiBold;
+            Recap = Arrival(Body, () => Body.Children.OfType<FrameworkElement>().Where(row => KeyOf(row) == "read"), placeholderRows: 1, timed: false);
+            // The status line and the placeholders carry their own padding, so their words stand under the heading's.
+            Recap.Margin = new Thickness(-16, 0, -16, 0);
+            Children.Add(Heading);
+            Children.Add(Recap);
+        }
+    }
+
+    // The row is the part itself in a movie's inset, or one of the children of its stop.
+    private static CurrentRecap Descendant(FrameworkElement row)
+        => row is Border { Child: CurrentRecap inset } ? inset : ((Grid)row).Children.OfType<CurrentRecap>().Single();
+
+    private void UpdateCurrent(CurrentRecap current, TitleRecapSection soFar, TitleRecapSection? read, TitleRecapTarget? target,
+        TitleRecapPlayEpisode? episode)
+    {
+        current.Heading.Text = TitleRecapRules.SoFarHeading(soFar, target, _session.IsMovie, _splitFilm, episode);
+        var events = soFar.Events ?? [];
+        var refused = _session.IsRefused(TitleRecapSession.SoFarKind);
+        var busy = events.Count == 0 && TitleRecapRules.IsWriting(soFar, refused);
+        var notice = events.Count == 0 && !busy ? TitleRecapRules.Notice(soFar, TitleRecapSession.SoFarKind, refused) : null;
+        var standIn = events.Count > 0 ? TitleRecapRules.StandIn(read, refused, target?.ResumeSeconds ?? 0) : null;
+        List<Row> rows = [];
+        if (events.Count > 0)
+            rows.Add(new("read", SentencesSignature(events), () => new Border { Padding = new Thickness(16, 0, 16, 0), Child = RecapRead("current", events) }));
+        if (standIn is { } line)
+            rows.Add(new("stand-in", "", () =>
             {
-                var status = Words(notice, 14);
-                status.Padding = new Thickness(0, 6, 0, 6);
-                panel.Children.Add(status);
-            }
-            return panel;
-        });
+                var status = new RecapStatusLine(Ink, new Thickness(16, 12, 16, 12)) { Name = "CatchUpStandIn" };
+                status.Font = (FontFamily)Application.Current.Resources["ThemeFontFamily"];
+                return status;
+            }, element => ((RecapStatusLine)element).Set(line.Text, line.Writing)));
+        current.Recap.Show(busy, TitleRecapRules.WritingLabel(TitleRecapSession.SoFarKind), notice,
+            events.Count > 0 ? soFar.UpToSeconds : null, () => Reconcile(current.Body, rows));
     }
 
     // A recap as a short read. Choosing a sentence shows, under the text, the subtitle line it rests on.
@@ -583,9 +657,10 @@ public sealed class CatchMeUpDialog : ContentDialog
         button.Margin = new Thickness(6, 4, 6, 4);
         button.MinHeight = 40;
         button.Click += (_, _) => _ = _session.SetLastSeasonOpenAsync(!_session.LastSeasonOpen);
+        var rows = new StackPanel();
         var panel = new StackPanel();
         panel.Children.Add(button);
-        panel.Children.Add(new StackPanel());
+        panel.Children.Add(Arrival(rows, () => rows.Children.OfType<FrameworkElement>().Where(row => KeyOf(row)?.StartsWith("bullet:", StringComparison.Ordinal) == true)));
         return new Border
         {
             Name = "CatchUpLastSeason",
@@ -601,26 +676,29 @@ public sealed class CatchMeUpDialog : ContentDialog
     {
         var panel = (StackPanel)((Border)group).Child;
         var button = (Button)panel.Children[0];
-        var body = (StackPanel)panel.Children[1];
+        var recap = (RecapArrival)panel.Children[1];
+        var body = (StackPanel)recap.Children[1];
         var open = _session.LastSeasonOpen;
         var range = _session.Read?.LastSeason?.Range;
         var meta = ((Grid)button.Content).Children.OfType<TextBlock>().Last();
         meta.Text = TitleRecapRules.LastSeasonMeta(range, open) ?? "";
         AutomationProperties.SetName(button, TitleRecapRules.LastSeasonTitle(range) + (meta.Text.Length == 0 ? "" : ", " + meta.Text));
         _focusable["catch-up-last-season"] = button;
-        body.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        if (!open) return;
+        recap.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        // A group that is opened again shows as it would the first time.
+        if (!open) { recap.Reset(); return; }
 
         var translated = _session.LastSeasonLoaded ? _session.Read?.LastSeason : null;
         var answer = _session.ShowLastSeasonOriginal ? _session.Original?.LastSeason ?? translated : translated;
         var arrived = _session.Original?.LastSeason?.Bullets != null;
         if (answer?.Bullets == null && _session.ShowLastSeasonOriginal) answer = translated;
         List<Row> rows = [];
-        if (_session.LastSeasonFailed && answer == null)
-            rows.Add(Message("failed", AppStrings.Get("web.player.companion.state.failed", fallback: "Couldn’t write a recap. Try again later.")));
-        else if (answer == null)
-            rows.Add(Message("loading", AppStrings.Get("web.player.companion.state.preparingLastSeason", fallback: "Writing last season’s recap…")));
-        else if (answer.State == "ready")
+        var refused = _session.IsRefused(TitleRecapSession.LastSeasonKind);
+        var failed = _session.LastSeasonFailed && answer == null;
+        var busy = !failed && (answer == null || TitleRecapRules.IsWriting(answer, refused));
+        var notice = failed ? TitleRecapRules.FailedText
+            : busy || answer == null ? null : TitleRecapRules.Notice(answer, TitleRecapSession.LastSeasonKind, refused);
+        if (answer?.State == "ready")
         {
             var bullets = answer.Bullets ?? [];
             for (var index = 0; index < bullets.Count; index++) rows.Add(BulletRow(bullets[index], index));
@@ -633,11 +711,7 @@ public sealed class CatchMeUpDialog : ContentDialog
                         asked => _ = _session.SetLastSeasonOriginalAsync(asked), "catch-up-last-season-original"),
                 }));
         }
-        else if (TitleRecapRules.Notice(answer, TitleRecapSession.LastSeasonKind, _session.IsRefused(TitleRecapSession.LastSeasonKind)) is { } notice)
-            rows.Add(Message("notice", notice));
-        Reconcile(body, rows);
-
-        static Row Message(string key, string text) => new(key, text, () => Notice(text));
+        recap.Show(busy, TitleRecapRules.WritingLabel(TitleRecapSession.LastSeasonKind), notice, null, () => Reconcile(body, rows));
     }
 
     private Row BulletRow(TitleRecapBullet bullet, int index)
@@ -734,6 +808,7 @@ public sealed class CatchMeUpDialog : ContentDialog
                 ? AppStrings.Get("web.player.companion.translation.translating", fallback: "Translating recap…")
                 : AppStrings.Get("web.player.companion.translation.failed", fallback: "Couldn’t translate recap. Showing original."), 12, muted: true);
             status.Padding = new Thickness(0, 0, 0, 4);
+            AutomationProperties.SetLiveSetting(status, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
             return status;
         }
         if (translation != "ready" || section!.Language is not { Length: > 0 } language) return null;

@@ -293,6 +293,125 @@ public sealed class TitleRecapTests
     });
 
     [Fact]
+    public void LosingTheLastTextTrackIsSaidInOneLine()
+    {
+        static TitleRecapSection Section(string state, string? reason = null) => new() { State = state, Reason = reason };
+        var lost = new TitleRecapRead
+        {
+            SoFar = Section("empty", "no_subtitles"), Previously = Section("empty", "not_an_episode"), LastSeason = Section("empty"),
+        };
+        var earlier = new TitleRecapRead { SoFar = Section("empty", "no_subtitles"), Previously = Section("ready") };
+        var premiere = new TitleRecapRead { SoFar = Section("empty", "no_subtitles"), Previously = Section("empty"), LastSeason = Section("ready") };
+        var translated = new TitleRecapRead { SoFar = Section("ready"), Previously = Section("empty") };
+
+        Assert.True(TitleRecapRules.LostSubtitles(lost, lost));
+        Assert.False(TitleRecapRules.LostSubtitles(earlier, earlier));
+        Assert.False(TitleRecapRules.LostSubtitles(premiere, premiere));
+        // Only the original's read found the track gone.
+        Assert.True(TitleRecapRules.LostSubtitles(translated, lost));
+        // A library that is off while the original is read keeps saying that it is.
+        Assert.False(TitleRecapRules.LostSubtitles(translated, new() { SoFar = Section("off"), Previously = Section("off") }));
+        Assert.Equal("No text subtitles for this video.", TitleRecapRules.NoSubtitlesText);
+    }
+
+    [Fact]
+    public void EventsOfAnEarlierPointSayWhereThoseOfTheResumePointStand()
+    {
+        static TitleRecapSection Section(string state) => new() { State = state, Events = [new() { Text = "x" }] };
+
+        Assert.Equal(("Writing up to 30:30…", true), TitleRecapRules.StandIn(Section("preparing"), refused: false, 1859.9));
+        Assert.Equal(("Writing up to 30:30…", true), TitleRecapRules.StandIn(Section("not_started"), refused: false, 1830));
+        Assert.Equal(("Couldn’t write a recap. Try again later.", false), TitleRecapRules.StandIn(Section("not_started"), refused: true, 1830));
+        Assert.Equal(("Couldn’t write a recap. Try again later.", false), TitleRecapRules.StandIn(Section("failed"), refused: false, 1830));
+        Assert.Null(TitleRecapRules.StandIn(Section("ready"), refused: false, 1830));
+        Assert.Null(TitleRecapRules.StandIn(null, refused: false, 1830));
+    }
+
+    [Fact]
+    public void EachDifferentStateOfTheTwoTranslationsHasItsOwnRow()
+    {
+        var previously = new TitleRecapSection { State = "ready" };
+        var soFar = new TitleRecapSection { State = "ready" };
+        IReadOnlyList<TitleRecapSection> Rows(string? first, string? second)
+            => TitleRecapRules.TranslationRows(previously, soFar, section => ReferenceEquals(section, previously) ? first : second);
+
+        Assert.Equal([soFar, previously], Rows("ready", "preparing"));
+        Assert.Equal([soFar, previously], Rows("ready", "failed"));
+        Assert.Equal([previously, soFar], Rows("preparing", "failed"));
+        Assert.Same(previously, Assert.Single(Rows("ready", "ready")));
+        Assert.Same(soFar, Assert.Single(Rows(null, "ready")));
+        Assert.Empty(Rows(null, "not_started"));
+        Assert.Empty(TitleRecapRules.TranslationRows(null, null, _ => "ready"));
+    }
+
+    [Fact]
+    public void TheNoteCountsLastSeasonOnlyWhileItsGroupIsOpen()
+    {
+        var read = new TitleRecapRead { LastSeason = new() { State = "ready" }, Previously = new() { State = "empty" } };
+
+        Assert.False(TitleRecapRules.SummaryShown(read, read, lastSeasonOpen: false));
+        Assert.True(TitleRecapRules.SummaryShown(read, read, lastSeasonOpen: true));
+        Assert.True(TitleRecapRules.SummaryShown(read, new() { Previously = new() { State = "ready" } }, lastSeasonOpen: false));
+        Assert.True(TitleRecapRules.SummaryShown(read, new() { SoFar = new() { State = "preparing", Events = [new()] } }, lastSeasonOpen: false));
+        Assert.False(TitleRecapRules.SummaryShown(read, new() { SoFar = new() { State = "preparing" } }, lastSeasonOpen: false));
+    }
+
+    [Fact]
+    public Task ARecapThatMovesToAnotherLanguageIsAskedForOnceMore() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var language = "es";
+        server.Answer = request =>
+        {
+            if (request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal)) return Server.Json(Capability);
+            if (request.Method != "POST") return Server.Json(Movie("{\"state\":\"not_started\",\"language\":\"" + language + "\"}"));
+            // The server could not read the subtitles it meant to use: the recap is now in another language.
+            language = "en";
+            return Server.Json("""{"state":"preparing"}""", HttpStatusCode.Accepted);
+        };
+        using var session = server.Session("movie", isMovie: true, delay: Server.Never);
+        await session.LoadAsync();
+
+        await session.OpenAsync();
+
+        Assert.Equal(2, server.Sent.Count(request => request.Method == "POST"));
+        // The second was accepted and nothing is being written for it: it is not asked for again.
+        Assert.True(session.IsRefused("so_far"));
+        await session.RefreshAsync();
+        Assert.Equal(2, server.Sent.Count(request => request.Method == "POST"));
+    });
+
+    [Fact]
+    public Task WhatWasRefusedForOneLanguageSaysNothingAboutTheNext() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var language = "es";
+        var state = "not_started";
+        var posts = 0;
+        server.Answer = request =>
+        {
+            if (request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal)) return Server.Json(Capability);
+            if (request.Method != "POST") return Server.Json(Movie("{\"state\":\"" + state + "\",\"language\":\"" + language + "\"}"));
+            if (++posts == 1) return Server.Problem(HttpStatusCode.Conflict);
+            state = "preparing";
+            return Server.Json("""{"state":"preparing"}""", HttpStatusCode.Accepted);
+        };
+        using var session = server.Session("movie", isMovie: true, delay: Server.Never);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        Assert.True(session.IsRefused("so_far"));
+        await session.RefreshAsync();
+        Assert.Equal(1, posts);
+
+        language = "en";
+        await session.RefreshAsync();
+        await Until(() => session.Read?.SoFar?.State == "preparing");
+
+        Assert.Equal(2, posts);
+        Assert.False(session.IsRefused("so_far"));
+    });
+
+    [Fact]
     public Task AnOpenRevisitRequestsFreshMissingSectionsOncePerTarget() => OnOneThread(async () =>
     {
         using var server = new Server();

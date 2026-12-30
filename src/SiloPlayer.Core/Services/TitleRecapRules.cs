@@ -116,15 +116,7 @@ public static class TitleRecapRules
     /// </summary>
     public static string? Notice(TitleRecapSection section, string kind, bool refused)
     {
-        var failed = Text("web.player.companion.state.failed", "Couldn’t write a recap. Try again later.");
-        var writing = !refused && section.State is "preparing" or "not_started";
-        if (writing)
-            return kind switch
-            {
-                TitleRecapSession.SoFarKind => Text("web.player.companion.state.preparingSoFar", "Writing recap…"),
-                TitleRecapSession.LastSeasonKind => Text("web.player.companion.state.preparingLastSeason", "Writing last season’s recap…"),
-                _ => Text("web.player.companion.state.preparingPreviously", "Getting earlier episodes ready…"),
-            };
+        if (IsWriting(section, refused)) return WritingLabel(kind);
         return section.State switch
         {
             "ready" => null,
@@ -133,9 +125,68 @@ public static class TitleRecapRules
             "empty" => kind == TitleRecapSession.LastSeasonKind
                 ? Text("web.player.companion.state.noEarlierSeason", "No earlier season to recap.")
                 : Text("web.player.companion.state.nothingEarlier", "Nothing earlier in this season."),
-            _ => failed,
+            _ => FailedText,
         };
     }
+
+    /// <summary>Whether a recap is being written, or about to be: one nobody has started counts until the server says no.</summary>
+    public static bool IsWriting(TitleRecapSection? section, bool refused) => !refused && section?.State is "preparing" or "not_started";
+
+    /// <summary>What the wait for a recap of this kind is called.</summary>
+    public static string WritingLabel(string kind) => kind switch
+    {
+        TitleRecapSession.SoFarKind => Text("web.player.companion.state.preparingSoFar", "Writing recap…"),
+        TitleRecapSession.LastSeasonKind => Text("web.player.companion.state.preparingLastSeason", "Writing last season’s recap…"),
+        _ => Text("web.player.companion.state.preparingPreviously", "Getting earlier episodes ready…"),
+    };
+
+    public static string FailedText => Text("web.player.companion.state.failed", "Couldn’t write a recap. Try again later.");
+
+    public static string NoSubtitlesText => Text("web.player.companion.justSaid.noSubtitles", "No text subtitles for this video.");
+
+    /// <summary>
+    /// The file lost its last text track (or never had one) and nothing earlier is left to tell: the dialog says so
+    /// in one line. <paramref name="shown"/> is the read on screen, the original where the viewer asked for it.
+    /// </summary>
+    public static bool LostSubtitles(TitleRecapRead read, TitleRecapRead shown)
+        => (read.SoFar?.Reason == NoSubtitlesReason || shown.SoFar?.Reason == NoSubtitlesReason)
+            && shown.Previously?.State == "empty" && !HasRecap(read.LastSeason);
+
+    private const string NoSubtitlesReason = "no_subtitles";
+    private const int PointStepSeconds = 30;
+
+    /// <summary>
+    /// The line under the events of an earlier point: where those of the resume point stand. Null once the events
+    /// shown are its own.
+    /// </summary>
+    public static (string Text, bool Writing)? StandIn(TitleRecapSection? soFar, bool refused, double resumeSeconds)
+    {
+        if (soFar == null || soFar.State == "ready") return null;
+        if (!IsWriting(soFar, refused)) return (FailedText, false);
+        // The server writes a point for each half minute.
+        var time = Clock(resumeSeconds - resumeSeconds % PointStepSeconds);
+        return (Text("web.player.companion.soFar.writingUpTo", $"Writing up to {time}…", ("time", time)), true);
+    }
+
+    /// <summary>
+    /// The recaps whose translation the dialog speaks of: one for each different state among "Previously on" and
+    /// "So far", so one that is translated cannot hide that the other is not, or could not be.
+    /// </summary>
+    public static IReadOnlyList<TitleRecapSection> TranslationRows(TitleRecapSection? previously, TitleRecapSection? soFar,
+        Func<TitleRecapSection, string?> state)
+    {
+        var rows = new List<TitleRecapSection>(2);
+        foreach (var wanted in (string[])["preparing", "failed", "ready"])
+        {
+            if (previously != null && state(previously) == wanted) rows.Add(previously);
+            else if (soFar != null && state(soFar) == wanted) rows.Add(soFar);
+        }
+        return rows;
+    }
+
+    /// <summary>Whether a recap can be read, so the note about what wrote it stands under it. A closed group does not count.</summary>
+    public static bool SummaryShown(TitleRecapRead read, TitleRecapRead shown, bool lastSeasonOpen)
+        => shown.SoFar?.Events is { Count: > 0 } || shown.Previously?.State == "ready" || lastSeasonOpen && read.LastSeason?.State == "ready";
 
     public static string LastSeasonTitle(TitleRecapRange? range)
         => range == null ? Text("web.player.companion.lastSeason.title", "Last season")
