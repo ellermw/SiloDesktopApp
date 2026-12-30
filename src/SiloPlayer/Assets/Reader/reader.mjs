@@ -169,8 +169,7 @@ window.siloReader = {
             const index = detail.section?.current ?? activeView.renderer.primaryIndex ?? 0;
             const chapterIndex = chapterPaths.findIndex(path => path === nextBook.sections[index]?.id || path === safeDecodeURI(nextBook.sections[index]?.id));
             if (atOpening) {
-                // A scrolled PDF or comic page reports where it opened only once the scroll settles, and the text
-                // renderer can report again after its own scrolling, naming the section that ends on the page.
+                // The text renderer can report again after its own scrolling, naming the section that ends on the page.
                 const position = activeView.renderer?.containerPosition;
                 if (!ready || openedLocation === null || detail.reason === 'anchor' || (detail.reason === 'container-scroll' && position === openedPosition)) {
                     openedLocation = progress.location; openedPosition = position;
@@ -189,13 +188,14 @@ window.siloReader = {
         if (current !== generation) return false;
         this.appearance(options.settings ?? {});
         const legacyFb2 = (format === 'fb2' || format === 'fbz') && parseLocation(options.location)?.legacy;
-        let location = options.location?.startsWith('fraction:') && !parseLocation(options.location) && Number.isFinite(options.progress)
-            ? `fraction:${options.progress}` : options.location;
+        let location = options.location;
         // `fallback` comes with a saved place: the fraction to open at when this file cannot follow it,
         // because it was saved from another file or in another client's form.
         atOpening = Number.isFinite(options.fallback) && !(location && (legacyFb2 || followable(location)));
         const progress = atOpening ? options.fallback : options.progress;
         if (atOpening) location = null;
+        else if (location?.startsWith('fraction:') && !parseLocation(location) && Number.isFinite(progress))
+            location = `fraction:${progress}`;
         if (legacyFb2 && !atOpening) {
             if (!Number.isFinite(options.progress) || options.progress < 0 || options.progress > 1) {
                 unresolvedRestore = true;

@@ -448,14 +448,20 @@ export class View extends HTMLElement {
         return this.renderer.getContents()
             .find(x => x.index === index && x.overlayer)
     }
+    #overlayListeners = new WeakMap()
     #createOverlayer({ doc, index }) {
+        // PDF text layers can be rebuilt many times in the same document.
+        this.#overlayListeners.get(doc)?.abort()
+        const controller = new AbortController()
+        this.#overlayListeners.set(doc, controller)
+        const { signal } = controller
         const overlayer = new Overlayer(doc)
         doc.addEventListener('click', e => {
             const [value, range, rect] = overlayer.hitTest(e)
             if (value && !value.startsWith(SEARCH_PREFIX)) {
                 this.#emit('show-annotation', { value, index, range, rect })
             }
-        }, false)
+        }, { signal })
 
         let lastHitTestTime = 0
         const THROTTLE_MS = 200
@@ -472,7 +478,7 @@ export class View extends HTMLElement {
             } else {
                 doc.body.style.cursor = ''
             }
-        })
+        }, { signal })
 
         const list = this.#searchResults.get(index)
         if (list) for (const item of list) this.addAnnotation(item)

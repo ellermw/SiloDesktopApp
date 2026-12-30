@@ -1328,7 +1328,8 @@ public sealed partial class EbookReaderPage : Page
                 await _ebooksApi.DeleteAnnotationAsync(_contentId, annotation.Id, _lifetime.Token);
                 EnsureReaderContext();
                 await LoadAnnotationsAsync();
-                if (AnnotationChapter(annotation) == _chapterIndex)
+                // LoadAnnotationsAsync already refreshes the shared overlay without moving the reader.
+                if (!UsesSharedRenderer && AnnotationChapter(annotation) == _chapterIndex)
                     NavigateToChapter(_chapterIndex, _chapterFraction);
             }
             catch (Exception ex) when (ex is OperationCanceledException or ApiException or InvalidOperationException)

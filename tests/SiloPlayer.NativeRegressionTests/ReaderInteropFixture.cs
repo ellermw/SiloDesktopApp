@@ -539,9 +539,14 @@ internal static class ReaderInteropFixture
 
             await OpenedAsync(43);
             Program.Log($"TRACE reader place: opened file 43 at section {Get(page, "_chapterIndex")}, approximate={Get(page, "_openedApproximately")}.");
-            if (!(bool)Get(page, "_openedApproximately")! || (int)Get(page, "_chapterIndex")! < 1)
-                throw new InvalidOperationException("A saved page:9 place did not open its own file at the saved fraction.");
+            if (!(bool)Get(page, "_openedApproximately")! || (int)Get(page, "_chapterIndex")! != 2)
+                throw new InvalidOperationException("A saved page:9 place did not open its own file at the saved fraction on page three.");
             if (await SaveAsync() != 0) throw new InvalidOperationException("An approximately opened place replaced the saved one.");
+
+            // Page three is on the right of the automatic spread. A margin change is not a page turn.
+            await web.ExecuteScriptAsync("window.siloReader.appearance({spread:'auto',margin:8})");
+            if (await SaveAsync() != 0 || (int)Get(page, "_chapterIndex")! != 2 || !(bool)Get(page, "_openedApproximately")!)
+                throw new InvalidOperationException("Changing the PDF margin moved or saved the approximate opening.");
 
             await web.ExecuteScriptAsync("chrome.webview.postMessage(JSON.stringify({type:'selection',hostGeneration:" + Get(page, "_openGeneration") + ",text:'Selected'}))");
             await WaitAsync(() => highlight.IsEnabled, "Highlight did not follow the selection.");
@@ -551,6 +556,21 @@ internal static class ReaderInteropFixture
             if (highlight.IsEnabled || !(bool)Get(page, "_openedApproximately")! || (int)Get(page, "_chapterIndex")! != 1)
                 throw new InvalidOperationException("The other file did not open at the saved fraction.");
             if (await SaveAsync() != 0) throw new InvalidOperationException("Switching files without moving saved progress.");
+
+            handler.Highlights.Add("""{"id":"legacy","etag":"\"legacy\"","kind":"highlight","location":"chapter:1;fraction:0.25","selected_text":"Paragraph 25."}""");
+            await (Task)Call(page, "LoadAnnotationsAsync")!;
+            Call(page, "OpenPanel", "annotations");
+            page.UpdateLayout();
+            if (await SaveAsync() != 0) throw new InvalidOperationException("Opening the annotations panel saved progress.");
+            var beforeDelete = Get(page, "_sharedLocation");
+            InvokeButton(ControlDescendants((DependencyObject)page.FindName("AnnotationsList")).OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "Delete annotation"));
+            await WaitAsync(() => handler.Highlights.Count == 0 && ((List<EbookReaderAnnotation>)Get(page, "_annotations")!).Count == 0,
+                "Deleting the legacy annotation did not refresh the list.");
+            if (await SaveAsync() != 0 || !(bool)Get(page, "_openedApproximately")! || !Equals(beforeDelete, Get(page, "_sharedLocation")))
+                throw new InvalidOperationException("Deleting the legacy annotation moved or saved the alternate EPUB opening.");
+            Call(page, "SetPanelOpen", false);
+            page.UpdateLayout();
 
             await web.ExecuteScriptAsync("(()=>{const {doc}=document.querySelector('foliate-view').renderer.getContents().find(item=>item.index===1);const range=doc.createRange();const text=doc.getElementById('p50').firstChild;range.setStart(text,0);range.setEnd(text,60);const selection=doc.getSelection();selection.removeAllRanges();selection.addRange(range);})()");
             Call(page, "Highlight_Click", null, new RoutedEventArgs());
@@ -634,6 +654,11 @@ internal static class ReaderInteropFixture
                     Writes.Add(JsonSerializer.Deserialize<EbookReaderProgressInput>(_progress, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString })!);
                 }
                 return Json("{\"progress\":" + _progress + "}");
+            }
+            if (request.Method == HttpMethod.Delete && path.EndsWith("/annotations/legacy", StringComparison.Ordinal))
+            {
+                Highlights.RemoveAt(0);
+                return new(HttpStatusCode.NoContent);
             }
             if (path.EndsWith("/annotations", StringComparison.Ordinal))
             {
