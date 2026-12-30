@@ -88,7 +88,7 @@ internal static class AdminScheduledTasksNativeFixture
             "refresh_metadata" => TaskJson(key, "metadata", triggers: """[{"type":"startup"}]""", extra: $$""","next_run_at":"{{Past}}" """),
             "cleanup_activity_log" => TaskJson(key, "system", triggers: """[{"type":"daily","time_of_day":"05:00"}]"""),
             "repair_provider_id_integrity" => TaskJson(key, "metadata", manual: true),
-            "rebuild_catalog_search_index" => TaskJson(key, "system", triggers: """[{"type":"weekly","time_of_day":"03:00","day_of_week":0}]"""),
+            "rebuild_catalog_search_index" => TaskJson(key, "system", triggers: """[{"type":"weekly","time_of_day":"03:00","day_of_week":0,"max_runtime_ms":5400000}]"""),
             _ => "",
         };
 
@@ -321,7 +321,7 @@ internal static class AdminScheduledTasksNativeFixture
                 "detail shows the breadcrumb and catalog title");
             Check(Texts(detail).Contains("Library") && !Texts(detail).Contains("library"), "detail shows the translated category label, not the key the server sends");
             Check(AutomationProperties.GetName(Descendants(detail).OfType<Border>().First(border => AutomationProperties.GetAutomationId(border) == "TaskCategory")) == "Library", "the category badge's accessible name is the translated label");
-            Check(Texts(detail).Contains("Every 3 hour(s)"), "detail shows long trigger text");
+            Check(Texts(detail).Contains("Every 3 hour(s) · Max runtime: None"), "detail shows long trigger text and an explicit absence of a limit");
             Check(Texts(detail).Any(text => text.StartsWith("This task history records how long it took to queue per-library scan runs.", StringComparison.Ordinal)) &&
                 !Descendants(detail).OfType<TextBlock>().Any(text => text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Any()),
                 "the scan_libraries note has no Libraries link while Libraries is unregistered");
@@ -444,6 +444,7 @@ internal static class AdminScheduledTasksNativeFixture
             await TypeWithQueuedRenderAsync(detail, runtime, "2", () => detail.DetailController!.State.Draft!.Rows[0].RuntimeText, "runtime");
             runtime.Text = "";
             await Until(() => detail.DetailController!.State.Dirty, "dirty");
+            server.StoredRuntimeMs = 600_000;
             server.ConflictNext = true;
             await InvokeAsync(Button(detail, "TaskSaveSchedule"));
             await Until(() => detail.DetailController!.State.NeedsReview, "conflict");
@@ -454,7 +455,7 @@ internal static class AdminScheduledTasksNativeFixture
             await InvokeAsync(Button(detail, "TaskReviewSchedule"));
             await Until(() => detail.DetailController!.State.Candidate != null, "candidate");
             await Task.Delay(100);
-            Check(Texts(detail).Contains("Current saved schedule:") && Texts(detail).Contains("Every 1 minute"), "review shows the current saved schedule");
+            Check(Texts(detail).Contains("Current saved schedule:") && Text(detail, "TaskCandidateTrigger_0").Text == "Every 1 minute · Max runtime: 10 min", "review shows the current saved schedule and its limit");
             await CaptureWidthsAsync(window, detail, "schedule-review", "TaskScheduleEditor");
             await InvokeAsync(Button(detail, "TaskUseRevision"));
             await Until(() => !detail.DetailController!.State.NeedsReview, "adopted");
@@ -515,7 +516,7 @@ internal static class AdminScheduledTasksNativeFixture
             shownPage = hidden;
             await Task.Delay(150);
             Check(Text(hidden, "TaskTitle").Text == "Rebuild Catalog Search Index" && Button(hidden, "TaskEditSchedule").Visibility == Visibility.Visible &&
-                Texts(hidden).Contains("Sunday at 03:00"), "a hidden search task opens by key with an editable weekly schedule");
+                Texts(hidden).Contains("Sunday at 03:00 · Max runtime: 1 hr, 30 min"), "a hidden search task opens by key with an editable weekly schedule and its limit");
             await InvokeAsync(Button(hidden, "TaskEditSchedule"));
             await Until(() => hidden.DetailController!.State.Editing, "weekly editing");
             await Task.Delay(200);

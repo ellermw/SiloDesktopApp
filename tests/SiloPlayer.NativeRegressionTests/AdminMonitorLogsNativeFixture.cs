@@ -47,7 +47,9 @@ internal static partial class AdminMonitorLogsNativeFixture
             frame.Navigate(typeof(AdminLogsPage), new AdminRouteRequest(AdminRoute.ServerLog, new Dictionary<string, string> { ["playback_session_id"] = "synthetic-playback", ["focus"] = "playback" })); var logs = (AdminLogsPage)frame.Content;
             await Until(() => logs.Controller?.State.AppRows.Count == 1); Check(logs.Controller?.State.Connection == "live", "Server Log accepted the captured ticket/socket snapshot");
             Check(ReferenceEquals(((Grid)logs.Content).Children.OfType<ScrollViewer>().Single().Content, logs.MonitorScrollContent), "Server Log restart insertion seam is in the main scroll body");
-            var filter = Find<TextBox>(logs, "LogsFilter_message"); filter.Focus(FocusState.Programmatic); filter.Text = "Synthetic"; await Until(() => logs.Controller?.State.AppRows.Count == 1 && logs.Controller.State.Query.Message == "Synthetic" && sockets.Count >= 2); Check(ReferenceEquals(filter, Find<TextBox>(logs, "LogsFilter_message")), "filters remain mounted during stream replacement");
+            await CheckPlaybackSummaryAsync(logs, server);
+            var socketsBeforeFilter = sockets.Count;
+            var filter = Find<TextBox>(logs, "LogsFilter_message"); filter.Focus(FocusState.Programmatic); filter.Text = "Synthetic"; await Until(() => logs.Controller?.State.AppRows.Count == 1 && logs.Controller.State.Query.Message == "Synthetic" && sockets.Count > socketsBeforeFilter); Check(ReferenceEquals(filter, Find<TextBox>(logs, "LogsFilter_message")), "filters remain mounted during stream replacement");
             await CaptureSizes(window, frame, "admin-logs-populated");
             Invoke(Find<Button>(logs, "LogsHistory_browse")); await Until(() => logs.Controller?.State.History == true && logs.Controller.State.Loading == false); Check(logs.Controller?.State.Page == 1, "history begins at a fresh first page"); await CaptureFour(window, frame, "admin-logs-history");
             Invoke(Find<Button>(logs, "LogsHistory_returnToLive")); await Until(() => logs.Controller?.State.History == false && logs.Controller.State.AppRows.Count == 1);
@@ -246,6 +248,39 @@ internal static partial class AdminMonitorLogsNativeFixture
         if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
         Program.Log("PASS: Admin Monitor Logs native synthetic fixture completed; no live interoperability or parity certification.");
     }
+    private static async Task CheckPlaybackSummaryAsync(AdminLogsPage logs, Server server)
+    {
+        TextBlock? Metric(string key) => All(logs).OfType<StackPanel>().FirstOrDefault(panel => AutomationProperties.GetAutomationId(panel) == "LogsSummary_" + key)?.Children[1] as TextBlock;
+        await Until(() => Metric("lastSeen") != null);
+        var lastSeen = Metric("lastSeen")!.Text;
+        var appSocket = server.LatestSocket;
+        var auditCount = Metric("auditLogs");
+        server.HoldLogsSnapshot = true;
+        Invoke(Find<Button>(logs, "LogsAuditTab"));
+        await Until(() => server.LatestSocket != appSocket && Metric("auditLogs") != auditCount && Metric("auditLogs")?.Text == "Count not loaded");
+        server.HoldLogsSnapshot = false;
+        await server.LatestSocket!.ReplayAuditSnapshotAsync("");
+        await Until(() => Metric("auditLogs")?.Text == "0");
+        Check(Metric("applicationLogs")?.Text == "1" && Metric("ffmpegLogs")?.Text == "1" && Metric("lastSeen")?.Text == lastSeen,
+            "the first switch from a playback link to empty Audit retains Application counts and last seen");
+
+        var playback = Find<TextBox>(logs, "LogsFilter_playback");
+        var session = playback.Text;
+        playback.Text = "   ";
+        await Until(() => logs.Controller!.State.RowsLoaded && Metric("playbackSession") == null);
+        Invoke(Find<Button>(logs, "LogsApplicationTab"));
+        await Until(() => logs.Controller!.State.AppRows.Count == 1);
+        var unfilteredSocket = server.LatestSocket;
+        server.HoldLogsSnapshot = true;
+        playback.Text = session;
+        await Until(() => server.LatestSocket != unfilteredSocket && Metric("applicationLogs")?.Text == "Count not loaded");
+        server.HoldLogsSnapshot = false;
+        await server.LatestSocket!.ReplayAppSnapshotAsync([]);
+        await Until(() => Metric("applicationLogs")?.Text == "0");
+        Check(Metric("ffmpegLogs")?.Text == "0" && Metric("auditLogs")?.Text == "Count not loaded",
+            "an empty Application snapshot shows zero only for the loaded stream");
+    }
+
     private static async Task CheckLiveRowsAsync(Window window, AdminLogsPage logs, Server server, Socket socket)
     {
         TextBlock? Details() => All(logs).OfType<TextBlock>().SingleOrDefault(text => text.IsTextSelectionEnabled);
@@ -259,6 +294,7 @@ internal static partial class AdminMonitorLogsNativeFixture
         await socket.AppendAppAsync(100);
         await Until(() => ((TextBlock)Find<StackPanel>(logs, "LogsSummary_applicationLogs").Children[1]).Text == "2");
         Check(metric.Text == "2" && FFmpegFocused(), "a live append updates the count in place and retains focus on the FFmpeg action");
+        Check(((TextBlock)Find<StackPanel>(logs, "LogsSummary_auditLogs").Children[1]).Text == "Count not loaded", "the audit count says it is not loaded, not 0, while only Application logs are open");
         var summaryRows = logs.Controller!.State.AppRows;
         await socket.ReplayAppSnapshotAsync(summaryRows);
         await Until(() => !ReferenceEquals(logs.Controller.State.AppRows, summaryRows));

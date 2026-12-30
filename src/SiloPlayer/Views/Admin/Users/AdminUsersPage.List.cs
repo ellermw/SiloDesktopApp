@@ -27,7 +27,9 @@ public sealed partial class AdminUsersPage
             case "invitations":
                 await DocumentAsync("invitations-capabilities", "/api/v2/admin/invitations/capabilities", generation);
                 if (_workspace.IsCurrent(generation) && !_loadErrors.ContainsKey("invitations-capabilities") &&
-                    AdminUsersRules.Available(Document("invitations-capabilities"))) await RowsAsync("invitations", "/api/v2/admin/invitations", generation);
+                    AdminUsersRules.Available(Document("invitations-capabilities")))
+                    await Task.WhenAll(RowsAsync("invitations", "/api/v2/admin/invitations", generation),
+                        Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask);
                 break;
             case "invite-codes":
                 await DocumentAsync("codes-capabilities", "/api/v2/admin/invite-codes/capabilities", generation);
@@ -403,8 +405,10 @@ public sealed partial class AdminUsersPage
         var items = Rows("invitations");
         if (items.Count == 0) panel.Children.Add(Text(_rows.ContainsKey("invitations") ? T("web.admin.settings.invitations.empty") :
             AwaitingRead("invitations") && !_loadErrors.ContainsKey("invitations-capabilities") ? "Loading Users…" : T("admin.native.users.noSnapshot"), 14, true));
-        else panel.Children.Add(_wide ? InvitationTable(items, capability!) : InvitationCards(items, capability!));
+        else panel.Children.Add(_wideTable ? InvitationTable(items, capability!) : InvitationCards(items, capability!));
         AddMoreButton(panel, "invitations", T("web.admin.settings.invitations.loadMore"));
+        if (Feature("access_groups") && InvitationGroups != null)
+            AddMoreButton(panel, "groups", T("admin.native.users.loadMoreGroups"));
         return panel;
     }
 
@@ -476,10 +480,31 @@ public sealed partial class AdminUsersPage
         return string.Join(" · ", parts);
     }
 
+    // Failed reads can retain rows but remove their freshness marker. Don't join those rows to fresh invitations.
+    private UserPageRows? InvitationGroups => _data.Fresh.ContainsKey("groups") && (!_loadingLocation || IsFresh("groups"))
+        ? _rows.GetValueOrDefault("groups") : null;
+
+    /// <summary>The access group an invitation puts its account in (official #6851).</summary>
+    private string InvitationGroup(JsonObject invitation)
+    {
+        var groups = InvitationGroups;
+        return AdminUserInvitationGroup.Name(invitation, groups?.Items, groups?.Complete == true) switch
+        {
+            (AdminUserInvitationGroupKind.Named, var name) => name,
+            (AdminUserInvitationGroupKind.Default, var name) => T("web.admin.settings.invitations.create.defaultGroup", ("name", name)),
+            (AdminUserInvitationGroupKind.Unknown, _) => T("web.admin.users.list.unknownGroup"),
+            _ => "—",
+        };
+    }
+
+    /// <summary>From the wide table width up; cards below it. The access group column only where the server has access groups.</summary>
     private FrameworkElement InvitationTable(IReadOnlyList<JsonObject> items, JsonObject capability)
     {
         var grid = new Grid();
-        (GridLength Width, double Min)[] columns = [(new(1.6, GridUnitType.Star), 160), (GridLength.Auto, 0), (new(1, GridUnitType.Star), 160), (GridLength.Auto, 0), (GridLength.Auto, 0), (new(120), 120)];
+        var grouped = Feature("access_groups");
+        List<(GridLength Width, double Min)> columns = [(new(1.6, GridUnitType.Star), 160), (GridLength.Auto, 0), (new(1, GridUnitType.Star), 160), (GridLength.Auto, 0), (GridLength.Auto, 0), (new(120), 120)];
+        List<string> heads = ["recipient", "role", "status", "delivery", "created"];
+        if (grouped) { columns.Insert(2, (new(0.8, GridUnitType.Star), 112)); heads.Insert(2, "accessGroup"); }
         foreach (var (width, min) in columns) grid.ColumnDefinitions.Add(new() { Width = width, MinWidth = min });
         var row = 0;
         void Place(UIElement element, int column, HorizontalAlignment alignment = HorizontalAlignment.Left, double vertical = 8)
@@ -490,7 +515,7 @@ public sealed partial class AdminUsersPage
         void Band(bool header)
         {
             var band = new Border { BorderBrush = Tint("BorderBrush", header ? 1 : 0.6), BorderThickness = new(0, 0, 0, 1), Background = new SolidColorBrush(Colors.Transparent) };
-            Grid.SetRow(band, row); Grid.SetColumnSpan(band, columns.Length); grid.Children.Add(band);
+            Grid.SetRow(band, row); Grid.SetColumnSpan(band, columns.Count); grid.Children.Add(band);
             if (!header)
             {
                 band.PointerEntered += (_, _) => band.Background = Tint("MutedBrush", 0.5);
@@ -498,10 +523,9 @@ public sealed partial class AdminUsersPage
             }
         }
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); Band(true);
-        string[] heads = ["recipient", "role", "status", "delivery", "created"];
-        for (var column = 0; column < heads.Length; column++)
+        for (var column = 0; column < heads.Count; column++)
         {
-            var head = Medium(T("web.admin.settings.invitations.table." + heads[column]), 14, true); head.TextWrapping = TextWrapping.NoWrap; head.LineHeight = 20;
+            var head = Medium(T(heads[column] == "accessGroup" ? "web.admin.settings.invitations.create.accessGroup" : "web.admin.settings.invitations.table." + heads[column]), 14, true); head.TextWrapping = TextWrapping.NoWrap; head.LineHeight = 20;
             Place(head, column, vertical: 12);
         }
         row++;
@@ -513,18 +537,21 @@ public sealed partial class AdminUsersPage
             recipient.Children.Add(Truncated(link ? T("web.admin.settings.invitations.row.linkInvitation") : item.Text("email"), 14, medium: true));
             var details = InvitationDetails(item);
             if (details.Length > 0) { var detail = Truncated(details, 12, true); recipient.Children.Add(detail); }
-            Place(recipient, 0);
-            var roleText = Text(Label(item.Text("role")), 14, true); roleText.TextWrapping = TextWrapping.NoWrap; Place(roleText, 1);
-            var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var next = 0;
+            Place(recipient, next++);
+            var roleText = Text(Label(item.Text("role")), 14, true); roleText.TextWrapping = TextWrapping.NoWrap; Place(roleText, next++);
+            if (grouped) Place(Text(InvitationGroup(item), 14, true), next++);
+            // The expiry stands below the badge, to leave room for the access group.
+            var status = new StackPanel { Spacing = 4 };
             status.Children.Add(StatusPill(item.Text("status")));
             if (item.Text("status") == "pending" && item.Text("expires_at").Length > 0)
                 status.Children.Add(Text(T("web.admin.settings.invitations.row.expires", ("date", AccountDate(item.Text("expires_at")))), 12, true));
-            Place(status, 2);
-            Place(DeliveryLabel(item.Text("delivery")), 3);
-            var created = Text(AccountDate(item.Text("created_at")), 14, true); created.TextWrapping = TextWrapping.NoWrap; Place(created, 4);
+            Place(status, next++);
+            Place(DeliveryLabel(item.Text("delivery")), next++);
+            var created = Text(AccountDate(item.Text("created_at")), 14, true); created.TextWrapping = TextWrapping.NoWrap; Place(created, next++);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right };
             foreach (var action in InvitationActions(item, capability)) buttons.Children.Add(Wire(IconAction(action.Icon, action.Label, 32), action.Run, !_workspace.NeedsReloadReview));
-            Place(buttons, 5, HorizontalAlignment.Right);
+            Place(buttons, next, HorizontalAlignment.Right);
             row++;
         }
         return Surface(FitTable(grid));
@@ -560,9 +587,13 @@ public sealed partial class AdminUsersPage
             if (item.Text("status") == "pending" && item.Text("expires_at").Length > 0)
                 badges.Children.Add(Text(T("web.admin.settings.invitations.row.expires", ("date", AccountDate(item.Text("expires_at")))), 12, true));
             card.Children.Add(badges);
-            card.Children.Add(Fields(
+            List<(string Label, FrameworkElement Value)> fields =
+            [
                 (T("web.admin.settings.invitations.table.delivery"), DeliveryLabel(item.Text("delivery"))),
-                (T("web.admin.settings.invitations.table.created"), Text(AccountDate(item.Text("created_at")), 14))));
+                (T("web.admin.settings.invitations.table.created"), Text(AccountDate(item.Text("created_at")), 14)),
+            ];
+            if (Feature("access_groups")) fields.Insert(0, (T("web.admin.settings.invitations.create.accessGroup"), Text(InvitationGroup(item), 14)));
+            card.Children.Add(Fields([.. fields]));
             if (!useMenu && actions.Count > 0)
             {
                 var buttons = new LogsWrapPanel { Spacing = 8, RowSpacing = 8 };

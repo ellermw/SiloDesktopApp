@@ -282,6 +282,29 @@ public static partial class AdminStorageRules
         _ => "web.admin.settings.storage.failure.unknown",
     };
 
+    /// <summary>
+    /// A known reason says what to fix and stands alone; null for anything else, where the category says which step failed and the text points to the
+    /// server log (official <c>transitionFailureText</c>).
+    /// </summary>
+    public static string? FailureReasonKey(string? reason) => reason switch
+    {
+        "not_writable" => "web.admin.settings.storage.failure.targetNotWritable",
+        "read_only" => "web.admin.settings.storage.failure.targetReadOnly",
+        "storage_full" => "web.admin.settings.storage.failure.targetStorageFull",
+        "unreachable" => "web.admin.settings.storage.failure.targetUnreachable",
+        "access_denied" => "web.admin.settings.storage.failure.targetAccessDenied",
+        "bucket_not_found" => "web.admin.settings.storage.failure.targetBucketNotFound",
+        _ => null,
+    };
+
+    /// <summary>The body of the panel about a migration that did not finish.</summary>
+    public static string FailureText(AdminStorageTransitionJob job)
+    {
+        if (job.Status == "cancelled") return AdminText.T("web.admin.settings.storage.failed.body", new { reason = AdminText.T("web.admin.settings.storage.failed.canceledReason") });
+        return FailureReasonKey(job.FailureReason) is { } known ? AdminText.T(known)
+            : AdminText.T("web.admin.settings.storage.failed.body", new { reason = AdminText.T(FailureKey(job.FailureCategory)) });
+    }
+
     public static string RecoveryTitleKey(string? state) => state switch
     {
         "running" => "web.admin.settings.storage.recovery.titleRunning",

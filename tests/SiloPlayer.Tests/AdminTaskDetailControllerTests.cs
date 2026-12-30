@@ -437,6 +437,30 @@ public sealed class AdminTaskDetailControllerTests
     }
 
     [Fact]
+    public async Task ConflictReviewDistinguishesSchedulesThatDifferOnlyInMaxRuntime()
+    {
+        using var fixture = await EditingAsync();
+        var controller = fixture.Controller;
+        var row = Assert.Single(controller.State.Draft!.Rows);
+        controller.UpdateDraft(draft => draft.SetRuntime(row.Id, "120"));
+        fixture.Routes["PUT " + fixture.Path + "/triggers"] = (_, _) => Fixture.Problem(HttpStatusCode.PreconditionFailed, "precondition_failed");
+        fixture.Routes["GET " + fixture.Path + "/triggers"] = (_, _) =>
+        {
+            var response = AdminMonitorKit.Json("""{"task_key":"fixture","triggers":[{"type":"interval","interval_ms":1000,"max_runtime_ms":600000}]}""");
+            response.Headers.ETag = EntityTagHeaderValue.Parse("\"revision-2\"");
+            return Task.FromResult(response);
+        };
+        await controller.SaveAsync(controller.State.Owner);
+        Assert.True(controller.State.NeedsReview);
+        await controller.ReviewAsync(controller.State.Owner);
+        var draftTrigger = Assert.Single(controller.State.Draft!.Rows).Trigger;
+        var candidate = Assert.Single(controller.State.Candidate!);
+        Assert.Equal(draftTrigger with { MaxRuntimeMs = 600_000 }, candidate);
+        Assert.Equal("Every 1 second · Max runtime: 2 hr", AdminTasksText.DescribeTriggerDetail(draftTrigger));
+        Assert.Equal("Every 1 second · Max runtime: 10 min", AdminTasksText.DescribeTriggerDetail(candidate));
+    }
+
+    [Fact]
     public async Task AnUnknownSaveOutcomeRequiresReviewAndIsNeverReplayed()
     {
         using var fixture = await EditingAsync();

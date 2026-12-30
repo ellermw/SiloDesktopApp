@@ -110,14 +110,21 @@ public sealed record LogsSocketFrame
     }
 }
 
-public sealed record LogsPlaybackSummary(int ApplicationCount, int FFmpegCount, int AuditCount, DateTimeOffset? FirstSeen, DateTimeOffset? LastSeen, string[] Nodes)
+/// <summary>What the loaded logs say about one playback session. A count is null while its list has not been loaded: that is not zero (official #7198).</summary>
+public sealed record LogsPlaybackSummary(int? ApplicationCount, int? FFmpegCount, int? AuditCount, DateTimeOffset? FirstSeen, DateTimeOffset? LastSeen, string[] Nodes)
 {
-    public static LogsPlaybackSummary From(string session, IEnumerable<LogsOperationalEntry> app, IEnumerable<LogsAuditEntry> audit)
+    /// <summary>The selected stream once its rows are here, and the other live stream if it was loaded for the same filters.</summary>
+    public static LogsPlaybackSummary From(string session, LogsPageSnapshot state) => From(session,
+        state.Stream == "app" ? state.RowsLoaded ? state.AppRows : null : state.OtherAppRows,
+        state.Stream == "audit" ? state.RowsLoaded ? state.AuditRows : null : state.OtherAuditRows);
+
+    public static LogsPlaybackSummary From(string session, IEnumerable<LogsOperationalEntry>? app, IEnumerable<LogsAuditEntry>? audit)
     {
-        var matchingApp = app.Where(row => row.PlaybackSessionId == session).ToArray();
-        var matchingAudit = audit.Where(row => row.PlaybackSessionId == session).ToArray();
-        var rows = matchingApp.Cast<LogsEntry>().Concat(matchingAudit).ToArray();
-        return new(matchingApp.Length, matchingApp.Count(row => row.Component == "ffmpeg"), matchingAudit.Length,
+        session = session.Trim();
+        var matchingApp = app?.Where(row => row.PlaybackSessionId == session).ToArray();
+        var matchingAudit = audit?.Where(row => row.PlaybackSessionId == session).ToArray();
+        var rows = (matchingApp ?? []).Cast<LogsEntry>().Concat(matchingAudit ?? []).ToArray();
+        return new(matchingApp?.Length, matchingApp?.Count(row => row.Component == "ffmpeg"), matchingAudit?.Length,
             rows.Length == 0 ? null : rows.Min(row => row.Timestamp), rows.Length == 0 ? null : rows.Max(row => row.Timestamp),
             rows.Select(row => row.NodeId).Where(node => !string.IsNullOrEmpty(node)).Cast<string>().Distinct(StringComparer.Ordinal).ToArray());
     }

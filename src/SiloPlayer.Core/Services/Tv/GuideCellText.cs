@@ -22,9 +22,8 @@ public enum GuideCellLines
 /// its name, shown when at least <see cref="GuideCellText.NameFloor"/> characters of it fit; neither ever shortens the title.
 /// </summary>
 /// <param name="Marked">The title carries its mark (<see cref="LiveMarks.Of"/>).</param>
-/// <param name="Picture">The program's picture stands before the text.</param>
 /// <param name="Stack">A block's mark stands before its count.</param>
-public readonly record struct GuideCellBody(GuideCellLines Lines, string Title = "", string Second = "", string Tail = "", bool Marked = false, bool Picture = false, bool Stack = false);
+public readonly record struct GuideCellBody(GuideCellLines Lines, string Title = "", string Second = "", string Tail = "", bool Marked = false, bool Stack = false);
 
 /// <summary>
 /// What one guide cell says (WebUI <c>components/tv/guideCell.ts</c>, <c>GuideCellBody.tsx</c>), worked out once for a cell. What
@@ -37,15 +36,12 @@ public sealed class GuideCellText
     private const double TextFrom = 44, TimeFrom = 108;
     // From here an episode's line has the times after it.
     private const double EpisodeTimesFrom = 260;
-    private const double PictureFrom = 196, StackFrom = 170;
-    // What the picture and the gap after it take of the width.
-    private const double PictureTakes = 88;
+    private const double StackFrom = 170;
     // Widths of the text alone, from which the title has its year, the times have their end, and a rating follows them.
     private const double YearFrom = 180, RangeFrom = 150, RatingFrom = 170;
     private const int NameCharacters = 8;
 
     private readonly string _bareTitle, _start, _end, _range, _rangeTail = "", _ratingTail = "", _blockLine = "";
-    private readonly bool _hasPicture;
 
     public GuideCellText(GuideCell cell, LiveTimeText time)
     {
@@ -68,7 +64,6 @@ public sealed class GuideCellText
             Episode = LiveProgramText.EpisodeLine(program, null);
             _rangeTail = After(_range);
             if (!string.IsNullOrEmpty(program.Rating)) _ratingTail = LiveProgramText.Separator + program.Rating;
-            _hasPicture = !string.IsNullOrEmpty(cell.Summary?.BackdropUrl) || !string.IsNullOrEmpty(cell.Summary?.PosterUrl) || !string.IsNullOrEmpty(program.ImageUrl);
             return;
         }
         Title = _bareTitle = Kind switch
@@ -100,8 +95,7 @@ public sealed class GuideCellText
     }
 
     /// <summary>What the cell shows where <paramref name="width"/> pixels of it are in view.</summary>
-    /// <param name="selected">Only the selected cell shows a picture, and only where there is room beside its text.</param>
-    public GuideCellBody At(double width, bool compact, bool selected = false)
+    public GuideCellBody At(double width, bool compact)
     {
         // Not the default of the struct: that has no texts at all.
         if (width < TextFrom) return new(GuideCellLines.None);
@@ -110,14 +104,12 @@ public sealed class GuideCellText
             return compact ? new(GuideCellLines.One, Title, Stack: width >= StackFrom) : new(GuideCellLines.Two, Title, _blockLine, Stack: width >= StackFrom);
         if (width < TimeFrom) return new(GuideCellLines.Small, _bareTitle);
 
-        var picture = selected && !compact && _hasPicture && width >= PictureFrom;
-        var text = picture ? width - PictureTakes : width;
         // The panel and the label keep the year where the title needs the whole cell.
-        var title = text < YearFrom ? _bareTitle : Title;
+        var title = width < YearFrom ? _bareTitle : Title;
         if (compact) return new(GuideCellLines.One, title, EpisodeCode, EpisodeName, Marked: true);
         return Episode.Length > 0
-            ? new(GuideCellLines.Two, title, Episode, width >= EpisodeTimesFrom ? _rangeTail : "", Marked: true, Picture: picture)
-            : new(GuideCellLines.Two, title, text < RangeFrom ? _start : _range, text >= RatingFrom ? _ratingTail : "", Marked: true, Picture: picture);
+            ? new(GuideCellLines.Two, title, Episode, width >= EpisodeTimesFrom ? _rangeTail : "", Marked: true)
+            : new(GuideCellLines.Two, title, width < RangeFrom ? _start : _range, width >= RatingFrom ? _ratingTail : "", Marked: true);
     }
 
     /// <summary>

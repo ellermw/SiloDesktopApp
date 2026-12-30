@@ -33,6 +33,8 @@ public sealed record AdminStorageSourceHealth(
 public sealed record AdminStorageTransitionJob(
     string Id, string Status, string? Phase, long? VerifiedObjects, string? FailureCategory, bool ManualRestartRequired)
 {
+    /// <summary>What to fix at the destination, when the server could tell (official #6820); null from an older server or for another failure.</summary>
+    public string? FailureReason { get; init; }
     public bool IsActive => Status is "queued" or "running";
     public bool IsFailedOrCancelled => Status is "failed" or "cancelled";
 }

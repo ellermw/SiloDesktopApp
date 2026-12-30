@@ -202,7 +202,7 @@ public sealed partial class AdminScheduledTasksPage
     /// <summary>Long trigger descriptions, or the official empty sentence.</summary>
     private static void RenderTriggerList(StackPanel host, IReadOnlyList<AdminTaskTrigger> triggers, string idPrefix)
     {
-        string[] lines = triggers.Count == 0 ? [AdminTasksText.Message("web.admin.tasks.detail.noTriggers")] : triggers.Select(trigger => AdminTasksText.DescribeTrigger(trigger)).ToArray();
+        string[] lines = triggers.Count == 0 ? [AdminTasksText.Message("web.admin.tasks.detail.noTriggers")] : triggers.Select(AdminTasksText.DescribeTriggerDetail).ToArray();
         if (host.Children.Count == lines.Length && host.Children.OfType<TextBlock>().Select(text => text.Text).SequenceEqual(lines)) return;
         host.Children.Clear();
         for (var index = 0; index < lines.Length; index++)
