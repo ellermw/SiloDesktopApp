@@ -71,13 +71,13 @@ public static class ServerWrappedScenes
             Add("time", new WrappedTimeBody(T("web.wrapped.empty", "No recorded viewing for this year."), null, null, []));
             return scenes;
         }
-        Add("time", new WrappedTimeBody(A("serverTime"), Duration(summary.WatchSeconds), A("profiles", ("count", people.ActiveProfiles)), estimate == null ? [A("serverCoverage")] : [A("serverCoverage"), estimate]));
+        Add("time", new WrappedTimeBody(A("serverTime"), Duration(summary.WatchSeconds), Counted("profiles", people.ActiveProfiles), estimate == null ? [A("serverCoverage")] : [A("serverCoverage"), estimate]));
         if (people.TopProfiles.Count > 0)
             Add("audience", new WrappedAudienceBody(A("audience"), [.. people.TopProfiles.Take(5).Select(profile => new WrappedPerson(profile.ProfileName, profile.Username, Duration(profile.WatchSeconds)))], A("people")));
 
         var plays = new List<WrappedTicket>();
-        if (summary.Movies > 0) plays.Add(new(A("moviePlays", ("count", summary.Movies)), null));
-        if (summary.Episodes > 0) plays.Add(new(A("episodePlays", ("count", summary.Episodes)), null));
+        if (summary.Movies > 0) plays.Add(new(Counted("moviePlays", summary.Movies), null));
+        if (summary.Episodes > 0) plays.Add(new(Counted("episodePlays", summary.Episodes), null));
         if (plays.Count > 0) Add("mix", new WrappedPairBody(A("mix"), plays, A("mixNote")));
         // An older server may rank by something else than it was asked to.
         if (snapshot.Titles is { Sort: "watch_time" } titles)
@@ -86,7 +86,7 @@ public static class ServerWrappedScenes
             if (Ranked(titles.Shows) is { Count: > 0 } shows) Add("topShows", WrappedScenes.Ranking(A("topShows"), shows));
         }
         var peak = activity.PeakStreams.Count > 0 && summary.PeakConcurrentStreams > 0;
-        if (peak) Add("peak", new WrappedStatementBody(A("peak"), A("peakStreams", ("count", summary.PeakConcurrentStreams)), PeakAt(summary.PeakConcurrentAt, dates), A("peakCoverage", ("count", activity.PeakStreams.Count))));
+        if (peak) Add("peak", new WrappedStatementBody(A("peak"), Counted("peakStreams", summary.PeakConcurrentStreams), PeakAt(summary.PeakConcurrentAt, dates), Counted("peakCoverage", activity.PeakStreams.Count)));
         if (activity.Heatmap.Where(cell => cell.WatchSeconds > 0).OrderByDescending(cell => cell.WatchSeconds).ThenBy(cell => cell.DayOfWeek).ThenBy(cell => cell.Hour).FirstOrDefault() is { } busiest)
             Add("busiest", new WrappedStatementBody(A("busiest"), WeekdayName((int)busiest.DayOfWeek + 1) + " " + dates.Hour((int)busiest.Hour), A("busiestNote", ("duration", Duration(busiest.WatchSeconds))), null));
 
@@ -111,5 +111,6 @@ public static class ServerWrappedScenes
             Title = row.Title, Kind = row.Kind, Year = (int?)row.Year, WatchSeconds = row.WatchSeconds, Episodes = (int)row.Episodes,
         })];
 
+    private static string Counted(string key, long count) => A(key, ("count", count), ("count_text", AdminInsightsNumbers.Count(count)));
     private static string A(string key, params (string Name, object? Value)[] values) => AdminInsightsText.T("web.admin.insights.wrapped." + key, values);
 }
