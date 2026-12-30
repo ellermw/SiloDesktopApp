@@ -1118,11 +1118,14 @@ public sealed class PlayerServiceSourceTests
         var stop = method.IndexOf("retiringSessionTask = retiringManager.TryRetireSessionAsync", StringComparison.Ordinal);
         Assert.True(transcodeSnapshot >= 0 && stop > transcodeSnapshot);
 
-        var firstStart = method.IndexOf("session = await _playbackManager.StartSessionAsync(", StringComparison.Ordinal);
+        const string StartChosenFile = "session = await StartChosenFileAsync();";
+        var delegatedStart = method.IndexOf("return _playbackManager.StartSessionAsync(", StringComparison.Ordinal);
+        var firstStart = method.IndexOf(StartChosenFile, StringComparison.Ordinal);
+        Assert.True(delegatedStart >= 0 && firstStart > delegatedStart);
         var guard = method.IndexOf("catch (Exception ex) when (", firstStart, StringComparison.Ordinal);
         var wait = method.IndexOf("var retired = await retiringSessionTask.WaitAsync(requestToken);", guard, StringComparison.Ordinal);
         var ownerCheck = method.IndexOf("EnsureCurrentOwner();", wait, StringComparison.Ordinal);
-        var retry = method.IndexOf("session = await _playbackManager.StartSessionAsync(", ownerCheck, StringComparison.Ordinal);
+        var retry = method.IndexOf(StartChosenFile, ownerCheck, StringComparison.Ordinal);
         Assert.True(firstStart >= 0 && guard > firstStart && wait > guard && ownerCheck > wait && retry > ownerCheck);
 
         var filter = method[guard..wait];
@@ -1134,7 +1137,11 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("PlaybackFailureDescription.IsAccountLimitReason(api.ErrorCode, includeTranscode: retiringTranscode)", filter);
         Assert.Contains("ex is PlaybackPlanTerminalException terminal && terminal.Retryable", filter);
         Assert.Contains("PlaybackFailureDescription.IsAccountLimitReason(terminal.Reason, includeTranscode: retiringTranscode)", filter);
-        Assert.Equal(2, method.Split("session = await _playbackManager.StartSessionAsync(", StringSplitOptions.None).Length - 1);
+        var beforeRetirementGuard = method[firstStart..guard];
+        Assert.Contains("when (scheduledVersion != null && candidateVersion.FileId != scheduledVersion.FileId &&", beforeRetirementGuard);
+        Assert.Contains("candidateVersion = scheduledVersion;", beforeRetirementGuard);
+        Assert.Equal(2, beforeRetirementGuard.Split(StartChosenFile, StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, method.Split(StartChosenFile, StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("while (", method[firstStart..retry]);
         Assert.DoesNotContain("for (", method[firstStart..retry]);
     }
