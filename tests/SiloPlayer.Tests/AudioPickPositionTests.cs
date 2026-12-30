@@ -85,6 +85,25 @@ public sealed class AudioPickPositionTests
     }
 
     [Fact]
+    public async Task ReturningToTheOriginalVersionRestoresItsAutomaticGrantAmongIdenticalTracks()
+    {
+        using var scope = new PlaybackTrackIntentTests.Fixture();
+        var versions = scope.Manager.WatchDetail!.Versions;
+        versions.Single(v => v.FileId == 42).AudioTracks = [Track("en"), Track("en")];
+        versions.Single(v => v.FileId == 43).AudioTracks = [Track("en")];
+        scope.Wire.InitialAudioSelection = 1;
+        var session = await scope.Manager.StartSessionAsync(42);
+        Assert.False(scope.Wire.Starts[0].TryGetProperty("audio_track_index", out _));
+        Assert.Equal(1, session.AudioTrackIndex);
+
+        scope.Wire.InitialAudioSelection = 0;
+        await scope.Manager.StartReplacementSessionAsync(43, 8);
+        await scope.Manager.StartReplacementSessionAsync(42, 9);
+
+        Assert.Equal(1, scope.Wire.Starts[2].GetProperty("audio_track_index").GetInt32());
+    }
+
+    [Fact]
     public async Task APartOutsideTopLevelVersionsCanReceiveAndSupplyAPick()
     {
         using var scope = new PlaybackTrackIntentTests.Fixture();
@@ -103,6 +122,33 @@ public sealed class AudioPickPositionTests
         scope.Manager.RecordLocalAudioSelection(0);
         await scope.Manager.StartReplacementSessionAsync(42, 9);
         Assert.Equal(1, scope.Wire.Starts[2].GetProperty("audio_track_index").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("mul", "ac3", "eac3", "en")]
+    [InlineData("zxx", "dts", "ac3", "en")]
+    [InlineData("mul", "aac", "ac3", "und")]
+    [InlineData("mis", "aac", "ac3", "und")]
+    public async Task UniqueSpecialTagFollowsAReorderedTrackBeforePosition(string tag, string codec, string otherCodec, string atPosition)
+    {
+        using var scope = new PlaybackTrackIntentTests.Fixture();
+        var versions = scope.Manager.WatchDetail!.Versions;
+        versions.Single(v => v.FileId == 42).AudioTracks = [Track("en"), Track(tag, codec)];
+        versions.Single(v => v.FileId == 43).AudioTracks = [Track(tag, otherCodec), Track(atPosition)];
+        await scope.Manager.StartSessionAsync(42);
+        scope.Manager.RecordLocalAudioSelection(1);
+
+        await scope.Manager.StartReplacementSessionAsync(43, 8);
+
+        Assert.Equal(0, scope.Wire.Starts[1].GetProperty("audio_track_index").GetInt32());
+    }
+
+    [Fact]
+    public void SpecialTagMustBeUniqueAmongEligibleTracksWithTheSameRole()
+    {
+        AudioTrackInfo[] source = [Track("en"), Track("mis", "ac3")];
+        Assert.Equal(0, On(source, [Track(" MIS "), Track("und"), Track("mis", null), Track("mis", title: "Commentary")]));
+        Assert.Null(On(source, [Track("mis"), Track("und"), Track("mis")]));
     }
 
     [Fact]

@@ -15,17 +15,29 @@ public static class AudioPickPosition
         if (picked < 0 || picked >= pickedTracks.Count) return null;
         var source = pickedTracks[picked];
         var key = Key(source);
-        var index = picked;
+        // The server skips a track whose codec it does not know when another one is known.
+        var requireKnownCodec = tracks.Any(HasKnownCodec);
+        bool Eligible(int i) => !requireKnownCodec || HasKnownCodec(tracks[i]);
+        var exactIndex = picked;
         if (picked >= tracks.Count || Key(tracks[picked]) != key)
         {
             if (NamesLanguage(source.Language)) return null;
             var matches = Enumerable.Range(0, tracks.Count).Where(i => Key(tracks[i]) == key).Take(2).ToArray();
-            if (matches.Length == 1 && pickedTracks.Count(track => Key(track) == key) == 1) index = matches[0];
-            else if (picked >= tracks.Count || NamesLanguage(tracks[picked].Language) ||
-                IsCommentary(tracks[picked]) != IsCommentary(source)) return null;
+            exactIndex = matches.Length == 1 && pickedTracks.Count(track => Key(track) == key) == 1 ? matches[0] : -1;
         }
-        // The server skips a track whose codec it does not know when another one is known.
-        return HasKnownCodec(tracks[index]) || !tracks.Any(HasKnownCodec) ? index : null;
+        if (exactIndex >= 0 && Eligible(exactIndex)) return exactIndex;
+
+        // A special tag can identify a moved track even when its encoding or title changed.
+        var tag = Text(source.Language);
+        if (tag is "mul" or "zxx" or "mis")
+        {
+            var tagged = Enumerable.Range(0, tracks.Count).Where(i => Eligible(i) && Text(tracks[i].Language) == tag &&
+                IsCommentary(tracks[i]) == IsCommentary(source)).Take(2).ToArray();
+            if (tagged.Length > 0) return tagged.Length == 1 ? tagged[0] : null;
+        }
+        if (exactIndex >= 0 || picked >= tracks.Count || !Eligible(picked) || NamesLanguage(tracks[picked].Language) ||
+            IsCommentary(tracks[picked]) != IsCommentary(source)) return null;
+        return picked;
     }
 
     /// <summary>Equal for tracks with the same details, whatever the case and the spelling of the language. MP4 files say "und" where others have no tag.</summary>

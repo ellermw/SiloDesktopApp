@@ -348,8 +348,7 @@ public partial class PlaybackManager
     {
         lock (_trackIntentGate)
         {
-            if (_hasViewerAudio && fileId == _viewerAudioFile &&
-                (!_audioSelectionIsAutomatic || fileId == CurrentSession?.MediaFileId)) return _viewerAudioIndex;
+            if (_hasViewerAudio && fileId == _viewerAudioFile) return _viewerAudioIndex;
             if (!_hasViewerAudio && CurrentSession is { } session)
                 SetAudioSelection(session.MediaFileId, session.AudioTrackIndex, isAutomatic: true);
             if (_viewerAudio == null) return null;
