@@ -204,6 +204,23 @@ public sealed class AdminIntegrationSettingsControllerTests
     }
 
     [Fact]
+    public void ChangingOnlyTheUnderstoryModelChecksSavedReasoningAgainstMatchingCapabilities()
+    {
+        var state = new AdminIntegrationSettingsState
+        {
+            Values = new Dictionary<string, string> { ["ai.text_provider_id"] = "p", ["understory.chat_model"] = "limited-model", ["understory.reasoning_effort"] = "high" },
+            DirtyKeys = ["understory.chat_model"],
+        };
+        AdminAiProvider provider = new("p", "openai", "Provider", "", true, ["chat"], []);
+        string? Validate(AdminAiCapabilities? caps) => AdminIntegrationPolicy.ValidateAi(state, [provider], null, null, [], caps);
+        AdminAiCapabilities limited = new("limited-model", ["minimal"], [], false);
+        Assert.Contains("reasoning", Validate(limited));
+        Assert.Null(Validate(limited with { ReasoningLevels = ["high"] }));
+        Assert.Null(Validate(limited with { Model = "own-model" }));
+        Assert.Null(Validate(null));
+    }
+
+    [Fact]
     public void UnderstoryTuningMustMatchTheEditedModelAndProvider()
     {
         var values = new Dictionary<string, string> { ["ai.text_provider_id"] = "p", ["understory.chat_model"] = "new", ["understory.reasoning_effort"] = "high", ["understory.service_tier"] = "priority" };

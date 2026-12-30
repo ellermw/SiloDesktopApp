@@ -138,15 +138,17 @@ public static class AdminIntegrationPolicy
         }
         // Only validate new overrides. Clearing one must also work after losing access to its provider or account.
         var ownModel = Value(AdminIntegrationsSettings.UnderstoryModel).Trim();
-        var effort = state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryReasoning) ? Value(AdminIntegrationsSettings.UnderstoryReasoning) : "";
+        var modelChanged = ownModel != "" && state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryModel);
+        var supported = understoryCapabilities?.Model == ownModel ? understoryCapabilities : null;
+        var checkReasoning = state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryReasoning) || (modelChanged && supported != null);
+        var effort = checkReasoning ? Value(AdminIntegrationsSettings.UnderstoryReasoning) : "";
         var ownTier = state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryTier) ? Value(AdminIntegrationsSettings.UnderstoryTier) : "";
-        if ((ownModel != "" && state.DirtyKeys.Contains(AdminIntegrationsSettings.UnderstoryModel)) || effort != "" || ownTier != "")
+        if (modelChanged || effort != "" || ownTier != "")
         {
             if (ownModel == "") return "Choose an Understory model or reset the edited reasoning level and service tier to Default.";
             var ready = chatGpt ? connection?.Active is { Ready: true } && models.Any(model => model.Id == ownModel)
                 : ProviderReady(providers, Value("ai.text_provider_id"), "chat", ownModel);
             if (!ready) return "Choose a connected text provider and an available Understory model.";
-            var supported = understoryCapabilities?.Model == ownModel ? understoryCapabilities : null;
             if (effort != "" && supported?.ReasoningLevels.Contains(effort) != true) return "Choose a reasoning level supported by the Understory model.";
             if (ownTier != "" && (chatGpt || !providers.Any(provider => provider.Id == Value("ai.text_provider_id") && provider.Type == "openai") ||
                 ownTier is not ("priority" or "ultrafast") || supported?.ServiceTiers.Contains(ownTier) != true)) return "Choose a service tier available for the Understory model.";
