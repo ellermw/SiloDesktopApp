@@ -42,6 +42,8 @@ internal sealed partial class WrappedSceneFactory(WrappedMetrics m, WrappedArtwo
         WrappedRhythmBody body => Rhythm(body),
         WrappedHabitsBody body => Habits(body),
         WrappedStyleBody body => Style(body),
+        WrappedAudienceBody body => Audience(body),
+        WrappedStatementBody body => Statement(body),
         WrappedFinaleBody body => Finale?.Invoke(body.Card, m) ?? new Grid(),
         _ => Heading(scene.Body.Heading, m.Heading),
     };

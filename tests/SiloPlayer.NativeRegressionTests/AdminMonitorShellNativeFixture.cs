@@ -213,7 +213,7 @@ internal static partial class AdminMonitorShellNativeFixture
     internal static async Task RunAsync(Window window)
     {
         var mode = Environment.GetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE") ?? "";
-        if (mode is not ("" or "indicator" or "activity" or "ownership" or "activity-scroll" or "activity-correction" or "insights" or "insights-tabs" or "insights-people" or "insights-ai" or "insights-downloads" or "insights-live" or "insights-problems" or "subtitle-jobs" or "shell-branding" or "shell-unload" or "sidebar-navigation"))
+        if (mode is not ("" or "indicator" or "activity" or "ownership" or "activity-scroll" or "activity-correction" or "insights" or "insights-tabs" or "insights-people" or "insights-ai" or "insights-downloads" or "insights-live" or "insights-problems" or "insights-wrapped" or "subtitle-jobs" or "shell-branding" or "shell-unload" or "sidebar-navigation"))
             throw new ArgumentException("Unknown Admin Monitor fixture case: " + mode);
         var server = new Server();
         using var http = new HttpClient(server);
@@ -262,6 +262,7 @@ internal static partial class AdminMonitorShellNativeFixture
             if (mode is "" or "insights-ai") await InsightsAiAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
             if (mode is "" or "insights-downloads") await InsightsDownloadsAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
             if (mode is "" or "insights-live") await InsightsLiveAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
+            if (mode is "insights-wrapped") await InsightsWrappedAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(5));
             if (mode is "" or "insights-problems")
             {
                 await InsightsProblemsAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));

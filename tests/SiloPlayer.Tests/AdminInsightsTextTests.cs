@@ -27,7 +27,7 @@ public sealed class AdminInsightsTextTests
         Assert.All(AdminInsightsTextKeys.Insights, key => Assert.True(AdminInsightsText.Has(key), key));
         // The Insights catalog holds exactly its own keys, so nothing is carried twice.
         Assert.Equal(AdminInsightsTextKeys.Insights.Order(StringComparer.Ordinal), AdminInsightsText.Keys.Order(StringComparer.Ordinal));
-        Assert.Equal(432, AdminInsightsText.Keys.Count);
+        Assert.Equal(455, AdminInsightsText.Keys.Count);
         Assert.Empty(AdminInsightsTextKeys.Insights.Where(AdminText.Has));
         Assert.Empty(AdminInsightsTextKeys.Insights.Where(DashboardText.Has));
         Assert.Empty(AdminInsightsTextKeys.Insights.Where(AdminPlaybackAuditText.Has));

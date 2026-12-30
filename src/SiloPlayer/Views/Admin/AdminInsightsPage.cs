@@ -88,6 +88,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         _refresh = ActionButton("web.admin.insights.filter.refresh", "refresh-cw", "AdminInsightsRefresh");
         _refresh.MinWidth = 120;
         _refresh.Click += (_, _) => _ = RefreshAsync();
+        actions.Children.Add(_wrapped);
         actions.Children.Add(history);
         actions.Children.Add(_reset);
         actions.Children.Add(_refresh);

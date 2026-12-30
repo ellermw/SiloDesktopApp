@@ -30,6 +30,8 @@ internal static partial class AdminMonitorShellNativeFixture
         /// <summary>AI usage: a server whose other reads work but has no <c>/ai</c> route (404), and a counting day in the middle of the window.</summary>
         public bool AiAbsent, AiTrackingLate;
         /// <summary>Downloads (official #6964): the capability, a failing read or next page, a held read, and a changed row for a re-read.</summary>
+        /// <summary>Server Wrapped (official #7124): one invented year behind the ordinary reads; null leaves them as they are.</summary>
+        public InsightsWrappedState? Wrapped;
         public bool HasDownloads, FailDownloads, FailDownloadsNext;
         public TaskCompletionSource? HoldDownloads, HoldDownloadsCancellation;
         public int DownloadsRevision;
@@ -168,6 +170,7 @@ internal static partial class AdminMonitorShellNativeFixture
             {
                 if (state.HoldCapabilities is { } holdCapabilities) await holdCapabilities.Task.WaitAsync(ct);
                 if (state.FailCapabilities) return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+                if (state.Wrapped is { } offered) return Json(offered.CapabilitiesBody);
                 if (!state.HasProblems && !state.ServeCapabilities) return Problem(HttpStatusCode.NotFound, "not_found");
                 return Json("{\"allowed\":true,\"available\":true,\"ai_usage\":true,\"breakdowns\":true,\"library\":true,\"node_egress_daily\":true,\"profile_filter\":true," +
                     (state.HasProblems ? "\"problems\":true," : "") + (state.HasDownloads ? "\"downloads\":true," : "") + (state.HasProblemPages ? "\"problems_page\":true,\"client_build\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
@@ -184,6 +187,13 @@ internal static partial class AdminMonitorShellNativeFixture
                 if (state.HoldProblems is { } holdProblems) await holdProblems.Task.WaitAsync(ct);
                 return state.FailProblems ? Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError)
                     : Json(InsightsProblemsData.Problems(now, query, state));
+            }
+            if (state.Wrapped is { } year && query.Contains("range=custom", StringComparison.Ordinal))
+            {
+                if (path.EndsWith("/activity", StringComparison.Ordinal)) return Json(year.Activity(InsightsTabsData.Activity(now, query, state)));
+                if (path.EndsWith("/titles", StringComparison.Ordinal)) return Json(InsightsWrappedState.Titles(InsightsTabsData.Titles(now, query, state)));
+                if (path.EndsWith("/people", StringComparison.Ordinal) && query.Contains("limit=1&", StringComparison.Ordinal))
+                    return year.FailPeople ? Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError) : Json(InsightsWrappedState.People(InsightsPeopleData.People(now, query, state)));
             }
             if (path.EndsWith("/activity", StringComparison.Ordinal)) return Json(InsightsTabsData.Activity(now, query, state));
             if (path.EndsWith("/titles", StringComparison.Ordinal))

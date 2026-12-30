@@ -14,12 +14,18 @@ namespace SiloPlayer.Views.WrappedStory;
 public sealed partial class WrappedLauncher : Button
 {
     private readonly TextBlock _label;
+    private readonly bool _server;
     private WrappedAccess? _access;
+    private Func<WrappedAccess, WrappedStorySource>? _story;
     private bool _invitations;
     private int _generation;
 
-    public WrappedLauncher()
+    public WrappedLauncher() : this(server: false) { }
+
+    /// <param name="server">The whole server's year, which the Insights page offers itself through <see cref="Offer"/>.</param>
+    public WrappedLauncher(bool server)
     {
+        _server = server;
         Style = (Style)Application.Current.Resources["OutlineButtonStyle"];
         Padding = new(12, 6, 12, 6);
         Visibility = Visibility.Collapsed;
@@ -53,24 +59,37 @@ public sealed partial class WrappedLauncher : Button
         try { capability = await api.GetCapabilitiesAsync(access, ct); }
         catch (OperationCanceledException) { return; }
         if (generation != _generation || ct.IsCancellationRequested || !access.IsCurrent || !capability.CanOpen) return;
-        (_access, _invitations) = (access, capability.CanInvite);
+        Offer(access, capability.CanInvite, owner => new PersonalWrappedSource(api, owner));
+    }
+
+    /// <summary>Shows the button for a recap this access may open.</summary>
+    public void Offer(WrappedAccess access, bool invitations, Func<WrappedAccess, WrappedStorySource> story)
+    {
+        (_access, _invitations, _story) = (access, invitations, story);
         Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Takes the button away; a story that is open is the caller's to close.</summary>
+    public void Withdraw()
+    {
+        _access = null;
+        Visibility = Visibility.Collapsed;
     }
 
     private void Word()
     {
-        _label.Text = WrappedScenes.Title;
+        _label.Text = _server ? Core.Services.Admin.ServerWrappedScenes.Title : WrappedScenes.Title;
         AutomationProperties.SetName(this, _label.Text);
     }
 
     private void Open()
     {
-        if (_access is not { IsCurrent: true } access || XamlRoot == null || Overlay?.IsOpen == true) return;
+        if (_access is not { IsCurrent: true } access || _story is not { } story || XamlRoot == null || Overlay?.IsOpen == true) return;
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var season = WrappedSeasonal.For(client).Season;
         // Whoever opens the recap in its season needs no invitation any more.
-        if (season is { } year && _invitations) _ = WrappedSeasonal.For(client).DismissAsync(access, server: false, year);
-        Overlay = WrappedOverlay.OpenStory(XamlRoot, new PersonalWrappedSource(WrappedApi.For(client), access), client, access, season ?? DateTime.Now.Year, () => this);
+        if (season is { } year && _invitations) _ = WrappedSeasonal.For(client).DismissAsync(access, _server, year);
+        Overlay = WrappedOverlay.OpenStory(XamlRoot, story(access), client, access, season ?? DateTime.Now.Year, () => this);
     }
 }
 
