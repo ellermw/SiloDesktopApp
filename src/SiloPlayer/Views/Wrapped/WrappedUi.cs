@@ -241,16 +241,29 @@ internal sealed class BalancedText : Panel
         // A text that is cut short fills its lines instead.
         if (!double.IsInfinity(width) && tall > _text.LineHeight * 1.5 && (lines == 0 || tall <= lines * _text.LineHeight + 1))
         {
-            _text.TextWrapping = TextWrapping.WrapWholeWords;
-            bool Fits(double at) => Try(at) <= tall + .5 && _text.DesiredSize.Width <= at + .5;
+            var word = LongestWord();
+            bool Fits(double at) => at >= word && Try(at) <= tall + .5;
             if (Fits(width)) chosen = _pretty ? Pretty(width, tall, Fits) : Narrowest(width, Fits);
-            _text.TextWrapping = TextWrapping.Wrap;
         }
         _text.MaxLines = lines;
         Try(chosen);
         _answer = new(chosen < width ? chosen : _text.DesiredSize.Width, _text.DesiredSize.Height);
         _asked = width;
         return _answer;
+    }
+
+    // A text only ever reports the width it was offered, so a word that would be cut has to be measured by itself.
+    private double LongestWord()
+    {
+        var probe = new TextBlock { FontFamily = _text.FontFamily, FontSize = _text.FontSize, FontWeight = _text.FontWeight, CharacterSpacing = _text.CharacterSpacing };
+        var longest = 0d;
+        foreach (var word in _text.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            probe.Text = word;
+            probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            longest = Math.Max(longest, probe.DesiredSize.Width);
+        }
+        return Math.Ceiling(longest * 1.02) + 1;
     }
 
     private double Narrowest(double width, Func<double, bool> fits)

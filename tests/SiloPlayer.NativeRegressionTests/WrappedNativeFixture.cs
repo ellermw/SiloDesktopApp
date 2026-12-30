@@ -187,6 +187,7 @@ internal static class WrappedNativeFixture
                     problems.Add($"{id} moved after it was shown ({tall:0.#} at {first.Y:0.#} to {story.Shown.ActualHeight:0.#} at {story.Shown.ActualOffset.Y:0.#})");
                 foreach (var text in All<TextBlock>(story.Shown).Where(text => text.ActualWidth > 0 && text.Opacity > 0))
                 {
+                    if (CutWord(text) is { } word) problems.Add($"{id}: \"{word}\" is cut");
                     var box = Bounds(text, story);
                     if (box.Left < -2 || box.Right > width + 2) problems.Add($"{id}: \"{text.Text}\" leaves the window ({box.Left:0} to {box.Right:0})");
                 }
@@ -195,6 +196,21 @@ internal static class WrappedNativeFixture
             Check(problems.Count == 0, $"{name}: every scene stands in its window and keeps its place{(problems.Count == 0 ? "" : ": " + string.Join("; ", problems.Distinct().Take(12)))}.");
         }
         finally { window.Close(); }
+    }
+
+    /// <summary>A word that is wider than the text it stands in, so that its letters go on two lines.</summary>
+    private static string? CutWord(TextBlock text)
+    {
+        if (text.ActualHeight < text.LineHeight * 1.5 || text.IsTextTrimmed) return null;
+        var probe = new TextBlock { FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight, CharacterSpacing = text.CharacterSpacing };
+        foreach (var word in text.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            probe.Text = word;
+            probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            // A hyphen is a place to break.
+            if (!word.Contains('-') && probe.DesiredSize.Width > text.ActualWidth + 1) return word;
+        }
+        return null;
     }
 
     private static Windows.Foundation.Rect Bounds(FrameworkElement element, UIElement root) => element.TransformToVisual(root).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
@@ -298,7 +314,7 @@ internal static class WrappedNativeFixture
             await Until(() => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Count > 1, "the years");
             await Task.Delay(500);
             var years = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Select(popup => popup.Child).OfType<FrameworkElement>().First(child => !All<WrappedStoryView>(child).Any());
-            await MediaParityNativeFixture.CaptureAsync(years, "wrapped-years.png");
+            await MediaParityNativeFixture.CaptureAsync(All<Border>(years).First(border => border.Name == "PopupBorder"), "wrapped-years.png");
             Check(All<ComboBoxItem>(years).Select(item => (string)item.Content).SequenceEqual([DateTime.Now.Year.ToString(), (DateTime.Now.Year - 1).ToString()]) || DateTime.Now.Year != 2026, "the year offers this one and the last.");
             story.YearChoice.IsDropDownOpen = false;
             await Task.Delay(200);
