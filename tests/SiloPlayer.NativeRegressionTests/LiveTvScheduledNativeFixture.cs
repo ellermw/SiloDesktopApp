@@ -251,6 +251,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             await screen.CaptureAsync("scheduled-refused.png");
             window.AppWindow.ResizeClient(new(620, 580));
             await screen.Until(state => state.Width < 700 && state.CoverReason.Length > 0, "The refused cover did not resize.");
+            await screen.ShowControls();
             await screen.CaptureAsync("scheduled-refused-narrow.png");
             window.AppWindow.ResizeClient(new(1440, 900));
             await screen.Until(state => state.Width > 1200, "The refused cover did not return to full size.");

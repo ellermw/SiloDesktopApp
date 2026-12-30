@@ -30,11 +30,11 @@ public sealed partial class LiveChannelPlayback
 
     private void PlanProgramReadAhead()
     {
-        // Hold a completed read while the next slot is tuning. Only that tune can pick its file.
         if (_stopped || !_shown || _deps.Scheduled is not { } player || _tuner.State is not TunerOnAir onAir) return;
         var tune = onAir.Tune;
-        if (_readAhead is { } ready && ready.SlotStart == tune.Program.StartAt.ToUnixTimeMilliseconds()
-            && ready.Id == tune.MediaItemId && _programs is { Running: true, HasPicture: false }) return;
+        // The tuner can publish the new slot while the old program still holds its last picture.
+        // Keep the matching read until StartProgram claims the file named by that tune.
+        if (_readAhead is { } ready && MatchesTune(ready, tune)) return;
 
         var next = LiveHudText.NextAfter(tune.Program, _nowPlaying.View.Listed);
         var nextId = next?.Summary?.MediaItemId ?? next?.Program.MediaItemId;
@@ -50,6 +50,9 @@ public sealed partial class LiveChannelPlayback
         var wait = Math.Max(0, tune.SlotEndAtMs - _serverClock.NowMs - 8_000);
         read.Timer = _clock.After(wait, () => _ = ReadNextProgramAsync(player, read));
     }
+
+    private static bool MatchesTune(ProgramReadAhead read, OnAirTune tune) =>
+        read.Id == tune.MediaItemId && read.SlotStart == tune.Program.StartAt.ToUnixTimeMilliseconds();
 
     private async Task ReadNextProgramAsync(IScheduledChannelPlayer player, ProgramReadAhead read)
     {
@@ -121,8 +124,7 @@ public sealed partial class LiveChannelPlayback
         {
             if (_stopped || _programs is not { Running: true } programs || programs.Attempt != start.Attempt) return;
             var tune = start.OnAir.Tune;
-            if (_readAhead is { } prepared && prepared.Id == tune.MediaItemId &&
-                prepared.SlotStart == tune.Program.StartAt.ToUnixTimeMilliseconds())
+            if (_readAhead is { } prepared && MatchesTune(prepared, tune))
             {
                 start = start with { ReadAhead = prepared.Detail };
                 CancelProgramReadAhead();
