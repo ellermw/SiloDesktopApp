@@ -6295,20 +6295,31 @@ public partial class PlayerService : IDisposable
 
     private void ResetFailedMpvInitialization()
     {
+        RetireMpv();
+    }
+
+    private void RetireMpv()
+    {
         try { UnwireMpvEvents(); } catch { }
         var player = _mpv;
         var video = _videoWindow;
         _mpv = null;
         RetireNativeMenus();
         _videoWindow = null;
-        video?.SetMpv(null);
-        video?.Hide();
-        if (player == null)
+        var dispatcher = App.MainWindowInstance?.DispatcherQueue ??
+            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        if (video != null)
         {
-            video?.Dispose();
-            return;
+            void HideRetiredWindow()
+            {
+                video.SetMpv(null);
+                video.Hide();
+                if (player == null) video.Dispose();
+            }
+            if (dispatcher?.HasThreadAccess == false) dispatcher.TryEnqueue(HideRetiredWindow);
+            else HideRetiredWindow();
         }
-        _ = DisposeRetiredMpvAsync(player, video, Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+        if (player != null) _ = DisposeRetiredMpvAsync(player, video, dispatcher);
     }
 
     private static async Task DisposeRetiredMpvAsync(MpvPlayer player, MpvVideoWindow? video,
@@ -6316,8 +6327,8 @@ public partial class PlayerService : IDisposable
     {
         try
         {
-            await Task.Run(player.Dispose).ConfigureAwait(false);
-            // Dispose can hand exceptional slow cleanup to another thread.
+            player.Dispose();
+            // Disposal returns before libmpv's cleanup finishes.
             // Keep the HWND valid until libmpv has stopped drawing into it.
             await player.NativeCleanupCompletion.ConfigureAwait(false);
             if (video != null) dispatcher?.TryEnqueue(video.Dispose);
@@ -10802,8 +10813,7 @@ public partial class PlayerService : IDisposable
 
         FlushVolumeStateOnClose();
 
-        _videoWindow?.Dispose();
-        _videoWindow = null;
+        RetireMpv();
         StopDirectStreamProxy();
         StopHlsProxy();
         if (_playbackManager != null)
@@ -10814,8 +10824,6 @@ public partial class PlayerService : IDisposable
             WatchDirectTransport(null);
             _playbackManager = null;
         }
-        _mpv?.Dispose();
-        _mpv = null;
     }
 
     // ── WebSocket session control ───────────────────────────────────────

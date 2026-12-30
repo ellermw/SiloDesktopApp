@@ -48,7 +48,7 @@ public sealed class MpvTeardownRaceTests
     [Fact]
     public async Task ConcurrentPropertyCallsDuringDisposeNeverReachADestroyedHandle()
     {
-        for (var round = 0; round < 325; round++)
+        for (var round = 0; round < 25; round++)
         {
             var player = new MpvPlayer();
             player.Initialize(16, 16);

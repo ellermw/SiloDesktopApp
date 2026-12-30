@@ -19,8 +19,8 @@ public sealed partial class MpvPlayer : IDisposable
     private IntPtr _renderCtx;
     private Thread? _eventThread;
     private Thread? _renderThread;
+    private readonly object _nativeInitializationGate = new();
     private volatile bool _disposed;
-    private int _nativeCleanupStarted;
 
     // Render context creation artifacts (must be kept alive while render context exists)
     private GCHandle _apiTypePin;
@@ -153,6 +153,15 @@ public sealed partial class MpvPlayer : IDisposable
     /// <param name="renderWidth">Initial render width in physical pixels.</param>
     /// <param name="renderHeight">Initial render height in physical pixels.</param>
     public void Initialize(int renderWidth, int renderHeight)
+    {
+        lock (_nativeInitializationGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            InitializeSoftware(renderWidth, renderHeight);
+        }
+    }
+
+    private void InitializeSoftware(int renderWidth, int renderHeight)
     {
         if (_mpvHandle != IntPtr.Zero)
             throw new InvalidOperationException("MpvPlayer is already initialized.");
@@ -324,6 +333,15 @@ public sealed partial class MpvPlayer : IDisposable
     /// </summary>
     public void InitializeWithWindow(IntPtr windowHandle, bool nvidiaVideoUpscaling = false,
         VideoUpscalingMode? upscalingMode = null)
+    {
+        lock (_nativeInitializationGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            InitializeWindow(windowHandle, nvidiaVideoUpscaling, upscalingMode);
+        }
+    }
+
+    private void InitializeWindow(IntPtr windowHandle, bool nvidiaVideoUpscaling, VideoUpscalingMode? upscalingMode)
     {
         if (_mpvHandle != IntPtr.Zero)
             throw new InvalidOperationException("MpvPlayer is already initialized.");
@@ -1453,6 +1471,7 @@ public sealed partial class MpvPlayer : IDisposable
     private const int NativeTeardownFlag = 1 << 30;
     private int _nativeLeases;
     private readonly TaskCompletionSource _nativeCleanupCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Completes after native workers, the player handle, and its rendering resources are released.</summary>
     public Task NativeCleanupCompletion => _nativeCleanupCompletion.Task;
 
     private readonly struct NativeLease(MpvPlayer? owner) : IDisposable
@@ -1463,6 +1482,7 @@ public sealed partial class MpvPlayer : IDisposable
 
     private NativeLease EnterNative()
     {
+        if ((Volatile.Read(ref _nativeLeases) & NativeTeardownFlag) != 0) return default;
         if ((Interlocked.Increment(ref _nativeLeases) & NativeTeardownFlag) == 0 && _mpvHandle != IntPtr.Zero)
             return new NativeLease(this);
         ExitNative();
@@ -1471,16 +1491,11 @@ public sealed partial class MpvPlayer : IDisposable
 
     private void ExitNative() => Interlocked.Decrement(ref _nativeLeases);
 
-    private bool WaitForNativeCallers(TimeSpan timeout)
+    private void WaitForNativeCallers()
     {
-        var deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
         var spinner = new SpinWait();
         while ((Volatile.Read(ref _nativeLeases) & ~NativeTeardownFlag) != 0)
-        {
-            if (timeout != Timeout.InfiniteTimeSpan && Stopwatch.GetTimestamp() > deadline) return false;
             spinner.SpinOnce(sleep1Threshold: 20);
-        }
-        return true;
     }
 
     /// <summary>Sets a string property; silently skipped once teardown has begun.</summary>
@@ -1508,12 +1523,8 @@ public sealed partial class MpvPlayer : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        if ((Interlocked.Or(ref _nativeLeases, NativeTeardownFlag) & NativeTeardownFlag) != 0) return;
         _disposed = true;
-        CancelAsyncSubtitleCommands();
-        Interlocked.Or(ref _nativeLeases, NativeTeardownFlag);
-        _diagnostics?.Dispose();
 
         // Clear event subscribers to prevent external memory leaks
         PositionChanged = null;
@@ -1533,61 +1544,42 @@ public sealed partial class MpvPlayer : IDisposable
         ScriptMessageReceived = null;
         Error = null;
 
-        // Signal render thread to exit
-        _frameUpdateEvent.Set();
-
-        // Wake the mpv event loop before waiting so both native-facing threads
-        // have a chance to observe disposal promptly.
-        if (_mpvHandle != IntPtr.Zero)
-            mpv_wakeup(_mpvHandle);
-
-        var renderStopped = WaitForThread(_renderThread, TimeSpan.FromSeconds(2));
-        var eventStopped = WaitForThread(_eventThread, TimeSpan.FromSeconds(2));
-
-        if (renderStopped && eventStopped && WaitForNativeCallers(TimeSpan.FromSeconds(2)))
-        {
-            CompleteNativeCleanup();
-            return;
-        }
-
-        // Never free the render context, mpv handle, pinned buffers, or callback
-        // state while either worker can still be inside native code. A rare slow
-        // teardown is completed in the background after both workers actually exit.
-        var cleanupThread = new Thread(() =>
-        {
-            WaitForThreadWithoutTimeout(_renderThread);
-            WaitForThreadWithoutTimeout(_eventThread);
-            WaitForNativeCallers(Timeout.InfiniteTimeSpan);
-            CompleteNativeCleanup();
-        })
+        // Even after callers have drained, libmpv can block in its own shutdown.
+        // A dedicated background thread keeps that wait off the caller and out of the thread pool.
+        new Thread(CleanupAfterNativeCallers)
         {
             IsBackground = true,
-            Name = "Silo mpv deferred cleanup",
-        };
-        cleanupThread.Start();
+            Name = "Silo mpv cleanup",
+        }.Start();
     }
 
-    private static bool WaitForThread(Thread? thread, TimeSpan timeout)
+    private void CleanupAfterNativeCallers()
     {
-        if (thread is null || !thread.IsAlive)
-            return true;
-        if (ReferenceEquals(thread, Thread.CurrentThread))
-            return false;
-        return thread.Join(timeout);
-    }
-
-    private static void WaitForThreadWithoutTimeout(Thread? thread)
-    {
-        if (thread is null || !thread.IsAlive || ReferenceEquals(thread, Thread.CurrentThread))
-            return;
-        thread.Join();
+        try
+        {
+            // An in-flight initialization may still be creating and starting native workers.
+            lock (_nativeInitializationGate)
+            {
+                _frameUpdateEvent.Set();
+                if (_mpvHandle != IntPtr.Zero) mpv_wakeup(_mpvHandle);
+            }
+            CancelAsyncSubtitleCommands(_mpvHandle);
+            _diagnostics?.Dispose();
+            if (_renderThread?.IsAlive == true) _renderThread.Join();
+            if (_eventThread?.IsAlive == true) _eventThread.Join();
+            WaitForNativeCallers();
+            CompleteNativeCleanup();
+        }
+        catch (Exception error)
+        {
+            // A native context that was not released can still hold its managed callbacks.
+            if (_renderCtx != IntPtr.Zero || _mpvHandle != IntPtr.Zero) GCHandle.Alloc(this);
+            _nativeCleanupCompletion.TrySetException(error);
+        }
     }
 
     private void CompleteNativeCleanup()
     {
-        if (Interlocked.Exchange(ref _nativeCleanupStarted, 1) != 0)
-            return;
-
         // Free the render context only after the render thread is gone.
         if (_renderCtx != IntPtr.Zero)
         {
