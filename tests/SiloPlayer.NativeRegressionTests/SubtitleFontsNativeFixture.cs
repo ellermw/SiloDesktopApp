@@ -70,6 +70,32 @@ internal static class SubtitleFontsNativeFixture
         }
     }
 
+    internal static async Task ObserveAuthoredSidecarAsync(Window owner)
+    {
+        if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
+        const string cue = "1\n00:00:00,000 --> 09:00:00,000\nEnglish keeps the period here.\n"
+            + "...\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645\n"
+            + "\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd -\n"
+            + "!\u0643\u064a\u0641 \u062d\u0627\u0644\u0643\n";
+        foreach (var (width, height, size) in new[] { (1440, 810, "wide"), (620, 348, "narrow") })
+        {
+            owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, width, height));
+            var clip = Path.Combine(Program.ResultDirectory, $"subtitle-bidi-{size}.y4m");
+            WriteClip(clip, width, height);
+            try
+            {
+                await using var rig = await Rig.StartAsync(owner, clip, $"bidi-{size}", offered: false);
+                rig.Server.PlainSubtitle = cue;
+                Require(await rig.SelectAsync(1), "The LTR-authored SRT was not selected through the sidecar route.");
+                await Until(() => rig.Player.GetPropertyText("sub-text")?.Contains("\u200e...", StringComparison.Ordinal) == true,
+                    "The active sidecar cue did not keep its authored direction.");
+                await rig.CaptureAsync($"subtitle-bidi-authored-{size}.png");
+                Program.Log($"PASS: the {size} player drew the marked Arabic and Hebrew SRT sidecar through the normal selector.");
+            }
+            finally { File.Delete(clip); }
+        }
+    }
+
     internal static async Task RunAsync(Window owner)
     {
         if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
@@ -422,9 +448,8 @@ internal static class SubtitleFontsNativeFixture
         return changed / (double)(one.Width * one.Height);
     }
 
-    private static void WriteClip(string path)
+    private static void WriteClip(string path, int width = 1280, int height = 720)
     {
-        const int width = 1280, height = 720;
         using var stream = File.Create(path);
         stream.Write(Encoding.ASCII.GetBytes($"YUV4MPEG2 W{width} H{height} F1:1 Ip A1:1 C420jpeg\n"));
         var pixels = new byte[width * height * 3 / 2]; Array.Fill(pixels, (byte)128); Array.Fill(pixels, (byte)32, 0, width * height);
@@ -452,6 +477,7 @@ internal static class SubtitleFontsNativeFixture
         private readonly HttpListener _listener = new();
         internal string Origin { get; }
         internal volatile bool Hold, Refuse, SawAccountHeader;
+        internal string PlainSubtitle { get; set; } = "1\n00:00:00,000 --> 09:00:00,000\nA plain subtitle\n\n";
         internal byte[][] Fonts { get; } = [
             File.ReadAllBytes(Path.Combine(Program.AppDirectory, "Assets", "Fonts", "Sora-VariableFont_wght.ttf")),
             File.ReadAllBytes(Path.Combine(Program.AppDirectory, "libs", "mpv", "fonts", "material-design-iconic-font.ttf"))];
@@ -500,7 +526,7 @@ internal static class SubtitleFontsNativeFixture
                 else
                 {
                     context.Response.ContentType = "application/x-subrip";
-                    body = Encoding.UTF8.GetBytes("1\n00:00:00,000 --> 09:00:00,000\nA plain subtitle\n\n");
+                    body = Encoding.UTF8.GetBytes(PlainSubtitle);
                 }
                 context.Response.ContentLength64 = body.Length;
                 await context.Response.OutputStream.WriteAsync(body);

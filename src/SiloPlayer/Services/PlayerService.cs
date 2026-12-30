@@ -8775,6 +8775,12 @@ public partial class PlayerService : IDisposable
             ShowNotice("Subtitle unavailable", "This subtitle cannot be selected in the current stream. Choose another subtitle or turn subtitles off.", "warning");
     }
 
+    private static bool PrefersDirectionalSubtitleSidecar(SubtitleTrackInfo track) =>
+        string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(track.Url) &&
+        MediaLanguageCatalog.Normalize(track.Language) is ("ar" or "arb" or "he" or "iw" or "fa" or "pes" or "ur" or "urd") &&
+        track.Codec?.Trim().ToLowerInvariant() is ("srt" or "subrip" or "webvtt" or "vtt" or "text" or "mov_text");
+
     private bool SelectSubtitleTrackForOwner(SubtitleTrackInfo track, Func<bool>? selectionOwner)
     {
         if (_mpv == null || track.Unplayable || !HasSubtitleSelectionRoute(track)) return false;
@@ -8807,6 +8813,9 @@ public partial class PlayerService : IDisposable
         if (IsBurnedInSubtitle(session, track)) return true;
         if (IsUnsupportedBitmapSubtitle(track)) return false;
 
+        var preferredSidecar = PrefersDirectionalSubtitleSidecar(track);
+        if (preferredSidecar && SelectSubtitleSidecar(track, CurrentSelection)) return true;
+
         if (string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
             CanUseNativeEmbeddedSubtitleTrack())
         {
@@ -8824,7 +8833,7 @@ public partial class PlayerService : IDisposable
 
         // Remux/HLS need the advertised complete sidecar, as do external tracks.
         // Prefetch downloads it once; cached SIDs remain valid until the next file load.
-        if (SelectSubtitleSidecar(track, CurrentSelection)) return true;
+        if (!preferredSidecar && SelectSubtitleSidecar(track, CurrentSelection)) return true;
         lock (_subtitleTrackStateLock)
         {
             if (CurrentSelection()) mpv.SetSubtitleTrack(previousSid);
@@ -8953,9 +8962,11 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(session, manager?.CurrentSession) && !track.Unplayable &&
             session?.SubtitleUrls.Contains(track) == true;
         if (!CurrentInventory()) return SubtitlePrefetchOutcome.Retired;
-        if (IsBurnedInSubtitle(session, track) || IsUnsupportedBitmapSubtitle(track) ||
-            string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
-            CanUseNativeEmbeddedSubtitleTrack() && ResolveNativeEmbeddedSid(track) > 0)
+        if (IsBurnedInSubtitle(session, track) || IsUnsupportedBitmapSubtitle(track))
+            return currentOwner?.Invoke() == false || !CurrentInventory() ? SubtitlePrefetchOutcome.Retired : SubtitlePrefetchOutcome.Ready;
+        var native = string.Equals(track.Source, "embedded", StringComparison.OrdinalIgnoreCase) &&
+            CanUseNativeEmbeddedSubtitleTrack() && ResolveNativeEmbeddedSid(track) > 0;
+        if (native && !PrefersDirectionalSubtitleSidecar(track))
             return currentOwner?.Invoke() == false || !CurrentInventory() ? SubtitlePrefetchOutcome.Retired : SubtitlePrefetchOutcome.Ready;
         long generation;
         var mpv = _mpv;
@@ -8992,7 +9003,7 @@ public partial class PlayerService : IDisposable
             var pair = manager!.GetSubtitleUrls().FirstOrDefault(candidate => candidate.Track.Index == track.Index);
             if (!Uri.TryCreate(pair.FullUrl, UriKind.Absolute, out var parsed) ||
                 parsed.Scheme is not ("http" or "https"))
-                return SubtitlePrefetchOutcome.Error;
+                return native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.Error;
             url = parsed;
             generation = _subtitleSidecarGeneration;
         }
@@ -9085,6 +9096,13 @@ public partial class PlayerService : IDisposable
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             fallbackBudget.Token.ThrowIfCancellationRequested();
             if (total == 0) throw new InvalidDataException("Empty subtitle sidecar.");
+            if (LtrAuthoredSubtitles.CanMark(extension))
+            {
+                var original = await File.ReadAllBytesAsync(path, fallbackBudget.Token).ConfigureAwait(false);
+                var marked = LtrAuthoredSubtitles.Mark(original, extension, fallbackBudget.Token);
+                if (!ReferenceEquals(original, marked))
+                    await File.WriteAllBytesAsync(path, marked, fallbackBudget.Token).ConfigureAwait(false);
+            }
             lock (_subtitleSyncGate)
             lock (_subtitleTrackStateLock)
             {
@@ -9108,6 +9126,8 @@ public partial class PlayerService : IDisposable
             var read = await SubtitleSidecarReader.ReadAsync(SubtitleSidecarDownloadClient, url, track.Codec, bounded.Token, serverOrigin: serverOrigin);
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             allowUrlFallback = !read.WasBusy;
+            // An optional sidecar leaves the exact embedded track usable on a slow or older server.
+            if (native && read.Outcome != SubtitleSidecarReadOutcome.Ready) return SubtitlePrefetchOutcome.Ready;
             if (read.Outcome == SubtitleSidecarReadOutcome.Busy) return SubtitlePrefetchOutcome.Busy;
             if (read.Outcome == SubtitleSidecarReadOutcome.Error)
             {
@@ -9132,18 +9152,21 @@ public partial class PlayerService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return CurrentOwner() ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Retired;
+            return !CurrentOwner() ? SubtitlePrefetchOutcome.Retired :
+                native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.TimedOut;
         }
         catch (DirectMediaPathUnavailableException ex)
         {
             // Never retried or sent another way: the session's transport already replans or stops playback.
             LogToFile("state_trace.txt", $"Subtitle sidecar prefetch stopped: direct path unavailable ({ex.Reason})");
-            return CurrentOwner() ? SubtitlePrefetchOutcome.Error : SubtitlePrefetchOutcome.Retired;
+            return !CurrentOwner() ? SubtitlePrefetchOutcome.Retired :
+                native ? SubtitlePrefetchOutcome.Ready : SubtitlePrefetchOutcome.Error;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
             LogToFile("state_trace.txt", $"Subtitle sidecar prefetch skipped: {ex.GetType().Name}");
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
+            if (native) return SubtitlePrefetchOutcome.Ready;
             if (!allowUrlFallback) return SubtitlePrefetchOutcome.Error;
             try { return await ReadUrlFallbackAsync(); }
             catch (Exception fallbackError) when (fallbackError is HttpRequestException or IOException or InvalidDataException or

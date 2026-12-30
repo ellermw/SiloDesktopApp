@@ -76,7 +76,7 @@ public static class SubtitleSidecarReader
                     buffer.Write(chunk, 0, read);
                 }
                 if (buffer.Length == 0) return Failure();
-                return new(SubtitleSidecarReadOutcome.Ready, buffer.ToArray(), extension, wasBusy);
+                return new(SubtitleSidecarReadOutcome.Ready, LtrAuthoredSubtitles.Mark(buffer.ToArray(), extension, bounded.Token), extension, wasBusy);
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Failure(SubtitleSidecarReadFailure.Timeout); }
