@@ -116,19 +116,22 @@ internal static class PlaybackDialogHost
         bool activate = true, Func<bool>? canRestoreFocus = null)
     {
         ArgumentNullException.ThrowIfNull(showDialogAsync);
-        if (videoHwnd == IntPtr.Zero)
-            throw new InvalidOperationException("The playback surface is not available.");
-
-        var root = new Grid();
-        root.Resources["ContentDialogSmokeFill"] = new SolidColorBrush(Colors.Transparent);
-        var (host, hostHwnd) = CreateCover(videoHwnd, root);
-        var videoId = Win32Interop.GetWindowIdFromWindow(videoHwnd);
         // Follow the mpv window through its own WM_WINDOWPOSCHANGED. Wrapping that foreign HWND in an
         // AppWindow made Microsoft.UI.Windowing fail fast when it moved partly outside every display.
         var playerSurface = MpvVideoWindow.FromHandle(videoHwnd);
+        if (!IsWindow(videoHwnd) || playerSurface?.IsRetiring == true)
+            throw new InvalidOperationException("The playback surface is not available.");
+
+        var root = new Grid();
+        // VideoBackdrop uses Windows.UI.Composition, which needs the system dispatcher.
+        root.DispatcherQueue.EnsureSystemDispatcherQueue();
+        root.Resources["ContentDialogSmokeFill"] = new SolidColorBrush(Colors.Transparent);
+        var (host, hostHwnd) = CreateCover(videoHwnd, root);
+        var videoId = Win32Interop.GetWindowIdFromWindow(videoHwnd);
         var modalWindow = host.AppWindow;
         var scrims = new Dictionary<RectInt32, (Window Window, IntPtr Hwnd)>();
         var shown = false;
+        var closed = false;
         var updatingCoverage = false;
         var coveragePending = false;
 
@@ -138,8 +141,11 @@ internal static class PlaybackDialogHost
                 CoverPlaybackSurface();
         }
 
-        // Shown, moved or resized; unchanged covers are skipped by PositionCover.
-        void FollowPlayerSurface() => CoverPlaybackSurface();
+        void FollowPlayerSurface()
+        {
+            if (playerSurface?.IsRetiring == true) CloseCovers();
+            else CoverPlaybackSurface();
+        }
 
         void CloseScrim(RectInt32 monitor)
         {
@@ -148,8 +154,26 @@ internal static class PlaybackDialogHost
             scrim.Window.Close();
         }
 
+        void CloseCovers(bool closeHost = true)
+        {
+            if (closed) return;
+            closed = true;
+            shown = false;
+            modalWindow.Changed -= FollowVideo;
+            if (playerSurface != null) playerSurface.SurfaceChanged -= FollowPlayerSurface;
+            try
+            {
+                foreach (var screen in scrims.Keys.ToArray()) CloseScrim(screen);
+            }
+            finally
+            {
+                if (closeHost) host.Close();
+            }
+        }
+
         void CoverPlaybackSurface()
         {
+            if (closed) return;
             if (updatingCoverage)
             {
                 coveragePending = true;
@@ -222,7 +246,10 @@ internal static class PlaybackDialogHost
                 loaded.TrySetResult(root.XamlRoot);
         };
         host.Closed += (_, _) =>
+        {
             loaded.TrySetException(new OperationCanceledException("The player dialog was closed."));
+            CloseCovers(closeHost: false);
+        };
 
         var restorePlayerInput = false;
         try
@@ -235,6 +262,7 @@ internal static class PlaybackDialogHost
             shown = true;
             CoverPlaybackSurface();
             var xamlRoot = await loaded.Task;
+            if (closed) return false;
             CoverPlaybackSurface();
             await showDialogAsync(xamlRoot, hostHwnd);
         }
@@ -244,12 +272,8 @@ internal static class PlaybackDialogHost
             // the native mpv owner. Restore player input only when this modal
             // still owns the foreground; never pull the user back from an app
             // they switched to while the dialog was open.
-            modalWindow.Changed -= FollowVideo;
-            if (playerSurface != null) playerSurface.SurfaceChanged -= FollowPlayerSurface;
-            restorePlayerInput = GetForegroundWindow() == hostHwnd && (canRestoreFocus?.Invoke() ?? true);
-            shown = false;
-            foreach (var screen in scrims.Keys.ToArray()) CloseScrim(screen);
-            host.Close();
+            restorePlayerInput = !closed && GetForegroundWindow() == hostHwnd && (canRestoreFocus?.Invoke() ?? true);
+            CloseCovers();
             if (restorePlayerInput)
                 SetForegroundWindow(videoHwnd);
         }

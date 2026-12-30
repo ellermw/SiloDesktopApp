@@ -83,6 +83,8 @@ public partial class PlayerService : IDisposable
     private sealed record Retirement(Task Cleanup, MpvVideoWindow? Video);
     private readonly HashSet<Retirement> _retirements = [];
     private volatile bool _nativeShutdown;
+    private volatile bool _updateExitPending;
+    private bool NativePlaybackBlocked => _nativeShutdown || _updateExitPending;
     private MpvPlayer? _mpv;
     private VideoUpscalingMode _initializedUpscalingMode;
     private MpvVideoWindow? _videoWindow;
@@ -409,9 +411,9 @@ public partial class PlayerService : IDisposable
         try
         {
             if (_mpv is not { } player) return;
-            if (_nativeShutdown)
+            if (NativePlaybackBlocked)
             {
-                // Never enter a stalled core during terminal shutdown. An initial
+                // Never enter a stalled core during exit. An initial
                 // observation may not have arrived yet on a newly warmed host.
                 Volume = Math.Clamp(player.LastObservedVolume ?? Volume, 0, 100);
                 IsMuted = player.LastObservedMute ?? IsMuted;
@@ -6316,7 +6318,7 @@ public partial class PlayerService : IDisposable
 
     private void EnsureMpvInitialized()
     {
-        ObjectDisposedException.ThrowIf(_nativeShutdown, this);
+        ObjectDisposedException.ThrowIf(NativePlaybackBlocked, this);
         var upscalingMode = _initializedUpscalingMode;
         if (_mpv == null || State == PlayerState.Idle)
         {
@@ -6340,7 +6342,7 @@ public partial class PlayerService : IDisposable
         MpvPlayer player;
         lock (_mpvLifecycleGate)
         {
-            ObjectDisposedException.ThrowIf(_nativeShutdown, this);
+            ObjectDisposedException.ThrowIf(NativePlaybackBlocked, this);
             if (_mpv != null) return;
             _videoWindow = video = new MpvVideoWindow();
             _mpv = player = new MpvPlayer();
@@ -6467,11 +6469,19 @@ public partial class PlayerService : IDisposable
         lock (_mpvLifecycleGate) _retirements.Remove(retirement);
     }
 
-    internal void BeginNativeShutdown()
+    internal void BeginNativeShutdown() => RetirePlaybackForExit(permanent: true);
+
+    // A failed update can leave the shell open. Allow a fresh renderer on the
+    // next play without reviving the retired one or undoing a permanent shutdown.
+    internal void BeginUpdateExit() => RetirePlaybackForExit(permanent: false);
+    internal void CancelUpdateExit() => _updateExitPending = false;
+
+    private void RetirePlaybackForExit(bool permanent)
     {
         lock (_mpvLifecycleGate)
         {
-            _nativeShutdown = true;
+            if (permanent) _nativeShutdown = true;
+            else _updateExitPending = true;
             // Preserve the managed clock for the final progress save after detaching mpv.
             if (_mpv != null)
                 (Position, Duration) = ProgressSample(_playbackManager, PlaybackRecoveryPosition, CurrentMediaDuration);
@@ -10934,7 +10944,7 @@ public partial class PlayerService : IDisposable
         ClearLiveSubtitleTranslation(restorePreviousSubtitle: false);
         ClearAudiobookSleepTimer();
 
-        if (!_nativeShutdown) _mpv?.Stop();
+        if (!NativePlaybackBlocked) _mpv?.Stop();
         StopDirectStreamProxy();
         StopHlsProxy();
 

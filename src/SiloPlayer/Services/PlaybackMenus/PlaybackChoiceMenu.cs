@@ -560,7 +560,7 @@ internal class PlaybackChoiceMenu
 
     private void OnOwnerChanged()
     {
-        if (_owner.Hwnd == IntPtr.Zero || !_isCurrent() || !IsWindowVisible(_owner.Hwnd)) Close(PlaybackMenuCloseReason.OwnerRetired);
+        if (_owner.IsRetiring || !_isCurrent() || !IsWindowVisible(_owner.Hwnd)) Close(PlaybackMenuCloseReason.OwnerRetired);
         else { Position(); QueueLayout(); }
     }
 

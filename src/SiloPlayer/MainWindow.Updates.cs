@@ -468,6 +468,9 @@ public sealed partial class MainWindow
                 {_appUpdates.ApplyAuthorityCooldown(staged.AuthorityCooldownUntil);return allowClose;}
             }
             using var drain = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            // Detach mpv before CloseAsync can enter it synchronously. Only the
+            // managed close and final saves gate the handoff, not renderer cleanup.
+            _playerService.BeginUpdateExit();
             await _playerService.CloseAsync().WaitAsync(drain.Token);
             await _playerService.AllPendingProgressSaves.WaitAsync(drain.Token);
             // A manual update restarts Silo; the new client reopens where this window is now.
@@ -483,6 +486,7 @@ public sealed partial class MainWindow
         catch (Exception ex) { LocalLog.AppendException("updates.txt", ex, "close_update_handoff");return allowClose; }
         finally
         {
+            if (!allowClose) _playerService.CancelUpdateExit();
             if(!closeArmed && App.Services.GetService<IAppUpdateInstaller>() is IStagedAppUpdateInstaller abandoned)abandoned.CancelPreparedHandoff();
             if(allowClose){_appUpdateLifetime?.Cancel();await _appUpdateLoop;}
             else

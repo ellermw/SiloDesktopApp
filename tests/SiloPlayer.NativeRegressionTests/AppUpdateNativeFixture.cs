@@ -344,7 +344,20 @@ internal static partial class AppUpdateNativeFixture
         Program.Log("PASS: native green update indicator, changelog, notify-only/automatic preferences, persistent manual action, 900/1080p/ultrawide/4K bounds and safe automatic exit handoff.");
     }
 
-    private static async Task CheckStagedDrainAsync(MainWindow window, IServiceProvider services, AppUpdateService updates, string scenario, Task closed)
+    internal static async Task<Action> PrepareCompanionExitUpdateAsync(MainWindow window, IServiceProvider services)
+    {
+        var updates = services.GetRequiredService<AppUpdateService>();
+        await updates.CheckAsync();
+        var installer = await PrepareSyntheticStageAsync(window, services, updates);
+        return () =>
+        {
+            if (installer.Arms != 1 || installer.PreparedCloses != 1 || installer.Cancels != 0)
+                throw new InvalidOperationException("The updater did not receive exactly one confirmation of normal close.");
+            Program.Log("PASS: The prepared manual update received confirmation of normal close.");
+        };
+    }
+
+    private static async Task<SafeStagedInstaller> PrepareSyntheticStageAsync(MainWindow window, IServiceProvider services, AppUpdateService updates)
     {
         // A completed synthetic stage exercises the actual window-close/save/handoff
         // integration. Neither payload file is an executable, and no helper runs.
@@ -372,6 +385,12 @@ internal static partial class AppUpdateNativeFixture
         var installer = services.GetRequiredService<SafeStagedInstaller>();
         await installer.PrepareAsync(release, package, true, 0, CancellationToken.None);
         typeof(MainWindow).GetField("_manualUpdateRequested", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+        return installer;
+    }
+
+    private static async Task CheckStagedDrainAsync(MainWindow window, IServiceProvider services, AppUpdateService updates, string scenario, Task closed)
+    {
+        var installer = await PrepareSyntheticStageAsync(window, services, updates);
         var heldSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var retiredIdentity = scenario is "staged-drain-foreign" or "staged-drain-aba";
         var save = scenario == "staged-drain-held" || retiredIdentity ? heldSave.Task : scenario == "staged-drain-faulted"
@@ -428,6 +447,8 @@ internal static partial class AppUpdateNativeFixture
                 var lifetime = (CancellationTokenSource)typeof(MainWindow).GetField("_appUpdateLifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
                 if (lifetime.IsCancellationRequested || (bool)typeof(MainWindow).GetField("_receiverShutdownStarted", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!)
                     throw new InvalidOperationException("A failed manual update left the still-open app's lifetime or close state stopped.");
+                if ((bool)typeof(PlayerService).GetProperty("NativePlaybackBlocked", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!)
+                    throw new InvalidOperationException("A failed manual update prevented the next playback from creating a renderer.");
                 if (scenario == "staged-drain-held")
                 {
                     await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true } && !nav.IsPaneVisible);

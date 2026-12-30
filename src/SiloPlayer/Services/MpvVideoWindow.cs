@@ -44,6 +44,7 @@ public sealed class MpvVideoWindow : IDisposable
     internal event Action? SurfaceChanged;
     internal event Func<int, bool>? DockKey;
     internal bool UsesTouchInput { get; private set; }
+    internal bool IsRetiring { get; private set; }
 
     /// <summary>The live playback surface behind <paramref name="hwnd"/>, so owned layers can follow it without wrapping it.</summary>
     internal static MpvVideoWindow? FromHandle(IntPtr hwnd) => s_windows.TryGetValue(hwnd, out var window) ? window : null;
@@ -1019,6 +1020,13 @@ public sealed class MpvVideoWindow : IDisposable
     {
         SetMpv(null);
         _isFullscreen = false; // Cancel the delayed fullscreen position reassertion.
+        if (!IsRetiring)
+        {
+            // Close the owned XAML windows even when the hidden video HWND
+            // must stay alive until the renderer finishes with it.
+            IsRetiring = true;
+            NotifySurfaceEnding();
+        }
         Hide();
     }
 
@@ -1043,13 +1051,24 @@ public sealed class MpvVideoWindow : IDisposable
         _disposed = true;
         var hwnd = _hwnd;
         _hwnd = IntPtr.Zero;
-        try { SurfaceChanged?.Invoke(); } catch { /* Teardown must complete. */ }
+        IsRetiring = true;
+        NotifySurfaceEnding();
         _menuDismissal = null;
         SurfaceChanged = null;
         if (hwnd != IntPtr.Zero)
         {
             s_windows.TryRemove(hwnd, out _);
             DestroyWindow(hwnd);
+        }
+    }
+
+    private void NotifySurfaceEnding()
+    {
+        if (SurfaceChanged is not { } handlers) return;
+        foreach (Action handler in handlers.GetInvocationList())
+        {
+            try { handler(); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Playback surface retirement: {ex.GetType().Name}"); }
         }
     }
 }
