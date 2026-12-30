@@ -191,7 +191,11 @@ public sealed partial class CatalogPage : Page,
                 : Visibility.Collapsed;
         }
         InitializeWatchlistTitles();
-        if (_source == "history") HistoryActions.Visibility = Visibility.Visible;
+        if (_source == "history")
+        {
+            HistoryActions.Visibility = Visibility.Visible;
+            _ = WrappedButton.OfferAsync(navigationToken);
+        }
         if (_source == "section")
         {
             // A section is a stored server recipe. The current WebUI deliberately

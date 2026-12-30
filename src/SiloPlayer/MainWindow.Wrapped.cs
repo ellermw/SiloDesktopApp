@@ -1,0 +1,23 @@
+using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Services;
+using SiloPlayer.Views.Wrapped;
+
+namespace SiloPlayer;
+
+// Silo Wrapped lies over the whole shell, and its seasonal card comes up by itself: both have to know what else is there.
+public sealed partial class MainWindow
+{
+    internal bool IsPlaybackShown => _playerService.IsLoading || _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen;
+
+    /// <summary>Nothing but the page <paramref name="page"/> is in front of the viewer: no playback, no dialog, no menu.</summary>
+    internal bool IsQuietFor(FrameworkElement page)
+    {
+        if (_windowClosed || !IsShellWindowVisible || !ReferenceEquals(ContentFrame.Content, page) || page is not { IsLoaded: true, XamlRoot: { } root }) return false;
+        if (IsPlaybackShown || WrappedOverlay.IsAnyOpen || _activeGlobalSearch != null || _liveOverlayCount > 0) return false;
+        foreach (var layer in new FrameworkElement[] { LoadingOverlay, PlayingNextOverlay, AudiobookNowListeningControl })
+            if (layer.Visibility == Visibility.Visible) return false;
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
+            if (popup.Child is not ToolTip) return false;
+        return true;
+    }
+}
