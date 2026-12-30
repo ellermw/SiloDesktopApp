@@ -78,7 +78,7 @@ public static class TitleRecapRules
         if (episode?.Code is not { Length: > 0 } code) return null;
         if (IsResuming(target))
             return Text("web.detail.catchMeUp.subtitleResumeEpisode", $"Before you resume {code} at {time}", ("code", code), ("time", time));
-        return episode.Title is { Length: > 0 } title
+        return EpisodeLabels.OwnTitle(episode.Number, episode.Title) is { } title
             ? Text("web.detail.catchMeUp.subtitleEpisodeWithTitle", $"Before {code} · {title}", ("code", code), ("title", title))
             : Text("web.detail.catchMeUp.subtitleEpisode", $"Before {code}", ("code", code));
     }

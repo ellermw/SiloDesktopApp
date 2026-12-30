@@ -80,7 +80,8 @@ public static class NotificationToastRules
             {
                 var description = new List<NotificationToastPart>();
                 if (EpisodeCode(notification) is { } code) description.Add(code);
-                if (Text(notification, "episode_title") is { } episodeTitle) description.Add(NotificationToastPart.Literal(episodeTitle));
+                if (EpisodeLabels.OwnTitle(Integer(notification, "episode_number"), Text(notification, "episode_title")) is { } episodeTitle)
+                    description.Add(NotificationToastPart.Literal(episodeTitle));
                 return new(
                     NotificationToastPart.Message(NewEpisodeKey, "New episode of " + seriesTitle, Args("series", seriesTitle)),
                     description);

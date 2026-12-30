@@ -160,7 +160,8 @@ public sealed partial class WatchTogetherRoomPage
         if (!string.IsNullOrWhiteSpace(detail?.ContentRating)) meta.Add(detail.ContentRating);
         if (detail?.Genres.Count > 0) meta.Add(string.Join(", ", detail.Genres.Take(2)));
         // Year, rating and genres are data; only the season count is interface text.
-        LocalizeText(PickerSeriesMeta, () => string.Join(" · ", count.HasValue
+        // A show of Specials alone names no season count.
+        LocalizeText(PickerSeriesMeta, () => string.Join(" · ", count is > 0
             ? meta.Append(T("web.watchTogether.series.seasonCount", count == 1 ? "1 season" : $"{count} seasons", CountArguments(count.Value)))
             : meta));
         PickerSeriesOverview.Text = detail?.Overview ?? "";
@@ -277,16 +278,18 @@ public sealed partial class WatchTogetherRoomPage
         if (!_showingEpisodes || item.Type != "episode") { ShowCandidateSpotlight(item); return; }
         _seriesPicked = item;
         CandidateSpotlight.Visibility = Visibility.Collapsed;
-        CandidatePlayBtn.Tag = item; CandidateTitle.Text = item.Title;
+        CandidatePlayBtn.Tag = item; CandidateTitle.Text = EpisodeLabels.Name(item.EpisodeNumber, item.Title);
         LocalizeText(CandidateMeta, () => PickerEpisodeMeta(item));
+        var ownTitle = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title);
         LocalizeText(PickerPickTitle, () => DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate) is { } dateLabel
-            ? EpisodeLabels.WithTitle(dateLabel, item.Title)
-            : T("web.watchTogether.series.pickedEpisode", $"S{item.SeasonNumber} E{item.EpisodeNumber} “{item.Title}”",
+            ? EpisodeLabels.WithTitle(dateLabel, ownTitle)
+            : T(ownTitle is null ? "web.watchTogether.common.episodeCode" : "web.watchTogether.series.pickedEpisode",
+                $"S{item.SeasonNumber} E{item.EpisodeNumber}" + (ownTitle is null ? "" : $" “{ownTitle}”"),
                 new Dictionary<string, object?>
                 {
                     ["season"] = item.SeasonNumber ?? 0,
                     ["episode"] = PickerEpisodeRangeEnd(item) is { } end ? $"{item.EpisodeNumber}–E{end}" : item.EpisodeNumber ?? 0,
-                    ["title"] = item.Title,
+                    ["title"] = ownTitle,
                 }));
         PickerConfirmation.Visibility = Visibility.Visible;
         _ = LoadCandidateMemberStateAsync(item);
@@ -466,7 +469,7 @@ public sealed partial class WatchTogetherRoomPage
         var next = _memberStates.Count == 0 ? null : WatchPartyPickerPolicy.NextUpForRoom(_drillDownEpisodes, ViewModel.Room?.Members ?? _stateMembers, _memberStates);
         _pickerNextUpId = next?.Episode.ContentId; _pickerNextUpCount = next?.Count ?? 0;
         // Always collapsed (hidden); English only.
-        DrillDownSubtitle.Text = next == null ? "" : $"Next up for {next.Count} of you · E{next.Episode.EpisodeNumber} {next.Episode.Title}";
+        DrillDownSubtitle.Text = next == null ? "" : $"Next up for {next.Count} of you · E{next.Episode.EpisodeNumber} {EpisodeLabels.Name(next.Episode.EpisodeNumber, next.Episode.Title)}";
         DrillDownSubtitle.Visibility = Visibility.Collapsed;
         UpdatePickerRows();
     }

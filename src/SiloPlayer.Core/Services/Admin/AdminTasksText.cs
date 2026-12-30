@@ -436,12 +436,12 @@ public static partial class AdminTasksText
     {
         if (entry.SeasonNumber is not { } season) return entry.Title.Length > 0 ? entry.Title : entry.ContentId;
         var series = entry.SeriesTitle;
-        if (entry.EpisodeNumber is { } episodeNumber && entry.Title.Length > 0)
+        if (entry.EpisodeNumber is { } episodeNumber && EpisodeLabels.OwnTitle(episodeNumber, entry.Title) is { } title)
         {
             var code = EpisodeCode(season, episodeNumber);
             return series.Length > 0
-                ? Message("web.admin.tasks.detail.sampleSeriesEpisode", new { series, code, title = entry.Title })
-                : Message("web.admin.tasks.detail.sampleEpisode", new { code, title = entry.Title });
+                ? Message("web.admin.tasks.detail.sampleSeriesEpisode", new { series, code, title })
+                : Message("web.admin.tasks.detail.sampleEpisode", new { code, title });
         }
         var name = entry.EpisodeNumber is { } number ? EpisodeCode(season, number) : SeasonLabels.DisplayName(season);
         return series.Length > 0 ? Message("web.admin.tasks.detail.sampleTitle", new { series, name }) : name;

@@ -82,9 +82,10 @@ public static class IssueText
         if (target.Kind == "episode")
         {
             var code = EpisodeCode(target.SeasonNumber, target.EpisodeNumber);
-            if (code != null && !string.IsNullOrEmpty(target.EpisodeTitle))
-                return T("web.issues.target.episodeWithTitle", new() { ["code"] = code, ["title"] = target.EpisodeTitle });
-            return code ?? NullIfEmpty(target.EpisodeTitle);
+            var title = EpisodeLabels.OwnTitle(target.EpisodeNumber, target.EpisodeTitle);
+            if (code != null && title != null)
+                return T("web.issues.target.episodeWithTitle", new() { ["code"] = code, ["title"] = title });
+            return code ?? title;
         }
         return null;
     }

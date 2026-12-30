@@ -508,10 +508,12 @@ public sealed partial class WatchTogetherRoomPage : Page
                 _ = SiloPlayer.Services.RecentPartyStore.SetTitleAsync(App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>(),
                     auth, roomId, proof, contentId, libraryId, SiloPlayer.Services.RecentPartyStore.Headline(item));
             // Series and episode titles are data; only the S/E pattern is interface text.
+            var ownTitle = EpisodeLabels.OwnTitle(item.EpisodeNumber, item.Title);
             LocalizeText(StagedTitle, () => item.Type == "episode" && !string.IsNullOrWhiteSpace(item.SeriesTitle)
-                ? T("web.watchTogether.hero.episodeTitled", $"{item.SeriesTitle} — S{item.SeasonNumber} E{item.EpisodeNumber} \"{item.Title}\"",
-                    new Dictionary<string, object?> { ["series"] = item.SeriesTitle, ["season"] = item.SeasonNumber ?? 0, ["episode"] = item.EpisodeNumber ?? 0, ["title"] = item.Title })
-                : item.Title);
+                ? T(ownTitle is null ? "web.watchTogether.hero.episode" : "web.watchTogether.hero.episodeTitled",
+                    $"{item.SeriesTitle} — S{item.SeasonNumber} E{item.EpisodeNumber}" + (ownTitle is null ? "" : $" \"{ownTitle}\""),
+                    new Dictionary<string, object?> { ["series"] = item.SeriesTitle, ["season"] = item.SeasonNumber ?? 0, ["episode"] = item.EpisodeNumber ?? 0, ["title"] = ownTitle })
+                : EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title));
             SetImageSource(StagedBackdrop, item.BackdropUrl); SetImageSource(StagedPoster, item.PosterUrl);
         }
         catch { if (Current()) LocalizeText(StagedTitle, () => T("web.watchTogether.hero.unavailable", "Unavailable")); }
@@ -1076,7 +1078,7 @@ public sealed partial class WatchTogetherRoomPage : Page
                     var hide = T("web.home.rows.sections.hide", "Hide item", new Dictionary<string, object?>
                         { ["section"] = T("web.home.continueWatching.fallbackTitle", "item") });
                     dismiss.Content = hide;
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dismiss, $"{hide} · {item.SeriesTitle ?? item.Title}");
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dismiss, $"{hide} · {item.SeriesTitle ?? EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title)}");
                 }, "shelves");
                 dismiss.Click += async (_, _) => await DismissPickerItemAsync(dismiss, together, item.ContentId);
                 tile.Children.Add(dismiss);
@@ -1230,10 +1232,11 @@ public sealed partial class WatchTogetherRoomPage : Page
             var seasonsResp = await seasonsTask;
             var detail = await detailTask;
             _pickerEpisodeLabels = series.EpisodeLabels ?? detail?.EpisodeLabels ?? _pickerEpisodeLabels;
-            SetSeriesPickerHeader(series, detail, seasonsResp.Seasons.Count);
+            var seasonCount = SeasonLabels.RegularCount(seasonsResp.Seasons);
+            SetSeriesPickerHeader(series, detail, seasonCount);
             BuildPickerSeasons(seasonsResp.Seasons);
             if (_drillDownInitialSeason.HasValue && detail is null && _pickerEpisodeLabels is not null)
-                _ = RefreshSeriesPickerHeaderAsync(series, seasonsResp.Seasons.Count);
+                _ = RefreshSeriesPickerHeaderAsync(series, seasonCount);
             // Display-only season rows, named by number as the WebUI names them; the label follows the language.
             List<SiloPlayer.Core.Models.Home.MediaItem> SeasonItems() => seasonsResp.Seasons.Select(s => new SiloPlayer.Core.Models.Home.MediaItem
             {
@@ -1358,7 +1361,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         DrillDownPanel.Visibility = Visibility.Collapsed;
         CandidateSpotlight.Visibility = Visibility.Visible;
 
-        CandidateTitle.Text = item.Title ?? "";
+        CandidateTitle.Text = EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title);
         LocalizeText(CandidateMeta, () => item.Type == "episode" && item.SeasonNumber.HasValue && item.EpisodeNumber.HasValue
             ? PickerEpisodeMeta(item) : $"{item.Year}  ·  {item.Type}");
         CandidatePlayBtn.Tag = item;
@@ -1491,7 +1494,8 @@ public sealed partial class WatchTogetherRoomPage : Page
             {
                 replace.Title = T("web.detail.actions.playInRoom", $"Play in {ViewModel.DisplayCode}", new Dictionary<string, object?> { ["code"] = ViewModel.DisplayCode });
                 replace.Content = T("web.watchTogether.playing.hostNote", "Change what everyone is watching?");
-                replace.PrimaryButtonText = T("web.watchTogether.voting.playForEveryone", $"Play {candidate.Title} for everyone", new Dictionary<string, object?> { ["title"] = candidate.Title });
+                var candidateTitle = EpisodeLabels.DisplayTitle(candidate.Type, candidate.EpisodeNumber, candidate.Title);
+                replace.PrimaryButtonText = T("web.watchTogether.voting.playForEveryone", $"Play {candidateTitle} for everyone", new Dictionary<string, object?> { ["title"] = candidateTitle });
                 replace.CloseButtonText = T("common.cancel", "Cancel");
             });
             if (await replace.ShowAsync() != ContentDialogResult.Primary || !Current() || !ViewModel.IsPlaying ||
@@ -1598,7 +1602,7 @@ public sealed partial class WatchTogetherRoomPage : Page
             var item = await App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>().GetItemDetailAsync(contentId);
             if (_nowPlayingContentId == contentId)
             {
-                LocalizeText(NowPlayingTitle, () => item.Title);
+                LocalizeText(NowPlayingTitle, () => EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title));
                 LocalizeText(NowPlayingSubtitle, () => item.Type == "episode" ? T("web.watchTogether.startSheet.episode", "Episode") : T("web.watchTogether.common.movie", "Movie"));
                 SetImageSource(NowPlayingBackdrop, item.BackdropUrl);
             }

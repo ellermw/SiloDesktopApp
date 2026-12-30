@@ -609,7 +609,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         {
             thumb.Child = new TextBlock
             {
-                Text = item.Type == "person" ? SiloPlayer.Core.Localization.AvatarInitials.OfWords((item.Title ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2)) : (item.Title ?? string.Empty)[..Math.Min(item.Title?.Length ?? 0, 24)],
+                Text = item.Type == "person" ? SiloPlayer.Core.Localization.AvatarInitials.OfWords((item.Title ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2)) : shown[..Math.Min(shown.Length, 24)],
                 FontSize = item.Type == "person" ? 12 : 10,
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.WrapWholeWords,
@@ -626,7 +626,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         var textStack = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
         textStack.Children.Add(new TextBlock
         {
-            Text = item.Title ?? "",
+            Text = shown,
             FontSize = 14,
             FontWeight = FontWeights.Medium,
             LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
@@ -665,7 +665,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             Content = surface,
         };
         AutomationProperties.SetName(row,
-            $"Open {item.Title}, {string.Join(", ", subtitle)}");
+            $"Open {shown}, {string.Join(", ", subtitle)}");
         var callbackOwner = _searchCts; var callbackQuery = _renderedQuery;
         row.Click += (_, _) => { if (callbackOwner != null && IsCurrentSearchOwner(callbackOwner, callbackQuery)) PickResultByKey((item.Type == "person" ? "person:" : "catalog:") + item.ContentId); };
         row.PointerMoved += (_, _) => SelectResultByPointer((item.Type == "person" ? "person:" : "catalog:") + item.ContentId);
@@ -673,7 +673,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         var container = new Grid { Tag = index };
         container.Children.Add(row);
         var play = new Button { Width = 24, Height = 24, MinHeight = 0, MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20,0,0,0), Padding = new Thickness(0), CornerRadius = new CornerRadius(12), Content = new FontIcon { Glyph = "\uE768", FontSize = 10 }, Opacity = 0 };
-        MediaItemCardActions.BindText(play, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.item.card.play", new Dictionary<string, object?> { ["title"] = item.Title })));
+        MediaItemCardActions.BindText(play, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.item.card.play", new Dictionary<string, object?> { ["title"] = SiloPlayer.Core.Services.EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title) })));
         var rowQuery = _renderedQuery;
         var rowOwner = _searchCts;
         play.Click += (_, _) =>

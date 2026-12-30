@@ -334,8 +334,8 @@ public sealed partial class EditMetadataDialog
             if (detail != null) RefreshNestedArtworkLock(toggle, child!, id, stillField, still: true);
             var number = episode.EpisodeNumber.ToString("N0", AppStrings.FormatCulture);
             var args = new Dictionary<string, object?> { ["number"] = number };
-            var name = detail?.Title ?? episode.Title;
-            if (string.IsNullOrWhiteSpace(name)) name = AppStrings.Get("web.admin.metadata.episodeFallback", args, "Episode " + number);
+            var name = EpisodeLabels.OwnTitle(episode.EpisodeNumber, detail?.Title ?? episode.Title);
+            if (name is null) name = AppStrings.Get("web.admin.metadata.episodeFallback", args, "Episode " + number);
             title.Text = AppStrings.Get("web.admin.metadata.episodeNumber", args, "E" + number) + " · " + name;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit, edit.Content + " · " + title.Text);
             var copy = detail?.Overview ?? episode.Overview;

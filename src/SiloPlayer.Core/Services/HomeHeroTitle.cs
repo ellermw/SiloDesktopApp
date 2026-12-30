@@ -30,12 +30,12 @@ public static class HomeHeroTitle
             ? seriesTitle.Trim() : null;
 
     /// <summary>The slide's heading: an episode's series name, otherwise the title.</summary>
-    public static string Heading(string? type, string? title, string? seriesTitle)
-        => SeriesHeading(type, seriesTitle) ?? title ?? "";
+    public static string Heading(string? type, string? title, string? seriesTitle, int? episodeNumber = null)
+        => SeriesHeading(type, seriesTitle) ?? EpisodeLabels.DisplayTitle(type, episodeNumber, title);
 
     /// <summary>The episode title under a series heading, or null when there is no series heading or the two read the same.</summary>
-    public static string? EpisodeTitle(string? type, string? title, string? seriesTitle)
-        => SeriesHeading(type, seriesTitle) is { } series && !string.IsNullOrWhiteSpace(title) && series != title.Trim()
+    public static string? EpisodeTitle(string? type, string? title, string? seriesTitle, int? episodeNumber = null)
+        => SeriesHeading(type, seriesTitle) is { } series && EpisodeLabels.OwnTitle(episodeNumber, title) is { } own && series != own
             ? title : null;
 
     /// <summary>What a screen reader hears for the slide: the heading, and the episode title under it (WebUI <c>joinList</c>).</summary>

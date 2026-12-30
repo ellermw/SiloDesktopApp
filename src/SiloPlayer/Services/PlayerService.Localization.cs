@@ -43,14 +43,15 @@ public partial class PlayerService
     private string? HudEpisodeLine()
     {
         if (_hudEpisode is not { } episode) return null;
+        var title = EpisodeLabels.OwnTitle(episode.Episode, episode.Title);
         if (DateTimeDisplay.EpisodeAirDate(episode.Labels, episode.AirDate) is { } dateLabel)
-            return EpisodeLabels.WithTitle(dateLabel, episode.Title);
+            return EpisodeLabels.WithTitle(dateLabel, title);
         var numbers = new Dictionary<string, object?> { ["season"] = episode.Season, ["episode"] = episode.Episode };
-        if (string.IsNullOrWhiteSpace(episode.Title))
+        if (title is null)
             return AppStrings.Get("web.player.hud.episode", numbers, fallback: $"S{episode.Season} · E{episode.Episode}");
-        numbers["title"] = episode.Title;
+        numbers["title"] = title;
         return AppStrings.Get("web.player.hud.episodeWithTitle", numbers,
-            fallback: $"S{episode.Season} · E{episode.Episode} — {episode.Title}");
+            fallback: $"S{episode.Season} · E{episode.Episode} — {title}");
     }
 
     /// <summary>The OSC's explicit localized text payload (ordinary script-message strings).</summary>

@@ -8,6 +8,28 @@ public static class EpisodeLabels
 {
     public static bool UsesAirDate(string? mode) => mode == "air_date";
 
+    /// <summary>
+    /// An episode's own title, or null when it has none or only the English default the server stores for an untitled
+    /// episode ("Episode N"). Anything without an episode number, such as a movie, keeps its title. Display only: stored
+    /// titles, edit fields and everything sent to the server stay as they are.
+    /// </summary>
+    public static string? OwnTitle(long? episodeNumber, string? title)
+    {
+        var trimmed = title?.Trim();
+        return string.IsNullOrEmpty(trimmed)
+            || episodeNumber is { } number && trimmed == "Episode " + number.ToString(CultureInfo.InvariantCulture) ? null : trimmed;
+    }
+
+    /// <summary>An episode's own title, or "Episode 2" in the viewer's language when it has none; empty when it has neither.</summary>
+    public static string Name(long? episodeNumber, string? title)
+        => OwnTitle(episodeNumber, title) ?? (episodeNumber is { } number
+            ? AppStrings.Get("web.detail.episodes.numbered", new Dictionary<string, object?> { ["episode"] = number }, $"Episode {number}")
+            : "");
+
+    /// <summary>What a title of any kind is called on screen: an episode by <see cref="Name"/>, anything else as stored.</summary>
+    public static string DisplayTitle(string? type, long? episodeNumber, string? title)
+        => string.Equals(type, "episode", StringComparison.OrdinalIgnoreCase) ? Name(episodeNumber, title) : title ?? "";
+
     public static string? AirDate(string? mode, string? airDate, Func<DateTime, string> formatDate)
         => ParseAirDate(mode, airDate) is { } day ? formatDate(day) : null;
 

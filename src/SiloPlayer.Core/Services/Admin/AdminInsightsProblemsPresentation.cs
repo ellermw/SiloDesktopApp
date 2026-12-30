@@ -307,7 +307,8 @@ public static class AdminInsightsProblemsPresentation
         if (!string.IsNullOrEmpty(seriesTitle))
         {
             var code = AdminPlaybackHistoryPresentation.EpisodeCode((int?)season, (int?)episode);
-            var detail = string.Join(" · ", new[] { code, title == seriesTitle ? "" : title }.Where(part => part.Length > 0));
+            var own = title == seriesTitle ? "" : EpisodeLabels.OwnTitle(episode, title) ?? "";
+            var detail = string.Join(" · ", new[] { code, own }.Where(part => part.Length > 0));
             return (seriesTitle, detail);
         }
         return (title.Length > 0 ? title : mediaItemId.Length > 0 ? mediaItemId : EmDash, "");

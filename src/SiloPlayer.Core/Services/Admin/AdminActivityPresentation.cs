@@ -499,7 +499,8 @@ public static class AdminActivityPresentation
 
     private static string? PlaybackSessionSubtitle(string? series, long? season, long? episode, string? mediaTitle, string? mediaType)
     {
-        if (IsEpisodeSession(series, season, episode)) return FormatEpisodeLine(season!.Value, episode!.Value, mediaTitle);
+        if (IsEpisodeSession(series, season, episode))
+            return FormatEpisodeLine(season!.Value, episode!.Value, EpisodeLabels.OwnTitle(episode, mediaTitle));
         return mediaType is "series" or "episode" ? AdminText.T("web.common.activity.subtitle.series") : null;
     }
 

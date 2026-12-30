@@ -2423,8 +2423,23 @@ public partial class PlayerService : IDisposable
     public string? NextEpisodeAirDateLabel => DateTimeDisplay.EpisodeAirDate(
         IsShufflePlayback ? ShuffleNext?.EpisodeLabels : EpisodeNavigation.Next?.EpisodeLabels, NextEpisodeAirDate);
     public string? NextEpisodeHeading => NextEpisodeAirDateLabel is not { } dateLabel
-        ? NextEpisodeTitle
-        : EpisodeLabels.WithTitle(dateLabel, IsShufflePlayback ? ShuffleNext?.Title : EpisodeNavigation.Next?.EpisodeTitle);
+        ? NextEpisodeShownTitle
+        : EpisodeLabels.WithTitle(dateLabel, IsShufflePlayback
+            ? EpisodeLabels.OwnTitle(ShuffleNext?.EpisodeNumber, ShuffleNext?.Title)
+            : EpisodeLabels.OwnTitle(EpisodeNavigation.Next?.EpisodeNumber, EpisodeNavigation.Next?.EpisodeTitle));
+    /// <summary>The next title as the screen names it; <see cref="NextEpisodeTitle"/> stays as stored for a phone.</summary>
+    private string? NextEpisodeShownTitle
+    {
+        get
+        {
+            if (IsShufflePlayback)
+                return ShuffleNext is { } pick ? EpisodeLabels.DisplayTitle(pick.Type, pick.EpisodeNumber, pick.Title) : null;
+            var next = EpisodeNavigation.Next;
+            // The hint's label ends with the stored title; a placeholder "Episode N" is left off.
+            return next is { SeasonNumber: { } season, EpisodeNumber: { } number, EpisodeTitle: { Length: > 0 } stored }
+                && EpisodeLabels.OwnTitle(number, stored) is null ? $"S{season}:E{number}" : next?.Title;
+        }
+    }
     public int NextEpisodeRuntime => IsShufflePlayback ? Math.Clamp(ShuffleNext?.Runtime ?? 0, 0, int.MaxValue / 60) * 60 : EpisodeNavigation.Next?.RuntimeSeconds ?? 0;
     public bool? NextEpisodePlayed => IsShufflePlayback ? ShuffleNext?.UserState?.Played : EpisodeNavigation.Next?.Played;
     public bool? NextEpisodeIsInProgress => IsShufflePlayback ? ShuffleNext?.UserState?.IsInProgress : EpisodeNavigation.Next?.IsInProgress;
@@ -5912,7 +5927,7 @@ public partial class PlayerService : IDisposable
             // primary line, followed by "S2 · E10 — Episode title". The
             // previous native-only "Series - S02E10" title made the same
             // episode visibly disagree between WebUI and desktop.
-            Title = watchDetail.SeriesTitle ?? watchDetail.Title;
+            Title = watchDetail.SeriesTitle ?? EpisodeLabels.Name(watchDetail.EpisodeNumber, watchDetail.Title);
             _hudEpisode = (watchDetail.SeasonNumber.Value, watchDetail.EpisodeNumber.Value, watchDetail.Title,
                 watchDetail.EpisodeLabels, watchDetail.AirDate);
             Subtitle = HudEpisodeLine();

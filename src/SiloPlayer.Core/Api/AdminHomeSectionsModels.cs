@@ -76,8 +76,11 @@ public sealed class AdminHomeSectionChoice
     public string Visibility { get; set; } = "visible";
     public string PosterUrl { get; set; } = "";
     public bool Enabled { get; set; } = true;
+    public int? EpisodeNumber { get; set; }
     public string Identity => string.IsNullOrEmpty(ContentId) ? Id : ContentId;
-    public string Label => string.IsNullOrEmpty(Title) ? Name : Title;
+    /// <summary>What the choice is called on screen; <see cref="Title"/> stays as stored.</summary>
+    public string Label => Type == "episode" && SiloPlayer.Core.Services.EpisodeLabels.Name(EpisodeNumber, Title) is { Length: > 0 } episode ? episode
+        : string.IsNullOrEmpty(Title) ? Name : Title;
 }
 public sealed class AdminHomeSectionPreview
 {

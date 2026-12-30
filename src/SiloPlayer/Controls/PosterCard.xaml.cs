@@ -435,7 +435,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     {
         var secondaryTitle = item.UpcomingEvent is { } upcoming
             ? MediaItemCardActions.UpcomingSubtitle(upcoming)
-            : MediaItemDisplayText.BuildEpisodeTitle(item);
+            : MediaItemDisplayText.BuildEpisodeTitle(item, DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate));
         EpisodeTitleText.Text = secondaryTitle ?? "";
         EpisodeTitleText.Visibility = string.IsNullOrWhiteSpace(secondaryTitle)
             ? Visibility.Collapsed

@@ -127,7 +127,7 @@ public sealed partial class AdminUsersPage
     {
         if (row["episode"] is not JsonObject episode) return "";
         long? Number(string key) => episode[key] is JsonValue value && value.TryGetValue<long>(out var number) ? number : null;
-        return string.Join(" · ", new[] { EpisodeCode(Number("season_number"), Number("episode_number")), episode.Text("title") }.Where(part => part.Length > 0));
+        return string.Join(" · ", new[] { EpisodeCode(Number("season_number"), Number("episode_number")), EpisodeLabels.OwnTitle(Number("episode_number"), episode.Text("title")) ?? "" }.Where(part => part.Length > 0));
     }
 
     private FrameworkElement DeviceDownloadsCard(string deviceId, List<JsonObject> rows, List<JsonObject> all, IReadOnlyList<JsonObject> monitors)

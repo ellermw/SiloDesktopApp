@@ -351,7 +351,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             _artworkFallback.Visibility = Visibility.Collapsed;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, MediaItemDisplayText.BuildTitle(item));
         _titleText.Text = MediaItemDisplayText.BuildTitle(item);
-        var episodeTitle = MediaItemDisplayText.BuildEpisodeTitle(item);
+        var episodeTitle = MediaItemDisplayText.BuildEpisodeTitle(item, SiloPlayer.Helpers.DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels, item.AirDate));
         _episodeTitleText.Text = episodeTitle ?? "";
         _episodeTitleText.Visibility = episodeTitle is null ? Visibility.Collapsed : Visibility.Visible;
         BindLibrarySubtitle(item);

@@ -129,7 +129,7 @@ public static class AdminPlaybackHistoryPresentation
     {
         if (row.SeriesTitle.Length > 0)
         {
-            var episodeTitle = row.MediaTitle == row.SeriesTitle ? "" : row.MediaTitle;
+            var episodeTitle = row.MediaTitle == row.SeriesTitle ? "" : EpisodeLabels.OwnTitle(row.EpisodeNumber, row.MediaTitle) ?? "";
             var detail = string.Join(" · ", new[] { EpisodeCode(row.SeasonNumber, row.EpisodeNumber), episodeTitle }.Where(part => part.Length > 0));
             return (row.SeriesTitle, detail);
         }

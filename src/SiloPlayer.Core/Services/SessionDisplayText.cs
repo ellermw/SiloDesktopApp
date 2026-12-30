@@ -20,7 +20,7 @@ public static class SessionDisplayText
     private static string? GetEpisodeTitle(PlaybackSessionSummary session)
     {
         var episode = !string.IsNullOrWhiteSpace(session.SeriesTitle) ? session.MediaTitle : session.EpisodeName;
-        return string.IsNullOrWhiteSpace(episode) ? null : episode;
+        return EpisodeLabels.OwnTitle(session.EpisodeNumber, episode);
     }
 
     /// <summary>

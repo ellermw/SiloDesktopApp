@@ -361,7 +361,7 @@ public sealed partial class AdminPreparedFilesPage
                 var revoked = row.Status == "revoked";
                 var cells = new EntryCells(title, string.Join(" · ", new[]
                 {
-                    row.Episode?.Title, Presentation.QualityLabel(row.EffectiveQuality),
+                    EpisodeLabels.OwnTitle(row.Episode?.EpisodeNumber, row.Episode?.Title), Presentation.QualityLabel(row.EffectiveQuality),
                     string.IsNullOrEmpty(row.LocationName) ? null : T(DevKey + ".preparedOn", new { location = row.LocationName }),
                 }.Where(x => !string.IsNullOrEmpty(x))), status.Label, status.Tone == "neutral" ? "neutral" : status.Tone, Presentation.FormatBytes(row.FileSize));
                 _select.Sync(!revoked && selected, !revoked && !state.ActionPending, T(DevKey + ".selectEntry", new { title }));

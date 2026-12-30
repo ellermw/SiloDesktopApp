@@ -255,10 +255,11 @@ public sealed partial class NotificationsPage
         if (!first.SeasonNumber.HasValue || !first.EpisodeNumber.HasValue || !last.SeasonNumber.HasValue || !last.EpisodeNumber.HasValue)
             return CountText("web.notifications.inbox.episodeCount", notifications.Count, $"{notifications.Count} new episodes");
         var firstCode = EpisodeCode(first); var lastCode = EpisodeCode(last);
-        var args = new Dictionary<string, object?> { ["first"] = firstCode, ["last"] = lastCode, ["title"] = last.EpisodeTitle };
-        return string.IsNullOrWhiteSpace(last.EpisodeTitle)
+        var latest = SiloPlayer.Core.Services.EpisodeLabels.OwnTitle(last.EpisodeNumber, last.EpisodeTitle);
+        var args = new Dictionary<string, object?> { ["first"] = firstCode, ["last"] = lastCode, ["title"] = latest };
+        return latest is null
             ? AppStrings.Get("web.notifications.inbox.episodeRange", args, $"{firstCode} – {lastCode}")
-            : AppStrings.Get("web.notifications.inbox.episodeRangeLatest", args, $"{firstCode} – {lastCode} · latest “{last.EpisodeTitle}”");
+            : AppStrings.Get("web.notifications.inbox.episodeRangeLatest", args, $"{firstCode} – {lastCode} · latest “{latest}”");
     }
     private static string EpisodeCode(AppNotification notification) => AppStrings.Get("web.notifications.queries.episodeCode",
         new Dictionary<string, object?> { ["season"] = notification.SeasonNumber, ["episode"] = notification.EpisodeNumber }, $"S{notification.SeasonNumber}E{notification.EpisodeNumber}");
