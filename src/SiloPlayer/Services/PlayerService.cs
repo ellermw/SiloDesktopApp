@@ -3835,6 +3835,8 @@ public partial class PlayerService : IDisposable
                 var shifted = Math.Max(0, scheduledStartPosition + ScheduledVersionShift(bestVersion, scheduledVersion));
                 var aligned = Math.Abs(shifted - session.Position) <= .25 ? shifted : session.Position;
                 tvProgram.Channel.AlignProgramVersion(tvProgram.Attempt, aligned - scheduledStartPosition);
+                // Quality and seek recovery can reopen the stream during this program. Keep its accepted version.
+                _playbackManager.SourceVersionPinned = true;
             }
             Resolution = bestVersion.Resolution;
             PlayMethod = session.PlayMethod;
