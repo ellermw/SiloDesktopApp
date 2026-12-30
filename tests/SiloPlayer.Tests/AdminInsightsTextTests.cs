@@ -20,7 +20,7 @@ public sealed class AdminInsightsTextTests
     [Fact]
     public void EveryNewKeyIsCarriedByTheCatalogOfItsDomain()
     {
-        Assert.Equal(534, AdminInsightsTextKeys.AdminText.Length + AdminInsightsTextKeys.Dashboard.Length + AdminInsightsTextKeys.History.Length + AdminInsightsTextKeys.Insights.Length);
+        Assert.Equal(557, AdminInsightsTextKeys.AdminText.Length + AdminInsightsTextKeys.Dashboard.Length + AdminInsightsTextKeys.History.Length + AdminInsightsTextKeys.Insights.Length);
         Assert.All(AdminInsightsTextKeys.AdminText, key => Assert.True(AdminText.Has(key), key));
         Assert.All(AdminInsightsTextKeys.Dashboard, key => Assert.True(DashboardText.Has(key), key));
         Assert.All(AdminInsightsTextKeys.History, key => Assert.True(AdminPlaybackAuditText.Has(key), key));

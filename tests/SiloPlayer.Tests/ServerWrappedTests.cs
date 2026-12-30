@@ -90,6 +90,35 @@ public sealed class ServerWrappedTests
     }
 
     [Fact]
+    public async Task ARetryReadsOnlyWhatFailedAndATitlesFailureOnlyLeavesTheirScenesOut()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var reads = new List<string>();
+        var people = false;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.Split('/')[^1];
+            lock (reads) reads.Add(path);
+            return Task.FromResult(path == "people" && !people || path == "titles" ? new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{\"status\":500}") }
+                : AdminMonitorKit.Json(path == "people" ? AdminInsightsWire.People : AdminInsightsWire.Activity));
+        };
+        using var lease = authority.Capture();
+        var year = new ServerWrappedReads(new AdminInsightsApi(kit.Client));
+        await Assert.ThrowsAsync<ApiException>(() => year.ReadAsync(lease, 2026, "UTC", titles: true));
+        Assert.Contains("activity", reads);
+        reads.Clear();
+        people = true;
+        var snapshot = await year.ReadAsync(lease, 2026, "UTC", titles: true);
+        Assert.DoesNotContain("activity", reads);
+        Assert.Contains("people", reads);
+        Assert.Null(snapshot.Titles);
+        reads.Clear();
+        await year.ReadAsync(lease, 2025, "UTC", titles: false);
+        Assert.Equal(["activity", "people"], reads.Distinct().Order());
+    }
+
+    [Fact]
     public async Task TheServersInvitationGoesToItsOwnRoute()
     {
         var sent = new List<string>();
