@@ -36,8 +36,9 @@ public static class AdminPlaybackMarkerTaskStatus
     public static BadgeTone Tone(AdminPlaybackTask task) =>
         task.LastExecution?.Status == "failed" || CompletedWithErrors(task) ? BadgeTone.Destructive : task.LastExecution?.Status == "cancelled" ? BadgeTone.Outline : BadgeTone.Secondary;
 
-    /// <summary>The server's safe error text, shown as the badge tooltip.</summary>
-    public static string? ErrorText(AdminPlaybackTask task) => string.IsNullOrWhiteSpace(task.LastExecution?.ErrorMessage) ? null : task.LastExecution!.ErrorMessage!.Trim();
+    /// <summary>Why the last run failed or stopped, shown as the badge tooltip: the same words as on the Scheduled Tasks page.</summary>
+    public static string? ErrorText(AdminPlaybackTask task) => task.LastExecution is { } execution
+        ? AdminTasksText.ErrorText(execution.Status, execution.StopReason, execution.MaxRuntimeMs, execution.ErrorMessage) : null;
 
     /// <summary>Official <c>formatTaskResult</c>.</summary>
     public static string ResultText(AdminPlaybackTask? task)

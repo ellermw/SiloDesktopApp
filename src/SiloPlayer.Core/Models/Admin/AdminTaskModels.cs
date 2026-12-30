@@ -35,7 +35,13 @@ public sealed record AdminTaskMarkerResult(int Submitted, int Skipped, int Inval
 /// last-execution summary has none. <see cref="ErrorMessage"/> is the server's safe text.
 /// </summary>
 public sealed record AdminTaskExecution(string? Id, string TaskKey, DateTimeOffset StartedAt, DateTimeOffset CompletedAt, string Status,
-    long DurationMs, string? ErrorMessage, IReadOnlyList<AdminTaskStep> Steps, AdminTaskMarkerResult? Result);
+    long DurationMs, string? ErrorMessage, IReadOnlyList<AdminTaskStep> Steps, AdminTaskMarkerResult? Result)
+{
+    /// <summary>Why the server stopped the run: <c>max_runtime</c>, else null (official #6722; an older server never says).</summary>
+    public string? StopReason { get; init; }
+    /// <summary>The limit the run reached, with <see cref="StopReason"/> <c>max_runtime</c>.</summary>
+    public long? MaxRuntimeMs { get; init; }
+}
 
 /// <summary>A registered task and its runtime state on the responding process.</summary>
 public sealed record AdminTaskInfo(string Key, string Name, string Description, string Category, string State, double Progress, bool ManualOnly,

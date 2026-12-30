@@ -46,6 +46,7 @@ public static partial class AdminTasksText
         ["web.admin.common.taskStatus.completedWithErrors"] = "Completed with errors",
         ["web.admin.common.taskStatus.failedDetails"] = "Task failed. Inspect administrator diagnostics for details.",
         ["web.admin.common.taskStatus.failed"] = "failed",
+        ["web.admin.common.taskStatus.maxRuntimeReached"] = "Stopped after reaching the max runtime of {limit}",
         ["web.admin.common.taskStatus.queued"] = "queued",
         ["web.admin.common.taskStatus.running"] = "running",
         ["web.admin.errors.scheduleRevisionMissing"] = "Schedule revision unavailable. Reload before editing.",
@@ -208,11 +209,12 @@ public static partial class AdminTasksText
         ["web.admin.tasks.task.cleanup_policy_decision_log.name"] = "Cleanup Policy Decision Log",
         ["web.admin.tasks.task.cleanup_removed_media_images.description"] = "Deletes the chapter thumbnails and seek previews of media files removed from the catalog, and seek previews that were replaced, after a grace period.",
         ["web.admin.tasks.task.cleanup_removed_media_images.name"] = "Clean Removed Media Images",
+        ["web.admin.tasks.task.cleanup_scan_runs.name"] = "Cleanup Scan Runs",
         ["web.admin.tasks.task.cleanup_task_history.description"] = "Prunes old background task execution history",
         ["web.admin.tasks.task.cleanup_task_history.name"] = "Cleanup Task History",
         ["web.admin.tasks.task.contribute_markers.description"] = "Sends eligible intros and credits detected on this server to providers with automatic sharing enabled, and manual corrections a save could not deliver to providers that accept corrections.",
         ["web.admin.tasks.task.contribute_markers.name"] = "Share detected markers",
-        ["web.admin.tasks.task.database_maintenance.description"] = "Prunes expired activity and policy logs, task history, autoscan events, login sessions, device sign-in requests, OAuth sign-in flows, search index events, and notifications, and prepares upcoming log partitions",
+        ["web.admin.tasks.task.database_maintenance.description"] = "Prunes expired activity and policy logs, task history, autoscan events, scan runs, login sessions, device sign-in requests, OAuth sign-in flows, search index events, and notifications, and prepares upcoming log partitions",
         ["web.admin.tasks.task.database_maintenance.name"] = "Database Maintenance",
         ["web.admin.tasks.task.detect_intro_markers.description"] = "Analyzes files for intros and credits in libraries with marker detection enabled.",
         ["web.admin.tasks.task.detect_intro_markers.name"] = "Detect markers on this server",
@@ -236,7 +238,7 @@ public static partial class AdminTasksText
         ["web.admin.tasks.task.recheck_external_identities.name"] = "Re-check External Sign-in Accounts",
         ["web.admin.tasks.task.reconcile_artwork_cache.description"] = "Manually verifies cached artwork against object storage; missing records may be reset across the full library and require an explicit metadata image backfill",
         ["web.admin.tasks.task.reconcile_artwork_cache.name"] = "Reconcile Artwork Cache",
-        ["web.admin.tasks.task.reconcile_requests.description"] = "Checks approved and active media requests against Radarr, Sonarr, and the Silo catalog",
+        ["web.admin.tasks.task.reconcile_requests.description"] = "Checks approved and active media requests against request plugins and the Silo catalog",
         ["web.admin.tasks.task.reconcile_requests.name"] = "Reconcile Requests",
         ["web.admin.tasks.task.reconcile_watch_history.description"] = "Re-resolves orphaned watch history rows against the current media catalog using stored stable identities.",
         ["web.admin.tasks.task.reconcile_watch_history.name"] = "Reconcile Watch History",
@@ -248,7 +250,7 @@ public static partial class AdminTasksText
         ["web.admin.tasks.task.refresh_metadata.name"] = "Refresh Metadata",
         ["web.admin.tasks.task.refresh_request_discover_lists.description"] = "Downloads the TMDB and MDBList lists behind the Requests Discover page's list rows",
         ["web.admin.tasks.task.refresh_request_discover_lists.name"] = "Refresh Request Discover Lists",
-        ["web.admin.tasks.task.refresh_request_downloads.description"] = "Refreshes the download progress of media requests that Radarr, Sonarr, or another request plugin is downloading",
+        ["web.admin.tasks.task.refresh_request_downloads.description"] = "Refreshes download progress for media requests that a request plugin is downloading",
         ["web.admin.tasks.task.refresh_request_downloads.name"] = "Refresh Request Downloads",
         ["web.admin.tasks.task.refresh_seasonal_lists.description"] = "Downloads the curated MDBList lists behind Seasonal Picks home rows ahead of each holiday",
         ["web.admin.tasks.task.refresh_seasonal_lists.name"] = "Refresh Seasonal Lists",
@@ -579,21 +581,41 @@ public static partial class AdminTasksText
 
     /// <summary>
     /// The history Error column: failed step names (in the interface language) first, then the fixed sentence for a failed run
-    /// (the server sends one English sentence for every failure and keeps the cause in its diagnostics), else the server's
-    /// message, else an em dash.
+    /// (the server sends one English sentence for every failure and keeps the cause in its diagnostics), else the limit a stopped
+    /// run reached, else the server's message, else an em dash.
     /// </summary>
     public static string HistoryError(AdminTaskExecution execution)
     {
         var failed = execution.Steps.Where(step => step.Status == "failed").Select(StepName).ToArray();
         if (failed.Length > 0) return Message("web.admin.tasks.detail.history.failedSteps", new { steps = JoinList(failed) });
-        if (execution.Status == "failed") return Message("web.admin.common.taskStatus.failedDetails");
-        return string.IsNullOrEmpty(execution.ErrorMessage) ? EmDash : execution.ErrorMessage;
+        return ErrorText(execution.Status, execution.StopReason, execution.MaxRuntimeMs, execution.ErrorMessage) ?? EmDash;
     }
 
-    /// <summary>Official TaskStatusBadge tooltip: the fixed sentence for a failed run, else the trimmed server message, else none.</summary>
+    /// <summary>Official TaskStatusBadge tooltip.</summary>
     public static string? StatusDetail(AdminTaskExecution execution) =>
-        execution.Status == "failed" ? Message("web.admin.common.taskStatus.failedDetails")
-        : string.IsNullOrWhiteSpace(execution.ErrorMessage) ? null : execution.ErrorMessage.Trim();
+        ErrorText(execution.Status, execution.StopReason, execution.MaxRuntimeMs, execution.ErrorMessage);
+
+    /// <summary>
+    /// Why a run failed or stopped (official <c>taskErrorText</c>): the fixed sentence for a failed run, the limit for one stopped at its max runtime,
+    /// else the trimmed server message, else none.
+    /// </summary>
+    public static string? ErrorText(string? status, string? stopReason, long? maxRuntimeMs, string? serverMessage) =>
+        status == "failed" ? Message("web.admin.common.taskStatus.failedDetails")
+        : stopReason == "max_runtime" && maxRuntimeMs is > 0 ? Message("web.admin.common.taskStatus.maxRuntimeReached", new { limit = RuntimeLimit(maxRuntimeMs.Value) })
+        : string.IsNullOrWhiteSpace(serverMessage) ? null : serverMessage.Trim();
+
+    /// <summary>A max runtime in short units, leaving out the zero ones: "2 hr", "1 min, 30 sec".</summary>
+    public static string RuntimeLimit(long milliseconds)
+    {
+        var parts = new List<string>();
+        foreach (var (unit, size) in new[] { ("hr", 3_600_000L), ("min", 60_000L), ("sec", 1000L), ("ms", 1L) })
+        {
+            var count = milliseconds / size;
+            milliseconds %= size;
+            if (count > 0) parts.Add(count.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture) + " " + unit);
+        }
+        return string.Join(", ", parts);
+    }
 
     /// <summary>The expanded history row: the typed marker result as the official <c>JSON.stringify(…, null, 2)</c>.</summary>
     public static string? ResultText(AdminTaskExecution execution)

@@ -64,11 +64,14 @@ public sealed class AdminPlaybackReviewFixTests
         Assert.StartsWith("Last run: ", AdminPlaybackMarkerTaskStatus.ResultText(task)); Assert.NotEqual("Last run: Never", AdminPlaybackMarkerTaskStatus.ResultText(task));
     }
 
+    // Official #6722: the badge says what the Scheduled Tasks page says.
     [Fact]
-    public void FailedRunShowsTheServerErrorAsTheBadgeTooltip()
+    public void TheBadgeTooltipSaysWhyTheRunFailedOrStopped()
     {
-        var task = TaskOf("{\"key\":\"sync_markers\",\"last_execution\":{\"status\":\"failed\",\"completed_at\":\"2026-11-01T10:00:00Z\",\"error_message\":\"  Provider unreachable  \"}}");
-        Assert.Equal("Provider unreachable", AdminPlaybackMarkerTaskStatus.ErrorText(task));
+        string? Text(string execution) => AdminPlaybackMarkerTaskStatus.ErrorText(TaskOf("{\"key\":\"sync_markers\",\"last_execution\":{" + execution + "}}"));
+        Assert.Equal("Task failed. Inspect administrator diagnostics for details.", Text("\"status\":\"failed\",\"error_message\":\"  Provider unreachable  \""));
+        Assert.Equal("Provider unreachable", Text("\"status\":\"cancelled\",\"error_message\":\"  Provider unreachable  \""));
+        Assert.Equal("Stopped after reaching the max runtime of 2 hr", Text("\"status\":\"cancelled\",\"error_message\":\"max runtime\",\"stop_reason\":\"max_runtime\",\"max_runtime_ms\":7200000"));
         Assert.Null(AdminPlaybackMarkerTaskStatus.ErrorText(TaskOf("{\"key\":\"sync_markers\",\"last_execution\":{\"status\":\"completed\",\"error_message\":\"  \"}}")));
     }
 

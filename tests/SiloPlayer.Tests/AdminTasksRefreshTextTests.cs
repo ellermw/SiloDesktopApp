@@ -129,6 +129,23 @@ public sealed class AdminTasksRefreshTextTests
         Assert.Equal(fixedSentence, AdminTasksText.HistoryError(Run("failed")));
     }
 
+    // Official #6722.
+    [Theory]
+    [InlineData(7_200_000, "2 hr")]
+    [InlineData(90_000, "1 min, 30 sec")]
+    [InlineData(3_661_500, "1 hr, 1 min, 1 sec, 500 ms")]
+    [InlineData(250, "250 ms")]
+    public void ARunStoppedAtItsMaxRuntimeNamesTheLimit(long limit, string text)
+    {
+        var stopped = Run("cancelled", "max runtime exceeded") with { StopReason = "max_runtime", MaxRuntimeMs = limit };
+        Assert.Equal("Stopped after reaching the max runtime of " + text, AdminTasksText.StatusDetail(stopped));
+        Assert.Equal("Stopped after reaching the max runtime of " + text, AdminTasksText.HistoryError(stopped));
+        // Without the limit, or for a reason this build does not know, the server's own words stay.
+        Assert.Equal("max runtime exceeded", AdminTasksText.StatusDetail(stopped with { MaxRuntimeMs = null }));
+        Assert.Equal("max runtime exceeded", AdminTasksText.StatusDetail(stopped with { StopReason = "eclipse" }));
+        Assert.Equal("Task failed. Inspect administrator diagnostics for details.", AdminTasksText.StatusDetail(stopped with { Status = "failed" }));
+    }
+
     [Fact]
     public void OtherStatusesKeepTheTrimmedServerMessageOrNone()
     {
