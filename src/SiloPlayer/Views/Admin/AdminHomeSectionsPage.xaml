@@ -40,10 +40,10 @@
         </Grid>
         <Border x:Name="ArtHost" Grid.Column="1" VerticalAlignment="Center"/>
         <StackPanel Grid.Column="2" VerticalAlignment="Center" MinWidth="0">
-          <Grid ColumnSpacing="8" Visibility="{Binding ExpandedVisibility}">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid ColumnSpacing="8" HorizontalAlignment="Left" Visibility="{Binding ExpandedVisibility}">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" CharacterSpacing="-10" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                       TextWrapping="{Binding TitleWrapping}" MaxLines="{Binding TitleMaxLines}" MaxWidth="{Binding TitleMaxWidth}" Foreground="{ThemeResource PrimaryTextBrush}"/>
+                       TextWrapping="{Binding TitleWrapping}" MaxLines="{Binding TitleMaxLines}" Foreground="{ThemeResource PrimaryTextBrush}"/>
             <StackPanel x:Name="TagHost" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"/>
           </Grid>
           <TextBlock x:Name="MetaText" Visibility="{Binding ExpandedVisibility}" FontSize="13" LineHeight="18.85" LineStackingStrategy="BlockLineHeight" Margin="0,4,0,0"

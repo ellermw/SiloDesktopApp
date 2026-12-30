@@ -622,22 +622,31 @@ internal static partial class AdminHomeSectionsNativeFixture
             server.Add("mine", "Your requests", "requested_by_you", true, "home", null, "{}"); server.Add("everyone", "Recently requested", "recently_requested", true, "home", null, "{}");
             // Official #6878: a title of the server's own wraps, on or off; a typed name is cut to one line.
             const string longLibrary = "Documentaries, Concert Films and Restored Classics from the Family Archive (Second Floor Shelf)";
-            foreach (var (id, shown) in new[] { ("inlibrary", true), ("inlibraryoff", false) })
+            const string libraryPrefix = longLibrary + ", Digital Copy ";
+            foreach (var (id, shown, rowLibrary) in new[] { ("inlibrary", true, libraryPrefix + "A"), ("inlibraryoff", false, libraryPrefix + "B") })
             {
-                server.Add(id, "Recently Added in " + longLibrary, "recently_added", shown, "home", null, "{}");
-                server.Rows[id]["title_key"] = "home.section.recentlyAddedIn"; server.Rows[id]["title_args"] = new JsonObject { ["library"] = longLibrary };
+                server.Add(id, "Recently Added in " + rowLibrary, "recently_added", shown, "home", null, "{}");
+                server.Rows[id]["title_key"] = "home.section.recentlyAddedIn"; server.Rows[id]["title_args"] = new JsonObject { ["library"] = rowLibrary };
             }
             server.Add("typedlong", "A typed name " + longLibrary, "recently_added", true, "home", null, "{}");
             server.Orders["home"].InsertRange(0, ["mine", "everyone", "inlibrary", "inlibraryoff", "typedlong"]);
             await page.Controller!.ReloadAsync(); await Until(() => Texts(page).Contains("Everyone's requests, now in the library · 20 titles"), "request rows listed");
             Check(Texts(page).Contains("Each viewer's requests, now in the library · 20 titles") && Texts(page).Contains("Your requests") && Texts(page).Contains("Recently requested"), "each request row reads as the official one-line description");
             await CaptureAll(window, "home-sections-request-rows");
-            await Resize(window, 800); await Settled(window);
-            var serverTitles = Tree(page).OfType<TextBlock>().Where(text => text.Text == "Recently Added in " + longLibrary && text.ActualWidth > 0).ToArray();
-            var typedTitle = Tree(page).OfType<TextBlock>().Single(text => text.Text == "A typed name " + longLibrary && text.ActualWidth > 0);
-            Check(serverTitles.Length == 2 && serverTitles.All(text => !text.IsTextTrimmed && text.ActualHeight > typedTitle.ActualHeight * 1.5), "at 800px the server's long title is whole on several lines, in a shown row and in an off one ("
-                + string.Join("; ", serverTitles.Select(text => $"{text.ActualWidth:0}x{text.ActualHeight:0} of {text.MaxWidth:0}, {text.TextWrapping}, cut {text.IsTextTrimmed}")) + $"; typed {typedTitle.ActualWidth:0}x{typedTitle.ActualHeight:0})");
-            Check(typedTitle.IsTextTrimmed && typedTitle.MaxLines == 1, "at 800px a long typed name is cut to one line");
+            foreach (var titleWidth in new[] { 1440, 560, 800 })
+            {
+                await Resize(window, titleWidth); await Settled(window);
+                var typedTitle = Tree(page).OfType<TextBlock>().Single(text => text.Text == "A typed name " + longLibrary && text.ActualWidth > 0);
+                foreach (var suffix in new[] { "A", "B" })
+                {
+                    var expectedTitle = "Recently Added in " + libraryPrefix + suffix;
+                    var serverTitle = Tree(page).OfType<TextBlock>().Single(text => text.Text == expectedTitle && text.ActualWidth > 0 && ShownUpTo(text, page));
+                    Check(Within(serverTitle, Ancestor<StackPanel>(serverTitle)!), $"at {titleWidth}px the full title ending in {suffix} fits inside the row's title column");
+                    if (titleWidth == 800) Check(!serverTitle.IsTextTrimmed && serverTitle.ActualHeight > typedTitle.ActualHeight * 1.5,
+                        $"at 800px the server title ending in {suffix} is whole on several lines ({serverTitle.ActualWidth:0}x{serverTitle.ActualHeight:0}, cut {serverTitle.IsTextTrimmed}; typed height {typedTitle.ActualHeight:0})");
+                }
+                if (titleWidth == 800) Check(typedTitle.IsTextTrimmed && typedTitle.MaxLines == 1, "at 800px a long typed name is cut to one line");
+            }
             await Click(page, "HomeSectionsAdd"); await Until(() => Find<Button>(page, "HomeSectionKind_requested_by_you") != null && Find<Button>(page, "HomeSectionKind_recently_requested") != null, "request kinds in Add row");
             Check(AutomationProperties.GetName(Find<Button>(page, "HomeSectionKind_requested_by_you")!) == "Your requests. Each viewer's requests, now in the library.", "Add row names and explains Your requests");
             Check(AutomationProperties.GetName(Find<Button>(page, "HomeSectionKind_recently_requested")!) == "Recently requested. Everyone's requests, now in the library.", "Add row names and explains Recently requested");
