@@ -79,6 +79,10 @@ public partial class PlayerService : IDisposable
     private readonly SemaphoreSlim _playbackDialogGate = new(1, 1);
     private readonly AutoSkipMarkerIdentity _autoSkipMarkerIdentity = new();
 
+    private readonly object _mpvLifecycleGate = new();
+    private sealed record Retirement(Task Cleanup, MpvVideoWindow? Video);
+    private readonly HashSet<Retirement> _retirements = [];
+    private volatile bool _nativeShutdown;
     private MpvPlayer? _mpv;
     private VideoUpscalingMode _initializedUpscalingMode;
     private MpvVideoWindow? _videoWindow;
@@ -404,9 +408,17 @@ public partial class PlayerService : IDisposable
         }
         try
         {
-            if (_mpv == null) return;
-            var volume = _mpv.GetPropertyDouble("volume");
-            var muted = _mpv.GetMute();
+            if (_mpv is not { } player) return;
+            if (_nativeShutdown)
+            {
+                // Never enter a stalled core during terminal shutdown. An initial
+                // observation may not have arrived yet on a newly warmed host.
+                Volume = Math.Clamp(player.LastObservedVolume ?? Volume, 0, 100);
+                SaveVolumeStateNow();
+                return;
+            }
+            var volume = player.GetPropertyDouble("volume");
+            var muted = player.GetMute();
             if (volume > 0 || muted)
             {
                 Volume = Math.Clamp(volume, 0, 100);
@@ -6200,6 +6212,7 @@ public partial class PlayerService : IDisposable
 
     private void EnsureMpvInitialized()
     {
+        ObjectDisposedException.ThrowIf(_nativeShutdown, this);
         var upscalingMode = _initializedUpscalingMode;
         if (_mpv == null || State == PlayerState.Idle)
         {
@@ -6219,23 +6232,30 @@ public partial class PlayerService : IDisposable
         var mainWindow = App.MainWindowInstance;
         var parentHwnd = WinRT.Interop.WindowNative.GetWindowHandle(mainWindow);
 
+        MpvVideoWindow video;
+        MpvPlayer player;
+        lock (_mpvLifecycleGate)
+        {
+            ObjectDisposedException.ThrowIf(_nativeShutdown, this);
+            if (_mpv != null) return;
+            _videoWindow = video = new MpvVideoWindow();
+            _mpv = player = new MpvPlayer();
+        }
         try
         {
-            _videoWindow = new MpvVideoWindow();
-            _videoWindow.Create(parentHwnd);
-            App.Services.GetRequiredService<ToastService>().SetPlaybackSurface(_videoWindow);
+            video.Create(parentHwnd);
+            App.Services.GetRequiredService<ToastService>().SetPlaybackSurface(video);
             if (_playbackCts is { } preparationOwner)
-                _videoWindow.SuppressVisibility(preparationOwner);
+                video.SuppressVisibility(preparationOwner);
             WireVideoWindowEvents();
 
-            _mpv = new MpvPlayer();
-            _mpv.UpscalingStatusChanged += status => LogToFile("upscaling_log.txt", status);
-            _mpv.InitializeWithWindow(_videoWindow.Hwnd, upscalingMode: upscalingMode);
+            player.UpscalingStatusChanged += status => LogToFile("upscaling_log.txt", status);
+            player.InitializeWithWindow(video.Hwnd, upscalingMode: upscalingMode);
             _initializedUpscalingMode = upscalingMode;
-            _videoWindow.SetMpv(_mpv);
+            video.SetMpv(player);
             WireMpvEvents();
             SendThemeToOsc();
-            PublishOscTextWeight(_mpv);
+            PublishOscTextWeight(player);
         }
         catch
         {
@@ -6249,8 +6269,8 @@ public partial class PlayerService : IDisposable
         // the first track obeys the saved level instead of mpv's default.
         try
         {
-            _mpv.SetVolume(Volume);
-            if (IsMuted) _mpv.SetMute(true);
+            player.SetVolume(Volume);
+            if (IsMuted) player.SetMute(true);
         }
         catch { /* non-fatal */ }
 
@@ -6300,40 +6320,70 @@ public partial class PlayerService : IDisposable
 
     private void RetireMpv()
     {
-        try { UnwireMpvEvents(); } catch { }
-        var player = _mpv;
-        var video = _videoWindow;
-        _mpv = null;
-        RetireNativeMenus();
-        _videoWindow = null;
-        var dispatcher = App.MainWindowInstance?.DispatcherQueue ??
-            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
-        if (video != null)
+        MpvPlayer? player;
+        Retirement retirement;
+        lock (_mpvLifecycleGate)
         {
-            void HideRetiredWindow()
-            {
-                video.SetMpv(null);
-                video.Hide();
-                if (player == null) video.Dispose();
-            }
-            if (dispatcher?.HasThreadAccess == false) dispatcher.TryEnqueue(HideRetiredWindow);
-            else HideRetiredWindow();
+            player = _mpv;
+            if (player == null && _videoWindow == null) return;
+            try { UnwireMpvEvents(); } catch { }
+            retirement = new(player?.NativeCleanupCompletion ?? Task.CompletedTask, _videoWindow);
+            _retirements.Add(retirement);
+            _mpv = null;
+            _videoWindow = null;
         }
-        if (player != null) _ = DisposeRetiredMpvAsync(player, video, dispatcher);
+        player?.Dispose();
+        _ = DisposeRetiredMpvAsync(retirement);
+        RetireNativeMenus();
     }
 
-    private static async Task DisposeRetiredMpvAsync(MpvPlayer player, MpvVideoWindow? video,
-        Microsoft.UI.Dispatching.DispatcherQueue? dispatcher)
+    private async Task DisposeRetiredMpvAsync(Retirement retirement)
     {
         try
         {
-            player.Dispose();
-            // Disposal returns before libmpv's cleanup finishes.
-            // Keep the HWND valid until libmpv has stopped drawing into it.
-            await player.NativeCleanupCompletion.ConfigureAwait(false);
-            if (video != null) dispatcher?.TryEnqueue(video.Dispose);
+            var video = retirement.Video;
+            var dispatcher = video?.Dispatcher ?? _nativeMenuDispatcher;
+            if (video != null)
+            {
+                if (dispatcher?.HasThreadAccess == true) video.HideForRetirement();
+                else if (dispatcher?.TryEnqueue(video.HideForRetirement) != true)
+                    LogToFile("state_trace.txt", "Retired window hide deferred to shutdown");
+            }
+            await retirement.Cleanup.ConfigureAwait(false);
+            if (video == null || dispatcher?.HasThreadAccess == true) FinishRetirement(retirement);
+            else if (dispatcher?.TryEnqueue(() => FinishRetirement(retirement)) != true)
+                LogToFile("state_trace.txt", "Retired window disposal deferred to shutdown");
         }
         catch (Exception ex) { LogToFile("state_trace.txt", $"Retired player cleanup failed: {ex.Message}"); }
+    }
+
+    private void FinishRetirement(Retirement retirement)
+    {
+        retirement.Video?.Dispose();
+        lock (_mpvLifecycleGate) _retirements.Remove(retirement);
+    }
+
+    internal void BeginNativeShutdown()
+    {
+        lock (_mpvLifecycleGate) _nativeShutdown = true;
+    }
+
+    // Called on the owner dispatcher before WinUI destroys the main HWND. Sweep
+    // even accepted but not yet executed callbacks, and any rejected submissions.
+    internal async Task ShutdownNativePlaybackAsync(TimeSpan timeout)
+    {
+        BeginNativeShutdown();
+        FlushVolumeStateOnClose();
+        RetireMpv();
+        Retirement[] pending;
+        lock (_mpvLifecycleGate) pending = _retirements.ToArray();
+        try { await Task.WhenAll(pending.Select(item => item.Cleanup)).WaitAsync(timeout); }
+        catch (Exception ex) { LogToFile("state_trace.txt", $"Native shutdown incomplete: {ex.Message}"); }
+        foreach (var item in pending)
+        {
+            if (item.Cleanup.IsCompletedSuccessfully) FinishRetirement(item);
+            else item.Video?.DetachRetiredOwner();
+        }
     }
 
     private void UnwireMpvEvents()
@@ -10667,7 +10717,8 @@ public partial class PlayerService : IDisposable
         ClearLiveSubtitleTranslation(restorePreviousSubtitle: false);
         ClearAudiobookSleepTimer();
 
-        _mpv?.Stop();
+        if (_nativeShutdown) RetireMpv();
+        else _mpv?.Stop();
         StopDirectStreamProxy();
         StopHlsProxy();
 
@@ -10769,6 +10820,7 @@ public partial class PlayerService : IDisposable
 
     public void Dispose()
     {
+        BeginNativeShutdown();
         _settingsService.TextWeightChanged -= OnOscTextWeightChanged;
         if (_channel is { } live) StopLiveChannel(live);
         DetachPlaybackLocalization();

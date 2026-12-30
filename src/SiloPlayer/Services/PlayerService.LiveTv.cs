@@ -269,7 +269,8 @@ public partial class PlayerService
         _liveStopping = Task.WhenAll(_liveStopping, stopping);
         _liveSurface = null;
         // The outgoing file's end is still the channel's to ignore; the next title is not.
-        if (_mpv is { } mpv)
+        // Terminal close retires the entire host; do not synchronously stop a stalled core first.
+        if (!_nativeShutdown && _mpv is { } mpv)
         {
             mpv.Stop();
             KeepVideoOutput(mpv, false);

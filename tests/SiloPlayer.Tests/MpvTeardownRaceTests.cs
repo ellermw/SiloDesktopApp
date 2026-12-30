@@ -24,6 +24,37 @@ public sealed class MpvTeardownRaceTests
     }
 
     [Fact]
+    public async Task FailedInitializationNeverAdmitsConcurrentNativeCalls()
+    {
+        using var player = new MpvPlayer();
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var initialize = typeof(MpvPlayer).GetMethod("InitializeNative", flags)!;
+        var enter = typeof(MpvPlayer).GetMethod("EnterNative", flags)!;
+        var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var failure = new InvalidOperationException("Injected initialization failure");
+        Action configure = () =>
+        {
+            created.SetResult();
+            release.Wait(TimeSpan.FromSeconds(8));
+            throw failure;
+        };
+        var attempt = Task.Run(() => Assert.Throws<System.Reflection.TargetInvocationException>(
+            () => initialize.Invoke(player, [configure])));
+        try
+        {
+            await created.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            using var lease = Assert.IsAssignableFrom<IDisposable>(enter.Invoke(player, null));
+            Assert.False((bool)lease.GetType().GetProperty("Active")!.GetValue(lease)!);
+            Assert.False(player.TryGetPropertyFlag("pause", out _));
+        }
+        finally { release.Set(); }
+        Assert.Same(failure, (await attempt).InnerException);
+        await player.NativeCleanupCompletion.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.False(player.TryGetPropertyFlag("pause", out _));
+    }
+
+    [Fact]
     public async Task DisposeReturnsBeforeAnInFlightCallRetires()
     {
         using var player = new MpvPlayer();

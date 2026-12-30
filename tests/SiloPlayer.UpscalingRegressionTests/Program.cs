@@ -22,9 +22,10 @@ class Program
         }
         var hwnd = CreateWindowEx(0, "STATIC", "Silo GPU fixture", 0x90000000, -10000, 0, width * 2, height * 2, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (hwnd == IntPtr.Zero) throw new Exception("Fixture window failed");
+        var current = new MpvPlayer();
         try
         {
-            using var player = new MpvPlayer();
+            var player = current;
             player.UpscalingStatusChanged += Console.WriteLine;
             player.InitializeWithWindow(hwnd, upscalingMode: VideoUpscalingMode.Fsrcnnx);
             player.SetProperty("loop-file", "inf");
@@ -56,13 +57,13 @@ class Program
             if (!(Read("glsl-shaders") ?? "").Contains("FSRCNNX")) throw new Exception("Shader did not return after resize");
             Console.WriteLine("PASS shader restored after enlargement");
             Console.WriteLine("Dropped frames: " + player.GetPropertyDouble("frame-drop-count"));
-            player.Dispose();
+            Retire(player);
             var shaderPath = Path.Combine(AppContext.BaseDirectory, "libs", "mpv", "shaders", "FSRCNNX_x2_8-0-4-1.glsl");
             var backup = shaderPath + ".fixture-backup";
             File.Move(shaderPath, backup);
             try
             {
-                using var fallback = new MpvPlayer();
+                var fallback = current = new MpvPlayer();
                 fallback.InitializeWithWindow(hwnd, upscalingMode: VideoUpscalingMode.Fsrcnnx);
                 var status = (string?)typeof(MpvPlayer).GetMethod("ReadUpscalingProperty", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(fallback, ["user-data/silo-upscaling-status"]);
@@ -73,7 +74,19 @@ class Program
             }
             finally { File.Move(backup, shaderPath); }
         }
-        finally { DestroyWindow(hwnd); }
+        finally
+        {
+            Retire(current);
+            DestroyWindow(hwnd);
+        }
+    }
+    static void Retire(MpvPlayer player)
+    {
+        player.Dispose();
+        // D3D shutdown may need messages handled by the HWND's owning thread.
+        var cleanup = player.NativeCleanupCompletion.WaitAsync(TimeSpan.FromSeconds(15));
+        while (!cleanup.IsCompleted) Pump(10);
+        cleanup.GetAwaiter().GetResult();
     }
     static void Pump(int milliseconds)
     {

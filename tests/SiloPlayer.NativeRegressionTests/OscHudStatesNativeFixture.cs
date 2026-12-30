@@ -19,10 +19,23 @@ using Windows.Storage;
 
 internal static partial class OscHudStatesNativeFixture
 {
+    private sealed class VideoHost : IAsyncDisposable
+    {
+        internal MpvVideoWindow Video { get; } = new();
+        internal MpvPlayer Player { get; } = new();
+
+        public async ValueTask DisposeAsync()
+        {
+            Player.Dispose();
+            await Player.NativeCleanupCompletion.WaitAsync(TimeSpan.FromSeconds(15));
+            Video.Dispose();
+        }
+    }
+
     internal static async Task VerifyInputBindingsAsync(Window owner)
     {
-        using var video = new MpvVideoWindow();
-        using var player = new MpvPlayer();
+        await using var host = new VideoHost();
+        var (video, player) = (host.Video, host.Player);
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
         player.InitializeWithWindow(video.Hwnd);
         video.SetMpv(player);
@@ -99,10 +112,13 @@ internal static partial class OscHudStatesNativeFixture
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr hwnd);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
     internal static async Task VerifyDeferredTeardownAsync(Window owner)
     {
-        using var video = new MpvVideoWindow();
-        using var player = new MpvPlayer();
+        await using var host = new VideoHost();
+        var (video, player) = (host.Video, host.Player);
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
         player.InitializeWithWindow(video.Hwnd);
         video.SetMpv(player);
@@ -135,12 +151,54 @@ internal static partial class OscHudStatesNativeFixture
         await Until(() => !IsWindow(hwnd));
         Require(player.NativeCleanupCompletion.IsCompletedSuccessfully, "The video HWND was destroyed before native cleanup completed.");
         Program.Log("PASS: retired video HWND is destroyed on the dispatcher after native cleanup.");
+        await VerifyConcurrentRetirementAsync(owner);
+    }
+
+    private static async Task VerifyConcurrentRetirementAsync(Window owner)
+    {
+        using var http = new HttpClient(new FixtureWire());
+        var api = new SiloApiClient(http); api.SetBaseUrl("https://hud-review.fixture.invalid");
+        using var auth = new AuthService(api, new AuthApi(api));
+        var service = new PlayerService(new PlaybackApi(api), new CatalogApi(api), auth, api,
+            new SettingsService(Path.Combine(Program.ResultDirectory, "retirement-settings")), new SettingsApi(api));
+        await using var host = new VideoHost();
+        var parent = WinRT.Interop.WindowNative.GetWindowHandle(owner);
+        host.Video.Create(parent);
+        var hwnd = host.Video.Hwnd;
+        host.Player.InitializeWithWindow(hwnd);
+        host.Video.SetMpv(host.Player);
+        Set(service, "_mpv", host.Player);
+        Set(service, "_videoWindow", host.Video);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var reset = typeof(PlayerService).GetMethod("ResetFailedMpvInitialization", flags)!;
+        var shutdown = typeof(PlayerService).GetMethod("ShutdownNativePlaybackAsync", flags)!;
+        Task Close(TimeSpan timeout) => (Task)shutdown.Invoke(service, [timeout])!;
+        Task closing;
+        using (var lease = (IDisposable)typeof(MpvPlayer).GetMethod("EnterNative", flags)!.Invoke(host.Player, null)!)
+        {
+            var dispose = Task.Run(service.Dispose);
+            reset.Invoke(service, null);
+            await dispose.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.Yield();
+            Require(IsWindow(hwnd) && !host.Player.NativeCleanupCompletion.IsCompleted,
+                "Concurrent reset/dispose destroyed the leased renderer's window.");
+            closing = Close(TimeSpan.FromSeconds(5));
+            Require(!closing.IsCompleted && GetWindow(hwnd, 4 /* GW_OWNER */) == parent,
+                "Terminal close skipped the outstanding retirement.");
+            await Close(TimeSpan.Zero);
+            Require(IsWindow(hwnd) && GetWindow(hwnd, 4) == IntPtr.Zero,
+                "A shutdown timeout must detach, not destroy, a leased HWND.");
+        }
+        await closing.WaitAsync(TimeSpan.FromSeconds(6));
+        Require(host.Player.NativeCleanupCompletion.IsCompletedSuccessfully && !IsWindow(hwnd),
+            "Terminal close did not finish the retired window on the dispatcher.");
+        Program.Log("PASS: reset/dispose and terminal close preserve a leased HWND through bounded shutdown.");
     }
 
     internal static async Task VerifyPipelineSnapshotsAsync(Window owner)
     {
-        using var video = new MpvVideoWindow();
-        using var player = new MpvPlayer();
+        await using var host = new VideoHost();
+        var (video, player) = (host.Video, host.Player);
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
         player.InitializeWithWindow(video.Hwnd);
         var clip = Path.Combine(Program.ResultDirectory, "pipeline.y4m");
@@ -182,8 +240,8 @@ internal static partial class OscHudStatesNativeFixture
 
     internal static async Task VerifyOscTickLifecycleAsync(Window owner)
     {
-        using var video = new MpvVideoWindow();
-        using var player = new MpvPlayer();
+        await using var host = new VideoHost();
+        var (video, player) = (host.Video, host.Player);
         owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 960, 540));
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner));
         video.Show();
@@ -292,8 +350,8 @@ internal static partial class OscHudStatesNativeFixture
         using var foreground = new HudForegroundProbe(runPrefix);
         if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
         owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1280, 720));
-        using var video = new MpvVideoWindow();
-        using var player = new MpvPlayer();
+        await using var host = new VideoHost();
+        var (video, player) = (host.Video, host.Player);
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner)); video.Show();
         player.InitializeWithWindow(video.Hwnd); video.SetMpv(player);
         player.SetProperty("ao", "null"); player.SetProperty("loop-file", "inf");

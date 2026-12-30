@@ -1,6 +1,8 @@
 using System.Net;
+using System.Reflection;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Player;
 using SiloPlayer.Services;
 
 internal static class VolumePersistenceNativeFixture
@@ -32,6 +34,25 @@ internal static class VolumePersistenceNativeFixture
         using (var reopened = Create())
             if (reopened.Volume != 0 || reopened.IsMuted) throw new InvalidOperationException("Reopened player did not restore zero/unmuted volume.");
         Program.Log("PASS: actual shell dispatcher defers volume bursts, flushes zero/unmuted before500ms at shutdown and restores it without stale timer writes.");
+
+        // No native handle: the synchronous getters would return zero/false, not the last observation.
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        foreach (var pending in new[] { false, true })
+        {
+            using var unavailable = new MpvPlayer();
+            typeof(MpvPlayer).GetField("_observedVolume", flags)!.SetValue(unavailable, 37d);
+            using (var service = Create())
+            {
+                typeof(PlayerService).GetField("_mpv", flags)!.SetValue(service, unavailable);
+                service.IsMuted = !pending;
+                if (pending) { service.Volume = 0; service.SaveVolumeState(); }
+            }
+            await unavailable.NativeCleanupCompletion.WaitAsync(TimeSpan.FromSeconds(3));
+            var saved = settings.Load();
+            if (saved.PlayerVolume != (pending ? 0 : 37) || saved.PlayerMuted != !pending)
+                throw new InvalidOperationException("Shutdown lost the cached volume/mute or overrode explicit input.");
+        }
+        Program.Log("PASS: disposal uses cached controls without a native reader and respects pending input.");
     }
 
     private sealed class RejectNetwork : HttpMessageHandler

@@ -613,11 +613,13 @@ public sealed partial class MainWindow : Window
             // Closing the window bypasses OnNavigatedFrom. Retire queued Home
             // renders and section reads only once the close can no longer be vetoed.
             if (ContentFrame.Content is HomePage home) TryShellAction("home_shutdown", home.Deactivate);
+            _playerService.BeginNativeShutdown();
             await DrainPlaybackForCloseAsync();
             try { await App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync(); }
             catch (Exception ex) { LocalLog.AppendLine("silocast.txt", $"shutdown_failed | {ex.GetType().Name}"); }
             finally
             {
+                await _playerService.ShutdownNativePlaybackAsync(TimeSpan.FromSeconds(5));
                 // A completed save and an idle receiver can drain synchronously. Let
                 // WinUI finish the canceled AppWindow.Closing callback before closing again.
                 await Task.Yield();
