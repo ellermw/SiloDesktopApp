@@ -123,6 +123,8 @@ internal static class PlaybackDialogHost
             throw new InvalidOperationException("The playback surface is not available.");
 
         var root = new Grid();
+        // VideoBackdrop uses Windows.UI.Composition, which needs the system dispatcher.
+        root.DispatcherQueue.EnsureSystemDispatcherQueue();
         root.Resources["ContentDialogSmokeFill"] = new SolidColorBrush(Colors.Transparent);
         var (host, hostHwnd) = CreateCover(videoHwnd, root);
         var videoId = Win32Interop.GetWindowIdFromWindow(videoHwnd);
