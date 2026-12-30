@@ -174,7 +174,12 @@ public sealed partial class WrappedStoryView : UserControl
         box.Resources["ComboBoxDropDownGlyphForeground"] = Ink;
         FocusRing(box);
         foreach (var choice in new[] { currentYear, currentYear - 1 }.Append(year).Distinct())
-            box.Items.Add(new ComboBoxItem { Content = WrappedFormat.Number(choice), Tag = choice });
+        {
+            var item = new ComboBoxItem { Content = WrappedFormat.Number(choice), Tag = choice, Style = (Style)Application.Current.Resources["DefaultComboBoxItemStyle"] };
+            foreach (var state in new[] { "PointerOver", "Pressed", "Selected", "SelectedUnfocused", "SelectedPointerOver", "SelectedPressed" }) item.Resources["ComboBoxItemBackground" + state] = Theme("SurfaceHoverBrush");
+            item.Resources["ComboBoxItemPillFillBrush"] = Theme("AccentBrush");
+            box.Items.Add(item);
+        }
         box.SelectedIndex = box.Items.Cast<ComboBoxItem>().ToList().FindIndex(item => (int)item.Tag == year);
         box.SelectionChanged += (_, _) =>
         {

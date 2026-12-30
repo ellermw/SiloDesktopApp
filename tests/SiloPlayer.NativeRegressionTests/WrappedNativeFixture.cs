@@ -207,8 +207,8 @@ internal static class WrappedNativeFixture
         {
             probe.Text = word;
             probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-            // A hyphen is a place to break.
-            if (!word.Contains('-') && probe.DesiredSize.Width > text.ActualWidth + 1) return word;
+            // A hyphen is a place to break. The distance kept after a last letter is not part of a line.
+            if (!word.Contains('-') && probe.DesiredSize.Width > text.ActualWidth + .2 * text.FontSize) return word;
         }
         return null;
     }
