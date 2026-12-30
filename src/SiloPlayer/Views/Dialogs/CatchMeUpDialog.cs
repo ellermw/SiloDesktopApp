@@ -130,6 +130,18 @@ public sealed class CatchMeUpDialog : ContentDialog
         }
         Content = _root;
 
+        // Focus starts on Play. The dialog picks a first control of its own, Close, before or after that: its
+        // choice is passed on to Play, until the viewer presses something.
+        var opening = true;
+        _root.PreviewKeyDown += (_, _) => opening = false;
+        _root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => opening = false), true);
+        close.GotFocus += (_, _) =>
+        {
+            if (!opening || close.FocusState != FocusState.Programmatic) return;
+            opening = false;
+            DispatcherQueue.TryEnqueue(() => _play.Focus(FocusState.Programmatic));
+        };
+
         Opened += (_, _) =>
         {
             if (XamlRoot != null) XamlRoot.Changed += RootChanged;
