@@ -577,6 +577,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
 
     private FrameworkElement BuildResultRow(MediaItem item, int index)
     {
+        var shown = SiloPlayer.Core.Services.EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title);
         var surface = new Border
         {
             CornerRadius = new CornerRadius(10),
@@ -673,7 +674,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         var container = new Grid { Tag = index };
         container.Children.Add(row);
         var play = new Button { Width = 24, Height = 24, MinHeight = 0, MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20,0,0,0), Padding = new Thickness(0), CornerRadius = new CornerRadius(12), Content = new FontIcon { Glyph = "\uE768", FontSize = 10 }, Opacity = 0 };
-        MediaItemCardActions.BindText(play, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.item.card.play", new Dictionary<string, object?> { ["title"] = SiloPlayer.Core.Services.EpisodeLabels.DisplayTitle(item.Type, item.EpisodeNumber, item.Title) })));
+        MediaItemCardActions.BindText(play, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.item.card.play", new Dictionary<string, object?> { ["title"] = shown })));
         var rowQuery = _renderedQuery;
         var rowOwner = _searchCts;
         play.Click += (_, _) =>
