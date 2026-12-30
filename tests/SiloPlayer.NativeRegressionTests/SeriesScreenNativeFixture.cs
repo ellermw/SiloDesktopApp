@@ -49,8 +49,8 @@ internal static class SeriesScreenNativeFixture
                 "The series hero contains a portrait.");
             await Until(() => ((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S01E01"), "series play target code");
             await Until(() => page.ViewModel.SimilarItems.Count == 1 && page.ViewModel.AlsoIn != null, "series companion rows");
-            Check(Find<EpisodeCardCaption>(repeater, "EpisodeCardCaption") is { } first && first.Presentation.Title.StartsWith("S01E01", StringComparison.Ordinal)
-                && !first.Presentation.Title.Contains("Episode", StringComparison.Ordinal) && !first.Presentation.Title.Contains('·'),
+            Check(Find<EpisodeCardCaption>(repeater, "EpisodeCardCaption") is { } headed && headed.Presentation.Title.StartsWith("S01E01", StringComparison.Ordinal)
+                && !headed.Presentation.Title.Contains("Episode", StringComparison.Ordinal) && !headed.Presentation.Title.Contains('·'),
                 "An untitled episode's card is headed by its code alone.");
             var artwork = (BackdropImage)page.FindName("BackdropImage");
             await Until(() => artwork.Source != null, "series backdrop");
