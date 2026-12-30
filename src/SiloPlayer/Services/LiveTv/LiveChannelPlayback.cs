@@ -1677,9 +1677,10 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
                     new LiveText("web.tv.player.unreachable.body", "Trying again…")), busy: true);
             case TunerUnavailable unavailable:
                 var next = NextOnCover(null);
-                return CoverText.Of(new(new LiveText("web.tv.player.nothingPlaying.title", "Nothing playing right now"), unavailable.Between
-                    ? next == null ? new LiveText("web.tv.player.nothingPlaying.between", "The next program starts soon.") : null
-                    : new LiveText("web.tv.player.nothingPlaying.body", "This channel has nothing scheduled. It starts by itself when something comes on."))) with { Next = next };
+                return CoverText.Of(new(new LiveText("web.tv.player.nothingPlaying.title", "Nothing playing right now"),
+                    next != null ? null : unavailable.Between
+                        ? new LiveText("web.tv.player.nothingPlaying.between", "The next program starts soon.")
+                        : new LiveText("web.tv.player.nothingPlaying.body", "This channel has nothing scheduled. It starts by itself when something comes on."))) with { Next = next };
             case TunerNotFound:
                 // Not said gone while its place is still being found out: the first channel may yet take over.
                 return _restored && _lineup.View.ResolvingFirst ? tuning : CoverText.Of(LiveRefusalText.ChannelGone);

@@ -18,9 +18,15 @@ public static class PlaybackPartSequence
     public static (int Index, int Count)? PartOf(WatchDetailResponse? detail, int? currentFileId)
     {
         if (detail == null || !currentFileId.HasValue) return null;
-        var version = detail.Versions.FirstOrDefault(file => file.FileId == currentFileId);
+        return PartOf(detail.Versions, detail.PlaybackVariants, currentFileId.Value);
+    }
+
+    internal static (int Index, int Count)? PartOf(IReadOnlyList<FileVersion> files,
+        IReadOnlyList<PlaybackVariant>? variants, int currentFileId)
+    {
+        var version = files.FirstOrDefault(file => file.FileId == currentFileId);
         var total = version?.PresentationPartTotal ?? 0;
-        foreach (var variant in detail.PlaybackVariants)
+        foreach (var variant in variants ?? [])
         {
             var part = variant.Parts.FirstOrDefault(p => p.Versions.Any(file => file.FileId == currentFileId));
             if (part == null) continue;

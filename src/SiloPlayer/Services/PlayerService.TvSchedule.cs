@@ -23,6 +23,7 @@ public partial class PlayerService
         /// <summary>mpv has been given its file: from here on it is taken down, not only called off.</summary>
         public volatile bool Submitted;
         public bool Only4K;
+        public FileVersion? ScheduledVersion { get; set; }
         public WatchDetailResponse? ReadAhead { get; } = start.ReadAhead;
         public Task Preparation { get; set; } = Task.CompletedTask;
         /// <summary>Seconds into the file where the channel is now.</summary>

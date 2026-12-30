@@ -25,6 +25,50 @@ public sealed class VersionRankingCurrentParityTests
     }
 
     [Fact]
+    public void AChannelsMultipartVariantCannotReplaceOrBeReplacedByASingleFile()
+    {
+        var single = Version(1, "2160p", "standard");
+        var first = Version(2, "1080p", "standard");
+        var second = Version(3, "1080p", "standard");
+        single.Duration = first.Duration = second.Duration = 100;
+        var parts = Variant("standard", 2, first);
+        parts.PartCount = 2;
+        parts.Parts.Add(new() { PartIndex = 1, Versions = [second] });
+        var detail = new WatchDetailResponse
+        {
+            Versions = [single, first, second], PlaybackVariants = [Variant("standard", 1, single), parts],
+        };
+
+        Assert.Same(single, DetailVersionRanking.SelectChannelVersion(1, detail.Versions, detail.PlaybackVariants, "1080p"));
+        Assert.Same(first, DetailVersionRanking.SelectChannelVersion(2, detail.Versions, detail.PlaybackVariants, "2160p"));
+        Assert.Same(second, DetailVersionRanking.SelectChannelVersion(3, detail.Versions, detail.PlaybackVariants, "2160p"));
+        Assert.Null(DetailVersionRanking.ResolveChannelVersion(single, detail, new() { MediaFileId = 2 }));
+        Assert.Null(DetailVersionRanking.ResolveChannelVersion(first, detail, new() { MediaFileId = 1 }));
+    }
+
+    [Fact]
+    public void AChannelChecksTheEffectivePlanAgainstTheOriginalSlotNotTheClientPick()
+    {
+        var scheduled = Version(1, "2160p", "standard");
+        var picked = Version(2, "1080p", "standard");
+        var longer = Version(3, "720p", "standard");
+        var other = Version(4, "720p", "extended");
+        scheduled.Duration = other.Duration = 100;
+        picked.Duration = 105;
+        longer.Duration = 110;
+        var detail = new WatchDetailResponse { Versions = [scheduled, picked, longer, other] };
+        FileVersion? Resolve(int id, double duration) => DetailVersionRanking.ResolveChannelVersion(scheduled, detail,
+            new() { MediaFileId = id, DurationSeconds = duration });
+
+        Assert.Same(picked, DetailVersionRanking.SelectChannelVersion(1, detail.Versions, null, "1080p"));
+        Assert.Same(picked, Resolve(2, 105));
+        Assert.Null(Resolve(2, 110));
+        Assert.Null(Resolve(3, 110));
+        Assert.Null(Resolve(4, 100));
+        Assert.Null(Resolve(99, 100));
+    }
+
+    [Fact]
     public void DirectPlaybackOpensTheFirstServerVariant()
     {
         var standard = Variant("standard", 1, Version(1, "1080p", "standard"));

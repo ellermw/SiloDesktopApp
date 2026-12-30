@@ -30,13 +30,25 @@ public sealed partial class LiveChannelPlayback
 
     private void PlanProgramReadAhead()
     {
-        if (_stopped || !_shown || _deps.Scheduled is not { } player || _tuner.State is not TunerOnAir onAir) return;
-        var tune = onAir.Tune;
+        var tune = _tuner.State switch
+        {
+            TunerOnAir onAir => onAir.Tune,
+            TunerUnavailable { Between: true } gap when _readAhead != null => gap.EndedTune,
+            _ => null,
+        };
+        if (_stopped || !_shown || _disabled || _deps.Scheduled is not { } player || tune == null)
+        {
+            CancelProgramReadAhead();
+            return;
+        }
         // The tuner can publish the new slot while the old program still holds its last picture.
         // Keep the matching read until StartProgram claims the file named by that tune.
-        if (_readAhead is { } ready && MatchesTune(ready, tune)) return;
+        if (_tuner.State is TunerOnAir && _readAhead is { } ready && MatchesTune(ready, tune)) return;
 
-        var next = LiveHudText.NextAfter(tune.Program, _nowPlaying.View.Listed);
+        // Listed also retains old entries. Only the current schedule can authorize a read.
+        var schedule = _nowPlaying.View;
+        var next = schedule.Now?.Program.StartAt.ToUnixTimeMilliseconds() == tune.SlotEndAtMs
+            ? schedule.Now : LiveHudText.NextAfter(tune.Program, schedule.Upcoming);
         var nextId = next?.Summary?.MediaItemId ?? next?.Program.MediaItemId;
         if (next == null || next.Program.IsUnlisted || next.Program.StartAt.ToUnixTimeMilliseconds() != tune.SlotEndAtMs
             || string.IsNullOrEmpty(nextId) || nextId == tune.MediaItemId)
@@ -46,6 +58,7 @@ public sealed partial class LiveChannelPlayback
         }
         if (_readAhead is { } existing && existing.Id == nextId && existing.SlotStart == tune.SlotEndAtMs) return;
         CancelProgramReadAhead();
+        if (_tuner.State is not TunerOnAir || tune.SlotEndAtMs <= _serverClock.NowMs) return;
         var read = _readAhead = new(nextId, tune.SlotEndAtMs);
         var wait = Math.Max(0, tune.SlotEndAtMs - _serverClock.NowMs - 8_000);
         read.Timer = _clock.After(wait, () => _ = ReadNextProgramAsync(player, read));
@@ -57,6 +70,8 @@ public sealed partial class LiveChannelPlayback
     private async Task ReadNextProgramAsync(IScheduledChannelPlayer player, ProgramReadAhead read)
     {
         if (_readAhead != read) return;
+        PlanProgramReadAhead();
+        if (_readAhead != read || read.SlotStart <= _serverClock.NowMs) return;
         var token = read.Lifetime.Token;
         try
         {
@@ -274,9 +289,9 @@ public sealed partial class LiveChannelPlayback
     private CoverText ProgramCover(ScheduledChannel programs)
     {
         var title = new LiveText("web.tv.player.startFailed.title", "This program can’t be played right now");
-        var next = programs.Failure is ProgramFailure.Refused or ProgramFailure.Missing
+        var next = programs.CurrentFailure is ProgramFailure.Refused or ProgramFailure.Missing
             ? NextOnCover(programs.OnAir?.Tune.Program) : null;
-        return programs.Failure switch
+        return programs.CurrentFailure switch
         {
             // Read again by itself, so it shows as a wait.
             ProgramFailure.Passing => CoverText.Of(new(title, new LiveText("web.tv.player.startFailed.retrying", "Trying again shortly.")), busy: true),

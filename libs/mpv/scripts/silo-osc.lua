@@ -8986,7 +8986,8 @@ function state.define_live_tv()
         local RW, RH = room_of(W, H)
         local signature = table.concat({ W, H, RW, RH, tostring(live.browsing), tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
             tostring(hud.live_text), tostring(hud.golive_text), tostring(live.bar.seekable), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
-            tostring(cover.detail), tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
+            tostring(cover.detail), tostring(cover.reason), tostring(cover.next_label), tostring(cover.next_time), tostring(cover.next_title),
+            tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
         signature = signature .. "\0" .. tostring((hud.info or "") ~= "") .. live.info_hole()
         if live.signature == signature and state.layout == live.rects then return end
         remeasure(W, H)

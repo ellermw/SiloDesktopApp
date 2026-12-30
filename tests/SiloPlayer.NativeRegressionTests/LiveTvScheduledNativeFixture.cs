@@ -46,7 +46,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, TheEdgeFollowsTheOwnedVersion,
-                    AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
+                    AVanishedAlternateFallsBackToTheScheduledFile, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
                     TheCloakedListSuspendsProgramCounters, TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
@@ -224,6 +224,27 @@ internal static partial class LiveTvPlaybackNativeFixture
                 "The app kept the scheduled file's inventory or it disagreed with the live edge.");
             await screen.CaptureAsync("scheduled-alternate.png");
             Program.Log("PASS: the server's shorter version plays to the slot's end and the live edge and source inventory follow its file.");
+        }
+
+        private async Task AVanishedAlternateFallsBackToTheScheduledFile()
+        {
+            var before = server.PlayStarts.Count;
+            var now = DateTimeOffset.UtcNow;
+            server.RefusePlay = () => server.PlayStarts.Last().GetProperty("file_id").GetString() == "41"
+                ? ("source_unavailable", false) : null;
+            try
+            {
+                Show(new LiveTvPlaybackServer.Showing("vanished", 1041, "The Scheduled Crossing", now.AddSeconds(-30), now.AddSeconds(266)));
+                service.LiveChannelForTests()!.SetShown(false);
+                service.LiveChannelForTests()!.SetShown(true);
+                await ProgramPlays("The Scheduled Crossing");
+                var starts = server.PlayStarts.Skip(before).ToArray();
+                Require(starts.Length == 2 && starts[0].GetProperty("file_id").GetString() == "41"
+                    && starts[1].GetProperty("file_id").GetString() == "1041"
+                    && !starts[1].GetProperty("allow_alternate_versions").GetBoolean() && service.Versions.Single().FileId == 1041,
+                    "The unavailable alternate did not fall back once to the pinned scheduled file.");
+            }
+            finally { server.RefusePlay = null; }
         }
 
         private async Task AStartThatFailsIsTriedAgainAndARefusedOneWaits()

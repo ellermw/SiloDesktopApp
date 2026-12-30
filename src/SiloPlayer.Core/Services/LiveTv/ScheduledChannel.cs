@@ -81,9 +81,10 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     /// <summary>The try that has the player.</summary>
     public long Attempt => _attempt;
 
-    /// <summary>Why the program on air does not play; null while it does, or is being started.</summary>
+    /// <summary>The failure holding off a start, even if the channel has moved on.</summary>
     public ProgramFailure? Failure => _failed?.Kind;
-    public string? FailureMessage => _failed?.Message;
+    public ProgramFailure? CurrentFailure => _failed?.PlayKey == OnAir?.PlayKey ? Failure : null;
+    public string? FailureMessage => CurrentFailure != null ? _failed?.Message : null;
 
     /// <summary>Seconds into the file where the channel is now. Read from any thread.</summary>
     public double LivePosition => OnAir is { } onAir

@@ -3699,6 +3699,8 @@ public partial class PlayerService : IDisposable
                 var inventory = GetVideoVersions(watchDetail).ToArray();
                 scheduledVersion = inventory.FirstOrDefault(version => version.FileId == fileId)
                     ?? throw new PlaybackPlanTerminalException("source_unavailable", null, retryable: false);
+                tvProgram.ScheduledVersion = scheduledVersion;
+                _playbackManager.SourceVersionPinned = PlaybackPartSequence.IsMultipart(watchDetail, scheduledVersion.FileId);
                 candidateVersion = DetailVersionRanking.SelectChannelVersion(scheduledVersion.FileId, watchDetail.Versions,
                     watchDetail.PlaybackVariants, qualityPreferences.Quality) ?? scheduledVersion;
                 var fourK = DetailVersionRanking.ResolutionScore("2160p");
@@ -3754,11 +3756,13 @@ public partial class PlayerService : IDisposable
             try
             {
                 try { session = await StartChosenFileAsync(); }
-                catch (ApiException error) when (scheduledVersion != null && candidateVersion.FileId != scheduledVersion.FileId &&
-                    ScheduledChannel.FailureOf(error) == ProgramFailure.Refused)
+                catch (Exception error) when (scheduledVersion != null && candidateVersion.FileId != scheduledVersion.FileId &&
+                    error is ApiException { StatusCode: 404, ErrorCode: not "installation_changed" } or
+                        PlaybackPlanTerminalException { Reason: "source_unavailable", Retryable: false })
                 {
-                    // A vanished candidate never reached planning. Give the file named by the tune one attempt.
+                    // A vanished candidate must not be picked again by the planner.
                     EnsureCurrentOwner();
+                    _playbackManager.SourceVersionPinned = true;
                     candidateVersion = scheduledVersion;
                     Resolution = candidateVersion.Resolution;
                     _requestedMediaFileId = candidateVersion.FileId;
@@ -5977,14 +5981,12 @@ public partial class PlayerService : IDisposable
 
     private FileVersion AdoptVideoSource(WatchDetailResponse detail, PlaybackStartResponse session)
     {
-        if (_tvProgram != null)
+        if (_tvProgram is { } program)
         {
-            var aired = GetVideoVersions(detail).FirstOrDefault(version => version.FileId == session.MediaFileId)
-                ?? new FileVersion
-                {
-                    FileId = session.MediaFileId, Duration = session.DurationSeconds.GetValueOrDefault(),
-                    CodecVideo = session.PlaybackInfo?.VideoCodec ?? "", CodecAudio = session.PlaybackInfo?.AudioCodec ?? "",
-                };
+            // Reject before loading; the failed-start path retires the allocated session.
+            if (program.ScheduledVersion is not { } scheduled ||
+                DetailVersionRanking.ResolveChannelVersion(scheduled, detail, session) is not { } aired)
+                throw new PlaybackPlanTerminalException("source_unavailable", null, retryable: false);
             _requestedMediaFileId = aired.FileId;
             Versions = [aired];
             return aired;
