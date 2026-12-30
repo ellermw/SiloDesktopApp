@@ -96,7 +96,7 @@ public sealed class AdminIntegrationSettingsController : IDisposable
                 // It can also change the model and reasoning, so never rebase edits to those fields.
                 if (transition is { } change && _form != null && _state.DirtyKeys.Count > 0 && _form.ETag != snapshot.ETag &&
                     (_form.ETag != change.BeforeETag || snapshot.ETag != change.AfterETag ||
-                     _state.DirtyKeys.Any(key => key is "ai.chat_model" or "ai.reasoning_effort")))
+                     _state.DirtyKeys.Any(key => key is "ai.chat_model" or "ai.reasoning_effort" or AdminIntegrationsSettings.UnderstoryModel or AdminIntegrationsSettings.UnderstoryReasoning)))
                 {
                     _state = _state with { Loading = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." };
                     return;
@@ -128,6 +128,8 @@ public sealed class AdminIntegrationSettingsController : IDisposable
             if (_form == null || _state.Loading || AdminIntegrationsSettings.ReadOnlyKeys.Contains(key) || _state.ManagedByEnvironment.Contains(key)) return;
             // A server that sent no value for the same-address key does not know it: there is no switch to change and nothing to write.
             if (key == AdminIntegrationsSettings.AddressStreamGrant && _form.GetPersisted(key).Length == 0) return;
+            // The same goes for Understory's settings, told by its switch.
+            if ((key == AdminIntegrationsSettings.Understory || AdminIntegrationsSettings.UnderstoryModelKeys.Contains(key)) && _form.GetPersisted(AdminIntegrationsSettings.Understory).Length == 0) return;
             _form.Set(key, value);
             // A switch-off chosen on the web player's own switch is the admin's, whatever the API switch does afterwards.
             if (key == "jellyfin_compat.web_enabled") _webOffRidesWithApi = false;
@@ -179,6 +181,14 @@ public sealed class AdminIntegrationSettingsController : IDisposable
         Update(owner, () =>
         {
             if (_form == null || !_keys.Contains(provider) || _state.Loading) return;
+            // Understory's model was picked at the saved provider and another one may not serve it: it is cleared, and comes back with the saved provider.
+            var savedMode = _form.GetPersisted(mode) is { Length: > 0 } stored ? stored : "api_key";
+            var saved = providerId == null ? savedMode == "chatgpt" : savedMode == "api_key" && _form.GetPersisted(provider) == providerId;
+            foreach (var key in AdminIntegrationsSettings.UnderstoryModelKeys.Where(key => _keys.Contains(key) && !_state.ManagedByEnvironment.Contains(key)))
+            {
+                if (saved) _form.Reset(key);
+                else if (_form.Get(key) != "") _form.Set(key, "");
+            }
             if (!_state.ManagedByEnvironment.Contains(mode)) _form.Set(mode, providerId == null ? "chatgpt" : "api_key");
             if (_state.ManagedByEnvironment.Contains(provider)) return;
             if (providerId == null && _form.Get(mode) == "chatgpt") _form.Reset(provider);

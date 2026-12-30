@@ -99,7 +99,12 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         // Recommendations saves a field as focus leaves it, so its follow-up read is quiet: a foreground read would disable the control focus has just moved to.
         _controller.Saved += changedKeys => { DispatcherQueue.TryEnqueue(async () =>
         {
-            if (changedKeys.Any(key => key.StartsWith("ai.", StringComparison.Ordinal))) _writesRecaps = null;
+            // These settings decide whether Understory is offered, and by which model: this page and the player ask again.
+            if (changedKeys.Any(key => key.StartsWith("ai.", StringComparison.Ordinal) || key.StartsWith("understory.", StringComparison.Ordinal)))
+            {
+                _writesRecaps = null;
+                App.Services.GetService<SiloPlayer.Core.Services.WatchCompanion.WatchCompanionCapabilityCache>()?.Invalidate();
+            }
             var quiet = _route == AdminRoute.Recommendations; _models.Clear();
             // A read already in flight may predate the save; read once more after it.
             if (_active && _domainReading) RepeatRead(quiet);
@@ -197,9 +202,11 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                 if (_route == AdminRoute.AiSettings)
                 {
                     var model = Value("ai.chat_model", "gpt-6-luna");
+                    var understory = ReadUnderstoryCapabilitiesAsync(lease);
                     var capabilities = await _api.GetCapabilitiesAsync(lease, model);
+                    var understoryCapabilities = await understory;
                     if (!Current(controller)) return;
-                    _capabilities = capabilities;
+                    _capabilities = capabilities; _understoryCapabilities = understoryCapabilities;
                     if (capabilities.ChatGptSignIn || Value("ai.auth_mode") == "chatgpt")
                     {
                         AdminChatGptStatus? connection = null;
@@ -421,7 +428,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         foreach (var (key, element) in _fields)
         {
             var value = key == "ai.text_provider_id" && Value("ai.auth_mode") == "chatgpt" ? "__chatgpt" : Value(key);
-            if (key == "ai.service_tier" && value == "default") value = "";
+            if (key is "ai.service_tier" or AdminIntegrationsSettings.UnderstoryTier && value == "default") value = "";
             switch (element)
             {
                 case TextBox text when text.Text != value: text.Text = value; break;
@@ -463,6 +470,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
             _serviceTierRow.State(dirty, state.RestartKeys.Has("ai.service_tier"));
             if (dirty || state.DirtyKeys.Contains("ai.reasoning_effort")) _textModelAdvanced.IsExpanded = true;
         }
+        RenderUnderstoryModel(state);
         // The same-address switch has a row only when the server sent its value (a server from before the setting has no such switch).
         if (_fields.GetValueOrDefault(AdminIntegrationsSettings.AddressStreamGrant) is { } grant && grant.Parent is FrameworkElement grantRow)
             grantRow.Visibility = state.Loaded && AdminIntegrationsSettings.AddressStreamGrantShown(state.PersistedValues, state.DirtyKeys) ? Visibility.Visible : Visibility.Collapsed;
@@ -544,7 +552,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         _syncing = true; ClearPrivateTree(ContentRoot); _syncing = false;
         var controller = _controller; _controller = null; _leave = null;
         if (controller != null) { controller.Changed -= QueueRender; controller.Dispose(); }
-        _providers = []; _providerTypes = []; _providersRead = false; _providersFailed = false; _models.Clear(); _accountModels = []; _capabilities = null; _connection = null; _chatGptSetupOpen = false;
+        _providers = []; _providerTypes = []; _providersRead = false; _providersFailed = false; _models.Clear(); _accountModels = []; _capabilities = _understoryCapabilities = null; _understoryModel = null; _connection = null; _chatGptSetupOpen = false;
         _recommendations = null; _jellyfinWeb = null; _acceptedWebOperation = null; _webReceiptDeadline = null; _domainLoaded = false; _domainError = null; _accountModelsError = null; _commandUnknown = false; _busy = false;
         _fields.Clear(); _fieldCommits.Clear(); _alerts.Children.Clear(); _recovery.Children.Clear(); _domain.Children.Clear(); _domainShape = ""; _providerEditorHost.Children.Clear();
         _textCheck = null; _domainStatus.Text = ""; ContentRoot.Children.Clear(); _save = null; _discard = null;

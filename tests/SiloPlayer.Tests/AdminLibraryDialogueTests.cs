@@ -7,7 +7,7 @@ using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Tests;
 
-/// <summary>Official #6930 / #6941: a library's "Process dialogue" consent and the facts its card states.</summary>
+/// <summary>Official #6930 / #6941: a library's Understory consent and the facts its card states.</summary>
 public sealed class AdminLibraryDialogueTests
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };

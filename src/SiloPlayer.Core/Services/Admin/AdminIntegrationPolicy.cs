@@ -72,6 +72,19 @@ public static class AdminIntegrationPolicy
         new[] { "" }.Concat((supported ?? []).Append(saved).Append(draft).Where(tier => tier != "default"))
             .Distinct(StringComparer.Ordinal);
 
+    /// <summary>The text model check for Understory's own model: the text settings with its model, reasoning level and service tier in their place, sent as edits.</summary>
+    public static (IReadOnlyDictionary<string, string> Values, string[] DirtyKeys) UnderstoryCheck(IReadOnlyDictionary<string, string> textValues, AdminIntegrationSettingsState state)
+    {
+        string Own(string key) => state.Values.GetValueOrDefault(key, "");
+        var values = new Dictionary<string, string>(textValues, StringComparer.Ordinal)
+        {
+            ["ai.chat_model"] = Own(AdminIntegrationsSettings.UnderstoryModel).Trim(),
+            ["ai.reasoning_effort"] = Own(AdminIntegrationsSettings.UnderstoryReasoning),
+            ["ai.service_tier"] = Own(AdminIntegrationsSettings.UnderstoryTier),
+        };
+        return (values, [.. state.DirtyKeys.Where(textValues.ContainsKey).Union(["ai.chat_model", "ai.reasoning_effort", "ai.service_tier"])]);
+    }
+
     public static bool CanReset(AdminRecommendationStatus? status) => status != null && !status.Embeddings.Running && !status.TasteProfiles.Running && !status.Recommendations.Running;
     public static bool CanInstall(AdminJellyfinWebStatus? status, AdminIntegrationSettingsState state) =>
         state.Loaded && !state.Loading && !state.Saving && !state.Conflict && !state.OutcomeUnknown &&

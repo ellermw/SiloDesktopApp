@@ -17,8 +17,17 @@ public static class AdminIntegrationsSettings
         "ai.speech_provider_id", "ai.asr_model", "ai.max_concurrent_jobs", "subtitle_ai.enabled",
         "subtitle_ai.transcribe_enabled", "metadata_ai.enabled", "metadata_ai.on_view", "subtitle_ai.batch_size",
         "subtitle_ai.context_neighbors", "subtitle_ai.asr_chunk_seconds", "subtitle_ai.transcribe_quota_jobs",
-        "subtitle_ai.transcribe_quota_period"
+        "subtitle_ai.transcribe_quota_period", Understory, UnderstoryModel, UnderstoryReasoning, UnderstoryTier
     });
+
+    /// <summary>The server's switch for Understory, which viewers see as Watch Companion.</summary>
+    public const string Understory = "understory.enabled";
+    /// <summary>Understory's own model, its reasoning level and its service tier. Without a model it uses the text model with that model's two.</summary>
+    public const string UnderstoryModel = "understory.chat_model", UnderstoryReasoning = "understory.reasoning_effort", UnderstoryTier = "understory.service_tier";
+    public static IReadOnlyList<string> UnderstoryModelKeys { get; } = [UnderstoryModel, UnderstoryReasoning, UnderstoryTier];
+
+    /// <summary>Whether the server has these settings. One from before 0.24.0 returns no value for the switch; one that has them always returns it.</summary>
+    public static bool UnderstoryShown(IReadOnlyDictionary<string, string> persisted) => persisted.GetValueOrDefault(Understory, "").Length > 0;
 
     public static IReadOnlyList<string> RecommendationKeys { get; } = Array.AsReadOnly(new[]
     {
