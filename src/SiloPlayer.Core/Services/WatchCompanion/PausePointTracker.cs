@@ -23,6 +23,8 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
         public long? Owner;
         /// <summary>Where the playhead was when the pause began, until its report says where the video paused.</summary>
         public double From;
+        // A delayed first receipt may be for a seek while paused, not the provisional starting place.
+        public double Ceiling = double.PositiveInfinity;
         /// <summary>Where the pause's own report said the video paused: the first such report, never a later one.</summary>
         public double? Anchor;
         public bool Held;
@@ -56,13 +58,14 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
 
     /// <param name="now">The playhead.</param>
     /// <param name="ended">Playback stands at the end of the media, where the video pauses itself.</param>
-    public void Observe(bool paused, long pauseNumber, double now, bool ended = false)
+    /// <param name="ceiling">An ordinary seek's pending or just-confirmed position when this pause begins.</param>
+    public void Observe(bool paused, long pauseNumber, double now, bool ended = false, double? ceiling = null)
     {
         if (paused != _paused)
         {
             _paused = paused;
             Drop();
-            if (paused && !ended) _pause = Begin(now);
+            if (paused && !ended) _pause = Begin(now, ceiling);
         }
         if (ended) Drop();
         _number = pauseNumber;
@@ -87,6 +90,8 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
     public void Follow(double now, PlayerSeek? seek, bool inRoom, bool enabled)
     {
         // The place of what is shown, or about to be: the pause's own report may still be out.
+        if (_pause is { Anchor: null } pending && seek is { Replay: false } && !ReferenceEquals(seek, _playhead.Seek))
+            pending.Ceiling = Math.Min(pending.Ceiling, seek.To);
         var pausedAt = _pause is { } held ? held.Anchor ?? held.From : 0;
         (_playhead, var behind) = _playhead.Follow(Math.Max(Point ?? 0, pausedAt), now, seek, inRoom);
         if (behind)
@@ -105,9 +110,9 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
         _pause = null;
     }
 
-    private Pause Begin(double now)
+    private Pause Begin(double now, double? ceiling)
     {
-        var pause = new Pause { From = now };
+        var pause = new Pause { From = now, Ceiling = ceiling ?? double.PositiveInfinity };
         pause.Timer = clock.CreateTimer(_ => store.Mutate(() =>
         {
             if (!ReferenceEquals(_pause, pause)) return;
@@ -120,7 +125,11 @@ internal sealed class PausePointTracker(CompanionStore store, TimeProvider clock
     private void Advance()
     {
         if (_pause is not { } pause) return;
-        if (pause.Anchor == null && _receipt is { } receipt && pause.Owner == receipt.PauseNumber) pause.Anchor = receipt.Position;
+        if (pause.Anchor == null && _receipt is { } receipt && pause.Owner == receipt.PauseNumber)
+        {
+            if (Math.Floor(receipt.Position) > pause.Ceiling) { Drop(); return; }
+            pause.Anchor = receipt.Position;
+        }
         if (pause.Held && pause.Anchor is { } anchor) Point = (int)Math.Floor(Math.Max(0, anchor));
     }
 }

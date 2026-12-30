@@ -5201,6 +5201,14 @@ local function update_skip_button_rect()
         local w, h = W / cs, H / cs
         if w > h and h <= 512 then
             btn_x = W - math.floor((math.min(384, w * 0.55) + 12) * cs) - btn_w
+            if state.layout.floating_transport then
+                for _, name in ipairs({'btn_play', 'btn_skip_back', 'btn_skip_fwd', 'btn_prev_ep', 'btn_next_ep'}) do
+                    local r = state.layout[name]
+                    if r and btn_x < r.x + r.w and r.x < btn_x + btn_w and btn_y < r.y + r.h and r.y < btn_y + btn_h then
+                        btn_y = math.max(0, r.y - math.floor(8 * sc) - btn_h)
+                    end
+                end
+            end
         elseif w < 640 then
             btn_y = math.min(btn_y, H - math.floor((math.min(470, h * 0.75) + 8) * cs) - btn_h)
         else

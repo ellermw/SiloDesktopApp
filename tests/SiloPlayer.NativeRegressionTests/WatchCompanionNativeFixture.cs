@@ -87,7 +87,8 @@ internal static class WatchCompanionNativeFixture
             var failures = new List<string>();
             foreach (var (name, run) in new (string, Func<Task>)[]
             {
-                ("start", () => StartAsync(stage)), ("tabs", () => PanelAsync(stage, capabilities)), ("pause", () => PauseAsync(stage)), ("ask", () => AskAsync(stage)),
+                ("start", () => StartAsync(stage)), ("landings", () => SeekLandingsAsync(stage)), ("tabs", () => PanelAsync(stage, capabilities)),
+                ("pause", () => PauseAsync(stage)), ("ask", () => AskAsync(stage)),
                 ("party", () => PartyAndReturnAsync(stage)), ("sizes", () => SizesAsync(stage)), ("language", () => LanguageAndTextSizeAsync(stage, locale)),
                 ("foreground", () =>
                 {
@@ -162,6 +163,32 @@ internal static class WatchCompanionNativeFixture
         await stage.PressAsync(await stage.PartAsync("btn_companion"));
         await Until(() => !stage.Panel.Shown, "The button did not close the panel.");
         Program.Log("PASS: the chip opens Previously on without a pause, a bullet opens to its line, and the video keeps its clicks.");
+    }
+
+    private static async Task SeekLandingsAsync(Stage stage)
+    {
+        var player = stage.Mpv;
+        var latest = new TaskCompletionSource<double?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var obsolete = new TaskCompletionSource<double?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Submit both from the event pump: even if the first seek finishes immediately its events
+        // are still queued when the second is installed. Only the second command can claim a frame.
+        void Scrub()
+        {
+            player.PlaybackRestarted -= Scrub;
+            player.SeekTracked(180, true, at => obsolete.TrySetResult(at));
+            player.SeekTracked(603, true, at => latest.TrySetResult(at));
+        }
+        player.PlaybackRestarted += Scrub;
+        try
+        {
+            player.Seek(90);
+            var at = await latest.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            Require(!obsolete.Task.IsCompleted && at is >= 600 and <= 606, $"A queued seek claimed the wrong frame: {at}.");
+        }
+        finally { player.PlaybackRestarted -= Scrub; }
+        await stage.SeekAsync(180);
+        var output = Get(stage.Service, "_nativeOutputOwner")!;
+        await Until(() => Get(output, "CompanionLanding") == null, "The viewer seek did not confirm its decoded frame.");
     }
 
     // -- The tabs: places equal from the first moment to the loaded one --

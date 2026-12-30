@@ -45,6 +45,7 @@ public sealed class WatchCompanionSession : IDisposable
     private bool _canSeek = true;
     private bool _inRoom, _roomWaiting;
     private PlayerSeek? _seek;
+    private double? _seekTarget;
     private bool _overlayShowing;
     private double _position;
     private string? _language;
@@ -117,6 +118,8 @@ public sealed class WatchCompanionSession : IDisposable
         _refused.Clear();
         _accepted.Clear();
         _open = _lastSeasonOpen = _paging = false;
+        _seek = null;
+        _seekTarget = null;
         _pause.Reset();
         if (!sameOwner)
         {
@@ -141,7 +144,11 @@ public sealed class WatchCompanionSession : IDisposable
 
     /// <summary>False for a Watch Party guest, who cannot seek. <paramref name="inRoom"/> is true in any room, hosting or not.</summary>
     /// <param name="waiting">The room holds everyone paused until all are ready: that is no pause of the viewer's.</param>
-    public void SetRoom(bool inRoom, bool canSeek, bool waiting = false) => Change(() => (_inRoom, _canSeek, _roomWaiting) = (inRoom, canSeek, inRoom && waiting));
+    public void SetRoom(bool inRoom, bool canSeek, bool waiting = false) => Change(() =>
+    {
+        if (inRoom) _seekTarget = null;
+        (_inRoom, _canSeek, _roomWaiting) = (inRoom, canSeek, inRoom && waiting);
+    });
 
     /// <summary>True while a skip pill, the marker editor or post-roll shows: the start chip waits.</summary>
     public void SetOverlayShowing(bool showing) => Change(() => _overlayShowing = showing);
@@ -152,14 +159,25 @@ public sealed class WatchCompanionSession : IDisposable
     /// <summary>The playhead the viewer sees, in seconds from the start of the video.</summary>
     public void SetPosition(double seconds)
     {
-        if (double.IsFinite(seconds)) Change(() => _position = Math.Max(0, seconds));
+        if (!double.IsFinite(seconds)) return;
+        Change(() =>
+        {
+            _position = Math.Max(0, seconds);
+            if (_position == _seekTarget) _seekTarget = null;
+        });
     }
 
     /// <summary>
     /// Whether the viewer sees the video paused, with <see cref="PlaybackManager.PauseNumber"/> of that moment. A freeze of the
     /// player's own (a reload, a seek) is not a pause, and neither is the end of the file, which pauses the video by itself.
     /// </summary>
-    public void SetPaused(bool paused, long pauseNumber, bool ended = false) => Change(() => _pause.Observe(paused, pauseNumber, _position, ended));
+    public void SetPaused(bool paused, long pauseNumber, bool ended = false) => Change(() =>
+    {
+        // A receipt can precede the pause notification, even across the first decoded frame.
+        var now = EffectivePosition;
+        var atSeek = !_inRoom && _seek is { Replay: false } seek && seek.To == now;
+        _pause.Observe(paused, pauseNumber, now, ended, atSeek ? now : null);
+    });
 
     /// <summary>A progress report the server accepted (<see cref="PlaybackManager.ProgressAccepted"/>).</summary>
     public void NoteProgressAccepted(AcceptedProgressReport report) => Change(() =>
@@ -174,7 +192,25 @@ public sealed class WatchCompanionSession : IDisposable
     /// A seek the viewer made, with the position asked for. Automatic skips and room commands are not. One of this session's own
     /// (<see cref="IWatchCompanionHost.Seek"/>) is a replay: it plays what is shown, so it takes nothing away.
     /// </summary>
-    public void NoteViewerSeek(double seconds, bool replay = false) => Change(() => _ask.NoteSeek(_seek = new(seconds, replay)));
+    /// <returns>Report the solo seek's decoded media position, or null on refusal. Another seek or file supersedes it.</returns>
+    public Action<double?> NoteViewerSeek(double seconds, bool replay = false)
+    {
+        var seek = new PlayerSeek(seconds, replay);
+        Change(() =>
+        {
+            _seekTarget = _inRoom ? null : seconds;
+            _ask.NoteSeek(_seek = seek);
+        });
+        return landed => Change(() =>
+        {
+            if (_inRoom || !ReferenceEquals(_seek, seek)) return;
+            _seekTarget = null;
+            if (landed is { } at && double.IsFinite(at)) _position = Math.Max(0, at);
+            // A fast seek may have landed before both the lines and a retained pause. Recheck both
+            // without counting another viewer action in Ask or taking away a replay's own text.
+            _seek = new(_position, replay);
+        });
+    }
 
     /// <summary>The events connection reported that the account's access changed: nothing read or answered before it stays.</summary>
     public void AccessChanged() => Change(() =>
@@ -308,7 +344,8 @@ public sealed class WatchCompanionSession : IDisposable
 
     private void Change(Action change) => _store.Mutate(() => { if (!_disposed) change(); });
 
-    private int Now => (int)Math.Floor(Math.Min(_position, int.MaxValue));
+    private double EffectivePosition => _seekTarget ?? _position;
+    private int Now => (int)Math.Floor(Math.Min(EffectivePosition, int.MaxValue));
     private bool Live => _play != null && _enabled && _capability?.IsAvailable == true;
     private bool Recaps => Live && _capability!.Recaps && _library?.On == true;
     private bool AskOffered => Live && _capability!.Ask == true && _library?.On == true;
@@ -507,8 +544,8 @@ public sealed class WatchCompanionSession : IDisposable
         // A point the viewer comes back to is read again: its answer may be from before its recap was asked for.
         if (point == null) Retire(ref _soFar);
         if (usable) Keep(ref _soFar, key, () => SectionsRead(play!, at: point));
-        // A failed post-acceptance GET can leave the pre-request not_started answer in the cache.
-        var pendingRead = SoFarStep is { } requested && _accepted.TryGetValue(InLanguage(requested, _soFar?.Data?.SoFar), out var accepted) && _soFar?.DataOrder < accepted;
+        // A new read in an accepted step may fail before it even knows the section's language.
+        var pendingRead = SoFarStep is { } requested && _accepted.TryGetValue(requested, out var accepted) && _soFar?.DataOrder < accepted;
         _soFar?.Drive(usable, _open || CardShowing, pendingRead);
 
         var original = usable && _originalSoFar && _shownTab == CompanionTab.SoFar;
@@ -519,7 +556,7 @@ public sealed class WatchCompanionSession : IDisposable
         if (!usable || _soFar?.Data?.SoFar is not { } section || SoFarStep is not { } step) return;
         var wanted = InLanguage(step, section);
         if (section.State == WatchCompanionStates.NotStarted && _requested.Add(wanted))
-            RequestRecap(play!, WatchRecapRequest.SoFar, point, wanted, AfterSoFar);
+            RequestRecap(play!, WatchRecapRequest.SoFar, point, wanted, AfterSoFar, step);
         if (TranslationWanted(section, step)) RequestTranslation(play!, WatchRecapRequest.SoFar, point, AfterSoFar);
 
         // Two pauses in one step share its request, so its answer is for both, and the read of the later pause is the one to make
@@ -602,7 +639,7 @@ public sealed class WatchCompanionSession : IDisposable
         _requested.Add($"{key}:translation:{translation.Language}");
 
     /// <summary>Sends a recap request and reads again once it is answered. A refusal is final.</summary>
-    private void RequestRecap(WatchCompanionPlay play, string kind, int? at, string key, Func<Task> readAgain)
+    private void RequestRecap(WatchCompanionPlay play, string kind, int? at, string key, Func<Task> readAgain, string? step = null)
     {
         var ended = _playEnded.Token;
         _store.Defer(() => _ = SendAsync());
@@ -617,7 +654,12 @@ public sealed class WatchCompanionSession : IDisposable
             }
             var accepted = CompanionOrder.Next();
             await ReadAgainAsync(readAgain, ended).ConfigureAwait(false);
-            Change(() => { if (!ended.IsCancellationRequested) _accepted[key] = accepted; });
+            Change(() =>
+            {
+                if (ended.IsCancellationRequested) return;
+                _accepted[key] = accepted;
+                if (step != null) _accepted[step] = Math.Max(accepted, _accepted.GetValueOrDefault(step));
+            });
         }
     }
 
@@ -824,7 +866,7 @@ public sealed class WatchCompanionSession : IDisposable
     private CompanionSoFar BuildSoFar()
     {
         if (_pause.Point is not { } point || point < SoFarFloorSeconds)
-            return new(_pause.Point, (_pause.Point ?? _point) < SoFarFloorSeconds ? SoFarBody.TooEarly : SoFarBody.NotStarted, null, 0, null, false, default);
+            return new(_pause.Point, (_pause.Point ?? Now) < SoFarFloorSeconds ? SoFarBody.TooEarly : SoFarBody.NotStarted, null, 0, null, false, default);
         var translated = _soFar?.Data?.SoFar;
         var section = _originalSoFar && _soFarOriginal?.Data?.SoFar is { } original ? original : translated;
         var (writing, refused) = SoFarProgress(translated);
