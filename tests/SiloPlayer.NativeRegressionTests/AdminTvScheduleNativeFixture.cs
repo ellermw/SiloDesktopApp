@@ -645,6 +645,14 @@ internal static partial class AdminTvScheduleNativeFixture
             {
                 const string someGone = """{"filter":{"media_scope":"video","library_ids":["1","99"]},"ordering":"shuffle","seed":8}""";
                 const string allGone = """{"filter":{"media_scope":"video","library_ids":["99"]},"ordering":"shuffle","seed":8}""";
+                async Task CaptureWarningAsync(string name)
+                {
+                    var warning = Get<TextBlock>("TvScheduleUnavailableLibraries");
+                    warning.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .6 });
+                    await Until(() => Bounds(warning, root) is var bounds && bounds.Top >= 240 && bounds.Bottom <= root.ActualHeight - 80,
+                        "the warning and library controls are in the viewport");
+                    await CaptureAsync(root, name);
+                }
                 foreach (var width in new[] { 1440, 420 })
                 {
                     await SizeAsync(width);
@@ -664,7 +672,7 @@ internal static partial class AdminTvScheduleNativeFixture
                         await StayedAsync(places, "the confirmed library warning");
                         Check(Body().Contains("\"library_ids\":[\"1\"]") && LastAsked()?["filter"]?["library_ids"]?.ToJsonString() == """["1"]""",
                             "save and preview omit the missing library");
-                        await CaptureAsync(Get<FrameworkElement>("TvScheduleWhat"), $"schedule-some-libraries-gone-{width}.png");
+                        await CaptureWarningAsync($"schedule-some-libraries-gone-{width}.png");
                         await Click(Get<Button>("TvScheduleLibraries"));
                         await Until(() => PopupTexts(root).Contains("Deleted or hidden"), "the unavailable library group");
                         Check(PopupTexts(root).Contains("1 unavailable library") && !PopupTexts(root).Contains("#99"), "the picker groups the unavailable ids without fake names");
@@ -683,7 +691,7 @@ internal static partial class AdminTvScheduleNativeFixture
                     Open(allGone);
                     await Until(() => section!.Is("AllLibrariesGone") && IsShown(Find<TextBlock>(root, "TvScheduleUnavailableLibraries")), "all libraries are gone");
                     Check(section!.Body == null && !LaneShown(), "all gone suppresses preview and the schedule body");
-                    await CaptureAsync(Get<FrameworkElement>("TvScheduleWhat"), $"schedule-all-libraries-gone-{width}.png");
+                    await CaptureWarningAsync($"schedule-all-libraries-gone-{width}.png");
                     await Click(Get<Button>("TvScheduleLibraries"));
                     await ToggleAsync(root, "TvScheduleLibraries_2");
                     if (width < 1440)
