@@ -1298,7 +1298,7 @@ internal static class CollectionsAcceptanceNativeFixture
         try
         {
             await vm.SaveCommand.ExecuteAsync(null);
-            Check(wire.SortWriteBody is { } body && body.GetProperty("library_ids").EnumerateArray().Single().GetInt32() == 1,
+            Check(wire.SortWriteBody is { } body && body.GetProperty("library_ids").EnumerateArray().Single().GetString() == "1",
                 "The saved list must contain only Movies.");
         }
         finally { wire.RejectSortWrites = false; frame.Content = null; }
