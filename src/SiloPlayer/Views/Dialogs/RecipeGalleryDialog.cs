@@ -758,25 +758,8 @@ public static partial class RecipeGalleryDialog
         try
         {
             var libraries = await App.Services.GetRequiredService<CatalogApi>().GetLibrariesAsync();
-            var selected = IntListValue(config, "library_ids").ToHashSet();
             var checks = new StackPanel { Spacing = 4 };
-            foreach (var library in libraries)
-            {
-                var check = new CheckBox { Content = library.Name, IsChecked = selected.Contains(library.Id) };
-                check.Checked += (_, _) =>
-                {
-                    selected.Add(library.Id);
-                    config["library_ids"] = selected.Order().ToList();
-                    scopeChanged?.Invoke();
-                };
-                check.Unchecked += (_, _) =>
-                {
-                    selected.Remove(library.Id);
-                    config["library_ids"] = selected.Order().ToList();
-                    scopeChanged?.Invoke();
-                };
-                checks.Children.Add(check);
-            }
+            AddLibraryChoices(checks, libraries, config, "library_ids", () => scopeChanged?.Invoke());
             host.Children.Add(new Expander { Header = CollectionText.Get("web.home.addRow.libraries", "Libraries"), Content = checks });
         }
         catch
@@ -988,6 +971,26 @@ public static partial class RecipeGalleryDialog
         ApplyFilters();
     }
 
+    private static void AddLibraryChoices(StackPanel panel, IReadOnlyList<Library> libraries,
+        Dictionary<string, object> config, string key, Action? scopeChanged = null)
+    {
+        var selected = IntListValue(config, key).ToHashSet();
+        void Changed()
+        {
+            if (key == "filter_library_ids" && selected.Count == 0) config.Remove(key);
+            else config[key] = key == "library_ids" ? selected.Order().ToList() : selected.ToList();
+            scopeChanged?.Invoke();
+        }
+        LibrarySelection.AddUnavailable(panel, selected, libraries, Changed);
+        foreach (var library in libraries)
+        {
+            var check = new CheckBox { Content = library.Name, IsChecked = selected.Contains(library.Id) };
+            check.Checked += (_, _) => { selected.Add(library.Id); Changed(); };
+            check.Unchecked += (_, _) => { selected.Remove(library.Id); Changed(); };
+            panel.Children.Add(check);
+        }
+    }
+
     private static async Task AddPersonalListFieldsAsync(Dictionary<string, object> config, StackPanel host)
     {
         AddCombo(host, CollectionText.Get("web.home.addRow.params.mediaType", "Media type"), [
@@ -998,25 +1001,9 @@ public static partial class RecipeGalleryDialog
         try
         {
             var libraries = await App.Services.GetRequiredService<CatalogApi>().GetLibrariesAsync();
-            var selected = IntListValue(config, "filter_library_ids").ToHashSet();
             var panel = new StackPanel { Spacing = 5 };
             panel.Children.Add(Label(CollectionText.Get("web.home.addRow.libraries", "Libraries")));
-            foreach (var library in libraries)
-            {
-                var check = new CheckBox { Content = library.Name, IsChecked = selected.Contains(library.Id) };
-                check.Checked += (_, _) =>
-                {
-                    selected.Add(library.Id);
-                    config["filter_library_ids"] = selected.ToList();
-                };
-                check.Unchecked += (_, _) =>
-                {
-                    selected.Remove(library.Id);
-                    if (selected.Count == 0) config.Remove("filter_library_ids");
-                    else config["filter_library_ids"] = selected.ToList();
-                };
-                panel.Children.Add(check);
-            }
+            AddLibraryChoices(panel, libraries, config, "filter_library_ids");
             host.Children.Add(new Expander { Header = CollectionText.Get("web.home.addRow.libraries", "Libraries"), Content = panel });
         }
         catch

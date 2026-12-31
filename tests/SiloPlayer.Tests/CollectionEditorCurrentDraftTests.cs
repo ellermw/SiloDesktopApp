@@ -8,6 +8,18 @@ namespace SiloPlayer.Tests;
 
 public sealed class CollectionEditorCurrentDraftTests
 {
+    [Theory]
+    [InlineData("movie", "series", false)]
+    [InlineData("tv", "movies", false)]
+    [InlineData("movie", "movies", true)]
+    [InlineData("tv", "series", true)]
+    [InlineData("tv", "mixed", true)]
+    [InlineData("movie", "", true)]
+    [InlineData("tv", null, true)]
+    [InlineData("all", "series", true)]
+    public void SyncedListLibraryEligibilityFollowsTheSelectedMedia(string kind, string? type, bool fits)
+        => Assert.Equal(fits, SiloPlayer.Core.Services.CollectionImportPolicy.FitsLibrary(kind, type));
+
     [Fact]
     public async Task FailedMetadataAfterCreationRetriesTheCreatedIdentity()
     {

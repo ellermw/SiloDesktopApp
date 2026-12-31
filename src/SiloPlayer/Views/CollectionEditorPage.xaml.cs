@@ -415,6 +415,7 @@ public sealed partial class CollectionEditorPage : Page
     private void BuildImportedOptionsUI()
     {
         ImportedLibrariesPanel.Children.Clear();
+        LibrarySelection.AddUnavailable(ImportedLibrariesPanel, ViewModel.SelectedLibraryIds, ViewModel.AvailableLibraries, UpdateEditorSummary);
         foreach (var library in ViewModel.AvailableLibraries)
         {
             var check = new CheckBox
@@ -509,13 +510,7 @@ public sealed partial class CollectionEditorPage : Page
             "tmdb_list" => "TMDB List",
             _ => "Manual",
         };
-        var selectedLibraries = ViewModel.AvailableLibraries
-            .Where(library => ViewModel.SelectedLibraryIds.Contains(library.Id))
-            .Select(library => library.Name)
-            .ToList();
-        SummaryLibrariesText.Text = selectedLibraries.Count == 0
-            ? "All libraries"
-            : string.Join(", ", selectedLibraries);
+        SummaryLibrariesText.Text = LibrarySelection.Summary(ViewModel.SelectedLibraryIds, ViewModel.AvailableLibraries, "All libraries");
         SummarySharedText.Text = ViewModel.IsShared ? "Yes" : "No";
         SummaryProfilesText.Text = ViewModel.AllowedProfileIds.Count == 0
             ? "All profiles"

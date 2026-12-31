@@ -55,6 +55,11 @@ internal static class CollectionsAcceptanceNativeFixture
         {
             window.AppWindow.Move(new(-20000, -20000)); window.AppWindow.ResizeClient(new(1280, 900)); window.AppWindow.Show(false);
             await Task.Delay(160);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-selection")
+            {
+                foreach (var width in new[] { 1440, 460 }) await LibrarySelectionAsync(frame, window, wire, width);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "collections-title-search")
             {
                 await Case("manual title search keyboard/recovery and item-kind labels", () => ManualSearchAsync(frame, window, wire));
@@ -1251,6 +1256,90 @@ internal static class CollectionsAcceptanceNativeFixture
         Check(!direction.IsDropDownOpen && presenter.Content as string == expected &&
             All<TextBlock>(presenter).Any(text => text.Text == expected && text.ActualWidth > 0 && text.ActualHeight > 0),
             $"Closed Direction box must display {expected} after changing fields without changing direction.");
+    }
+
+    private static async Task LibrarySelectionAsync(Frame frame, Window window, Wire wire, int width)
+    {
+        var page = await Editor(frame, window, "imported");
+        await Viewport(frame, window, width);
+        var vm = page.ViewModel;
+        var button = (Button)Read(page, "_syncedMatchButton")!;
+        var choices = (StackPanel)Read(page, "_syncedLibraryChoices")!;
+        var height = button.ActualHeight;
+        vm.SelectedLibraryIds.Add(2);
+        Call(page, "RefreshSyncedLibraries");
+        Check(!choices.Children.OfType<CheckBox>().Any() && AutomationProperties.GetName(button).EndsWith("1 library"),
+            "An empty list cannot mark a library unavailable.");
+        vm.AvailableLibraries.Add(new() { Id = 1, Name = "Movies", Type = "movies" });
+        vm.AvailableLibraries.Add(new() { Id = 3, Name = "TV", Type = "series" });
+        Call(page, "RefreshSyncedLibraries");
+        Check(AutomationProperties.GetName(button).EndsWith("1 unavailable library"), "Missing-only summary.");
+        vm.SelectedLibraryIds.Add(3);
+        Set(page, "_syncedPick", new CollectionTemplate { MediaKind = "movie" });
+        Call(page, "RefreshSyncedLibraries");
+        Check(vm.SelectedLibraryIds.SequenceEqual([2, 3]), "A media mismatch silently removed the saved choice.");
+        button.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        await Until(() => button.IsLoaded && button.ActualHeight > 0);
+        button.Flyout.ShowAt(button);
+        await Until(() => choices.IsLoaded && choices.ActualHeight > 0);
+        var missing = choices.Children.OfType<CheckBox>().Single(box => AutomationProperties.GetName(box) == "1 unavailable library");
+        Check(missing.IsChecked == true && AutomationProperties.GetHelpText(missing) == "Deleted or hidden"
+            && height > 0 && button.ActualHeight == height, "Saved picker label, help or height changed.");
+        await Capture(choices, $"synced-unavailable-{width}.png");
+        choices.Children.OfType<CheckBox>().Single(box => Equals(box.Content, "Movies")).IsChecked = true;
+        Check(vm.SelectedLibraryIds.SequenceEqual([2, 3, 1]), "Selecting another library lost saved IDs.");
+        missing.IsChecked = false;
+        Check(vm.SelectedLibraryIds.SequenceEqual([3, 1]), "Removing missing libraries also removed a named library.");
+        choices.Children.OfType<CheckBox>().Single(box => Equals(box.Content, "TV")).IsChecked = false;
+        Check(vm.SelectedLibraryIds.SequenceEqual([1]) && !choices.Children.OfType<CheckBox>().Any(box => Equals(box.Content, "TV")),
+            "An incompatible library should only be offered until removed.");
+        button.Flyout.Hide();
+        wire.RejectSortWrites = true; wire.SortWriteBody = null;
+        try
+        {
+            await vm.SaveCommand.ExecuteAsync(null);
+            Check(wire.SortWriteBody is { } body && body.GetProperty("library_ids").EnumerateArray().Single().GetInt32() == 1,
+                "The saved list must contain only Movies.");
+        }
+        finally { wire.RejectSortWrites = false; frame.Content = null; }
+        Program.Log($"PASS: {width}px synced list retains hidden and incompatible choices until cleared and saves the remaining ID.");
+
+        var smart = await Editor(frame, window, "smart");
+        await Viewport(frame, window, width);
+        smart.ViewModel.AvailableLibraries.Add(new() { Id = 1, Name = "Movies" });
+        smart.ViewModel.RuleDefinition.LibraryIds.AddRange([2, 4]);
+        Call(smart, "PopulateSmartFields");
+        var smartChoices = (StackPanel)Read(smart, "_smartLibraries")!;
+        var picker = (Button)Read(smart, "_smartLibraryPicker")!;
+        picker.Flyout.ShowAt(picker);
+        await Until(() => smartChoices.IsLoaded && smartChoices.ActualHeight > 0);
+        await Capture(smartChoices, $"smart-unavailable-{width}.png");
+        smartChoices.Children.OfType<CheckBox>().Single(box => AutomationProperties.GetName(box) == "2 unavailable libraries").IsChecked = false;
+        Check(smart.ViewModel.RuleDefinition.LibraryIds.Count == 0 && smart.ViewModel.SelectedLibraryIds.Count == 0
+            && smartChoices.Children.OfType<CheckBox>().First().IsChecked == true, "Smart rules must return to all libraries.");
+        picker.Flyout.Hide();
+        frame.Content = null;
+        Program.Log($"PASS: {width}px Smart collection removes both unavailable libraries.");
+
+        foreach (var key in new[] { "filter_library_ids", "library_ids" })
+        {
+            var config = new Dictionary<string, object> { [key] = new[] { 2, 1 } };
+            var panel = new StackPanel { Spacing = 4, MaxWidth = 280, VerticalAlignment = VerticalAlignment.Center };
+            typeof(RecipeGalleryDialog).GetMethod("AddLibraryChoices", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [panel, vm.AvailableLibraries, config, key, null]);
+            frame.Content = panel;
+            await Until(() => panel.IsLoaded && panel.ActualHeight > 0);
+            var boxes = panel.Children.OfType<CheckBox>().ToArray();
+            boxes.Single(box => Equals(box.Content, "TV")).IsChecked = true;
+            Check(((List<int>)config[key]).Order().SequenceEqual([1, 2, 3]), "Home dropped a saved library.");
+            await Capture(panel, $"home-{key}-{width}.png");
+            boxes.Single(box => AutomationProperties.GetName(box) == "1 unavailable library").IsChecked = false;
+            Check(((List<int>)config[key]).Order().SequenceEqual([1, 3]), "Home cleared the wrong IDs.");
+            foreach (var box in panel.Children.OfType<CheckBox>()) box.IsChecked = false;
+            Check(key == "library_ids" ? ((List<int>)config[key]).Count == 0 : !config.ContainsKey(key), "Empty Home filter shape.");
+            frame.Content = null;
+            Program.Log($"PASS: {width}px Home {key} preserves and clears only the selected libraries.");
+        }
     }
 
     private static async Task SyncedDiscardAsync(CollectionEditorPage page)
