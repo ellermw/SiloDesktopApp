@@ -41,6 +41,43 @@ public sealed class RealtimeReadOwnershipTests
         Assert.All(f.Wire.CatalogUris, uri => Assert.Equal("?library_id=9", uri.Query));
     }
 
+    [Theory]
+    [InlineData("movie", "movie:review", "watched")]
+    [InlineData("episode", EpisodeA, "watched")]
+    [InlineData("movie", "movie:review", "progress")]
+    [InlineData("episode", EpisodeA, "progress")]
+    public async Task DirectLeafEventDuringImportCorrectionTriggersTrailingRead(string type, string id, string change)
+    {
+        using var f = new Fixture();
+        f.Wire.DetailType = type;
+        f.Wire.HoldDetails = true;
+        var loading = f.Vm.LoadInLibraryAsync(id, 9);
+        var initial = await f.Wire.NextAsync();
+        f.ImportHistory(); f.Clock.Advance(200);
+        initial.Release();
+
+        var corrective = await f.Wire.NextAsync();
+        f.Wire.Played = change == "watched";
+        f.Wire.DetailPosition = 60;
+        f.Raw(id, change);
+        corrective.Release();
+        await loading.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var trailing = await f.Wire.NextAsync();
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(f.Vm.Item)) applied.TrySetResult();
+        };
+        trailing.Release();
+        await applied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(3, f.Wire.DetailReads);
+        Assert.Equal(f.Wire.Played, f.Vm.IsWatched);
+        Assert.Equal(f.Wire.DetailPosition, f.Vm.Item!.UserData!.PositionSeconds);
+        Assert.All(f.Wire.CatalogUris, uri => Assert.Equal("?library_id=9", uri.Query));
+    }
+
     [Fact]
     public async Task SwitchBackToSeriesRejectsSnapshotPreparedAcrossImport()
     {

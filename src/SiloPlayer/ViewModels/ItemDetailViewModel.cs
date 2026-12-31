@@ -1367,13 +1367,17 @@ public partial class ItemDetailViewModel : ObservableObject,
             // Let navigation paint the committed detail without waiting for
             // the shared, ownership-guarded realtime loop to drain.
             if (initialRevision != _initialStateRevision && trailing != null && IsRelatedInitialState(trailing, item))
+            {
+                // An import in the initial batch must not mask a direct leaf
+                // event received while the corrective read was in flight.
+                var targetedLeaf = item.Type is not ("series" or "season") && trailing.ContentIds.Contains(item.ContentId);
                 _ = RefreshMediaStateAsync(trailing with
                 {
                     RefreshDetails = true,
-                    // A second direct leaf event uses the existing targeted
-                    // detail retry path instead of being dropped after paint.
-                    CatchUp = trailing.CatchUp || item.Type is not ("series" or "season")
+                    CatchUp = trailing.CatchUp || targetedLeaf,
+                    ProfileHistoryChanged = trailing.ProfileHistoryChanged && !targetedLeaf
                 });
+            }
             if (!progressSettled)
             {
                 _progressSettlementCts = new CancellationTokenSource();
