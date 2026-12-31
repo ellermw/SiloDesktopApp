@@ -170,7 +170,14 @@ public sealed partial class AdminTvChannelPage
             HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 8, 0, 0),
             Children = { cancel, replace, keep },
         };
-        var dialog = NewDialog(Text.T("builder.onAir.title"), new StackPanel { Spacing = 12, Children = { playing, viewers, buttons } }, id + "Dialog");
+        var title = Text.T("builder.onAir.title");
+        var heading = Kit.Named(Kit.Text(title, 20), id + "Title");
+        heading.FontWeight = FontWeights.SemiBold;
+        heading.LineHeight = 26;
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
+        var dialog = NewDialog(title, new StackPanel { Spacing = 12, Children = { playing, viewers, buttons } }, id + "Dialog");
+        dialog.Title = heading;
+        AutomationProperties.SetName(dialog, title);
         dialog.Opened += (_, _) => cancel.Focus(FocusState.Programmatic);
         return new()
         {

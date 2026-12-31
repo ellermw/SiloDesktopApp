@@ -121,7 +121,7 @@ internal sealed class AdminTvScheduleRules
         Kit.Show(_libraryNotice, filter.LibraryIds.Count > 0);
         _libraryNotice.Opacity = gone == 0 ? 0 : 1;
         // The inline sentence keeps its wrap points while the selected IDs acquire names.
-        _libraries.Button.Width = filter.LibraryIds.Count > 0 ? 260 : double.NaN;
+        _libraries.Button.Width = filter.LibraryIds.Count > 0 ? 220 : double.NaN;
         _libraries.Show(libraries, AppStrings.Get("web.home.addRow.libraries", null, "Libraries") + ": " + libraries);
         if (_libraries.IsOpen) ShowLibraries();
         AdminTvScheduleUi.Say(_unfinished, _section.UnfinishedNote);

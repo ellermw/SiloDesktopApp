@@ -780,6 +780,9 @@ internal static partial class AdminTvChannelPageNativeFixture
                     "the on-air dialog waits for a choice with focus on Cancel");
                 Check(Texts(dialog).Any(text => text.Contains("The Lighthouse Keeper's Daughter") && text.Contains("20:15")) &&
                     Texts(dialog).Any(text => text.Contains("all 2 current viewers")), "the dialog names the program and the viewers");
+                Check(Find<TextBlock>(dialog, "TvChannelPageOnAirTitle")?.Foreground is SolidColorBrush titleBrush &&
+                    Application.Current.Resources["PrimaryTextBrush"] is SolidColorBrush primaryBrush && titleBrush.Color.Equals(primaryBrush.Color),
+                    "the on-air title uses the theme's primary text color");
                 await CaptureAsync(Ground(dialog), "channel-page-on-air-1440.png");
                 await Click(Answer("Cancel"), reveal: false);
                 await Until(() => OpenDialog(root) == null && !Controller().IsBusy, "the on-air question closes");
