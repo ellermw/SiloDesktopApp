@@ -7,7 +7,8 @@ namespace SiloPlayer.Messaging;
 /// ViewerStateContentIds permits viewer-only leaf refreshes without advancing
 /// their navigation-owned playback state, unless PlaybackStateContentIds also
 /// names that leaf in a mixed event batch. ReloadStructure additionally reconciles
-/// container row membership after server metadata changes.
+/// container row membership after server metadata changes. ProfileHistoryChanged
+/// is a catch-up within the current context, not a targeted leaf correction.
 /// </summary>
 public sealed record MediaStateInvalidated(
     SiloPlayer.Core.Api.ApiRequestContext Context,
@@ -17,7 +18,20 @@ public sealed record MediaStateInvalidated(
     bool RefreshDetails = true,
     IReadOnlySet<string>? ViewerStateContentIds = null,
     IReadOnlySet<string>? PlaybackStateContentIds = null,
-    bool ReloadStructure = false);
+    bool ReloadStructure = false,
+    bool ProfileHistoryChanged = false)
+{
+    internal bool RefreshesSeriesRail(SiloPlayer.Core.Api.ApiRequestContext railContext, string seriesId,
+        string? seasonId, SiloPlayer.Core.Services.SeriesEpisodeRail rail)
+    {
+        if (!RefreshDetails) return false;
+        // Reconnect only retires older rows. An import also retires rows being read in this context.
+        if (ProfileHistoryChanged || CatchUp && railContext != Context) return true;
+        var played = PlaybackStateContentIds ?? ContentIds;
+        return played.Count > 0 && (SeriesIds.Contains(seriesId) || played.Contains(seriesId)
+            || seasonId != null && played.Contains(seasonId) || played.Any(rail.ContainsEpisode));
+    }
+}
 
 /// <summary>A captured profile's server-ordered Home preference was accepted.</summary>
 public sealed record HomePreferenceChanged(SiloPlayer.Core.Api.ApiRequestContext Context, bool ReloadLayout = false);

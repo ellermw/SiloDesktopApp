@@ -15,6 +15,78 @@ namespace SiloPlayer.Tests;
 
 public sealed class RealtimeReadOwnershipTests
 {
+    [Theory]
+    [InlineData("movie", "movie:review")]
+    [InlineData("episode", EpisodeA)]
+    public async Task ImportBeforeScopedDetailCompletesCorrectsTheFirstPublishedSnapshot(string type, string id)
+    {
+        using var f = new Fixture();
+        f.Wire.DetailType = type;
+        f.Wire.HoldDetails = true;
+        var published = new List<bool>();
+        f.Vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(f.Vm.Item) && f.Vm.Item?.UserData is { } data) published.Add(data.Played);
+        };
+        var loading = f.Vm.LoadInLibraryAsync(id, 9);
+        var initial = await f.Wire.NextAsync();
+        f.Wire.Played = true;
+        f.ImportHistory(); f.Clock.Advance(200);
+        f.Wire.HoldDetails = false; initial.Release();
+        await loading.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(Assert.Single(published));
+        Assert.True(f.Vm.IsWatched);
+        Assert.Equal(2, f.Wire.DetailReads);
+        Assert.All(f.Wire.CatalogUris, uri => Assert.Equal("?library_id=9", uri.Query));
+    }
+
+    [Fact]
+    public async Task SwitchBackToSeriesRejectsSnapshotPreparedAcrossImport()
+    {
+        using var f = new Fixture();
+        f.Vm.OwnsSeriesEpisodeSelection = true;
+        f.Vm.Item = new() { ContentId = EpisodeA, Type = "episode", SeriesId = Series };
+        f.Wire.HoldDetails = true;
+        var progress = f.Cache.CaptureSettledProgressSaves();
+        var preparing = f.Cache.GetSnapshotAsync(Series, 9, CancellationToken.None);
+        var initial = await f.Wire.NextAsync();
+        f.Wire.Count = 2; f.Wire.Target = EpisodeB;
+        f.ImportHistory(); f.Clock.Advance(200);
+        f.Wire.HoldDetails = false; initial.Release();
+        var prepared = await preparing.WaitAsync(TimeSpan.FromSeconds(5));
+        await f.Vm.LoadRouteInLibraryAsync(Series, 9, null, prepared, CancellationToken.None, progress)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, f.Vm.Item!.UserData!.WatchedCount);
+        Assert.Equal(EpisodeB, f.Vm.Item.PlayContentId);
+        Assert.Equal(2, f.Wire.DetailReads);
+        Assert.All(f.Wire.CatalogUris, uri => Assert.Equal("?library_id=9", uri.Query));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ImportAndOrdinaryProgressDoNotAuthorizeMountedMoviePlaybackRefresh(bool importFirst)
+    {
+        using var f = new Fixture();
+        const string movie = "movie:review";
+        var playback = new ItemDetailUserData { PositionSeconds = 31 };
+        f.Vm.Item = new() { Type = "movie", ContentId = movie, UserData = playback };
+        f.Wire.DetailType = "movie"; f.Wire.Played = true;
+        var revision = f.Vm.RemoteStateRevision;
+        if (importFirst) f.ImportHistory();
+        f.Raw(movie);
+        if (!importFirst) f.ImportHistory();
+        f.Clock.Advance(200);
+
+        Assert.Equal(revision, f.Vm.RemoteStateRevision);
+        Assert.Equal(0, f.Wire.DetailReads);
+        Assert.Same(playback, f.Vm.Item.UserData);
+        Assert.False(f.Vm.IsWatched);
+        Assert.Equal(31, playback.PositionSeconds);
+    }
+
     [Fact]
     public async Task UnchangedSweepsDoNotNotifyOrReplaceRetainedCollections()
     {
@@ -1958,6 +2030,11 @@ public sealed class RealtimeReadOwnershipTests
             Vm.Episodes.Add(new() { ContentId = EpisodeA, SeasonNumber = 1, UserData = new() { PositionSeconds = 31 } });
         }
         internal MediaStateInvalidated Change(string id = EpisodeB) => new(Client.CaptureContext(), new HashSet<string>([id]), new HashSet<string>([Series]));
+        internal void ImportHistory()
+        {
+            using var json = JsonDocument.Parse("""{"profile_id":"profile","change":"progress"}""");
+            _refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        }
         internal void Raw(string id, string change = "progress")
         {
             using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { profile_id = "profile", content_id = id, series_id = Series, change }));

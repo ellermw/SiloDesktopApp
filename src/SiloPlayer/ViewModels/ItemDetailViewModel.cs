@@ -322,7 +322,7 @@ public partial class ItemDetailViewModel : ObservableObject,
     // changes also refresh leaves, without touching their page-owned playback
     // state. Targeted catch-up retains the initial-load correction/retry path.
     private bool IsRelatedState(MediaStateInvalidated message, MediaItemDetail item) =>
-        ((item.Type is "series" or "season") || (message.CatchUp && message.ContentIds.Contains(item.ContentId))
+        ((item.Type is "series" or "season") || (message.CatchUp && !message.ProfileHistoryChanged && message.ContentIds.Contains(item.ContentId))
             || message.ViewerStateContentIds?.Contains(item.ContentId) == true) && (
             message.CatchUp || message.ContentIds.Contains(item.ContentId)
             || (!string.IsNullOrEmpty(item.SeriesId) && message.ContentIds.Contains(item.SeriesId))
@@ -331,10 +331,10 @@ public partial class ItemDetailViewModel : ObservableObject,
             || Seasons.Any(s => message.ContentIds.Contains(s.ContentId))
             || Episodes.Any(e => message.ContentIds.Contains(e.ContentId)));
 
-    // A direct event during initial loading also owns a corrective leaf read;
+    // A direct event or import during initial loading also owns a corrective leaf read;
     // mounted leaf companions still belong to navigation, not container refresh.
     private bool IsRelatedInitialState(MediaStateInvalidated message, MediaItemDetail item) =>
-        message.ContentIds.Contains(item.ContentId) || IsRelatedState(message, item);
+        message.ProfileHistoryChanged || message.ContentIds.Contains(item.ContentId) || IsRelatedState(message, item);
 
     private static string? ProgressSeriesScope(MediaItemDetail item) =>
         item.Type is "series" or "season" ? item.SeriesId : null;
@@ -418,6 +418,7 @@ public partial class ItemDetailViewModel : ObservableObject,
                 .Concat(later.ViewerStateContentIds ?? new HashSet<string>()).ToHashSet(StringComparer.Ordinal),
             PlaybackStateContentIds = PlaybackScope(earlier).Concat(PlaybackScope(later)).ToHashSet(StringComparer.Ordinal),
             CatchUp = earlier.CatchUp || later.CatchUp,
+            ProfileHistoryChanged = earlier.ProfileHistoryChanged || later.ProfileHistoryChanged,
             RefreshDetails = earlier.RefreshDetails || later.RefreshDetails,
             ReloadStructure = earlier.ReloadStructure || later.ReloadStructure
         };
@@ -1259,6 +1260,11 @@ public partial class ItemDetailViewModel : ObservableObject,
             }
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_loadCts, loadCts) || !_catalogApi.IsCurrentContext(loadContext)) return;
+            // The progress loop below also covers imports received before a prepared
+            // snapshot reached this route. Let that read reconcile the whole batch once.
+            if (progressSettled && _initialRemoteState is { ProfileHistoryChanged: true }
+                && _detailPrefetchCache.HasProgressSavesSince(settledProgressSaves, contentId, ProgressSeriesScope(item)))
+                initialRevision = _initialStateRevision;
             if (initialRevision != _initialStateRevision && _initialRemoteState is { } invalidation && IsRelatedInitialState(invalidation, item))
             {
                 initialRevision = _initialStateRevision;
