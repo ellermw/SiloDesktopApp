@@ -1,3 +1,35 @@
+# December 31 — Silo Server changes after 0.24.1 from desktop v1.2.3386
+
+The [official comparison](https://github.com/Silo-Server/silo-server/compare/878cd81c9c73fa17494292ac6c96f02f61e74619...e97518e28569d93fbb247225f911c201af2228ba) covers **21 commits and 306 changed files**, with 13 new English strings and 10 revised ones. It starts at the December 30 checkpoint `878cd81c9c73fa17494292ac6c96f02f61e74619` (v0.24.1) and ends at official main `e97518e28569d93fbb247225f911c201af2228ba` as fetched on December 31.
+
+The pass started on Beta `4d2a5be27aa45327b01471c9cc0de39f6f7f2843` (1.2.3386). The translation import and this record started on `6f07c09c9a735ae8a85e34b18d762042573b83b3` (1.2.3387-beta.1). Four changes went to Beta for review. The pass changed no desktop version and published no release.
+
+## Changes sent to Beta
+
+Heads and checks below refer to the original submissions. Each pull request records the full suite and any earlier verification commits.
+
+- **Imported watch history** ([#745](https://github.com/ellermw/SiloDesktopApp/pull/745), `fd56eb18c`). A profile-wide progress update after an import, sync or restore can retire cached reads and refresh open series and seasons even when it names no title. Per-title updates keep their existing path. All 426 focused checks passed.
+- **Collections and Home** ([#746](https://github.com/ellermw/SiloDesktopApp/pull/746), `3dc95f161`). Viewers can remove deleted or hidden libraries without losing their other choices. A late library list preserves the saved selections. All 230 focused checks and 9 native checks passed, including a saved collection request and both Home library filters.
+- **TV schedules** ([#748](https://github.com/ellermw/SiloDesktopApp/pull/748), `95a8754ef`). When a library is deleted, preview and save use the remaining libraries. If all are gone, a changed schedule needs a new selection. Administrators can let the current program finish or explicitly replace it. Older servers keep the ordinary save. All 358 focused checks, 268 channel editor checks and 184 schedule checks passed. Scheduled playback passed 11 checks on an earlier commit.
+- **Translations** ([#747](https://github.com/ellermw/SiloDesktopApp/pull/747), `1f5002b8f`). The official `2026.12.30-4038ec1` import adds the unavailable-library count and explanation and updates the settings hint. All 39 catalogs now have 8,760 messages each. All 855 focused checks passed.
+
+## Changes checked without a desktop patch
+
+- The desktop already reads On Deck cards together ([#7338](https://github.com/Silo-Server/silo-server/pull/7338)). Home has no duplicate initial subscription read, requests no inline layout items and already accepts profile-wide progress ([#7428](https://github.com/Silo-Server/silo-server/pull/7428)).
+- Scoped API-key permissions come from the server and the editor uses the server’s descriptions ([#7502](https://github.com/Silo-Server/silo-server/pull/7502)). The server also retires a superseded paused session on the same device ([#7501](https://github.com/Silo-Server/silo-server/pull/7501)).
+- The remaining changes affect server queries, scanning, Xbox compatibility, trickplay generation, macOS transcodes and server tests. They require no new Windows client requests.
+
+## Not built, raised with the owner
+
+**Finding a setting by asking a question** ([#7454](https://github.com/Silo-Server/silo-server/pull/7454)). Desktop search filters page names. The web app can answer a question such as “How do I stop people from downloading stuff?” and take the user to the individual control. This needs at least three pull requests for a shared search index with synonyms and typo handling, navigation to personal settings, and navigation to admin settings. Each view needs to reveal and focus the right control, including advanced and device-specific options. The translation import alone does not add this behavior.
+
+## Verification notes
+
+- Unit suites ran on one Windows PC. The elevated test account consistently failed the documented artwork-cache ownership check (expected 48, actual 32). Other initial failures passed on retry. Unlisted failures outside these changes were compared with unchanged Beta. The TV discard check now waits for the restored year fields before checking both their values and the saved request.
+- Native WinUI checks used scripted data. The collection and Home captures were inspected at 1440 and 460 pixels, and the TV editor at 1440 and 420 pixels. Some existing rule values and group labels appeared dark in the TV captures. No real server, viewer disconnection, physical tuner, HDR display or Nvidia upscaling was tested.
+
+The next comparison starts at `e97518e28569d93fbb247225f911c201af2228ba`.
+
 # December 30 — Silo Server 0.24.0 parity from desktop v1.2.3288
 
 The [official comparison](https://github.com/Silo-Server/silo-server/compare/cd3a4e46d89a192bf62cc5f32da2b9dc5d6ee565...878cd81c9c73fa17494292ac6c96f02f61e74619) covers **162 commits and 1,409 changed files**, with 371 new English strings. It starts at `cd3a4e46d89a192bf62cc5f32da2b9dc5d6ee565`, the previous checkpoint, passes version 0.24.0 (`582e67139fdba9f289af5cff67d28efc2e780724`, 146 of the commits) and ends at `878cd81c9c73fa17494292ac6c96f02f61e74619`, official main as fetched on December 30. The next comparison starts at `878cd81c9`.
