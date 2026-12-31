@@ -95,6 +95,8 @@ public sealed partial class ProfileEditorDialog
     private readonly TextBlock _avatarNamePreview = new() { FontSize = 14, LineHeight = 20, FontWeight = FontWeights.Medium };
     private readonly TextBlock _validationText = new() { FontSize = 12, Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
     private readonly Dictionary<int, ToggleSwitch> _libraryChecks = [];
+    private readonly ToggleSwitch _keepUnavailableLibraries = new();
+    private int[] _unavailableLibraryIds = [];
     private readonly List<Action> _viewportReflows = [];
 
     /// <summary>The chosen farm icon id, or "" for none.</summary>
@@ -541,8 +543,7 @@ public sealed partial class ProfileEditorDialog
         _libraryChecks.Clear();
         if (_libraries.Count == 0)
         {
-            _libraryRows.Children.Add(new TextBlock { Text = AppStrings.Get("web.profiles.noLibraries"), Foreground = Brush("SecondaryTextBrush") });
-            return;
+            _libraryRows.Children.Add(RetainedLabel(new TextBlock { Foreground = Brush("SecondaryTextBrush") }, "web.profiles.noLibraries"));
         }
 
         var allowed = (_profile?.AllowedLibraryIds ?? []).ToHashSet();
@@ -552,24 +553,52 @@ public sealed partial class ProfileEditorDialog
             {
                 IsOn = allowed.Contains(library.Id),
             };
+            // The switch is named for its library (official #5120).
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, library.Name);
+            _libraryChecks[library.Id] = toggle;
+            var (name, help) = AddRow(toggle);
+            name.Text = library.Name;
+            help.Text = SiloPlayer.Core.Services.Admin.AdminLibraryPresentation.TypeLabel(library.Type);
+        }
+
+        // A missing catalog row is not a decision to remove a saved restriction.
+        if (!_restrictLibrariesToggle.IsOn) return;
+        _unavailableLibraryIds = allowed.Except(_libraryChecks.Keys).ToArray();
+        var count = _unavailableLibraryIds.Length;
+        if (count > 0)
+        {
+            _keepUnavailableLibraries.IsOn = true;
+            var (name, help) = AddRow(_keepUnavailableLibraries);
+            name.TextWrapping = help.TextWrapping = TextWrapping.Wrap;
+            RetainedLabel(help, "web.profiles.librarySelect.unavailableHelp");
+            void RefreshCount()
+            {
+                name.Text = AppStrings.Get("web.profiles.librarySelect.unavailable",
+                    new Dictionary<string, object?> { ["count"] = count, ["count_text"] = count.ToString("N0", AppStrings.FormatCulture) });
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_keepUnavailableLibraries, name.Text);
+            }
+            RefreshCount();
+            _localeRefreshers.Add(RefreshCount);
+        }
+
+        (TextBlock Name, TextBlock Help) AddRow(ToggleSwitch toggle)
+        {
             toggle.Toggled += (_, _) =>
             {
                 if (!_applyingKidsPreset) _libraryAccessTouched = true;
                 ClearValidation();
             };
-            // The switch is named for its library (official #5120).
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, library.Name);
-            _libraryChecks[library.Id] = toggle;
 
             var labels = new StackPanel { Spacing = 1 };
-            labels.Children.Add(new TextBlock { Text = library.Name, FontSize = 14, LineHeight = 20, FontWeight = FontWeights.Medium });
-            labels.Children.Add(new TextBlock
+            var name = new TextBlock { FontSize = 14, LineHeight = 20, FontWeight = FontWeights.Medium };
+            var help = new TextBlock
             {
-                Text = SiloPlayer.Core.Services.Admin.AdminLibraryPresentation.TypeLabel(library.Type),
                 FontSize = 12,
                 LineHeight = 16,
                 Foreground = Brush("SecondaryTextBrush"),
-            });
+            };
+            labels.Children.Add(name);
+            labels.Children.Add(help);
             var row = new Grid { ColumnSpacing = 12 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -584,8 +613,12 @@ public sealed partial class ProfileEditorDialog
                 Padding = new Thickness(12, 8, 12, 8),
                 Child = row,
             });
+            return (name, help);
         }
     }
+
+    private IEnumerable<int> SelectedLibraryIds() => _libraryChecks.Where(pair => pair.Value.IsOn).Select(pair => pair.Key)
+        .Concat(_keepUnavailableLibraries.IsOn ? _unavailableLibraryIds : []);
 
     private async Task PickAvatarAsync()
     {
@@ -696,7 +729,7 @@ public sealed partial class ProfileEditorDialog
                 IsPrimary = _isPrimary,
                 LibraryRestrictionsEnabled = !_isPrimary && _restrictLibrariesToggle.IsOn,
                 AllowedLibraryIds = !_isPrimary && _restrictLibrariesToggle.IsOn
-                    ? _libraryChecks.Where(pair => pair.Value.IsOn).Select(pair => pair.Key).Order().ToList()
+                    ? SelectedLibraryIds().Order().ToList()
                     : [],
             };
 
@@ -787,7 +820,7 @@ public sealed partial class ProfileEditorDialog
             ShowValidation(AppStrings.Get("web.profiles.editor.pinInvalid"));
             return false;
         }
-        if (!_isPrimary && _restrictLibrariesToggle.IsOn && !_libraryChecks.Values.Any(check => check.IsOn))
+        if (!_isPrimary && _restrictLibrariesToggle.IsOn && !SelectedLibraryIds().Any())
         {
             ShowValidation(AppStrings.Get("web.profiles.editor.librariesRequired"));
             return false;
@@ -816,8 +849,12 @@ public sealed partial class ProfileEditorDialog
 
             _ratingBox.SelectedIndex = 0;
             _qualityBox.SelectedIndex = 0;
-            _restrictLibrariesToggle.IsOn = false;
-            foreach (var check in _libraryChecks.Values) check.IsOn = false;
+            // Only a library-access choice may discard unavailable selections.
+            if (!_keepUnavailableLibraries.IsOn)
+            {
+                _restrictLibrariesToggle.IsOn = false;
+                foreach (var check in _libraryChecks.Values) check.IsOn = false;
+            }
             _contentRatingTouched = false;
             _libraryAccessTouched = false;
             _requestsAllowed.IsOn = true; _requestsTouched = false;

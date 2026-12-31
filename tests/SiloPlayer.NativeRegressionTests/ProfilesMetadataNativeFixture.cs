@@ -61,6 +61,7 @@ internal static class ProfilesMetadataNativeFixture
             await ProfileEditor(parent, wire, services.GetRequiredService<AuthApi>(), primary: true, first: false);
             await ProfileEditor(parent, wire, services.GetRequiredService<AuthApi>(), primary: false, first: true);
             await ProfileEditor(parent, wire, services.GetRequiredService<AuthApi>(), primary: false, first: false);
+            await UnavailableLibraries(parent, wire, services.GetRequiredService<AuthApi>());
             foreach (var type in new[] { "season", "episode" })
             {
                 await ChildEditor(parent, wire, type, []);
@@ -248,6 +249,39 @@ internal static class ProfilesMetadataNativeFixture
         }
         finally { dialog.Hide(); }
         Program.Log($"PASS native profile primary={primary}, first={first}: controls, Kids, stale draft and exact body.");
+    }
+
+    private static async Task UnavailableLibraries(StackPanel parent, Wire wire, AuthApi api)
+    {
+        foreach (var (visible, remove) in new[] { (true, false), (true, true), (false, false) })
+        {
+            var profile = new Profile { Id = "secondary", Name = "Before", IsChild = !visible, LibraryRestrictionsEnabled = true, AllowedLibraryIds = [1, 2] };
+            Library[] libraries = visible ? [new Library { Id = 1, Name = "Movies", Type = "movie" }] : [];
+            var form = (ProfileEditorDialog)typeof(ProfileEditorDialog).GetConstructors(Private).Single().Invoke(
+                [parent.XamlRoot, profile, libraries, false, api, false, false, false]);
+            var dialog = Field<ContentDialog>(form, "_dialog");
+            var showing = dialog.ShowAsync();
+            try
+            {
+                await Until(() => Descendants(dialog).OfType<Button>().Any(b => b.Name == "PrimaryButton"));
+                var rows = Field<StackPanel>(form, "_libraryRows");
+                var label = visible ? "1 unavailable library" : "2 unavailable libraries";
+                var keep = Descendants(rows).OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == label);
+                Check(keep.IsOn && Descendants(rows).OfType<TextBlock>().Any(t => t.Text == "Deleted or hidden"),
+                    "Unavailable libraries must be explained and selected by default.");
+                Field<TextBox>(form, "_nameBox").Text = "Renamed";
+                if (!visible) Field<ToggleSwitch>(form, "_kidsToggle").IsOn = false;
+                if (remove) keep.IsOn = false;
+                Click(Descendants(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton"));
+                await Until(() => form.SavedProfile != null);
+                await showing;
+                var ids = wire.ProfileBody.GetProperty("allowed_library_ids").EnumerateArray().Select(v => v.GetString());
+                Check(wire.ProfileBody.GetProperty("library_restrictions_enabled").GetBoolean() &&
+                    ids.SequenceEqual(remove ? new[] { "1" } : new[] { "1", "2" }),
+                    "Only explicit removal should drop unavailable library IDs on rename.");
+            }
+            finally { dialog.Hide(); }
+        }
     }
 
     private static async Task ChildEditor(StackPanel parent, Wire wire, string type, int[] preservedLocks)
