@@ -491,6 +491,22 @@ public sealed class ItemDetailPrefetchCache
         CancelAll(cancel);
     }
 
+    public void InvalidateProfileHistory()
+    {
+        List<CancellationTokenSource>? cancel = null;
+        lock (_sync)
+        {
+            EnsureProgressContext();
+            // An import is already persisted. Advance the all-items progress stamp
+            // captured before initial and prepared GETs, preserving any local save.
+            var pending = _progressSaves.TryGetValue(string.Empty, out var previous)
+                ? previous.Pending : Task.CompletedTask;
+            _progressSaves[string.Empty] = (pending, ++_progressSaveRevision);
+            ClearLocked(ref cancel);
+        }
+        CancelAll(cancel);
+    }
+
     private void ClearLocked(ref List<CancellationTokenSource>? cancel)
     {
         RetireSpeculativeLocked(ref cancel);

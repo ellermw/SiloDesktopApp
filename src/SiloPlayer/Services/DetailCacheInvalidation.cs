@@ -25,7 +25,8 @@ public static class DetailCacheInvalidation
         messenger.Register<ItemDetailPrefetchCache, MediaStateInvalidated>(cache, static (owner, message) =>
         {
             if (message.RefreshDetails) return;
-            if (message.CatchUp) owner.Clear();
+            if (message.ProfileHistoryChanged) owner.InvalidateProfileHistory();
+            else if (message.CatchUp) owner.Clear();
             else owner.InvalidateUserState(message.ContentIds, message.SeriesIds);
         });
         messenger.Register<ItemDetailPrefetchCache, PlaybackProgressUpdated>(cache,

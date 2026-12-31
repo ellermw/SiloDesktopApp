@@ -24,6 +24,7 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
     private long _epoch;
     private long _schedule;
     private bool _catchUp;
+    private bool _profileHistoryChanged;
     private bool _disposed;
 
     public RealtimeMediaStateRefresh(SiloApiClient client, Action<Action> enqueue,
@@ -48,7 +49,7 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
 
     internal void Invalidate(MediaStateInvalidated message) =>
         Queue(message.Context, message.ContentIds.ToArray(), message.SeriesIds.ToArray(), message.CatchUp,
-            message.ViewerStateContentIds?.ToArray(), message.PlaybackStateContentIds?.ToArray());
+            message.ViewerStateContentIds?.ToArray(), message.PlaybackStateContentIds?.ToArray(), message.ProfileHistoryChanged);
 
     public void ReceiveRealtime(string channel, string eventName, JsonElement data)
     {
@@ -56,10 +57,19 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
         var context = _captureContext();
         if (channel != "user_state" || eventName != "user_state.changed" || data.ValueKind != JsonValueKind.Object
             || Text(data, "change") is not ("watched" or "progress" or "favorite" or "watchlist" or "rating" or "not_interested")
-            || Text(data, "content_id") is not { Length: > 0 } id
-            || string.IsNullOrWhiteSpace(id) || string.IsNullOrEmpty(context.ProfileId)
+            || string.IsNullOrEmpty(context.ProfileId)
             || (data.TryGetProperty("profile_id", out var profile) && profile.ValueKind == JsonValueKind.String
                 && profile.GetString() != context.ProfileId)) return;
+        // Imports and restores announce progress for a whole profile. Only the
+        // scoped, untitled event can invalidate unrelated reads.
+        if (!data.TryGetProperty("content_id", out var content))
+        {
+            if (Text(data, "change") == "progress" && Text(data, "profile_id") == context.ProfileId)
+                Queue(context, [], [], catchUp: true, profileHistoryChanged: true);
+            return;
+        }
+        if (content.ValueKind != JsonValueKind.String || content.GetString() is not { } id
+            || string.IsNullOrWhiteSpace(id)) return;
         var series = Text(data, "series_id");
         var viewerState = Text(data, "change") is "favorite" or "watchlist" or "rating" or "not_interested";
         Queue(context, [id], string.IsNullOrWhiteSpace(series) ? [] : [series], false, viewerState ? [id] : []);
@@ -71,7 +81,7 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
         data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private void Queue(ApiRequestContext context, string[] items, string[] series, bool catchUp,
-        string[]? viewerStateItems = null, string[]? playbackStateItems = null)
+        string[]? viewerStateItems = null, string[]? playbackStateItems = null, bool profileHistoryChanged = false)
     {
         if (string.IsNullOrEmpty(context.ProfileId)) return;
         var received = _time.GetUtcNow();
@@ -86,7 +96,8 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
             _publish(new MediaStateInvalidated(context, items.ToHashSet(StringComparer.Ordinal),
                 series.ToHashSet(StringComparer.Ordinal), catchUp, RefreshDetails: false,
                 ViewerStateContentIds: viewerStateItems?.ToHashSet(StringComparer.Ordinal),
-                PlaybackStateContentIds: playbackStateItems.ToHashSet(StringComparer.Ordinal)));
+                PlaybackStateContentIds: playbackStateItems.ToHashSet(StringComparer.Ordinal),
+                ProfileHistoryChanged: profileHistoryChanged));
         }
         _enqueue(() =>
         {
@@ -101,6 +112,7 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
                 if (_items.Count == 0 && _series.Count == 0 && !_catchUp)
                     _deadline = received + TimeSpan.FromSeconds(1);
                 _items.UnionWith(items); _series.UnionWith(series); _catchUp |= catchUp;
+                _profileHistoryChanged |= profileHistoryChanged;
                 if (viewerStateItems != null) _viewerStateItems.UnionWith(viewerStateItems);
                 _playbackStateItems.UnionWith(playbackStateItems);
                 var wait = _deadline - _time.GetUtcNow();
@@ -127,7 +139,8 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
             var message = new MediaStateInvalidated(context, _items.ToHashSet(StringComparer.Ordinal),
                 _series.ToHashSet(StringComparer.Ordinal), _catchUp,
                 ViewerStateContentIds: _viewerStateItems.ToHashSet(StringComparer.Ordinal),
-                PlaybackStateContentIds: _playbackStateItems.ToHashSet(StringComparer.Ordinal));
+                PlaybackStateContentIds: _playbackStateItems.ToHashSet(StringComparer.Ordinal),
+                ProfileHistoryChanged: _profileHistoryChanged);
             ClearPending();
             if (_isCurrentContext(context)) _publish(message);
         }
@@ -139,7 +152,7 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
     private void ClearPending()
     {
         _timer?.Dispose(); _timer = null; ++_schedule;
-        _context = null; _items.Clear(); _series.Clear(); _catchUp = false;
+        _context = null; _items.Clear(); _series.Clear(); _catchUp = _profileHistoryChanged = false;
         _viewerStateItems.Clear(); _playbackStateItems.Clear();
     }
 

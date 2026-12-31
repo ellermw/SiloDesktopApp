@@ -150,6 +150,72 @@ public sealed class RealtimeMediaStateRefreshTests
     }
 
     [Fact]
+    public void ImportedProgressRetiresAllReadsAndJoinsThePendingDetailRefresh()
+    {
+        using var fixture = new Fixture();
+        var revision = DetailCacheInvalidation.AttachUserStateRevision(fixture.Messenger);
+        fixture.Send("episode", "series");
+        var stamp = revision.Current;
+        using var json = JsonDocument.Parse("""{"profile_id":"profile","change":"progress"}""");
+        fixture.Refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        Assert.False(revision.IsCurrent(stamp, "other", null));
+        Assert.True(fixture.Messages.Last().CatchUp);
+        Assert.True(fixture.Messages.Last().ProfileHistoryChanged);
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        var batch = Assert.Single(fixture.Messages.Where(m => m.RefreshDetails));
+        Assert.True(batch.CatchUp);
+        Assert.True(batch.ProfileHistoryChanged);
+        Assert.Equal(fixture.Client.CaptureContext(), batch.Context);
+        Assert.Contains("episode", batch.ContentIds);
+
+        fixture.Messages.Clear();
+        fixture.Refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        fixture.Client.SetProfile("replacement");
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        Assert.False(Assert.Single(fixture.Messages).RefreshDetails);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SameContextImportRefreshesEpisodeHostedAndStillLoadingRails(bool initialReadPending)
+    {
+        using var fixture = new Fixture();
+        var context = fixture.Client.CaptureContext();
+        var episode = new MediaItemDetail { Type = "episode", SeriesId = "series", ContentId = "current" };
+        var rail = initialReadPending ? SeriesEpisodeRail.Empty : new SeriesEpisodeRail(
+            [new() { ContentId = episode.ContentId }, new() { ContentId = "sibling" }], [], []);
+        bool Refreshes(MediaStateInvalidated change) => change.RefreshesSeriesRail(context, episode.SeriesId!, "season", rail);
+
+        using var json = JsonDocument.Parse("""{"profile_id":"profile","change":"progress"}""");
+        fixture.Refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        Assert.False(Refreshes(Assert.Single(fixture.Messages)));
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        Assert.True(Refreshes(Assert.Single(fixture.Messages.Where(m => m.RefreshDetails))));
+
+        fixture.Messages.Clear();
+        fixture.Refresh.CatchUp(context);
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        Assert.False(Refreshes(Assert.Single(fixture.Messages.Where(m => m.RefreshDetails))));
+    }
+
+    [Theory]
+    [InlineData("""{"change":"progress"}""")]
+    [InlineData("""{"profile_id":7,"change":"progress"}""")]
+    [InlineData("""{"profile_id":"other","change":"progress"}""")]
+    [InlineData("""{"profile_id":"profile","change":"favorite"}""")]
+    [InlineData("""{"profile_id":"profile","change":"progress","content_id":null}""")]
+    [InlineData("""{"profile_id":"profile","change":"progress","content_id":" "}""")]
+    public void InvalidOrUnrelatedEventsCannotTriggerProfileCatchUp(string payload)
+    {
+        using var fixture = new Fixture();
+        using var json = JsonDocument.Parse(payload);
+        fixture.Refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        Assert.Empty(fixture.Messages);
+    }
+
+    [Fact]
     public void CatchUpCoalescesWithEventsAndPreservesCapturedOwnership()
     {
         using var fixture = new Fixture();
