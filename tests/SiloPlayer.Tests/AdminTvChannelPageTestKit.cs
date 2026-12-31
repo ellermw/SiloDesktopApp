@@ -216,6 +216,7 @@ internal sealed class AdminTvChannelServer
 /// <summary>What a virtual channel plays, in place of the schedule section of the page.</summary>
 internal sealed class AdminTvScheduleStub(AdminTvScheduleStart start) : IAdminTvScheduleDraft
 {
+    public Task? PendingLibraries => null;
     public bool AllLibrariesGone { get; set; }
     private string? _stored = start.StoredRule?.ToJsonString();
     private string? _draft = start.StoredRule?.ToJsonString();

@@ -102,6 +102,7 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
     public bool Dirty => _section.Dirty;
     public bool Touched => _section.Touched;
     public bool SelectsNothing => _section.SelectsNothing;
+    public Task? PendingLibraries => _section.PendingLibraries;
     public bool AllLibrariesGone => _section.AllLibrariesGone;
     public bool OrderUnavailable => _section.OrderUnavailable;
     public JsonObject? WriteBody() => _section.WriteBody();

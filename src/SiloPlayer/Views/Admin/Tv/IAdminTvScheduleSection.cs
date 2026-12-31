@@ -29,6 +29,7 @@ internal interface IAdminTvScheduleSection : IDisposable
     bool Touched { get; }
     /// <summary>No show, collection, library or finished rule is named: the server refuses such a rule.</summary>
     bool SelectsNothing { get; }
+    Task? PendingLibraries { get; }
     bool AllLibrariesGone { get; }
     /// <summary>"Collection order" is chosen and the picks no longer allow it.</summary>
     bool OrderUnavailable { get; }

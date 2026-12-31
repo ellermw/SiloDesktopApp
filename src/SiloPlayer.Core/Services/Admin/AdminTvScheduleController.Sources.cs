@@ -37,6 +37,7 @@ public sealed partial class AdminTvScheduleController
     private readonly Dictionary<string, bool> _seasonReads = new(StringComparer.Ordinal);
     private IReadOnlyList<AdminTvScheduleLibrary> _allLibraries = [];
     private HashSet<int>? _confirmedLibraries;
+    private TaskCompletionSource? _readingLibraries;
     private int _libraryRead;
     private bool _collectionsReading;
     private CancellationTokenSource? _searching;
@@ -56,7 +57,8 @@ public sealed partial class AdminTvScheduleController
         ? [.. Rule.Filter.LibraryIds.Where(id => !confirmed.Contains(id))]
         : [];
     public bool AllLibrariesGone => GoneLibraries is { Count: > 0 } gone && gone.Count == Rule.Filter.LibraryIds.Count;
-    public bool LibrariesLoading { get; private set; }
+    public bool LibrariesLoading => _readingLibraries != null;
+    public Task? PendingLibraries => Rule.Filter.LibraryIds.Count > 0 && _confirmedLibraries == null ? _readingLibraries?.Task : null;
     public bool LibrariesFailed { get; private set; }
 
     public Task RetryLibrariesAsync() => LibrariesFailed ? ReadLibrariesAsync(again: true) : Task.CompletedTask;
@@ -84,7 +86,8 @@ public sealed partial class AdminTvScheduleController
     private async Task ReadLibrariesAsync(bool again)
     {
         if (IsOver || LibrariesLoading) return;
-        (LibrariesLoading, LibrariesFailed) = (true, false);
+        var reading = _readingLibraries = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        LibrariesFailed = false;
         if (_started) Drawn?.Invoke();
         try
         {
@@ -113,7 +116,11 @@ public sealed partial class AdminTvScheduleController
             while (read != _libraryRead);
         }
         catch (Exception) when (IsOver) { return; }
-        finally { LibrariesLoading = false; }
+        finally
+        {
+            _readingLibraries = null;
+            reading.SetResult();
+        }
         AskPreview();
         Raise();
     }

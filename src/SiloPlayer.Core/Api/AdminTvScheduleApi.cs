@@ -38,7 +38,7 @@ public sealed partial class AdminTvScheduleApi(SiloApiClient client, TimeProvide
         KeptAsync<IReadOnlyList<AdminTvScheduleLibrary>>(lease, "libraries", ListFresh, again, async () =>
         {
             var page = await client.AdminTvChannelsSendAsync<LibraryList>(lease, HttpMethod.Get, "/api/v2/libraries", ct: ct).ConfigureAwait(false);
-            if (page.Items is not { } items || page.Page is { HasMore: true })
+            if (page.Items is not { } items || page.Page is { HasMore: true } or { NextCursor.Length: > 0 })
                 throw new InvalidDataException("The library list was not complete.");
             var libraries = new List<AdminTvScheduleLibrary>(items.Count);
             foreach (var row in items)

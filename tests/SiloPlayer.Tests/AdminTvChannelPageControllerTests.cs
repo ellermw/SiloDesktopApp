@@ -20,6 +20,93 @@ public sealed class AdminTvChannelPageControllerTests
     private static string[] Said(AdminTvChannelBench bench) => [.. bench.Toasts.Select(toast => toast.Message)];
     private const string OnAir = """{"program":{"id":"slot-42","title":"Night Harbor","subtitle":"Pilot","start_at":"2026-01-01T00:00:00Z","end_at":"2026-01-01T02:00:00Z"},"viewer_count":2}""";
 
+    private static async Task<AdminTvScheduleController> OpenWithScheduleAsync(AdminTvChannelBench bench, AdminTvScheduleServer schedule)
+    {
+        bench.Kit.Http.Respond = (request, ct) => request.RequestUri!.AbsolutePath is
+            "/api/v2/libraries" or "/api/v2/admin/collections" or "/api/v2/admin/tv/schedule-rule-preview"
+            ? schedule.RespondAsync(request, ct) : bench.Server.RespondAsync(request, ct);
+        var api = new AdminTvScheduleApi(bench.Kit.Client, bench.Time);
+        bench.Page.CreateSchedule = start =>
+        {
+            var section = new AdminTvScheduleController(api, start.Owner, start.ChannelId, start.StoredRule, start.Airing, null, AdminTvScheduleBench.Times, bench.Time);
+            section.Start();
+            return section;
+        };
+        await bench.OpenAsync();
+        return Assert.IsType<AdminTvScheduleController>(bench.Page.Schedule);
+    }
+
+    [Theory]
+    [InlineData("""["1","99"]""", false, """["1"]""")]
+    [InlineData("""["99"]""", false, null)]
+    [InlineData("""["99"]""", true, """["99"]""")]
+    public void OnlyAScheduleWriteWaitsForTheSelectedLibraries(string ids, bool failed, string? expected)
+    {
+        var server = Existing("""{"enabled":false}""");
+        server.Channel!["schedule_rule"] = JsonNode.Parse($$"""{"filter":{"library_ids":{{ids}}},"ordering":"shuffle","seed":41}""");
+        Run(server, async bench =>
+        {
+            var libraries = new AdminTvScheduleServer();
+            var held = new TaskCompletionSource();
+            libraries.Held[AdminTvScheduleServer.Libraries] = held.Task;
+            if (failed) libraries.Answers[AdminTvScheduleServer.Libraries] = _ => AdminTvServer.Problem(500, "internal", "Offline.");
+            var section = await OpenWithScheduleAsync(bench, libraries);
+            var page = bench.Page;
+            page.SetName("Renamed");
+            await page.SaveAsync();
+            Assert.Equal([Server.Patch], server.Writes);
+            section.Choose(AdminTvOrderChoice.Added);
+            var save = page.SaveAsync();
+            Assert.False(save.IsCompleted);
+            Assert.True(page.IsBusy);
+            Assert.Null(section.WriteBody());
+            await page.SaveAsync();
+            Assert.Empty(server.Of(Server.Rule));
+            held.SetResult();
+            await save;
+            Assert.False(page.IsBusy);
+            Assert.Equal(failed, section.LibrariesFailed);
+            if (expected == null)
+            {
+                Assert.Empty(server.Of(Server.Rule));
+                Assert.True(page.IsDirty);
+                Assert.Equal(AdminTvChannelFocus.Libraries, bench.Focused.Last());
+            }
+            else Assert.Equal(expected, Assert.Single(server.Of(Server.Rule)).Body!["filter"]!["library_ids"]!.ToJsonString());
+        });
+    }
+
+    [Fact]
+    public void ImageRemovalRechecksLibrariesIntroducedByAnotherAdministrator()
+    {
+        var server = Existing("""{"enabled":false,"logo_url":"/logo","schedule_rule":{"filter":{"library_ids":["1"]},"ordering":"shuffle"}}""");
+        Run(server, async bench =>
+        {
+            var libraries = new AdminTvScheduleServer();
+            libraries.LibraryList.RemoveAt(1);
+            var section = await OpenWithScheduleAsync(bench, libraries);
+            await AdminTvChannelBench.UntilAsync(() => !section.LibrariesLoading, "the first library list");
+            bench.Page.SetLogo(AdminTvLogoDraft.Remove);
+            var held = new TaskCompletionSource();
+            server.Held[Server.Read] = held.Task;
+            var saving = bench.Page.SaveAsync();
+            await AdminTvChannelBench.UntilAsync(() => server.Of(Server.Read).Count() == 2, "the image removal readback");
+            libraries.LibraryList.Add(JsonNode.Parse("""{"id":"2","name":"Shows","type":"series"}"""));
+            Server.Merge(server.Channel!, new()
+            {
+                ["schedule_rule"] = JsonNode.Parse("""{"filter":{"library_ids":["1","2"]},"ordering":"shuffle"}"""), ["etag"] = "\"theirs\"",
+            });
+            held.SetResult();
+            await saving;
+            await AdminTvChannelBench.UntilAsync(() => !section.LibrariesLoading, "the adopted rule's library list");
+            Assert.Equal(2, libraries.CountOf(AdminTvScheduleServer.Libraries));
+            Assert.Empty(section.GoneLibraries);
+            section.Choose(AdminTvOrderChoice.Added);
+            await bench.Page.SaveAsync();
+            Assert.Equal("""["1","2"]""", Assert.Single(server.Of(Server.Rule)).Body!["filter"]!["library_ids"]!.ToJsonString());
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

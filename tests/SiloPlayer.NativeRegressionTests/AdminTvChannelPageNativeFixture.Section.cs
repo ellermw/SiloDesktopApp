@@ -79,6 +79,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 case "get_Dirty": return _draft != _stored;
                 case "get_Touched": return _draft != null;
                 case "get_SelectsNothing": return _draft == null;
+                case "get_PendingLibraries": return null;
                 case "get_AllLibrariesGone": return false;
                 case "get_OrderUnavailable": return false;
                 case "WriteBody": return _draft == null ? null : JsonNode.Parse(_draft)!.AsObject();
