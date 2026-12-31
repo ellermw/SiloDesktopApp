@@ -19,7 +19,7 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 internal sealed class AdminTvScheduleRules
 {
-    private const string All = "all", Separator = "rule", Retry = "retry";
+    private const string All = "all", Separator = "rule", Retry = "retry", Unavailable = "unavailable";
     private static readonly (string Value, string Key, string English)[] Scopes =
         [("video", "scopeVideo", "movies and shows"), ("movie", "scopeMovie", "movies"), ("series", "scopeSeries", "shows")];
 
@@ -27,6 +27,8 @@ internal sealed class AdminTvScheduleRules
     private readonly TextBlock _help = Kit.Text("", 13, muted: true);
     private readonly AdminTvSelect _scope, _match;
     private readonly AdminTvScheduleMenu _libraries;
+    private readonly Border _libraryNotice;
+    private readonly AdminTvReservedText _libraryNoticeText;
     private readonly LogsWrapPanel _what = Line(), _that = Line();
     // The words before, between and after the controls.
     private readonly TextBlock[] _words = [Word(), Word(), Word(), Word(), Word()];
@@ -42,6 +44,11 @@ internal sealed class AdminTvScheduleRules
         _section = section;
         _help.LineHeight = 20;
         Root.Children.Add(new StackPanel { Spacing = 2, Children = { AdminTvScheduleUi.Heading(Text.T("builder.what.filters"), 14, AutomationHeadingLevel.Level3), _help } });
+        _libraryNoticeText = new(Kit.Polite(Kit.Named(Kit.Text(""), "TvScheduleUnavailableLibraries")));
+        _libraryNoticeText.Reserve([Text.T("builder.plays.librariesGone"), Text.T("builder.plays.someLibrariesGone")]);
+        _libraryNotice = Kit.Warning("triangle-alert", _libraryNoticeText);
+        _libraryNotice.IsHitTestVisible = false;
+        Root.Children.Add(_libraryNotice);
 
         _scope = Inline("TvScheduleScope", Rules("kindOfTitles", "Kind of titles"), touch);
         _scope.Chosen += value => Change(query => query.MediaScope = value);
@@ -109,6 +116,10 @@ internal sealed class AdminTvScheduleRules
         _scope.Set([.. Scopes.Select(scope => (scope.Value, Rules(scope.Key, scope.English)))], _section.Rule.Scope);
         if (filter.Groups.Count > 0) _match.Set([("all", Rules("matchAll", "all")), ("any", Rules("matchAny", "any"))], filter.Groups[0].Match == "any" ? "any" : "all");
         var libraries = Summary(filter.LibraryIds);
+        var gone = _section.GoneLibraries.Count;
+        _libraryNoticeText.Say(gone == 0 ? "" : Text.T(_section.AllLibrariesGone ? "builder.plays.librariesGone" : "builder.plays.someLibrariesGone"));
+        Kit.Show(_libraryNotice, filter.LibraryIds.Count > 0);
+        _libraryNotice.Opacity = gone == 0 ? 0 : 1;
         _libraries.Show(libraries, AppStrings.Get("web.home.addRow.libraries", null, "Libraries") + ": " + libraries);
         if (_libraries.IsOpen) ShowLibraries();
         AdminTvScheduleUi.Say(_unfinished, _section.UnfinishedNote);
@@ -144,6 +155,7 @@ internal sealed class AdminTvScheduleRules
         var libraries = _section.Libraries;
         var names = chosen.Select(id => libraries.FirstOrDefault(library => library.Id == id)?.Name).Where(name => !string.IsNullOrEmpty(name)).ToArray();
         static string Say(string key, string english, params (string Name, object? Value)[] values) => AppStrings.Get(key, values.ToDictionary(value => value.Name, value => value.Value), english);
+        if (_section.AllLibrariesGone) return UnavailableLabel(chosen.Count);
         if (names.Length == 0)
             return Say("web.profiles.libraries.count", chosen.Count == 1 ? "1 library" : chosen.Count + " libraries", ("count", chosen.Count), ("count_text", Text.Plain(chosen.Count)));
         if (chosen.Count == 1) return names[0]!;
@@ -151,6 +163,13 @@ internal sealed class AdminTvScheduleRules
         if (chosen.Count == 2 && names.Length == 2) return Say("web.profiles.librarySelect.pair", names[0] + ", " + names[1], ("first", names[0]), ("second", names[1]));
         var more = chosen.Count - 1;
         return Say("web.profiles.librarySelect.more", $"{names[0]} +{more} more", ("count", more), ("count_text", Text.Plain(more)), ("name", names[0]));
+    }
+
+    private static string UnavailableLabel(int count)
+    {
+        var formatted = Text.Plain(count);
+        return AppStrings.Get("web.profiles.librarySelect.unavailable", new Dictionary<string, object?> { ["count"] = count, ["count_text"] = formatted },
+            formatted + (count == 1 ? " unavailable library" : " unavailable libraries"));
     }
 
     private void ShowLibraries()
@@ -164,10 +183,16 @@ internal sealed class AdminTvScheduleRules
             rows.Add(new("failed", Text.T("libraries.loadFailed"), IsEnabled: false));
             rows.Add(new(Retry, Text.T("common.retry")));
         }
+        if (_section.GoneLibraries.Count is > 0 and var gone)
+        {
+            rows.Add(new(Unavailable, UnavailableLabel(gone), true,
+                Help: AppStrings.Get("web.profiles.librarySelect.unavailableHelp", null, "Deleted or hidden")));
+            rows.Add(new("after-unavailable", ""));
+        }
         foreach (var library in _section.Libraries)
         {
             var id = library.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            rows.Add(new(id, string.IsNullOrWhiteSpace(library.Name) ? "#" + id : library.Name, chosen.Contains(library.Id)));
+            rows.Add(new(id, library.Name, chosen.Contains(library.Id)));
         }
         _libraries.SetRows(rows);
     }
@@ -178,6 +203,11 @@ internal sealed class AdminTvScheduleRules
         Change(query =>
         {
             if (key == All) { query.LibraryIds = []; return; }
+            if (key == Unavailable)
+            {
+                query.LibraryIds = [.. query.LibraryIds.Except(_section.GoneLibraries)];
+                return;
+            }
             var id = int.Parse(key, System.Globalization.CultureInfo.InvariantCulture);
             query.LibraryIds = [.. query.LibraryIds.Where(other => other != id)];
             if (ticked) query.LibraryIds.Add(id);

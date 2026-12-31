@@ -360,7 +360,9 @@ public sealed class AdminTvScheduleControllerTests
         var filter = section.CopyFilter();
         filter.LibraryIds.AddRange([1, 99]);
         section.SetFilter(filter);
-        Assert.Equal([1, 99], section.Libraries.Select(library => library.Id));
+        Assert.Empty(section.Libraries);
+        Assert.Empty(section.GoneLibraries);
+        Assert.Equal([1, 99], section.Rule.Filter.LibraryIds);
 
         bench.Server.Answers.Clear();
         var retry = section.RetryLibrariesAsync();
@@ -368,11 +370,64 @@ public sealed class AdminTvScheduleControllerTests
         await retry;
         Assert.False(section.LibrariesFailed || section.LibrariesLoading);
         Assert.Equal(2, bench.Server.CountOf(Server.Libraries));
-        Assert.Equal(["Films", "Shows", ""], section.Libraries.Select(library => library.Name));
+        Assert.Equal(["Films", "Shows"], section.Libraries.Select(library => library.Name));
+        Assert.Equal([99], section.GoneLibraries);
         filter.LibraryIds.Remove(99);
         section.SetFilter(filter);
         Assert.True(section.PlaysMoviesOnly);
         Assert.Equal([1, 2], section.Libraries.Select(library => library.Id));
+    });
+
+    [Fact]
+    public void ConfirmingLibrariesForAStoredRuleBypassesTheCacheAndFiltersPreviewAndSave() => Run(async bench =>
+    {
+        await bench.OpenAsync(Stored);
+        bench.Server.LibraryList.RemoveAt(1);
+        var section = await bench.OpenAsync(With("""{"filter":{"media_scope":"video","library_ids":["1","2"]}}"""));
+        Assert.Equal(2, bench.Server.CountOf(Server.Libraries));
+        Assert.Equal([2], section.GoneLibraries);
+        Assert.Equal([1, 2], section.Rule.Filter.LibraryIds);
+        Assert.False(section.Dirty);
+        var sent = section.WriteBody()!["filter"]!["library_ids"];
+        Assert.Equal("""["1"]""", sent!.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(sent, bench.Server.BodiesOf(Server.Preview).Last()["filter"]!["library_ids"]));
+        Assert.True(JsonNode.DeepEquals(sent, bench.Server.BodiesOf(Server.Count).Last()["filter"]!["library_ids"]));
+    });
+
+    [Fact]
+    public void AllGoneStaysEmptyUntilTheAdministratorPicksALibrary() => Run(async bench =>
+    {
+        var section = await bench.OpenAsync(With("""{"filter":{"media_scope":"video","library_ids":["87","99"]}}"""));
+        Assert.True(section.AllLibrariesGone);
+        Assert.Null(section.WriteBody());
+        Assert.Empty(bench.Server.BodiesOf(Server.Preview));
+        Assert.Empty(bench.Server.BodiesOf(Server.Count));
+        section.SetMentions("Summer");
+        Assert.True(section.Dirty);
+        Assert.Null(section.WriteBody());
+        var filter = section.CopyFilter();
+        filter.LibraryIds.Add(1);
+        section.SetFilter(filter);
+        Assert.Equal([1], section.Rule.Filter.LibraryIds);
+        Assert.Empty(section.GoneLibraries);
+        Assert.Equal("""["1"]""", section.WriteBody()!["filter"]!["library_ids"]!.ToJsonString());
+    });
+
+    [Fact]
+    public void IncompleteLibraryReadCannotClassifyIdsAndReloadChecksAgain() => Run(async bench =>
+    {
+        const string chosen = """{"filter":{"media_scope":"video","library_ids":["1","99"]}}""";
+        bench.Server.Answers[Server.Libraries] = _ => AdminTvServer.Json(JsonNode.Parse("""{"items":[],"page":{"has_more":true}}""")!.AsObject());
+        var section = await bench.OpenAsync(With(chosen), settle: false);
+        await Until(() => section.LibrariesFailed, "the incomplete library read");
+        Assert.Empty(section.GoneLibraries);
+        Assert.Equal("""["1","99"]""", section.WriteBody()!["filter"]!["library_ids"]!.ToJsonString());
+
+        bench.Server.Answers.Clear();
+        section.Rebase(JsonNode.Parse(With(chosen))!.AsObject(), airing: true);
+        await Until(() => !section.LibrariesLoading, "the current library list");
+        Assert.Equal([99], section.GoneLibraries);
+        Assert.Equal("""["1"]""", section.WriteBody()!["filter"]!["library_ids"]!.ToJsonString());
     });
 
     [Fact]

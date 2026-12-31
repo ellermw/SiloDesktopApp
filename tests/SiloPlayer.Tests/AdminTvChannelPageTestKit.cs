@@ -23,7 +23,7 @@ internal sealed class AdminTvChannelServer
     public const string Read = "GET channel", Create = "POST channels", Patch = "PATCH channel", Rule = "PUT channel/schedule-rule",
         Memberships = "PUT channel/collections", Logo = "PUT channel/logo", NoLogo = "DELETE channel/logo", ScreenLogo = "PUT channel/on-screen-logo",
         NoScreenLogo = "DELETE channel/on-screen-logo", Delete = "DELETE channel", Numbers = "GET channel-numbers", CollectionList = "GET collections",
-        Settings = "GET settings", Streams = "GET streams", Station = "GET station", Ratings = "GET ratings";
+        Settings = "GET settings", Streams = "GET streams", Station = "GET station", Ratings = "GET ratings", OnAir = "GET channel/on-air";
 
     private int _version = 1;
 
@@ -132,7 +132,9 @@ internal sealed class AdminTvChannelServer
                 Store(body!);
                 return Answer(With(Channel!, "warnings", new JsonArray()));
             case Rule:
-                Store(new() { ["schedule_rule"] = body!.DeepClone() });
+                var savedRule = body!.DeepClone().AsObject();
+                savedRule.Remove("replace_program_id");
+                Store(new() { ["schedule_rule"] = savedRule });
                 return Answer(new() { ["channel"] = Channel!.DeepClone(), ["warnings"] = AdminTvRow.Strings(RuleWarnings) }, Channel["etag"]!.GetValue<string>());
             case Memberships:
                 Channel!["collection_ids"] = body!["collection_ids"]!.DeepClone();
@@ -214,6 +216,7 @@ internal sealed class AdminTvChannelServer
 /// <summary>What a virtual channel plays, in place of the schedule section of the page.</summary>
 internal sealed class AdminTvScheduleStub(AdminTvScheduleStart start) : IAdminTvScheduleDraft
 {
+    public bool AllLibrariesGone { get; set; }
     private string? _stored = start.StoredRule?.ToJsonString();
     private string? _draft = start.StoredRule?.ToJsonString();
 

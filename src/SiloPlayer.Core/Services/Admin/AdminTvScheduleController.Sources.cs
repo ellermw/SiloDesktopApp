@@ -36,6 +36,8 @@ public sealed partial class AdminTvScheduleController
     private readonly Dictionary<string, IReadOnlyList<int>> _seasons = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _seasonReads = new(StringComparer.Ordinal);
     private IReadOnlyList<AdminTvScheduleLibrary> _allLibraries = [];
+    private HashSet<int>? _confirmedLibraries;
+    private int _libraryRead;
     private bool _collectionsReading;
     private CancellationTokenSource? _searching;
     private IReadOnlyList<AdminTvShowHit> _shows = [];
@@ -49,14 +51,15 @@ public sealed partial class AdminTvScheduleController
 
     /// <summary>The libraries to offer: those that hold video, and any the rule already names.</summary>
     public IReadOnlyList<AdminTvScheduleLibrary> Libraries =>
-    [
-        .. _allLibraries.Where(library => library.IsVideo || Rule.Filter.LibraryIds.Contains(library.Id)),
-        .. Rule.Filter.LibraryIds.Except(_allLibraries.Select(library => library.Id)).Select(id => new AdminTvScheduleLibrary(id, "", "")),
-    ];
+        [.. _allLibraries.Where(library => library.IsVideo || Rule.Filter.LibraryIds.Contains(library.Id))];
+    public IReadOnlyList<int> GoneLibraries => _confirmedLibraries is { } confirmed
+        ? [.. Rule.Filter.LibraryIds.Where(id => !confirmed.Contains(id))]
+        : [];
+    public bool AllLibrariesGone => GoneLibraries is { Count: > 0 } gone && gone.Count == Rule.Filter.LibraryIds.Count;
     public bool LibrariesLoading { get; private set; }
     public bool LibrariesFailed { get; private set; }
 
-    public Task RetryLibrariesAsync() => LibrariesFailed ? ReadLibrariesAsync() : Task.CompletedTask;
+    public Task RetryLibrariesAsync() => LibrariesFailed ? ReadLibrariesAsync(again: true) : Task.CompletedTask;
 
     public Task RetryCollectionsAsync() => ReadCollectionsAsync(again: true);
 
@@ -78,16 +81,41 @@ public sealed partial class AdminTvScheduleController
         Raise();
     }
 
-    private async Task ReadLibrariesAsync()
+    private async Task ReadLibrariesAsync(bool again)
     {
         if (IsOver || LibrariesLoading) return;
         (LibrariesLoading, LibrariesFailed) = (true, false);
         if (_started) Drawn?.Invoke();
-        try { _allLibraries = await _api.LibrariesAsync(_owner, _life.Token); }
-        catch (Exception) when (!IsOver) { LibrariesFailed = true; }
-        catch (Exception) { return; }
+        try
+        {
+            // A reload can finish while an older list is still in flight. Only the read
+            // started for the current rule can decide whether its libraries are gone.
+            int read;
+            do
+            {
+                read = _libraryRead;
+                try
+                {
+                    var libraries = await _api.LibrariesAsync(_owner, _life.Token, again);
+                    if (IsOver) return;
+                    if (read == _libraryRead)
+                    {
+                        _allLibraries = libraries;
+                        _confirmedLibraries = again ? libraries.Select(library => library.Id).ToHashSet() : null;
+                    }
+                }
+                catch (Exception) when (!IsOver)
+                {
+                    LibrariesFailed = read == _libraryRead;
+                }
+                again = true;
+            }
+            while (read != _libraryRead);
+        }
+        catch (Exception) when (IsOver) { return; }
         finally { LibrariesLoading = false; }
-        if (!IsOver) Raise();
+        AskPreview();
+        Raise();
     }
 
     private bool IsOver => _disposed || _life.IsCancellationRequested || !_owner.IsCurrent;

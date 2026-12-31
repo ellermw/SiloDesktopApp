@@ -19,6 +19,7 @@ internal sealed class AdminTvChannelPageSchedule(IAdminTvScheduleSection section
     public bool Dirty => section.Dirty;
     public bool Touched => section.Touched;
     public bool SelectsNothing => section.SelectsNothing;
+    public bool AllLibrariesGone => section.AllLibrariesGone;
     public bool OrderUnavailable => section.OrderUnavailable;
     public JsonObject? WriteBody() => section.WriteBody();
     public void Adopt(string channelId, JsonObject? storedRule, bool airing) => section.Adopt(channelId, storedRule, airing);

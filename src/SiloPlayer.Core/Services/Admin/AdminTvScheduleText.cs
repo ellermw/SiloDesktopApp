@@ -96,6 +96,8 @@ public static partial class AdminTvScheduleText
         ["builder.preview.titles"] = "{count, plural, one {{count_text} title matches} other {{count_text} titles match}}",
         ["builder.preview.updating"] = "Updating…",
         ["builder.save.needsPick"] = "Pick a show or library collection, or add a rule.",
+        ["builder.plays.librariesGone"] = "The libraries this channel plays from were deleted. Choose which libraries it should play from now.",
+        ["builder.plays.someLibrariesGone"] = "A library this channel played from was deleted. It keeps playing from the others.",
         ["builder.sources.add"] = "Add shows or library collections",
         ["builder.sources.addPlaceholder"] = "Search by name",
         ["builder.sources.added"] = "Added",

@@ -22,6 +22,7 @@ public interface IAdminTvScheduleDraft : IDisposable
     bool Touched { get; }
     /// <summary>Nothing is named to play: the server refuses such a rule.</summary>
     bool SelectsNothing { get; }
+    bool AllLibrariesGone { get; }
     /// <summary>"Collection order" is chosen and the picks no longer allow it.</summary>
     bool OrderUnavailable { get; }
     /// <summary>The body of the rule to store, or null when there is none to send.</summary>

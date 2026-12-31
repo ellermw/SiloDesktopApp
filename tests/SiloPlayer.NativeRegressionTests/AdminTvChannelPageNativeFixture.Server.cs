@@ -21,6 +21,7 @@ internal static partial class AdminTvChannelPageNativeFixture
         public readonly Dictionary<string, (int Status, string Detail, string? Field)> Refused = [];
         public bool HasTv = true;
         public int Viewers;
+        public JsonObject? OnAir;
         public string? GuideMatch = "name";
         public string? CreationReplyId;
         /// <summary>What the next writes find about the schedule.</summary>
@@ -34,6 +35,7 @@ internal static partial class AdminTvChannelPageNativeFixture
             Refused.Clear();
             (Viewers, GuideMatch, Warnings) = (0, "name", []);
             CreationReplyId = null;
+            OnAir = null;
             foreach (var held in Held.Values) held.TrySetResult();
             Held.Clear();
             Put("""
@@ -124,6 +126,8 @@ internal static partial class AdminTvChannelPageNativeFixture
                 case ["sources", _, "groups"]: return Items([new() { ["name"] = "News" }]);
             }
             if (parts is not ["channels", var id, ..] || !Channels.TryGetValue(id, out var channel)) return Problem(404, "No such channel.");
+            if (request.Method == HttpMethod.Get && parts is [.., "on-air"])
+                return OnAir is { } now ? Reply(now) : Problem(404, "No such route.");
             if (request.Method == HttpMethod.Get) return Channel(id);
             // The set of collections is written without a validator.
             if (parts is not [.., "collections"] && ifMatch != channel["etag"]!.GetValue<string>()) return Problem(412, "The channel changed.");
@@ -131,7 +135,9 @@ internal static partial class AdminTvChannelPageNativeFixture
             {
                 case ("PATCH", ""): Merge(channel, body!); return Channel(id, found: true);
                 case ("PUT", "schedule-rule"):
-                    Merge(channel, new() { ["schedule_rule"] = body!.DeepClone() });
+                    var savedRule = body!.DeepClone().AsObject();
+                    savedRule.Remove("replace_program_id");
+                    Merge(channel, new() { ["schedule_rule"] = savedRule });
                     var ruled = Reply(new() { ["channel"] = channel.DeepClone(), ["warnings"] = Found() });
                     ruled.Headers.TryAddWithoutValidation("ETag", channel["etag"]!.GetValue<string>());
                     return ruled;

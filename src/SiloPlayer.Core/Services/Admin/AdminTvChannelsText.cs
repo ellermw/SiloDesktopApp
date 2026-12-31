@@ -235,6 +235,7 @@ public static class AdminTvChannelsText
         ["setup.status"] = "Status",
         ["warning.scheduleCapped"] = "Short runtimes caused the schedule to cap before the usual 14 days. It extends automatically over time.",
         ["warning.scheduleNotBuilt"] = "Schedule hasn’t updated yet. It rebuilds in the background while Live and this channel are enabled.",
+        ["warning.onAirKept"] = "The program that’s on now wasn’t replaced. It plays to its end.",
         ["warning.selectorMatchesNothing"] = "No library titles match this channel’s rules, so nothing is scheduled.",
         ["warning.selectorTruncated"] = "More than 50,000 files match; only 50,000 are scheduled, starting with titles added to your library earliest.",
     };

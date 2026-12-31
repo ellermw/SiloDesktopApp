@@ -299,6 +299,9 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
                 _appearance.Open(true);
                 return _logo.Choose;
             case AdminTvChannelFocus.ScreenLogo: return _screenLogo.Choose;
+            case AdminTvChannelFocus.Libraries:
+                (Controller.Schedule as AdminTvChannelPageSchedule)?.Section.FocusLibraries();
+                return null;
             default:
                 (Controller.Schedule as AdminTvChannelPageSchedule)?.Section.FocusSources();
                 return null;

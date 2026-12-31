@@ -31,6 +31,7 @@ public sealed partial class AdminTvScheduleController : IDisposable
     private bool _changes;
     private string _dateOrder;
     private bool _started;
+    private bool _firstPreview = true;
     private bool _disposed;
 
     /// <param name="channelId">The channel, once it exists: the preview goes on from what it airs.</param>
@@ -82,12 +83,12 @@ public sealed partial class AdminTvScheduleController : IDisposable
     public void Start()
     {
         if (_started || _disposed) return;
-        _ = ReadLibrariesAsync();
+        _ = ReadLibrariesAsync(again: Rule.Filter.LibraryIds.Count > 0);
         _ = ReadCollectionsAsync(again: false);
         // Collections that were there at once have their say in the first preview, which waits for nothing.
         _started = true;
         ReadTitles();
-        AskPreview(first: true);
+        AskPreview();
     }
 
     // --- What the page saves ----------------------------------------------------------------------------------------------
@@ -103,7 +104,7 @@ public sealed partial class AdminTvScheduleController : IDisposable
     public bool NeedsResave => _stored?.PlaysNothingUntilSaved(Collections) == true;
 
     /// <summary>The body of the rule to store, or null for one that names nothing to play.</summary>
-    public JsonObject? WriteBody() => Rule.SelectsNothing ? null : Rule.WriteBody(_stored, _firstSeed);
+    public JsonObject? WriteBody() => Rule.SelectsNothing || AllLibrariesGone ? null : WithoutGoneLibraries(Rule).WriteBody(_stored, _firstSeed);
 
     /// <summary>The channel was read or written: its rule is the baseline now and nothing is unsaved.</summary>
     public void Adopt(string channelId, JsonObject? storedRule, bool airing)
@@ -121,6 +122,13 @@ public sealed partial class AdminTvScheduleController : IDisposable
         var latest = AdminTvStoredRule.From(latestRule);
         var carried = Rule.CarryOver(_stored, latest);
         (_stored, _airing) = (latest, airing);
+        var checkLibraries = _started && carried.Draft.Filter.LibraryIds.Count > 0;
+        if (checkLibraries)
+        {
+            _libraryRead++;
+            _confirmedLibraries = null;
+            _ = ReadLibrariesAsync(again: true);
+        }
         Take(carried.Draft, saved: true);
         return carried;
     }
@@ -175,7 +183,24 @@ public sealed partial class AdminTvScheduleController : IDisposable
     }
 
     /// <summary>The rules as the editor holds them now. It keeps changing its own copy; this takes another.</summary>
-    public void SetFilter(QueryDefinition filter) => Edit(Rule with { Filter = Draft.Copy(filter) });
+    public void SetFilter(QueryDefinition filter)
+    {
+        var draft = Rule with { Filter = Draft.Copy(filter) };
+        var next = Rule.Filter.LibraryIds.SequenceEqual(filter.LibraryIds) ? draft : WithoutGoneLibraries(draft);
+        if (!ReferenceEquals(next, draft) && !IsBusy && !_disposed) FilterRevision++;
+        Edit(next);
+    }
+
+    private AdminTvScheduleDraft WithoutGoneLibraries(AdminTvScheduleDraft draft)
+    {
+        if (_confirmedLibraries is not { } confirmed || draft.Filter.LibraryIds.Count == 0) return draft;
+        var left = draft.Filter.LibraryIds.Where(confirmed.Contains).ToList();
+        // An empty filter means every library, so never get there by dropping stale IDs.
+        if (left.Count == 0 || left.Count == draft.Filter.LibraryIds.Count) return draft;
+        var filter = Draft.Copy(draft.Filter);
+        filter.LibraryIds = left;
+        return draft with { Filter = filter };
+    }
 
     /// <summary>A copy of the rules for the editor, which changes what it is given.</summary>
     public QueryDefinition CopyFilter() => Draft.Copy(Rule.Filter);
@@ -203,11 +228,17 @@ public sealed partial class AdminTvScheduleController : IDisposable
     /// <summary>Draws a new order, or another start of a show that begins at any episode.</summary>
     public void Reshuffle() => Edit(Rule with { Seed = Draft.RandomSeed() });
 
-    private void AskPreview(bool saved = false, bool first = false)
+    private void AskPreview(bool saved = false)
     {
         if (_disposed || !_started) return;
-        if (Rule.SelectsNothing) Preview.Show(null, null);
-        else Preview.Show(Rule.PreviewBody(_stored, _firstSeed, _guideMin, NeedsResave, _channelId), Rule.CountBody(), saved, first);
+        if (Rule.Filter.LibraryIds.Count > 0 && LibrariesLoading && _confirmedLibraries == null) return;
+        if (Rule.SelectsNothing || AllLibrariesGone) Preview.Show(null, null);
+        else
+        {
+            var rule = WithoutGoneLibraries(Rule);
+            Preview.Show(rule.PreviewBody(_stored, _firstSeed, _guideMin, NeedsResave, _channelId), rule.CountBody(), saved, _firstPreview);
+        }
+        _firstPreview = false;
     }
 
     private void Raise()

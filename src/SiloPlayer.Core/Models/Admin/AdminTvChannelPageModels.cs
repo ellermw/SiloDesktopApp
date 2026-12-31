@@ -2,6 +2,10 @@ using System.Text.Json.Nodes;
 
 namespace SiloPlayer.Core.Models.Admin;
 
+public sealed record AdminTvChannelOnAir(AdminTvOnAirProgram? Program, int ViewerCount);
+
+public sealed record AdminTvOnAirProgram(string? Id, string? Title, string? Subtitle, DateTimeOffset? StartAt, DateTimeOffset? EndAt);
+
 // Read models of one channel's page (official Silo Server cd3a4e46d, contracts/api/v2/openapi.json). Only the members the page uses are declared;
 // a member a server leaves out stays at its default.
 

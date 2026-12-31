@@ -34,11 +34,21 @@ public sealed partial class AdminTvScheduleApi(SiloApiClient client, TimeProvide
                     AdminTvSourceCollection.IsUsable(row.CollectionType ?? "manual", row.QueryDefinition)))]);
 
     /// <summary>Every library. A rule names one by its number.</summary>
-    public Task<IReadOnlyList<AdminTvScheduleLibrary>> LibrariesAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
-        KeptAsync<IReadOnlyList<AdminTvScheduleLibrary>>(lease, "libraries", ListFresh, false, async () =>
-            [.. (await ListAsync<LibraryRow>(lease, "/api/v2/libraries", ct).ConfigureAwait(false))
-                .Select(row => (Known: int.TryParse(row.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var id), Id: id, Row: row))
-                .Where(row => row.Known).Select(row => new AdminTvScheduleLibrary(row.Id, row.Row.Name ?? "", row.Row.Type ?? ""))]);
+    public Task<IReadOnlyList<AdminTvScheduleLibrary>> LibrariesAsync(MonitorAuthorityLease lease, CancellationToken ct = default, bool again = false) =>
+        KeptAsync<IReadOnlyList<AdminTvScheduleLibrary>>(lease, "libraries", ListFresh, again, async () =>
+        {
+            var page = await client.AdminTvChannelsSendAsync<LibraryList>(lease, HttpMethod.Get, "/api/v2/libraries", ct: ct).ConfigureAwait(false);
+            if (page.Items is not { } items || page.Page is { HasMore: true })
+                throw new InvalidDataException("The library list was not complete.");
+            var libraries = new List<AdminTvScheduleLibrary>(items.Count);
+            foreach (var row in items)
+            {
+                if (!int.TryParse(row?.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+                    throw new InvalidDataException("The library list came without a library id.");
+                libraries.Add(new(id, row!.Name ?? "", row.Type ?? ""));
+            }
+            return libraries;
+        });
 
     /// <summary>Shows by name. The server finds one by most of a word, not by its first letters.</summary>
     public Task<IReadOnlyList<AdminTvShowHit>> ShowsAsync(MonitorAuthorityLease lease, string search, CancellationToken ct = default) =>
@@ -94,6 +104,8 @@ public sealed partial class AdminTvScheduleApi(SiloApiClient client, TimeProvide
         public JsonElement? QueryDefinition { get; init; }
         public JsonElement? SourceConfig { get; init; }
     }
+
+    private sealed record LibraryList(IReadOnlyList<LibraryRow?>? Items, ApiPageInfo? Page);
 
     private sealed record LibraryRow
     {

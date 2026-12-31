@@ -18,6 +18,135 @@ public sealed class AdminTvChannelPageControllerTests
     private static Server Existing(string json = "{}") => new(Server.Record(json));
     private static string[] Bodies(Server server, string op) => [.. server.Of(op).Select(call => call.Body!.ToJsonString())];
     private static string[] Said(AdminTvChannelBench bench) => [.. bench.Toasts.Select(toast => toast.Message)];
+    private const string OnAir = """{"program":{"id":"slot-42","title":"Night Harbor","subtitle":"Pilot","start_at":"2026-01-01T00:00:00Z","end_at":"2026-01-01T02:00:00Z"},"viewer_count":2}""";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AChangedScheduleWritesOnlyAfterAnExplicitOnAirChoice(bool replace)
+    {
+        var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
+        server.Answers[Server.OnAir] = () => AdminTvServer.Json(JsonNode.Parse(OnAir)!.AsObject());
+        server.RuleWarnings = replace ? ["on_air_kept"] : [];
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync("7");
+            var page = bench.Page;
+            bench.Schedule!.Choose(OtherRule);
+            await page.SaveAsync();
+            Assert.Empty(server.Writes);
+            Assert.Equal(("slot-42", "Night Harbor", "Pilot", 2),
+                (page.OnAir?.Program?.Id, page.OnAir?.Program?.Title, page.OnAir?.Program?.Subtitle, page.OnAir?.ViewerCount));
+            Assert.False(page.CanSave);
+            page.CloseOnAir();
+            Assert.True(page.IsDirty);
+            Assert.Empty(server.Writes);
+            await page.SaveAsync();
+            await page.ConfirmOnAirAsync(replace);
+            var put = Assert.Single(server.Of(Server.Rule));
+            Assert.Equal("\"c1\"", put.IfMatch);
+            Assert.Equal(replace, put.Body!.ContainsKey("replace_program_id"));
+            if (replace)
+            {
+                Assert.Equal("slot-42", put.Body["replace_program_id"]!.GetValue<string>());
+                Assert.Equal(["The program that’s on now wasn’t replaced. It plays to its end."], page.Warnings);
+            }
+            Assert.Equal("added", put.Body["ordering"]!.GetValue<string>());
+            Assert.Null(page.OnAir);
+        }, withSchedule: true);
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(404)]
+    [InlineData(405)]
+    [InlineData(501)]
+    [InlineData(503)]
+    public void AnUnavailableOnAirProgramKeepsTheNormalRuleWrite(int status)
+    {
+        var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
+        if (status == 200) server.Answers[Server.OnAir] = () => AdminTvServer.Json(new() { ["viewer_count"] = 0 });
+        else server.Refuse(Server.OnAir, status, "unavailable", "No program was read.");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync("7");
+            bench.Schedule!.Choose(OtherRule);
+            await bench.Page.SaveAsync();
+            Assert.Null(bench.Page.OnAir);
+            Assert.Single(server.Of(Server.OnAir));
+            Assert.False(Assert.Single(server.Of(Server.Rule)).Body!.ContainsKey("replace_program_id"));
+        }, withSchedule: true);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ChannelsThatWontStayOnSaveWithoutAnOnAirLookup(bool enabled, bool staysOn)
+    {
+        var server = Existing($$"""{"enabled":{{(enabled ? "true" : "false")}},"schedule_rule":{{StoredRule}}}""");
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync("7");
+            bench.Schedule!.Choose(OtherRule);
+            bench.Page.SetEnabled(staysOn);
+            await bench.Page.SaveAsync();
+            Assert.Empty(server.Of(Server.OnAir));
+            Assert.False(Assert.Single(server.Of(Server.Rule)).Body!.ContainsKey("replace_program_id"));
+        }, withSchedule: true);
+    }
+
+    [Fact]
+    public void GoneLibrariesBlockOnlyTheChangedRuleAndAreRecheckedWhenTheQuestionIsAnswered()
+    {
+        var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
+        server.Answers[Server.OnAir] = () => AdminTvServer.Json(JsonNode.Parse(OnAir)!.AsObject());
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync("7");
+            var page = bench.Page;
+            var schedule = bench.Schedule!;
+            schedule.AllLibrariesGone = true;
+            page.SetName("Harbor Nights");
+            await page.SaveAsync();
+            Assert.Equal([Server.Patch], server.Writes);
+            schedule.Choose(OtherRule);
+            await page.SaveAsync();
+            Assert.Equal(AdminTvChannelFocus.Libraries, bench.Focused.Last());
+            Assert.Empty(server.Of(Server.OnAir));
+            schedule.AllLibrariesGone = false;
+            await page.SaveAsync();
+            Assert.NotNull(page.OnAir);
+            schedule.AllLibrariesGone = true;
+            await page.ConfirmOnAirAsync(replace: true);
+            Assert.Equal(AdminTvChannelFocus.Libraries, bench.Focused.Last());
+            Assert.Null(page.OnAir);
+            Assert.Equal([Server.Patch], server.Writes);
+        }, withSchedule: true);
+    }
+
+    [Fact]
+    public void LeavingDuringTheLookupCannotWriteTheSchedule()
+    {
+        var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
+        var held = new TaskCompletionSource();
+        server.Held[Server.OnAir] = held.Task;
+        server.Answers[Server.OnAir] = () => AdminTvServer.Json(JsonNode.Parse(OnAir)!.AsObject());
+        Run(server, async bench =>
+        {
+            await bench.OpenAsync("7");
+            bench.Schedule!.Choose(OtherRule);
+            var save = bench.Page.SaveAsync();
+            await AdminTvChannelBench.UntilAsync(() => server.Of(Server.OnAir).Any(), "the on-air lookup");
+            await bench.Page.SaveAsync();
+            bench.Page.Suspend();
+            held.SetResult();
+            await save;
+            Assert.Single(server.Of(Server.OnAir));
+            Assert.Empty(server.Writes);
+            Assert.Null(bench.Page.OnAir);
+        }, withSchedule: true);
+    }
 
     // --- Opening ----------------------------------------------------------------------
 

@@ -754,6 +754,50 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await Until(() => left.Disposed, "the section to end with the page");
             }));
 
+            await Step("an explicit choice for the program on air", () => WithAsync(scheduled, async () =>
+            {
+                await OpenAsync("7");
+                server.OnAir = JsonNode.Parse("""
+                    {"program":{"id":"air-42","title":"The Lighthouse Keeper's Daughter and Other Stories","subtitle":"Pilot",
+                    "start_at":"2026-12-24T18:00:00Z","end_at":"2026-12-24T20:15:00Z"},"viewer_count":2}
+                    """)!.AsObject();
+                var count = server.Writes.Count;
+                Section.Choose(rule);
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                var dialog = await DialogAsync(root, "TvChannelPageOnAirDialog");
+                Button Answer(string action) => Find<Button>(dialog, "TvChannelPageOnAir" + action)!;
+                Check(Section.Busy && server.Writes.Count == count && Answer("Cancel").FocusState != FocusState.Unfocused,
+                    "the on-air dialog waits for a choice with focus on Cancel");
+                Check(Texts(dialog).Any(text => text.Contains("The Lighthouse Keeper's Daughter")) &&
+                    Texts(dialog).Any(text => text.Contains("all 2 current viewers")), "the dialog names the program and the viewers");
+                await CaptureAsync(Ground(dialog), "channel-page-on-air-1440.png");
+                await Click(Answer("Cancel"), reveal: false);
+                await Until(() => OpenDialog(root) == null && !Controller().IsBusy, "the on-air question closes");
+                Check(Controller().IsDirty && server.Writes.Count == count, "cancel keeps the edit and sends no write");
+
+                await SizeAsync(420);
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                dialog = await DialogAsync(root, "TvChannelPageOnAirDialog");
+                await CaptureAsync(Ground(dialog), "channel-page-on-air-420.png");
+                await Click(Answer("Keep"), reveal: false);
+                await Until(() => OpenDialog(root) == null && !Controller().IsBusy && !Controller().IsDirty, "the normal save settles");
+                Check(server.Writes.Count == count + 1 && server.Writes.Last().Body is { } keep && !keep.ContainsKey("replace_program_id"),
+                    "Let it finish sends the ordinary schedule body");
+
+                Section.Choose(rule.Replace("s2", "s3"));
+                server.Warnings = ["on_air_kept"];
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                dialog = await DialogAsync(root, "TvChannelPageOnAirDialog");
+                await Click(Answer("Replace"), reveal: false);
+                await Until(() => IsShown(Find<Border>(page, "TvChannelPageWarnings")) && !Controller().IsBusy, "the on-air warning");
+                Check(server.Writes.Count == count + 2 && (string?)server.Writes.Last().Body?["replace_program_id"] == "air-42",
+                    "only Replace sends the confirmed program id");
+                Check(Texts(page).Any(text => text.Contains("It plays to its end.")), "the server's on-air warning reaches the page");
+                await CaptureAsync(Get<Border>("TvChannelPageWarnings"), "channel-page-on-air-kept-420.png");
+                await SizeAsync(1440);
+                await CaptureAsync(Get<Border>("TvChannelPageWarnings"), "channel-page-on-air-kept-1440.png");
+            }));
+
             await Step("a new channel from a template, with its schedule", () => WithAsync(scheduled, async () =>
             {
                 await OpenAsync("new");

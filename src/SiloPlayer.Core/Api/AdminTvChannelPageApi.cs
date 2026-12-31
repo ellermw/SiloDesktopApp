@@ -27,6 +27,9 @@ public sealed class AdminTvChannelPageApi(SiloApiClient client)
     public async Task<AdminTvHeldChannel> ReadAsync(MonitorAuthorityLease lease, string id, CancellationToken ct = default) =>
         Held(id, await client.AdminTvChannelPageSendAsync<AdminTvChannelRecord>(lease, HttpMethod.Get, Channel(id), ct: ct).ConfigureAwait(false));
 
+    public async Task<AdminTvChannelOnAir> OnAirAsync(MonitorAuthorityLease lease, string id) =>
+        (await client.AdminTvChannelPageSendAsync<AdminTvChannelOnAir>(lease, HttpMethod.Get, Channel(id) + "/on-air", seconds: 5).ConfigureAwait(false)).Body;
+
     // Include disabled channels. A name is not an identity: show candidates, never adopt one automatically.
     internal async Task<AdminTvListPage> FindCreatedAsync(MonitorAuthorityLease lease, string name)
     {
