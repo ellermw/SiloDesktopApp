@@ -44,7 +44,7 @@ public static partial class AdminTvScheduleText
         ["builder.how.everythingHelp"] = "Any movie or episode can come next.",
         ["builder.how.fixedOrder"] = "This channel repeats one order until your next schedule change.",
         ["builder.how.freshOrder"] = "The order changes each time through.",
-        ["builder.how.help"] = "What’s on now still plays to its end after a change.",
+        ["builder.how.help"] = "What’s on now plays to its end unless you replace it when you save.",
         ["builder.how.moviesOnlyHelp"] = "Any movie can come next.",
         ["builder.how.oneShowHelp"] = "After the last episode, the show starts over.",
         ["builder.how.perTurn"] = "Episodes per turn",
