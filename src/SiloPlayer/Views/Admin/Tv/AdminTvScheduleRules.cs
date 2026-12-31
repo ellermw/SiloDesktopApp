@@ -27,7 +27,7 @@ internal sealed class AdminTvScheduleRules
     private readonly TextBlock _help = Kit.Text("", 13, muted: true);
     private readonly AdminTvSelect _scope, _match;
     private readonly AdminTvScheduleMenu _libraries;
-    private readonly Border _libraryNotice;
+    private readonly Grid _libraryNotice;
     private readonly AdminTvReservedText _libraryNoticeText;
     private readonly LogsWrapPanel _what = Line(), _that = Line();
     // The words before, between and after the controls.
@@ -42,13 +42,21 @@ internal sealed class AdminTvScheduleRules
     internal AdminTvScheduleRules(Section section, AdminTvScheduleApi api, MonitorAuthorityLease owner, AdminTvScheduleTouch touch)
     {
         _section = section;
-        _help.LineHeight = 20;
-        Root.Children.Add(new StackPanel { Spacing = 2, Children = { AdminTvScheduleUi.Heading(Text.T("builder.what.filters"), 14, AutomationHeadingLevel.Level3), _help } });
-        _libraryNoticeText = new(Kit.Polite(Kit.Named(Kit.Text(""), "TvScheduleUnavailableLibraries")));
+        // A missing selection replaces the normal rules hint in place. Both states
+        // are measured together so a late library read cannot move the controls.
+        Kit.Named(_help, "TvScheduleRulesHelp");
+        var warning = Kit.Polite(Kit.Named(Kit.Text("", 13), "TvScheduleUnavailableLibraries"));
+        warning.Foreground = AdminMonitorUi.Brush("WarningLabelBrush");
+        _libraryNoticeText = new(warning);
         _libraryNoticeText.Reserve([Text.T("builder.plays.librariesGone"), Text.T("builder.plays.someLibrariesGone")]);
-        _libraryNotice = Kit.Warning("triangle-alert", _libraryNoticeText);
-        _libraryNotice.IsHitTestVisible = false;
-        Root.Children.Add(_libraryNotice);
+        var mark = Kit.Icon("triangle-alert", 16, warning.Foreground);
+        mark.VerticalAlignment = VerticalAlignment.Top;
+        mark.Margin = new(0, 2, 0, 0);
+        _libraryNoticeText.Margin = new(24, 0, 0, 0);
+        mark.HorizontalAlignment = HorizontalAlignment.Left;
+        _libraryNotice = new Grid { IsHitTestVisible = false, Children = { mark, _libraryNoticeText } };
+        var hint = new Grid { Children = { _help, _libraryNotice } };
+        Root.Children.Add(new StackPanel { Spacing = 2, Children = { AdminTvScheduleUi.Heading(Text.T("builder.what.filters"), 14, AutomationHeadingLevel.Level3), hint } });
 
         _scope = Inline("TvScheduleScope", Rules("kindOfTitles", "Kind of titles"), touch);
         _scope.Chosen += value => Change(query => query.MediaScope = value);
@@ -111,12 +119,12 @@ internal sealed class AdminTvScheduleRules
             _editor.Load(_section.CopyFilter());
         }
         _editor.SetChannelScope(_section.Rule.Scope);
-        Kit.SetText(_help, _section.RulesHelp);
         DrawSentence();
         _scope.Set([.. Scopes.Select(scope => (scope.Value, Rules(scope.Key, scope.English)))], _section.Rule.Scope);
         if (filter.Groups.Count > 0) _match.Set([("all", Rules("matchAll", "all")), ("any", Rules("matchAny", "any"))], filter.Groups[0].Match == "any" ? "any" : "all");
         var libraries = Summary(filter.LibraryIds);
         var gone = _section.GoneLibraries.Count;
+        Kit.SetText(_help, gone == 0 ? _section.RulesHelp : "");
         _libraryNoticeText.Say(gone == 0 ? "" : Text.T(_section.AllLibrariesGone ? "builder.plays.librariesGone" : "builder.plays.someLibrariesGone"));
         Kit.Show(_libraryNotice, filter.LibraryIds.Count > 0);
         _libraryNotice.Opacity = gone == 0 ? 0 : 1;

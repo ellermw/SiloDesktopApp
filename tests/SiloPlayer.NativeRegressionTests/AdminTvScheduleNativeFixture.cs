@@ -392,6 +392,8 @@ internal static partial class AdminTvScheduleNativeFixture
                 Check(Box(",2011").IsLoaded && Box("2000").IsLoaded, "the two endpoints keep their own text");
                 page.Call("Discard");
                 await Until(() => !page.Is("Dirty") && !IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished")), "discard restores both numbers");
+                await Until(() => Tree(Get<FrameworkElement>("TvScheduleRules")).OfType<TextBox>()
+                    .Count(box => box.IsLoaded && box.Text is "1990" or "2009") == 2, "both restored year fields are loaded");
                 Check(JsonNode.DeepEquals(original, SavedFilter()) && Box("1990").IsLoaded && Box("2009").IsLoaded, "the stored values are back on screen and in the body");
             });
 
@@ -680,6 +682,12 @@ internal static partial class AdminTvScheduleNativeFixture
                         await ToggleAsync(root, "TvScheduleLibraries_unavailable");
                         await Until(() => !IsShown(notice), "the unavailable group is cleared");
                         Check(Body().Contains("\"library_ids\":[\"1\"]"), "clearing the unavailable group keeps the chosen library");
+                        ClosePopups();
+                        var help = Get<TextBlock>("TvScheduleRulesHelp");
+                        await Until(() => IsShown(help) && help.Text.Length > 0 && help.ActualHeight > 0, "the rules hint is restored");
+                        var gap = Bounds(Get<FrameworkElement>("TvScheduleSentence"), body).Top - Bounds(help, body).Bottom;
+                        Check(gap >= 0 && gap <= 36, "a healthy selection leaves no empty warning row");
+                        await CaptureAsync(root, $"schedule-library-restored-{width}.png");
                     }
                     finally
                     {
