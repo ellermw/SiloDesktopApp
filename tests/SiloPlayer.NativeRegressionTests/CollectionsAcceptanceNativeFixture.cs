@@ -57,6 +57,7 @@ internal static class CollectionsAcceptanceNativeFixture
             await Task.Delay(160);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-selection")
             {
+                frame.RequestedTheme = ElementTheme.Dark;
                 foreach (var width in new[] { 1440, 460 }) await LibrarySelectionAsync(frame, window, wire, width);
                 return;
             }
