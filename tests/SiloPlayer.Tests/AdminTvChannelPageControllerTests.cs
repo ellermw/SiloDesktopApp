@@ -35,7 +35,7 @@ public sealed class AdminTvChannelPageControllerTests
             bench.Schedule!.Choose(OtherRule);
             await page.SaveAsync();
             Assert.Empty(server.Writes);
-            Assert.Equal(("slot-42", "Night Harbor", "Pilot", 2),
+            Assert.Equal(("slot-42", "Night Harbor", "Pilot", (int?)2),
                 (page.OnAir?.Program?.Id, page.OnAir?.Program?.Title, page.OnAir?.Program?.Subtitle, page.OnAir?.ViewerCount));
             Assert.False(page.CanSave);
             page.CloseOnAir();
@@ -57,15 +57,21 @@ public sealed class AdminTvChannelPageControllerTests
     }
 
     [Theory]
-    [InlineData(200)]
-    [InlineData(404)]
-    [InlineData(405)]
-    [InlineData(501)]
-    [InlineData(503)]
-    public void AnUnavailableOnAirProgramKeepsTheNormalRuleWrite(int status)
+    [InlineData(200, false)]
+    [InlineData(200, true)]
+    [InlineData(404, false)]
+    [InlineData(405, false)]
+    [InlineData(501, false)]
+    [InlineData(503, false)]
+    public void AnUnavailableOnAirProgramKeepsTheNormalRuleWrite(int status, bool programWithoutCount)
     {
         var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
-        if (status == 200) server.Answers[Server.OnAir] = () => AdminTvServer.Json(new() { ["viewer_count"] = 0 });
+        if (status == 200)
+        {
+            var body = JsonNode.Parse(OnAir)!.AsObject();
+            body.Remove(programWithoutCount ? "viewer_count" : "program");
+            server.Answers[Server.OnAir] = () => AdminTvServer.Json(body);
+        }
         else server.Refuse(Server.OnAir, status, "unavailable", "No program was read.");
         Run(server, async bench =>
         {

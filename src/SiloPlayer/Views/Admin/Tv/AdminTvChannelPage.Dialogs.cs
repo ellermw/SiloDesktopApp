@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -145,13 +144,16 @@ public sealed partial class AdminTvChannelPage
     {
         const string id = "TvChannelPageOnAir";
         var now = controller.OnAir!;
-        var zone = App.Services.GetService<LivePageSettings>()?.Known ?? LivePageSettingsValues.None;
-        var time = new LiveTimeText(zone.Zone, App.Services.GetService<SettingsService>()?.Load().UiTimeFormat);
-        var playing = Kit.Named(Kit.Text(Text.T("builder.onAir.playing", ("title", now.Program!.Title),
-            ("time", time.Time(now.Program.EndAt!.Value))), muted: true), id + "Playing");
-        var viewers = Kit.Named(Kit.Text(now.ViewerCount > 0 ? Text.Counted("builder.onAir.viewers", now.ViewerCount)
+        var program = now.Program!;
+        var end = program.EndAt!.Value;
+        var time = (controller.Schedule as AdminTvChannelPageSchedule)?.Section.FormatTime(end)
+            ?? new LiveTimeText(TvTimeZones.DeviceZone, null).Time(end);
+        var playing = Kit.Named(Kit.Text(Text.T("builder.onAir.playing", ("title", program.Title),
+            ("time", time)), muted: true), id + "Playing");
+        var count = now.ViewerCount.GetValueOrDefault();
+        var viewers = Kit.Named(Kit.Text(count > 0 ? Text.Counted("builder.onAir.viewers", count)
             : Text.T("builder.onAir.noViewers"), muted: true), id + "Viewers");
-        if (now.ViewerCount > 0)
+        if (count > 0)
         {
             viewers.Foreground = Ui.Solid(Ui.Destructive);
             viewers.FontWeight = FontWeights.Medium;

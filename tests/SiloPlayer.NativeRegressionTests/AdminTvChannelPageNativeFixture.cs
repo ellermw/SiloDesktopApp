@@ -778,7 +778,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 Button Answer(string action) => Find<Button>(dialog, "TvChannelPageOnAir" + action)!;
                 Check(Section.Busy && server.Writes.Count == count && Answer("Cancel").FocusState != FocusState.Unfocused,
                     "the on-air dialog waits for a choice with focus on Cancel");
-                Check(Texts(dialog).Any(text => text.Contains("The Lighthouse Keeper's Daughter")) &&
+                Check(Texts(dialog).Any(text => text.Contains("The Lighthouse Keeper's Daughter") && text.Contains("20:15")) &&
                     Texts(dialog).Any(text => text.Contains("all 2 current viewers")), "the dialog names the program and the viewers");
                 await CaptureAsync(Ground(dialog), "channel-page-on-air-1440.png");
                 await Click(Answer("Cancel"), reveal: false);

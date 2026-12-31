@@ -97,6 +97,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                     string[] rules = ["Rules"], none = [];
                     return Activator.CreateInstance(method.ReturnType, !dirty && was != latest ? rules : none, dirty ? rules : none, dirty && was != latest ? rules : none);
                 case "ShowChannel": Told.Add(args![0]!.ToString()!); return null;
+                case "FormatTime": return ((DateTimeOffset)args![0]!).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
                 case "ShowRefusals":
                     Refusals = (IReadOnlyDictionary<string, string>)args![0]!;
                     _refusal.Text = string.Join(" ", Refusals.Values);

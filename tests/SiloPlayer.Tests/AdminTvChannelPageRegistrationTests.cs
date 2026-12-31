@@ -53,7 +53,7 @@ public sealed class AdminTvChannelPageRegistrationTests
         var draft = Members(Read("src/SiloPlayer.Core/Services/Admin/IAdminTvScheduleDraft.cs")).ToArray();
         Assert.True(draft.Length >= 10, string.Join(", ", draft));
         Assert.All(draft, member => Assert.Contains(member, section));
-        Assert.Superset(new HashSet<string> { "Root", "ShowChannel", "FocusStart", "FocusSources", "FocusLibraries" }, section);
+        Assert.Superset(new HashSet<string> { "Root", "ShowChannel", "FormatTime", "FocusStart", "FocusSources", "FocusLibraries" }, section);
     }
 
     /// <summary>A link to a page of another part of the app is drawn only when that page is there.</summary>

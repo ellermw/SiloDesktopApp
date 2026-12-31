@@ -105,6 +105,7 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
     public bool AllLibrariesGone => _section.AllLibrariesGone;
     public bool OrderUnavailable => _section.OrderUnavailable;
     public JsonObject? WriteBody() => _section.WriteBody();
+    public string FormatTime(DateTimeOffset at) => _section.Preview.Times.Time(at);
     public void Adopt(string channelId, JsonObject? storedRule, bool airing) => _section.Adopt(channelId, storedRule, airing);
     public void Discard() => _section.Discard();
     public void ShowRefusals(IReadOnlyDictionary<string, string> refusals) => _section.ShowRefusals(refusals);

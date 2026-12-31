@@ -471,7 +471,7 @@ public sealed partial class AdminTvChannelPageController
         }
         if (!ReferenceEquals(_onAirLookup, lookup) || !owner.IsCurrent) return;
         _onAirLookup = null;
-        if (now?.Program is { Id: { } id, Title: { } title, EndAt: not null }
+        if (now is { ViewerCount: >= 0, Program: { Id: { } id, Title: { } title, EndAt: not null } }
             && !string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(title))
         {
             OnAir = now;

@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 
 namespace SiloPlayer.Core.Models.Admin;
 
-public sealed record AdminTvChannelOnAir(AdminTvOnAirProgram? Program, int ViewerCount);
+public sealed record AdminTvChannelOnAir(AdminTvOnAirProgram? Program, int? ViewerCount);
 
 public sealed record AdminTvOnAirProgram(string? Id, string? Title, string? Subtitle, DateTimeOffset? StartAt, DateTimeOffset? EndAt);
 

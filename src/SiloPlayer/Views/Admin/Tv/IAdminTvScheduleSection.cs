@@ -39,6 +39,7 @@ internal interface IAdminTvScheduleSection : IDisposable
     void Discard();
     AdminTvScheduleRebase Rebase(JsonObject? latestRule, bool airing);
     void ShowChannel(AdminTvScheduleChannel channel);
+    string FormatTime(DateTimeOffset at);
     /// <summary>Refusals of the last save by rule member, without the <c>body.</c> or <c>schedule_rule.</c> prefix.</summary>
     void ShowRefusals(IReadOnlyDictionary<string, string> refusals);
     void SetBusy(bool busy);
