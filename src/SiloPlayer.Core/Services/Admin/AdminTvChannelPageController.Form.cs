@@ -72,6 +72,7 @@ public sealed partial class AdminTvChannelPageController
     }
 
     public bool CanEdit => State == AdminTvChannelPageState.Ready && !IsBusy && !IsDeleted;
+    public bool CanDiscard => CanEdit || _saveLookup != null;
 
     private CancellationTokenSource? _picking;
     public bool PickingImage => _picking != null;
@@ -250,7 +251,7 @@ public sealed partial class AdminTvChannelPageController
     private string _nameError = "", _guideMinError = "";
 
     /// <summary>A write, a reload or the question of who is watching runs: the inputs are off, and leaving waits.</summary>
-    public bool IsBusy => _record?.IsBusy == true || _deciding != null;
+    public bool IsBusy => _record?.IsBusy == true || _deciding != null || _saveLookup != null || OnAir != null;
     public bool HasConflict => _record?.HasConflict == true;
     public string ConflictText => Text.T(_unread switch
     {
@@ -354,6 +355,7 @@ public sealed partial class AdminTvChannelPageController
             if (Logo.IsTooLarge) return new(Text.T("channels.logo.tooLarge"), AdminTvChannelFocus.Logo);
             if (ScreenImage.IsTooLarge) return new(Text.T("channels.logo.tooLarge"), AdminTvChannelFocus.ScreenLogo);
             if (RuleEmptied) return new(Text.T("builder.save.cannot"), AdminTvChannelFocus.Sources);
+            if (Schedule is { Dirty: true, AllLibrariesGone: true }) return new(Text.T("builder.save.needsLibrary"), AdminTvChannelFocus.Libraries);
             if (Schedule is { Dirty: true, OrderUnavailable: true }) return new(Text.T("builder.save.cannotOrder"), AdminTvChannelFocus.Sources);
             return null;
         }
@@ -428,6 +430,27 @@ public sealed partial class AdminTvChannelPageController
     public async Task SaveAsync()
     {
         if (State != AdminTvChannelPageState.Ready || !CanSave || Owner is not { IsCurrent: true }) return;
+        if (!await CheckSaveAsync()) return;
+        if (IsLive) await SaveLiveAsync();
+        else if (Channel is { Enabled: true } channel && Details.Enabled
+            && Schedule is { Dirty: true, SelectsNothing: false } schedule && schedule.WriteBody() != null)
+            await AskOnAirAsync(channel.Id);
+        else await WriteAsync();
+    }
+
+    private async Task<bool> CheckSaveAsync()
+    {
+        // Discard cancels this save, not the section's read. A failed read confirms no deletions.
+        while (Schedule is { Dirty: true, PendingLibraries: { } pending })
+        {
+            if (Owner is not { IsCurrent: true } owner) return false;
+            using var lookup = _saveLookup = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
+            Raise();
+            try { await pending.WaitAsync(lookup.Token); }
+            catch (OperationCanceledException) when (lookup.IsCancellationRequested) { return false; }
+            if (!ReferenceEquals(_saveLookup, lookup) || !owner.IsCurrent) return false;
+            _saveLookup = null;
+        }
         if (Blocked is { } blocked)
         {
             if (blocked.Focus == AdminTvChannelFocus.Name && !MissingSourceName) _nameError = blocked.Text;
@@ -435,13 +458,54 @@ public sealed partial class AdminTvChannelPageController
                 _guideMinError = Text.T("channels.guideMin.range", ("max", AdminText.FormatNumber(AdminTvChannelDraft.GuideMinMax)));
             Raise();
             FocusAsked?.Invoke(blocked.Focus);
-            return;
+            return false;
         }
-        if (IsLive) await SaveLiveAsync();
-        else await WriteAsync();
+        return true;
     }
 
-    private async Task WriteAsync()
+    private CancellationTokenSource? _saveLookup;
+    public AdminTvChannelOnAir? OnAir { get; private set; }
+
+    private async Task AskOnAirAsync(string channelId)
+    {
+        if (Owner is not { IsCurrent: true } owner) return;
+        using var lookup = _saveLookup = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
+        Raise();
+        AdminTvChannelOnAir? now = null;
+        try
+        {
+            now = await _api.OnAirAsync(owner, channelId, lookup.Token);
+        }
+        catch (Exception)
+        {
+            // An older server, or an unavailable read: the usual write lets it finish.
+        }
+        if (!ReferenceEquals(_saveLookup, lookup) || !owner.IsCurrent) return;
+        _saveLookup = null;
+        if (now is { ViewerCount: >= 0, Program: { Id: { } id, Title: { } title, EndAt: not null } }
+            && !string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(title))
+        {
+            OnAir = now;
+            Raise();
+        }
+        else if (await CheckSaveAsync()) await WriteAsync();
+    }
+
+    public void CloseOnAir()
+    {
+        if (OnAir == null) return;
+        OnAir = null;
+        Raise();
+    }
+
+    public async Task ConfirmOnAirAsync(bool replace)
+    {
+        if (OnAir?.Program is not { } program || Owner is not { IsCurrent: true }) return;
+        OnAir = null;
+        if (await CheckSaveAsync()) await WriteAsync(replace ? program.Id : null);
+    }
+
+    private async Task WriteAsync(string? replaceProgramId = null)
     {
         if (_record is not { } record) return;
         var (creates, live) = (Channel == null, IsLive);
@@ -455,7 +519,11 @@ public sealed partial class AdminTvChannelPageController
             if (_chosen.Count > 0) body["collection_ids"] = AdminTvChannelDraft.Ids(_chosen);
             plan = plan with { Create = body };
         }
-        else plan = plan with { Patch = Patch, Rule = rule, Collections = MembershipChange };
+        else
+        {
+            if (rule != null && replaceProgramId != null) rule["replace_program_id"] = replaceProgramId;
+            plan = plan with { Patch = Patch, Rule = rule, Collections = MembershipChange };
+        }
 
         AdminTvHeldChannel? saved = null;
         MonitorAuthorityLease? lease = null;
@@ -644,7 +712,8 @@ public sealed partial class AdminTvChannelPageController
     /// <summary>Takes an existing channel back to what is saved. The page of a new one is left in place of this.</summary>
     public void Discard()
     {
-        if (!CanEdit || Channel is not { } channel) return;
+        if (!CanDiscard || Channel is not { } channel) return;
+        Cancel(ref _saveLookup);
         Cancel(ref _picking);
         ResetTo(channel);
         Schedule?.Discard();

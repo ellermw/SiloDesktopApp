@@ -9,7 +9,7 @@ namespace SiloPlayer.Core.Services.Admin;
 public enum AdminTvChannelPageState { Loading, NotFound, Failed, Ready }
 
 /// <summary>Where the page puts the keyboard focus.</summary>
-public enum AdminTvChannelFocus { Title, Name, Number, GuideMin, Logo, ScreenLogo, Sources }
+public enum AdminTvChannelFocus { Title, Name, Number, GuideMin, Logo, ScreenLogo, Sources, Libraries }
 
 /// <summary>
 /// The page of one channel (WebUI <c>AdminTvChannelEditor</c>, <c>LiveChannelEditor</c>): a new or an existing virtual channel, or a live one with
@@ -162,6 +162,7 @@ public sealed partial class AdminTvChannelPageController : IDisposable
     {
         Cancel(ref _loading);
         Cancel(ref _numbering);
+        Cancel(ref _saveLookup);
         _collections.Stop();
         _ratings.Stop();
         _station.Stop();
@@ -171,6 +172,7 @@ public sealed partial class AdminTvChannelPageController : IDisposable
         LoadError = "";
         ClearForm();
         ClearOff();
+        OnAir = null;
     }
 
     public void Dispose()

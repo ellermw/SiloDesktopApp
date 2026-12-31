@@ -102,8 +102,11 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
     public bool Dirty => _section.Dirty;
     public bool Touched => _section.Touched;
     public bool SelectsNothing => _section.SelectsNothing;
+    public Task? PendingLibraries => _section.PendingLibraries;
+    public bool AllLibrariesGone => _section.AllLibrariesGone;
     public bool OrderUnavailable => _section.OrderUnavailable;
     public JsonObject? WriteBody() => _section.WriteBody();
+    public string FormatTime(DateTimeOffset at) => _section.Preview.Times.Time(at);
     public void Adopt(string channelId, JsonObject? storedRule, bool airing) => _section.Adopt(channelId, storedRule, airing);
     public void Discard() => _section.Discard();
     public void ShowRefusals(IReadOnlyDictionary<string, string> refusals) => _section.ShowRefusals(refusals);
@@ -143,6 +146,7 @@ internal sealed class AdminTvScheduleSection : IAdminTvScheduleSection
     }
 
     public void FocusSources() => Focus(_sources.Focus);
+    public void FocusLibraries() => Focus(_rules.FocusLibraries);
 
     /// <summary>A control that has only just come can take focus once it is laid out.</summary>
     private bool Focus(Func<bool> focus)

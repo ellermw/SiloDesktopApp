@@ -29,6 +29,8 @@ internal interface IAdminTvScheduleSection : IDisposable
     bool Touched { get; }
     /// <summary>No show, collection, library or finished rule is named: the server refuses such a rule.</summary>
     bool SelectsNothing { get; }
+    Task? PendingLibraries { get; }
+    bool AllLibrariesGone { get; }
     /// <summary>"Collection order" is chosen and the picks no longer allow it.</summary>
     bool OrderUnavailable { get; }
     /// <summary>The body of the rule to store, or null when there is none to send.</summary>
@@ -38,10 +40,12 @@ internal interface IAdminTvScheduleSection : IDisposable
     void Discard();
     AdminTvScheduleRebase Rebase(JsonObject? latestRule, bool airing);
     void ShowChannel(AdminTvScheduleChannel channel);
+    string FormatTime(DateTimeOffset at);
     /// <summary>Refusals of the last save by rule member, without the <c>body.</c> or <c>schedule_rule.</c> prefix.</summary>
     void ShowRefusals(IReadOnlyDictionary<string, string> refusals);
     void SetBusy(bool busy);
     /// <summary>Puts focus on the one value the preset leaves to choose; false when that is the channel's name.</summary>
     bool FocusStart();
     void FocusSources();
+    void FocusLibraries();
 }

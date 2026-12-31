@@ -392,6 +392,8 @@ internal static partial class AdminTvScheduleNativeFixture
                 Check(Box(",2011").IsLoaded && Box("2000").IsLoaded, "the two endpoints keep their own text");
                 page.Call("Discard");
                 await Until(() => !page.Is("Dirty") && !IsShown(Find<FrameworkElement>(root, "TvScheduleUnfinished")), "discard restores both numbers");
+                await Until(() => Tree(Get<FrameworkElement>("TvScheduleRules")).OfType<TextBox>()
+                    .Count(box => box.IsLoaded && box.Text is "1990" or "2009") == 2, "both restored year fields are loaded");
                 Check(JsonNode.DeepEquals(original, SavedFilter()) && Box("1990").IsLoaded && Box("2009").IsLoaded, "the stored values are back on screen and in the body");
             });
 
@@ -624,9 +626,9 @@ internal static partial class AdminTvScheduleNativeFixture
                     Open(Everything);
                     await SettledAsync();
                     await Click(Get<Button>("TvScheduleLibraries"));
-                    await Until(() => PopupTexts(root).Contains("Could not load libraries.") && PopupTexts(root).Contains("#1"), "the selected ids are listed");
-                    await ToggleAsync(root, "TvScheduleLibraries_1");
-                    Check(Body().Contains("\"library_ids\":[\"2\"]"), "an unnamed library can be removed");
+                    await Until(() => PopupTexts(root).Contains("Could not load libraries."), "the library read failed");
+                    Check(!PopupTexts(root).Contains("#1") && !PopupTexts(root).Contains("Deleted or hidden")
+                        && Body().Contains("\"library_ids\":[\"1\",\"2\"]"), "a failed read keeps the selected ids without claiming they are gone");
                     ClosePopups();
                     Open(preset: "library");
                     await SettledListsAsync();
@@ -639,6 +641,78 @@ internal static partial class AdminTvScheduleNativeFixture
                     Check(Body().Contains("\"library_ids\":[\"2\"]"), "a library can be picked after retrying");
                 }
                 finally { server.FailLibraries = false; ClosePopups(); }
+            });
+
+            await Step("confirmed deleted libraries keep the picker and preview usable", async () =>
+            {
+                const string someGone = """{"filter":{"media_scope":"video","library_ids":["1","99"]},"ordering":"shuffle","seed":8}""";
+                const string allGone = """{"filter":{"media_scope":"video","library_ids":["99"]},"ordering":"shuffle","seed":8}""";
+                async Task CaptureWarningAsync(string name)
+                {
+                    var warning = Get<TextBlock>("TvScheduleUnavailableLibraries");
+                    warning.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .6 });
+                    await Until(() => Bounds(warning, root) is var bounds && bounds.Top >= 240 && bounds.Bottom <= root.ActualHeight - 80,
+                        "the warning and library controls are in the viewport");
+                    await CaptureAsync(root, name);
+                }
+                foreach (var width in new[] { 1440, 420 })
+                {
+                    await SizeAsync(width);
+                    var held = server.HoldLibraries = new();
+                    try
+                    {
+                        Open(someGone);
+                        await Until(() => Find<TextBlock>(root, "TvScheduleUnavailableLibraries") is { IsLoaded: true }, "the library warning is mounted");
+                        var notice = Get<TextBlock>("TvScheduleUnavailableLibraries");
+                        await Until(() => notice.IsLoaded && VisualTreeHelper.GetParent(notice) is FrameworkElement { ActualHeight: > 0 }, "room for the library warning");
+                        if (width < 1440) await Click(Get<Button>("TvPreviewFold"));
+                        var places = Places("TvSchedulePreview", "TvScheduleWhat", "TvScheduleSentence");
+                        Check(notice.Text.Length == 0, "a pending library read does not report a deletion");
+                        held.SetResult();
+                        await Until(() => notice.Text.StartsWith("A library this channel"), "the confirmed warning");
+                        await SettledAsync();
+                        await StayedAsync(places, "the confirmed library warning");
+                        Check(Body().Contains("\"library_ids\":[\"1\"]") && LastAsked()?["filter"]?["library_ids"]?.ToJsonString() == """["1"]""",
+                            "save and preview omit the missing library");
+                        await CaptureWarningAsync($"schedule-some-libraries-gone-{width}.png");
+                        await Click(Get<Button>("TvScheduleLibraries"));
+                        await Until(() => PopupTexts(root).Contains("Deleted or hidden"), "the unavailable library group");
+                        Check(PopupTexts(root).Contains("1 unavailable library") && !PopupTexts(root).Contains("#99"), "the picker groups the unavailable ids without fake names");
+                        await CapturePopupAsync(root, $"schedule-library-picker-{width}.png");
+                        await ToggleAsync(root, "TvScheduleLibraries_unavailable");
+                        await Until(() => !IsShown(notice), "the unavailable group is cleared");
+                        Check(Body().Contains("\"library_ids\":[\"1\"]"), "clearing the unavailable group keeps the chosen library");
+                        ClosePopups();
+                        var help = Get<TextBlock>("TvScheduleRulesHelp");
+                        await Until(() => IsShown(help) && help.Text.Length > 0 && help.ActualHeight > 0, "the rules hint is restored");
+                        var gap = Bounds(Get<FrameworkElement>("TvScheduleSentence"), body).Top - Bounds(help, body).Bottom;
+                        Check(gap >= 0 && gap <= 36, "a healthy selection leaves no empty warning row");
+                        await CaptureAsync(root, $"schedule-library-restored-{width}.png");
+                    }
+                    finally
+                    {
+                        held.TrySetResult();
+                        server.HoldLibraries = null;
+                        ClosePopups();
+                    }
+
+                    Open(allGone);
+                    await Until(() => section!.Is("AllLibrariesGone") && IsShown(Find<TextBlock>(root, "TvScheduleUnavailableLibraries")), "all libraries are gone");
+                    Check(section!.Body == null && !LaneShown(), "all gone suppresses preview and the schedule body");
+                    await CaptureWarningAsync($"schedule-all-libraries-gone-{width}.png");
+                    await Click(Get<Button>("TvScheduleLibraries"));
+                    await ToggleAsync(root, "TvScheduleLibraries_2");
+                    if (width < 1440)
+                    {
+                        var fold = Get<Button>("TvPreviewFold");
+                        await Until(() => IsShown(fold), "the preview can expand");
+                        await Click(fold);
+                    }
+                    await CheckPreviewFilterAsync();
+                    Check(!section.Is("AllLibrariesGone") && Body().Contains("\"library_ids\":[\"2\"]"), "picking another library restores a saveable schedule");
+                    ClosePopups();
+                }
+                await SizeAsync(1440);
             });
 
             await Step("what cannot be read, and trying again", async () =>

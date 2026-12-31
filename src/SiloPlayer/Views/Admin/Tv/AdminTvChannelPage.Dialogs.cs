@@ -3,6 +3,8 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Core.Services.Tv;
+using Ui = SiloPlayer.Controls.AdminMonitorUi;
 using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
 using PageUi = SiloPlayer.Views.Admin.Tv.AdminTvChannelPageUi;
 using Presentation = SiloPlayer.Core.Services.Admin.AdminTvChannelsPresentation;
@@ -11,12 +13,11 @@ using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelPageText;
 namespace SiloPlayer.Views.Admin.Tv;
 
 /// <summary>
-/// The page's two questions: before a channel is deleted, and before a live one that someone watches is turned off (WebUI <c>ConfirmDialog</c>,
-/// <c>ChannelsOffConfirm</c>). The controller holds them: a dialog is open exactly while its question is asked, and closing it answers no.
+/// The page's confirmation dialogs. The controller holds each question, and closing the dialog answers no.
 /// </summary>
 public sealed partial class AdminTvChannelPage
 {
-    private enum Question { None, Off, Delete }
+    private enum Question { None, Off, Delete, OnAir }
 
     private sealed class OpenDialog
     {
@@ -34,15 +35,22 @@ public sealed partial class AdminTvChannelPage
     private void SyncDialog()
     {
         if (!_active || _controller is not { } controller || XamlRoot == null || !IsLoaded) return;
-        var asked = controller.AskingOff ? Question.Off : controller.AskingDelete ? Question.Delete : Question.None;
+        var asked = controller.AskingOff ? Question.Off : controller.AskingDelete ? Question.Delete
+            : controller.OnAir != null ? Question.OnAir : Question.None;
         if (_dialog is { } open)
         {
             if (open.Question == asked && !open.Leaving) { open.Follow(); return; }
             if (!open.Leaving) { open.Leaving = true; open.Dialog.Hide(); }
             return; // The next one opens once this one is gone.
         }
-        if (asked == Question.None) return;
-        var dialog = _dialog = asked == Question.Off ? OffDialog(controller) : DeleteDialog(controller);
+        var dialog = _dialog = asked switch
+        {
+            Question.Off => OffDialog(controller),
+            Question.Delete => DeleteDialog(controller),
+            Question.OnAir => OnAirDialog(controller),
+            _ => null,
+        };
+        if (dialog == null) return;
         _ = ShowAsync(dialog);
     }
 
@@ -129,6 +137,52 @@ public sealed partial class AdminTvChannelPage
                 confirm.Style = (Style)Application.Current.Resources[ends ? "DestructiveButtonStyle" : "AccentButtonStyle"];
             },
             Refuse = () => { controller.CloseOff(); return true; },
+        };
+    }
+
+    private OpenDialog OnAirDialog(AdminTvChannelPageController controller)
+    {
+        const string id = "TvChannelPageOnAir";
+        var now = controller.OnAir!;
+        var program = now.Program!;
+        var end = program.EndAt!.Value;
+        var time = (controller.Schedule as AdminTvChannelPageSchedule)?.Section.FormatTime(end)
+            ?? new LiveTimeText(TvTimeZones.DeviceZone, null).Time(end);
+        var playing = Kit.Named(Kit.Text(Text.T("builder.onAir.playing", ("title", program.Title),
+            ("time", time)), muted: true), id + "Playing");
+        var count = now.ViewerCount.GetValueOrDefault();
+        var viewers = Kit.Named(Kit.Text(count > 0 ? Text.Counted("builder.onAir.viewers", count)
+            : Text.T("builder.onAir.noViewers"), muted: true), id + "Viewers");
+        if (count > 0)
+        {
+            viewers.Foreground = Ui.Solid(Ui.Destructive);
+            viewers.FontWeight = FontWeights.Medium;
+        }
+
+        var cancel = Kit.Action(Text.T("common.cancel"), id + "Cancel", height: 36);
+        var replace = Kit.Action(Text.T("builder.onAir.replace"), id + "Replace", style: "DestructiveButtonStyle", height: 36);
+        var keep = Kit.Action(Text.T("builder.onAir.keep"), id + "Keep", style: "AccentButtonStyle", height: 36);
+        cancel.Click += (_, _) => controller.CloseOnAir();
+        replace.Click += (_, _) => _ = controller.ConfirmOnAirAsync(replace: true);
+        keep.Click += (_, _) => _ = controller.ConfirmOnAirAsync(replace: false);
+        var buttons = new LogsWrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 8, 0, 0),
+            Children = { cancel, replace, keep },
+        };
+        var title = Text.T("builder.onAir.title");
+        var heading = Kit.Named(Kit.Text(title, 20), id + "Title");
+        heading.FontWeight = FontWeights.SemiBold;
+        heading.LineHeight = 26;
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
+        var dialog = NewDialog(title, new StackPanel { Spacing = 12, Children = { playing, viewers, buttons } }, id + "Dialog");
+        dialog.Title = heading;
+        AutomationProperties.SetName(dialog, title);
+        dialog.Opened += (_, _) => cancel.Focus(FocusState.Programmatic);
+        return new()
+        {
+            Question = Question.OnAir, Dialog = dialog, Follow = () => { },
+            Refuse = () => { controller.CloseOnAir(); return true; },
         };
     }
 

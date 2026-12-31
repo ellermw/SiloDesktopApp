@@ -326,7 +326,7 @@ internal sealed class AdminTvScheduleCard : RadioButton
 /// <summary>A line of a menu that stays open while its lines are ticked.</summary>
 /// <param name="IsChecked">Null for one that only does something.</param>
 /// <param name="Label">Empty for the line between two parts.</param>
-internal readonly record struct AdminTvScheduleMenuRow(string Key, string Label, bool? IsChecked = null, bool IsEnabled = true);
+internal readonly record struct AdminTvScheduleMenuRow(string Key, string Label, bool? IsChecked = null, bool IsEnabled = true, string? Help = null);
 
 /// <summary>A button that says what is chosen, over a menu of lines to tick (WebUI <c>DropdownMenu</c> with checkbox items).</summary>
 internal sealed class AdminTvScheduleMenu
@@ -439,7 +439,11 @@ internal sealed class AdminTvScheduleMenu
         line.Padding = new(row.IsChecked == null ? 8 : 32, 6, 8, 6);
         line.HorizontalAlignment = line.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         line.UseSystemFocusVisuals = true;
-        line.Content = Kit.Text(row.Label, wrap: false).Foreign();
+        var label = Kit.Text(row.Label, wrap: false).Foreign();
+        line.Content = row.Help is { } help
+            ? new StackPanel { Children = { label, Kit.Text(help, 12, muted: true) } }
+            : label;
+        if (row.Help != null) AutomationProperties.SetHelpText(line, row.Help);
         AutomationProperties.SetAutomationId(line, AutomationProperties.GetAutomationId(Button) + "_" + row.Key);
         var key = row.Key;
         line.Click += (_, _) =>
@@ -455,6 +459,7 @@ internal sealed class AdminTvScheduleMenu
     {
         if (_views[row.Key] is not ButtonBase line) return;
         if (line.Content is TextBlock text) Kit.SetText(text, row.Label);
+        if (line.Content is StackPanel { Children: [TextBlock label, ..] }) Kit.SetText(label, row.Label);
         if (AutomationProperties.GetName(line) != row.Label) AutomationProperties.SetName(line, row.Label);
         if (line.IsEnabled != row.IsEnabled) line.IsEnabled = row.IsEnabled;
         if (line is ToggleButton tick && tick.IsChecked != row.IsChecked) tick.IsChecked = row.IsChecked;

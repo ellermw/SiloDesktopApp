@@ -79,6 +79,8 @@ internal static partial class AdminTvChannelPageNativeFixture
                 case "get_Dirty": return _draft != _stored;
                 case "get_Touched": return _draft != null;
                 case "get_SelectsNothing": return _draft == null;
+                case "get_PendingLibraries": return null;
+                case "get_AllLibrariesGone": return false;
                 case "get_OrderUnavailable": return false;
                 case "WriteBody": return _draft == null ? null : JsonNode.Parse(_draft)!.AsObject();
                 case "Adopt":
@@ -96,6 +98,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                     string[] rules = ["Rules"], none = [];
                     return Activator.CreateInstance(method.ReturnType, !dirty && was != latest ? rules : none, dirty ? rules : none, dirty && was != latest ? rules : none);
                 case "ShowChannel": Told.Add(args![0]!.ToString()!); return null;
+                case "FormatTime": return ((DateTimeOffset)args![0]!).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
                 case "ShowRefusals":
                     Refusals = (IReadOnlyDictionary<string, string>)args![0]!;
                     _refusal.Text = string.Join(" ", Refusals.Values);
@@ -103,7 +106,8 @@ internal static partial class AdminTvChannelPageNativeFixture
                 case "SetBusy": Busy = (bool)args![0]!; _picks.IsEnabled = !Busy; return null;
                 // Only the genre is left to choose by its preset; without one the page starts at the name.
                 case "FocusStart": return Preset == "genre" && _picks.Focus(FocusState.Keyboard);
-                case "FocusSources": _picks.Focus(FocusState.Keyboard); return null;
+                case "FocusSources":
+                case "FocusLibraries": _picks.Focus(FocusState.Keyboard); return null;
                 case "Dispose": Disposed = true; return null;
                 default: throw new NotSupportedException(method.Name);
             }

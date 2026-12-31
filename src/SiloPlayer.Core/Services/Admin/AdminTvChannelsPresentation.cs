@@ -138,6 +138,7 @@ public static partial class AdminTvChannelsPresentation
         "selector_truncated" => "selectorTruncated",
         "schedule_capped" => "scheduleCapped",
         "schedule_not_built" => "scheduleNotBuilt",
+        "on_air_kept" => "onAirKept",
         _ => null,
     }).OfType<string>().Select(key => Text.T("warning." + key))];
 
