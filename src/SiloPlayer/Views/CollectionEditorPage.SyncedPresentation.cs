@@ -276,9 +276,7 @@ public sealed partial class CollectionEditorPage
     private void UpdateSyncedMatchLabel()
     {
         var ids = ViewModel.SelectedLibraryIds;
-        var first = ids.Count > 0 ? ViewModel.AvailableLibraries.FirstOrDefault(l => l.Id == ids[0])?.Name ?? "1 library" : "";
-        var label = ids.Count == 0 ? CollectionText.Get("web.collections.copy.allMyLibraries", "All my libraries") : ids.Count == 1 ? first
-            : $"{first} +" + CollectionText.Get("web.collections.copy.moreNames", $"{ids.Count - 1} more", ("count", ids.Count - 1), ("count_text", CollectionText.Number(ids.Count - 1)));
+        var label = LibrarySelection.Summary(ids, ViewModel.AvailableLibraries, CollectionText.Get("web.collections.copy.allMyLibraries", "All my libraries"));
         var matchInto = CollectionText.Get("web.collections.syncedList.matchInto", "Match into");
         _syncedMatchButton.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = {
             new TextBlock { Text = matchInto, FontSize = 14.5, FontWeight = FontWeights.SemiBold }, new TextBlock { Text = label, FontSize = 14 }, WebUiIcon.Create("chevron-down", 14)

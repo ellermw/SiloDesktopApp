@@ -74,6 +74,11 @@ public sealed partial class CollectionEditorPage
             var all = CollectionText.KeyedContent(new CheckBox { Content = "All my libraries", IsChecked = ViewModel.RuleDefinition.LibraryIds.Count == 0 }, "web.collections.copy.allMyLibraries");
             all.Checked += (_, _) => { if (_settingSmartFields) return; ViewModel.RuleDefinition.LibraryIds.Clear(); SyncSmartLibraries(); PopulateSmartFields(); };
             _smartLibraries.Children.Add(all);
+            LibrarySelection.AddUnavailable(_smartLibraries, ViewModel.RuleDefinition.LibraryIds, ViewModel.AvailableLibraries, () =>
+            {
+                _settingSmartFields = true; all.IsChecked = ViewModel.RuleDefinition.LibraryIds.Count == 0; _settingSmartFields = false;
+                SyncSmartLibraries();
+            });
             foreach (var library in ViewModel.AvailableLibraries)
             {
                 var box = new CheckBox { Content = library.Name, IsChecked = ViewModel.RuleDefinition.LibraryIds.Contains(library.Id) };
@@ -95,8 +100,7 @@ public sealed partial class CollectionEditorPage
     private void UpdateSmartLibraryLabel()
     {
         var ids = ViewModel.RuleDefinition.LibraryIds;
-        var names = ViewModel.AvailableLibraries.Where(l => ids.Contains(l.Id)).Select(l => l.Name).ToArray();
-        var label = ids.Count == 0 ? CollectionText.Get("web.collections.copy.allMyLibrariesInSentence", "all my libraries") : names.Length == 1 && ids.Count == 1 ? names[0] : $"{CollectionText.Number(ids.Count)} libraries";
+        var label = LibrarySelection.Summary(ids, ViewModel.AvailableLibraries, CollectionText.Get("web.collections.copy.allMyLibrariesInSentence", "all my libraries"));
         _smartLibraryPicker.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = label, FontSize = 14 }, WebUiIcon.Create("chevron-down", 14) } };
         AutomationProperties.SetName(_smartLibraryPicker, CollectionText.Get("web.collections.copy.fieldLibraries", "Libraries") + ": " + label);
     }

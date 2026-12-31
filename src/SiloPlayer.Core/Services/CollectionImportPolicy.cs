@@ -4,6 +4,10 @@ namespace SiloPlayer.Core.Services;
 
 public static class CollectionImportPolicy
 {
+    public static bool FitsLibrary(string? mediaKind, string? libraryType) =>
+        mediaKind is not ("movie" or "tv") || string.IsNullOrEmpty(libraryType) || libraryType == "mixed"
+        || libraryType == (mediaKind == "tv" ? "series" : "movies");
+
     public static bool CanCreateTemplate(CollectionCapabilitiesResponse capabilities, CollectionTemplate template)
         => !template.RequiresProfile && template.Source is "mdblist" or "tmdb" or "tmdb_list" && CanCreate(capabilities, template.Source);
     public static bool CanCreate(CollectionCapabilitiesResponse capabilities, string source)

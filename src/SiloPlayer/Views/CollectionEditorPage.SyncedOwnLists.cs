@@ -187,7 +187,7 @@ public sealed partial class CollectionEditorPage
                 var pick = MDBListAccountLists.Pick(list);
                 _pickingTemplate = true; ApplyPickedMdbListLink(pick.Mdblist!.Url); _syncedPick = pick; _syncedLink.Text = pick.Mdblist!.Url;
                 ApplySyncedPickFields(list.Name, "", null, "");
-                _pickingTemplate = false; UpdateNewMdbListOrderUi(); RefreshSyncedLibraries(); UpdateCurrentEditor();
+                _pickingTemplate = false; UpdateNewMdbListOrderUi(); BuildSyncedLibraries(newPick: true); UpdateCurrentEditor();
             };
             _syncedChoices.Children.Add(row);
         }

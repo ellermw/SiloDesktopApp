@@ -69,7 +69,7 @@ public sealed partial class CollectionEditorPage
         {
             if (!offeredSources.Contains(source)) continue;
             var button = CollectionText.KeyedContent(SyncedSourceTab(label, source == _syncedSource), "web.collections.types." + key);
-            button.Checked += (_, _) => { _sourceLinks[_syncedSource] = _syncedLink.Text; _syncedSource = source; _syncedPick = null; _pickingTemplate = true; _syncedLink.Text = _sourceLinks.GetValueOrDefault(source, ""); _pickingTemplate = false; RenderSyncedSource(); }; tabs.Children.Add(button);
+            button.Checked += (_, _) => { _sourceLinks[_syncedSource] = _syncedLink.Text; _syncedSource = source; _syncedPick = null; _pickingTemplate = true; _syncedLink.Text = _sourceLinks.GetValueOrDefault(source, ""); _pickingTemplate = false; RenderSyncedSource(newPick: true); }; tabs.Children.Add(button);
         }
         _syncedBody.Children.Add(new Border { Child = tabs, Padding = new(4), CornerRadius = new(12), Background = CurrentBrush("SurfaceBrush"), HorizontalAlignment = HorizontalAlignment.Left });
         _listSearch.IsEnabled = _creationCapabilities?.MdblistSearch == true;
@@ -94,7 +94,14 @@ public sealed partial class CollectionEditorPage
             // WinUI can deliver TextChanged after the pick handler has ended.
             // A link filled by that pick still belongs to the same selection.
             if (_syncedSource != "tmdb" && !_pickingTemplate && !string.Equals(_syncedLink.Text, pickedLink, StringComparison.Ordinal))
-            { _syncedPick = null; ApplySyncedPickFields("", "", null, ""); }
+            {
+                if (_syncedPick != null)
+                {
+                    _syncedPick = null;
+                    RefreshSyncedLibraries();
+                }
+                ApplySyncedPickFields("", "", null, "");
+            }
             if (_syncedSource == "mdblist" && !_pickingTemplate)
             {
                 if (!string.Equals(_syncedLink.Text, _previousSyncedMdbListLink, StringComparison.Ordinal))
@@ -122,7 +129,7 @@ public sealed partial class CollectionEditorPage
             _chartPreset.Items.Add(new ComboBoxItem { Content = label, Tag = key });
         _chartWindow.Items.Add(new ComboBoxItem { Content = "Today", Tag = "day" }); _chartWindow.Items.Add(new ComboBoxItem { Content = "This week", Tag = "week" }); _chartWindow.SelectedIndex = 0;
         _chartPreset.SelectionChanged += (_, _) => NormalizeChart();
-        _chartMedia.SelectionChanged += (_, _) => { if (_normalizingChart) return; RefreshSyncedLibraries(); ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock(); };
+        _chartMedia.SelectionChanged += (_, _) => { if (_normalizingChart) return; BuildSyncedLibraries(newPick: true); ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock(); };
         _chartWindow.SelectionChanged += (_, _) => { ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock(); };
         ConfigureSyncedChart();
         _syncedBody.Children.Add(_syncedChart);
@@ -147,21 +154,40 @@ public sealed partial class CollectionEditorPage
         _ = LoadOwnListsAsync();
         await LoadSyncedPicksAsync();
     }
-    private void RefreshSyncedLibraries()
+    private void RefreshSyncedLibraries() => BuildSyncedLibraries(newPick: false);
+
+    private void BuildSyncedLibraries(bool newPick)
     {
         _syncedLibraryChoices.Children.Clear();
         var allLibraries = new Button { Content = CollectionText.Get("web.collections.copy.allMyLibraries", "All my libraries"), IsEnabled = ViewModel.SelectedLibraryIds.Count > 0, Style = (Style)Application.Current.Resources["GhostButtonStyle"], HorizontalAlignment = HorizontalAlignment.Stretch };
         allLibraries.Click += (_, _) => { ViewModel.SelectedLibraryIds.Clear(); RefreshSyncedLibraries(); };
         _syncedLibraryChoices.Children.Add(allLibraries);
+        void Changed()
+        {
+            allLibraries.IsEnabled = ViewModel.SelectedLibraryIds.Count > 0;
+            UpdateSyncedMatchLabel();
+        }
+        LibrarySelection.AddUnavailable(_syncedLibraryChoices, ViewModel.SelectedLibraryIds, ViewModel.AvailableLibraries, Changed);
         var media = _newSynced && _syncedSource == "tmdb" ? (_chartMedia.SelectedItem as ComboBoxItem)?.Tag?.ToString() : _syncedPick?.MediaKind;
         foreach (var library in ViewModel.AvailableLibraries)
         {
-            if (media is "movie" or "tv" && !string.IsNullOrEmpty(library.Type) && library.Type != "mixed" && library.Type != (media == "tv" ? "series" : "movies")) { ViewModel.SelectedLibraryIds.Remove(library.Id); continue; }
-            var box = new CheckBox { Content = library.Name, IsChecked = ViewModel.SelectedLibraryIds.Contains(library.Id) };
-            box.Checked += (_, _) => { if (!ViewModel.SelectedLibraryIds.Contains(library.Id)) ViewModel.SelectedLibraryIds.Add(library.Id); UpdateSyncedMatchLabel(); };
-            box.Unchecked += (_, _) => { ViewModel.SelectedLibraryIds.Remove(library.Id); UpdateSyncedMatchLabel(); }; _syncedLibraryChoices.Children.Add(box);
+            var eligible = CollectionImportPolicy.FitsLibrary(media, library.Type);
+            // Only an explicit new source can drop a known mismatch. A late
+            // library read must leave an existing choice available to untick.
+            if (newPick && !eligible) ViewModel.SelectedLibraryIds.Remove(library.Id);
+            var selected = ViewModel.SelectedLibraryIds.Contains(library.Id);
+            if (!eligible && !selected) continue;
+            var box = new CheckBox { Content = library.Name, IsChecked = selected };
+            box.Checked += (_, _) => { if (!ViewModel.SelectedLibraryIds.Contains(library.Id)) ViewModel.SelectedLibraryIds.Add(library.Id); Changed(); };
+            box.Unchecked += (_, _) =>
+            {
+                ViewModel.SelectedLibraryIds.Remove(library.Id);
+                if (!eligible) _syncedLibraryChoices.Children.Remove(box);
+                Changed();
+            };
+            _syncedLibraryChoices.Children.Add(box);
         }
-        UpdateSyncedMatchLabel();
+        Changed();
     }
     private async Task LoadSyncedPicksAsync()
     {
@@ -179,14 +205,14 @@ public sealed partial class CollectionEditorPage
             if (generation == _syncedLoadGeneration) { _sourceChoiceLoading = false; if (_editorActive && client.IsCurrentContext(context)) RenderSyncedSource(); }
         }
     }
-    private void RenderSyncedSource()
+    private void RenderSyncedSource(bool newPick = false)
     {
         _syncedChoices.Children.Clear(); _syncedChart.Visibility = _syncedSource == "tmdb" ? Visibility.Visible : Visibility.Collapsed;
         _listSearchPanel.Visibility = _syncedSource == "mdblist" ? Visibility.Visible : Visibility.Collapsed;
         BuildSyncedThemes();
         UpdateMdblistViewControls();
         UpdateNewMdbListOrderUi();
-        RefreshSyncedLibraries();
+        BuildSyncedLibraries(newPick);
         if (_syncedLinkField != null) _syncedLinkField.Visibility = _syncedSource == "tmdb" ? Visibility.Collapsed : Visibility.Visible;
         _syncedLink.PlaceholderText = _syncedSource == "mdblist" ? "https://mdblist.com/lists/…" : CollectionText.Get("web.collections.copy.pasteTmdbListLink", "Paste a public TMDB list link or list ID");
         if (_syncedLinkField?.Children.FirstOrDefault() is TextBlock linkLabel)
@@ -224,7 +250,7 @@ public sealed partial class CollectionEditorPage
                     if (pick.Source == "mdblist") ApplyPickedMdbListLink(pickedUrl);
                     _syncedLink.Text = pickedUrl;
                 }
-                _syncedPick = pick; _pickingTemplate = false; UpdateNewMdbListOrderUi(); RefreshSyncedLibraries(); UpdateCurrentEditor();
+                _syncedPick = pick; _pickingTemplate = false; UpdateNewMdbListOrderUi(); BuildSyncedLibraries(newPick: true); UpdateCurrentEditor();
             };
             _syncedChoices.Children.Add(row);
         }
@@ -237,7 +263,7 @@ public sealed partial class CollectionEditorPage
                 var url = (list.Url ?? $"https://mdblist.com/lists/{list.UserName}/{list.Slug}").TrimEnd('/');
                 if (!url.EndsWith("/json", StringComparison.OrdinalIgnoreCase)) url += "/json";
                 var row = new RadioButton { GroupName = "personal-list-" + GetHashCode(), Content = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = list.Name, FontSize = 14.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextReadingOrder = TextReadingOrder.DetectFromContent }, new TextBlock { Text = CollectionText.Get("web.collections.templateGallery.byUser", $"by {list.UserName}", ("user", list.UserName)) + " · " + CollectionText.Titles(list.Items), FontSize = 12.5, Foreground = CurrentBrush("SecondaryTextBrush") } } } };
-                row.Checked += (_, _) => { _pickingTemplate = true; ApplyPickedMdbListLink(url); _syncedLink.Text = url; _syncedPick = new() { Source = "mdblist", MediaKind = list.Mediatype == "show" ? "tv" : list.Mediatype, Mdblist = new() { Url = url } }; ApplySyncedPickFields(list.Name, list.Description, null, ""); _pickingTemplate = false; UpdateNewMdbListOrderUi(); RefreshSyncedLibraries(); UpdateCurrentEditor(); };
+                row.Checked += (_, _) => { _pickingTemplate = true; ApplyPickedMdbListLink(url); _syncedLink.Text = url; _syncedPick = new() { Source = "mdblist", MediaKind = list.Mediatype == "show" ? "tv" : list.Mediatype, Mdblist = new() { Url = url } }; ApplySyncedPickFields(list.Name, list.Description, null, ""); _pickingTemplate = false; UpdateNewMdbListOrderUi(); BuildSyncedLibraries(newPick: true); UpdateCurrentEditor(); };
                 _syncedChoices.Children.Add(row);
             }
         }
@@ -256,7 +282,7 @@ public sealed partial class CollectionEditorPage
             _chartMedia.SelectedItem = _chartMedia.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, previous)) ?? _chartMedia.Items.OfType<ComboBoxItem>().First(item => Equals(item.Tag, previous == null && preset == "trending" ? "all" : allowed[0]));
         }
         finally { _normalizingChart = false; }
-        RefreshSyncedLibraries(); ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock();
+        BuildSyncedLibraries(newPick: true); ApplySyncedChartFields(); RebuildSyncedChart(); UpdateDirtyDock();
     }
     private static string? SyncedNamedSchedule(string? cron)
     {
