@@ -150,6 +150,46 @@ public sealed class RealtimeMediaStateRefreshTests
     }
 
     [Fact]
+    public void ImportedProgressRetiresAllReadsAndJoinsThePendingDetailRefresh()
+    {
+        using var fixture = new Fixture();
+        var revision = DetailCacheInvalidation.AttachUserStateRevision(fixture.Messenger);
+        fixture.Send("episode", "series");
+        var stamp = revision.Current;
+        using var json = JsonDocument.Parse("""{"profile_id":"profile","change":"progress"}""");
+        fixture.Refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        Assert.False(revision.IsCurrent(stamp, "other", null));
+        Assert.True(fixture.Messages.Last().CatchUp);
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        var batch = Assert.Single(fixture.Messages.Where(m => m.RefreshDetails));
+        Assert.True(batch.CatchUp);
+        Assert.Equal(fixture.Client.CaptureContext(), batch.Context);
+        Assert.Contains("episode", batch.ContentIds);
+
+        fixture.Messages.Clear();
+        fixture.Refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        fixture.Client.SetProfile("replacement");
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        Assert.False(Assert.Single(fixture.Messages).RefreshDetails);
+    }
+
+    [Theory]
+    [InlineData("""{"change":"progress"}""")]
+    [InlineData("""{"profile_id":7,"change":"progress"}""")]
+    [InlineData("""{"profile_id":"other","change":"progress"}""")]
+    [InlineData("""{"profile_id":"profile","change":"favorite"}""")]
+    [InlineData("""{"profile_id":"profile","change":"progress","content_id":null}""")]
+    [InlineData("""{"profile_id":"profile","change":"progress","content_id":" "}""")]
+    public void InvalidOrUnrelatedEventsCannotTriggerProfileCatchUp(string payload)
+    {
+        using var fixture = new Fixture();
+        using var json = JsonDocument.Parse(payload);
+        fixture.Refresh.ReceiveRealtime("user_state", "user_state.changed", json.RootElement);
+        fixture.Drain(); fixture.Clock.Advance(200); fixture.Drain();
+        Assert.Empty(fixture.Messages);
+    }
+
+    [Fact]
     public void CatchUpCoalescesWithEventsAndPreservesCapturedOwnership()
     {
         using var fixture = new Fixture();

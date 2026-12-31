@@ -56,10 +56,19 @@ public sealed class RealtimeMediaStateRefresh : IDisposable
         var context = _captureContext();
         if (channel != "user_state" || eventName != "user_state.changed" || data.ValueKind != JsonValueKind.Object
             || Text(data, "change") is not ("watched" or "progress" or "favorite" or "watchlist" or "rating" or "not_interested")
-            || Text(data, "content_id") is not { Length: > 0 } id
-            || string.IsNullOrWhiteSpace(id) || string.IsNullOrEmpty(context.ProfileId)
+            || string.IsNullOrEmpty(context.ProfileId)
             || (data.TryGetProperty("profile_id", out var profile) && profile.ValueKind == JsonValueKind.String
                 && profile.GetString() != context.ProfileId)) return;
+        // Imports and restores announce progress for a whole profile. Only the
+        // scoped, untitled event can invalidate unrelated reads.
+        if (!data.TryGetProperty("content_id", out var content))
+        {
+            if (Text(data, "change") == "progress" && Text(data, "profile_id") == context.ProfileId)
+                CatchUp(context);
+            return;
+        }
+        if (content.ValueKind != JsonValueKind.String || content.GetString() is not { } id
+            || string.IsNullOrWhiteSpace(id)) return;
         var series = Text(data, "series_id");
         var viewerState = Text(data, "change") is "favorite" or "watchlist" or "rating" or "not_interested";
         Queue(context, [id], string.IsNullOrWhiteSpace(series) ? [] : [series], false, viewerState ? [id] : []);
