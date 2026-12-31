@@ -1305,6 +1305,8 @@ internal static class CollectionsAcceptanceNativeFixture
         finally { wire.RejectSortWrites = false; frame.Content = null; }
         Program.Log($"PASS: {width}px synced list retains hidden and incompatible choices until cleared and saves the remaining ID.");
 
+        await SyncedSourceLibrariesAsync(frame, wire);
+
         var smart = await Editor(frame, window, "smart");
         await Viewport(frame, window, width);
         smart.ViewModel.AvailableLibraries.Add(new() { Id = 1, Name = "Movies" });
@@ -1319,7 +1321,23 @@ internal static class CollectionsAcceptanceNativeFixture
         Check(smart.ViewModel.RuleDefinition.LibraryIds.Count == 0 && smart.ViewModel.SelectedLibraryIds.Count == 0
             && smartChoices.Children.OfType<CheckBox>().First().IsChecked == true, "Smart rules must return to all libraries.");
         picker.Flyout.Hide();
-        frame.Content = null;
+        smart.ViewModel.RuleDefinition.Groups.Add(new() { Rules = [new() { Field = "watched", Op = "is", Value = true }] });
+        smart.ViewModel.RuleDefinition.LibraryIds.AddRange([2, 2, 1]);
+        Call(smart, "PopulateSmartFields");
+        wire.PreviewBody = null;
+        smartChoices.Children.OfType<CheckBox>().Single(box => AutomationProperties.GetName(box) == "1 unavailable library").IsChecked = false;
+        Check(smart.ViewModel.SelectedLibraryIds.SequenceEqual([1]), "Smart draft retained a duplicate unavailable ID.");
+        await Until(() => wire.PreviewBody != null && !smart.ViewModel.IsPreviewing);
+        using var preview = JsonDocument.Parse(wire.PreviewBody!);
+        static bool OnlyMovies(JsonElement body) => body.GetProperty("query_definition").GetProperty("library_ids").EnumerateArray().Single().GetInt32() == 1;
+        Check(OnlyMovies(preview.RootElement), "Smart preview must retain only Movies.");
+        wire.RejectSortWrites = true; wire.SortWriteBody = null;
+        try
+        {
+            await smart.ViewModel.SaveCommand.ExecuteAsync(null);
+            Check(wire.SortWriteBody is { } saved && OnlyMovies(saved), "Smart save must retain only Movies.");
+        }
+        finally { wire.RejectSortWrites = false; frame.Content = null; }
         Program.Log($"PASS: {width}px Smart collection removes both unavailable libraries.");
 
         foreach (var key in new[] { "filter_library_ids", "library_ids" })
@@ -1339,8 +1357,70 @@ internal static class CollectionsAcceptanceNativeFixture
             foreach (var box in panel.Children.OfType<CheckBox>()) box.IsChecked = false;
             Check(key == "library_ids" ? ((List<int>)config[key]).Count == 0 : !config.ContainsKey(key), "Empty Home filter shape.");
             frame.Content = null;
+
+            config = JsonSerializer.Deserialize<Dictionary<string, object>>($$"""{"{{key}}":["42",1,null,"bad",{},1.5]}""")!;
+            panel = new StackPanel();
+            typeof(RecipeGalleryDialog).GetMethod("AddLibraryChoices", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [panel, vm.AvailableLibraries, config, key, null]);
+            panel.Children.OfType<CheckBox>().Single(box => Equals(box.Content, "TV")).IsChecked = true;
+            Check(((List<int>)config[key]).Order().SequenceEqual([1, 3, 42]), "Home must accept numeric strings and ignore malformed IDs.");
+
+            // The fixture's successful library read returns no choices. Exercise both Home callers.
+            config = JsonSerializer.Deserialize<Dictionary<string, object>>($$"""{"{{key}}":["42",null,"bad"]}""")!;
+            var host = new StackPanel();
+            var recipe = new RecipeDefinition { Type = key == "library_ids" ? "custom_filter" : "watchlist" };
+            await (Task)typeof(RecipeGalleryDialog).GetMethod("BuildParameterFieldsAsync", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [recipe, config, host, new TextBlock()])!;
+            var libraries = host.Children.OfType<Expander>().First();
+            libraries.IsExpanded = true;
+            frame.Content = host;
+            var all = ((StackPanel)libraries.Content).Children.OfType<Button>().Single();
+            await Until(() => all.IsLoaded);
+            Check(config[key] is JsonElement && all.IsEnabled, "Loading an empty library list must not clear saved IDs.");
+            Click(all);
+            await Until(() => !all.IsEnabled);
+            Check(key == "library_ids" ? ((List<int>)config[key]).Count == 0 : !config.ContainsKey(key), "Home reset with no visible libraries.");
+            frame.Content = null;
             Program.Log($"PASS: {width}px Home {key} preserves and clears only the selected libraries.");
         }
+    }
+
+    private static async Task SyncedSourceLibrariesAsync(Frame frame, Wire wire)
+    {
+        var page = new CollectionEditorPage(); frame.Content = page; Set(page, "_editorActive", true);
+        await (Task)Call(page, "InitializeNewEditorAsync", "synced")!;
+        await Layout();
+        var vm = page.ViewModel;
+        vm.AvailableLibraries.Add(new() { Id = 1, Name = "Movies", Type = "movies" });
+        vm.AvailableLibraries.Add(new() { Id = 3, Name = "TV", Type = "series" });
+        var choices = (StackPanel)Read(page, "_syncedLibraryChoices")!;
+        var picks = (StackPanel)Read(page, "_syncedChoices")!;
+        picks.Children.OfType<RadioButton>().Single().IsChecked = true;
+        await Layout();
+        Check(Equals(choices.Children.OfType<CheckBox>().Single().Content, "Movies"), "Movie pick must exclude TV.");
+        choices.Children.OfType<CheckBox>().Single().IsChecked = true;
+        ((TextBox)Read(page, "_syncedLink")!).Text = "https://mdblist.com/lists/fixture/replacement";
+        await Until(() => choices.Children.OfType<CheckBox>().Any(box => Equals(box.Content, "TV")));
+        Check(vm.SelectedLibraryIds.SequenceEqual([1]), "Replacing the link must not drop selected libraries.");
+        var chart = All<RadioButton>(page).Single(tab => AutomationProperties.GetName(tab) == "TMDB chart");
+        var mdblist = All<RadioButton>(page).Single(tab => AutomationProperties.GetName(tab) == "MDBList");
+        chart.IsChecked = true;
+        var cards = (Grid)Read(page, "_syncedChartCards")!;
+        cards.Children.OfType<RadioButton>().Single(card => Equals(card.Tag, "now_playing")).IsChecked = true;
+        mdblist.IsChecked = true;
+        choices.Children.OfType<CheckBox>().Single(box => Equals(box.Content, "Movies")).IsChecked = false;
+        choices.Children.OfType<CheckBox>().Single(box => Equals(box.Content, "TV")).IsChecked = true;
+        Check(vm.SelectedLibraryIds.SequenceEqual([3]), "MDBList should allow a TV-only restriction.");
+        chart.IsChecked = true;
+        vm.Name = "Now playing";
+        wire.RejectSortWrites = true; wire.SortWriteBody = null;
+        try
+        {
+            await (Task)Call(page, "SaveSyncedCreationAsync")!;
+            Check(wire.SortWriteBody is { } body && body.GetProperty("media_type").GetString() == "movie"
+                && !body.TryGetProperty("library_ids", out _), "Returning to a movie chart must not send a TV-only restriction.");
+        }
+        finally { wire.RejectSortWrites = false; frame.Content = null; }
     }
 
     private static async Task SyncedDiscardAsync(CollectionEditorPage page)

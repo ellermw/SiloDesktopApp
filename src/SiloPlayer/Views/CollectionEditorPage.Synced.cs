@@ -69,7 +69,7 @@ public sealed partial class CollectionEditorPage
         {
             if (!offeredSources.Contains(source)) continue;
             var button = CollectionText.KeyedContent(SyncedSourceTab(label, source == _syncedSource), "web.collections.types." + key);
-            button.Checked += (_, _) => { _sourceLinks[_syncedSource] = _syncedLink.Text; _syncedSource = source; _syncedPick = null; _pickingTemplate = true; _syncedLink.Text = _sourceLinks.GetValueOrDefault(source, ""); _pickingTemplate = false; RenderSyncedSource(); }; tabs.Children.Add(button);
+            button.Checked += (_, _) => { _sourceLinks[_syncedSource] = _syncedLink.Text; _syncedSource = source; _syncedPick = null; _pickingTemplate = true; _syncedLink.Text = _sourceLinks.GetValueOrDefault(source, ""); _pickingTemplate = false; RenderSyncedSource(newPick: true); }; tabs.Children.Add(button);
         }
         _syncedBody.Children.Add(new Border { Child = tabs, Padding = new(4), CornerRadius = new(12), Background = CurrentBrush("SurfaceBrush"), HorizontalAlignment = HorizontalAlignment.Left });
         _listSearch.IsEnabled = _creationCapabilities?.MdblistSearch == true;
@@ -94,7 +94,14 @@ public sealed partial class CollectionEditorPage
             // WinUI can deliver TextChanged after the pick handler has ended.
             // A link filled by that pick still belongs to the same selection.
             if (_syncedSource != "tmdb" && !_pickingTemplate && !string.Equals(_syncedLink.Text, pickedLink, StringComparison.Ordinal))
-            { _syncedPick = null; ApplySyncedPickFields("", "", null, ""); }
+            {
+                if (_syncedPick != null)
+                {
+                    _syncedPick = null;
+                    RefreshSyncedLibraries();
+                }
+                ApplySyncedPickFields("", "", null, "");
+            }
             if (_syncedSource == "mdblist" && !_pickingTemplate)
             {
                 if (!string.Equals(_syncedLink.Text, _previousSyncedMdbListLink, StringComparison.Ordinal))
@@ -198,14 +205,14 @@ public sealed partial class CollectionEditorPage
             if (generation == _syncedLoadGeneration) { _sourceChoiceLoading = false; if (_editorActive && client.IsCurrentContext(context)) RenderSyncedSource(); }
         }
     }
-    private void RenderSyncedSource()
+    private void RenderSyncedSource(bool newPick = false)
     {
         _syncedChoices.Children.Clear(); _syncedChart.Visibility = _syncedSource == "tmdb" ? Visibility.Visible : Visibility.Collapsed;
         _listSearchPanel.Visibility = _syncedSource == "mdblist" ? Visibility.Visible : Visibility.Collapsed;
         BuildSyncedThemes();
         UpdateMdblistViewControls();
         UpdateNewMdbListOrderUi();
-        RefreshSyncedLibraries();
+        BuildSyncedLibraries(newPick);
         if (_syncedLinkField != null) _syncedLinkField.Visibility = _syncedSource == "tmdb" ? Visibility.Collapsed : Visibility.Visible;
         _syncedLink.PlaceholderText = _syncedSource == "mdblist" ? "https://mdblist.com/lists/…" : CollectionText.Get("web.collections.copy.pasteTmdbListLink", "Paste a public TMDB list link or list ID");
         if (_syncedLinkField?.Children.FirstOrDefault() is TextBlock linkLabel)

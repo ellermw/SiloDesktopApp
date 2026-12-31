@@ -767,7 +767,8 @@ public static partial class RecipeGalleryDialog
             host.Children.Add(Hint("Libraries could not be loaded."));
         }
 
-        var query = JsonSerializer.Deserialize<SiloPlayer.Core.Models.Collections.QueryDefinition>(JsonSerializer.Serialize(config), V2Json.Options) ?? new();
+        var queryConfig = new Dictionary<string, object>(config) { ["library_ids"] = IntListValue(config, "library_ids") };
+        var query = JsonSerializer.Deserialize<SiloPlayer.Core.Models.Collections.QueryDefinition>(JsonSerializer.Serialize(queryConfig), V2Json.Options) ?? new();
         if (query.Groups.Count == 0) query.Groups.Add(new() { Rules = seedGenreRule ? [new() { Field = "genre", Op = "is", Value = "" }] : [] });
         var editor = new QueryFilterEditor();
         var scopeGeneration = 0;
@@ -980,6 +981,13 @@ public static partial class RecipeGalleryDialog
             if (key == "filter_library_ids" && selected.Count == 0) config.Remove(key);
             else config[key] = key == "library_ids" ? selected.Order().ToList() : selected.ToList();
             scopeChanged?.Invoke();
+        }
+        if (libraries.Count == 0 && selected.Count > 0)
+        {
+            var all = new Button { Content = HomeRowText.T("web.home.addRow.params.allLibraries") };
+            all.Click += (_, _) => { selected.Clear(); all.IsEnabled = false; Changed(); };
+            panel.Children.Add(all);
+            return;
         }
         LibrarySelection.AddUnavailable(panel, selected, libraries, Changed);
         foreach (var library in libraries)
@@ -1290,7 +1298,15 @@ public static partial class RecipeGalleryDialog
     {
         if (!config.TryGetValue(key, out var value) || value is null) return [];
         if (value is JsonElement json && json.ValueKind == JsonValueKind.Array)
-            return json.EnumerateArray().Where(item => item.TryGetInt32(out _)).Select(item => item.GetInt32()).ToList();
+        {
+            var ids = new List<int>();
+            foreach (var item in json.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var number)) ids.Add(number);
+                else if (item.ValueKind == JsonValueKind.String && int.TryParse(item.GetString(), out var textId)) ids.Add(textId);
+            }
+            return ids;
+        }
         return value is IEnumerable<int> ints ? ints.ToList() : [];
     }
 

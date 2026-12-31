@@ -34,7 +34,9 @@ internal static class LibrarySelection
         AutomationProperties.SetHelpText(row, help);
         row.Unchecked += (_, _) =>
         {
-            foreach (var id in missing) selected.Remove(id);
+            // A smart query can contain the same ID more than once.
+            foreach (var id in missing)
+                while (selected.Remove(id)) { }
             panel.Children.Remove(row);
             changed();
         };
