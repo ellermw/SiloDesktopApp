@@ -32,6 +32,7 @@ public sealed partial class AdminTvScheduleController : IDisposable
     private string _dateOrder;
     private bool _started;
     private bool _firstPreview = true;
+    private bool _refreshAfterLibraryRead;
     private bool _disposed;
 
     /// <param name="channelId">The channel, once it exists: the preview goes on from what it airs.</param>
@@ -231,7 +232,14 @@ public sealed partial class AdminTvScheduleController : IDisposable
     private void AskPreview(bool saved = false)
     {
         if (_disposed || !_started) return;
-        if (Rule.Filter.LibraryIds.Count > 0 && LibrariesLoading && _confirmedLibraries == null) return;
+        if (Rule.Filter.LibraryIds.Count > 0 && LibrariesLoading && _confirmedLibraries == null)
+        {
+            _refreshAfterLibraryRead |= saved;
+            Preview.WaitForLibraries();
+            return;
+        }
+        saved |= _refreshAfterLibraryRead;
+        _refreshAfterLibraryRead = false;
         if (Rule.SelectsNothing || AllLibrariesGone) Preview.Show(null, null);
         else
         {

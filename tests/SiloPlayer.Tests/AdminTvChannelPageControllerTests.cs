@@ -30,7 +30,7 @@ public sealed class AdminTvChannelPageControllerTests
         server.RuleWarnings = replace ? ["on_air_kept"] : [];
         Run(server, async bench =>
         {
-            await bench.OpenAsync("7");
+            await bench.OpenAsync();
             var page = bench.Page;
             bench.Schedule!.Choose(OtherRule);
             await page.SaveAsync();
@@ -69,7 +69,7 @@ public sealed class AdminTvChannelPageControllerTests
         else server.Refuse(Server.OnAir, status, "unavailable", "No program was read.");
         Run(server, async bench =>
         {
-            await bench.OpenAsync("7");
+            await bench.OpenAsync();
             bench.Schedule!.Choose(OtherRule);
             await bench.Page.SaveAsync();
             Assert.Null(bench.Page.OnAir);
@@ -87,7 +87,7 @@ public sealed class AdminTvChannelPageControllerTests
         var server = Existing($$"""{"enabled":{{(enabled ? "true" : "false")}},"schedule_rule":{{StoredRule}}}""");
         Run(server, async bench =>
         {
-            await bench.OpenAsync("7");
+            await bench.OpenAsync();
             bench.Schedule!.Choose(OtherRule);
             bench.Page.SetEnabled(staysOn);
             await bench.Page.SaveAsync();
@@ -103,7 +103,7 @@ public sealed class AdminTvChannelPageControllerTests
         server.Answers[Server.OnAir] = () => AdminTvServer.Json(JsonNode.Parse(OnAir)!.AsObject());
         Run(server, async bench =>
         {
-            await bench.OpenAsync("7");
+            await bench.OpenAsync();
             var page = bench.Page;
             var schedule = bench.Schedule!;
             schedule.AllLibrariesGone = true;
@@ -125,8 +125,10 @@ public sealed class AdminTvChannelPageControllerTests
         }, withSchedule: true);
     }
 
-    [Fact]
-    public void LeavingDuringTheLookupCannotWriteTheSchedule()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DiscardingOrLeavingDuringTheLookupCannotWriteTheSchedule(bool discard)
     {
         var server = Existing($$"""{"schedule_rule":{{StoredRule}}}""");
         var held = new TaskCompletionSource();
@@ -134,12 +136,18 @@ public sealed class AdminTvChannelPageControllerTests
         server.Answers[Server.OnAir] = () => AdminTvServer.Json(JsonNode.Parse(OnAir)!.AsObject());
         Run(server, async bench =>
         {
-            await bench.OpenAsync("7");
+            await bench.OpenAsync();
             bench.Schedule!.Choose(OtherRule);
             var save = bench.Page.SaveAsync();
             await AdminTvChannelBench.UntilAsync(() => server.Of(Server.OnAir).Any(), "the on-air lookup");
             await bench.Page.SaveAsync();
-            bench.Page.Suspend();
+            if (discard)
+            {
+                Assert.True(bench.Page.CanDiscard);
+                bench.Page.Discard();
+                Assert.False(bench.Page.IsDirty || bench.Page.IsBusy);
+            }
+            else bench.Page.Suspend();
             held.SetResult();
             await save;
             Assert.Single(server.Of(Server.OnAir));

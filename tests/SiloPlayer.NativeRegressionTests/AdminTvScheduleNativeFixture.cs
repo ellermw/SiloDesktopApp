@@ -654,6 +654,7 @@ internal static partial class AdminTvScheduleNativeFixture
                         Open(someGone);
                         var notice = Get<TextBlock>("TvScheduleUnavailableLibraries");
                         await Until(() => notice.IsLoaded && VisualTreeHelper.GetParent(notice) is FrameworkElement { ActualHeight: > 0 }, "room for the library warning");
+                        if (width < 1440) await Click(Get<Button>("TvPreviewFold"));
                         var places = Places("TvSchedulePreview", "TvScheduleWhat", "TvScheduleSentence");
                         Check(notice.Text.Length == 0, "a pending library read does not report a deletion");
                         held.SetResult();
@@ -683,6 +684,12 @@ internal static partial class AdminTvScheduleNativeFixture
                     await CaptureAsync(Get<FrameworkElement>("TvScheduleWhat"), $"schedule-all-libraries-gone-{width}.png");
                     await Click(Get<Button>("TvScheduleLibraries"));
                     await ToggleAsync(root, "TvScheduleLibraries_2");
+                    if (width < 1440)
+                    {
+                        var fold = Get<Button>("TvPreviewFold");
+                        await Until(() => IsShown(fold), "the preview can expand");
+                        await Click(fold);
+                    }
                     await CheckPreviewFilterAsync();
                     Check(!section.Is("AllLibrariesGone") && Body().Contains("\"library_ids\":[\"2\"]"), "picking another library restores a saveable schedule");
                     ClosePopups();

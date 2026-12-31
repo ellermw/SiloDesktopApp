@@ -72,6 +72,7 @@ public sealed partial class AdminTvChannelPageController
     }
 
     public bool CanEdit => State == AdminTvChannelPageState.Ready && !IsBusy && !IsDeleted;
+    public bool CanDiscard => CanEdit || _onAirLookup != null;
 
     private CancellationTokenSource? _picking;
     public bool PickingImage => _picking != null;
@@ -250,7 +251,7 @@ public sealed partial class AdminTvChannelPageController
     private string _nameError = "", _guideMinError = "";
 
     /// <summary>A write, a reload or the question of who is watching runs: the inputs are off, and leaving waits.</summary>
-    public bool IsBusy => _record?.IsBusy == true || _deciding != null || OnAir != null;
+    public bool IsBusy => _record?.IsBusy == true || _deciding != null || _onAirLookup != null || OnAir != null;
     public bool HasConflict => _record?.HasConflict == true;
     public string ConflictText => Text.T(_unread switch
     {
@@ -451,24 +452,25 @@ public sealed partial class AdminTvChannelPageController
         return true;
     }
 
+    private CancellationTokenSource? _onAirLookup;
     public AdminTvChannelOnAir? OnAir { get; private set; }
 
     private async Task AskOnAirAsync(string channelId)
     {
         if (Owner is not { IsCurrent: true } owner) return;
-        var deciding = _deciding = new object();
+        using var lookup = _onAirLookup = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
         Raise();
         AdminTvChannelOnAir? now = null;
         try
         {
-            now = await _api.OnAirAsync(owner, channelId);
+            now = await _api.OnAirAsync(owner, channelId, lookup.Token);
         }
         catch (Exception)
         {
             // An older server, or an unavailable read: the usual write lets it finish.
         }
-        if (!ReferenceEquals(_deciding, deciding) || !owner.IsCurrent) return;
-        _deciding = null;
+        if (!ReferenceEquals(_onAirLookup, lookup) || !owner.IsCurrent) return;
+        _onAirLookup = null;
         if (now?.Program is { Id: { } id, Title: { } title, EndAt: not null }
             && !string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(title))
         {
@@ -699,7 +701,8 @@ public sealed partial class AdminTvChannelPageController
     /// <summary>Takes an existing channel back to what is saved. The page of a new one is left in place of this.</summary>
     public void Discard()
     {
-        if (!CanEdit || Channel is not { } channel) return;
+        if (!CanDiscard || Channel is not { } channel) return;
+        Cancel(ref _onAirLookup);
         Cancel(ref _picking);
         ResetTo(channel);
         Schedule?.Discard();

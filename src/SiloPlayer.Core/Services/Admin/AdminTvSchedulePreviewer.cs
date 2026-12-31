@@ -53,6 +53,7 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
     private AdminTvSchedulePreview? _laneOf;
     private LiveTimeText _times;
     private bool _disposed;
+    private bool _waitingForLibraries;
 
     /// <param name="times">The viewer's zone and way of writing times, for the guide row.</param>
     public AdminTvSchedulePreviewer(Func<JsonObject, CancellationToken, Task<AdminTvSchedulePreview>> ask, LiveTimeText times, TimeProvider? time = null)
@@ -83,6 +84,8 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
     public void Show(JsonObject? preview, JsonObject? count, bool saved = false, bool first = false)
     {
         if (_disposed) return;
+        var wasWaiting = _waitingForLibraries;
+        _waitingForLibraries = false;
         if (saved) _full.Forget();
         var changed = _full.Set(preview?.ToJsonString(), first);
         if (saved && !changed) _full.Again();
@@ -90,7 +93,14 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
         changed |= _count.Set(_full.Answer != null ? null : count?.ToJsonString(), first);
         if (_full.IsEmpty) _last = null;
         else if (_full.Answer != null) _last = _full.Answer;
-        if (changed) Raise();
+        if (changed || wasWaiting) Raise();
+    }
+
+    internal void WaitForLibraries()
+    {
+        if (_disposed || _waitingForLibraries) return;
+        _waitingForLibraries = true;
+        Raise();
     }
 
     /// <summary>Asks again after the server stayed busy or refused.</summary>
@@ -107,14 +117,15 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
     public AdminTvSchedulePreview? Data => _full.IsEmpty ? null : _full.Answer ?? _last;
 
     public AdminTvPreviewState State =>
-        _full.IsEmpty ? AdminTvPreviewState.Empty
+        _full.IsEmpty && _waitingForLibraries ? AdminTvPreviewState.Loading
+        : _full.IsEmpty ? AdminTvPreviewState.Empty
         : IsBusy(_full.Failure) ? _full.IsSpent ? AdminTvPreviewState.StillBusy : AdminTvPreviewState.Busy
         : _full.IsSpent ? AdminTvPreviewState.Failed
         : Data is not { } data ? AdminTvPreviewState.Loading
         : data.CandidateCount == 0 ? AdminTvPreviewState.Nothing : AdminTvPreviewState.Shown;
 
     /// <summary>An answer to the rule as it is now is on its way or will be asked for: what is shown is of before, and is drawn faded.</summary>
-    public bool IsWorking => !_full.IsEmpty && _full.Answer == null && !_full.IsSpent;
+    public bool IsWorking => _waitingForLibraries || !_full.IsEmpty && _full.Answer == null && !_full.IsSpent;
 
     /// <summary>Something is wrong, or still to be done: it is said also where the preview is folded to one line.</summary>
     public bool MustSay => State is not (AdminTvPreviewState.Shown or AdminTvPreviewState.Loading) || Data is { Truncated: true } or { Capped: true };
@@ -136,7 +147,7 @@ public sealed class AdminTvSchedulePreviewer : IDisposable
     }
 
     /// <summary>What the line beside the heading says of the request: that it runs, or how many titles match. Empty without a rule.</summary>
-    public string Status => _full.IsEmpty ? ""
+    public string Status => _waitingForLibraries ? Text.T("rule.preview.loading") : _full.IsEmpty ? ""
         : IsWorking && State == AdminTvPreviewState.Shown ? Text.T("builder.preview.updating")
         : (_full.Answer ?? _count.Answer)?.TitleCount is { } titles ? Text.Counted("builder.preview.titles", titles)
         : IsWorking ? Text.T("rule.preview.loading") : "";

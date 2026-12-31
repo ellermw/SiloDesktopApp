@@ -88,7 +88,7 @@ internal sealed class AdminTvChannelPageSaveBar
         Relabel(_discard, controller.DiscardLabel);
         Relabel(_save, controller.SaveLabel);
         _save.IsEnabled = controller.CanSave;
-        _discard.IsEnabled = controller.IsNew ? !controller.IsBusy : controller.CanEdit;
+        _discard.IsEnabled = controller.IsNew ? !controller.IsBusy : controller.CanDiscard;
     }
 
     private void Say(string message, string hint)

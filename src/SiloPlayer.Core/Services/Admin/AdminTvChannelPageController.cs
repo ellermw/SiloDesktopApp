@@ -162,6 +162,7 @@ public sealed partial class AdminTvChannelPageController : IDisposable
     {
         Cancel(ref _loading);
         Cancel(ref _numbering);
+        Cancel(ref _onAirLookup);
         _collections.Stop();
         _ratings.Stop();
         _station.Stop();

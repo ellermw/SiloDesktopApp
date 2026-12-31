@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -762,6 +763,15 @@ internal static partial class AdminTvChannelPageNativeFixture
                     "start_at":"2026-12-24T18:00:00Z","end_at":"2026-12-24T20:15:00Z"},"viewer_count":2}
                     """)!.AsObject();
                 var count = server.Writes.Count;
+                var lookup = server.Held["GET channels/7/on-air"] = new();
+                Section.Choose(rule);
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => Section.Busy && Get<Button>("TvChannelPageDiscard").IsEnabled, "Discard during the lookup");
+                await Click(Get<Button>("TvChannelPageDiscard"), reveal: false);
+                server.Held.Remove("GET channels/7/on-air");
+                lookup.SetResult();
+                Check(!Controller().IsBusy && !Controller().IsDirty && server.Writes.Count == count, "Discard cancels the pending lookup and its save");
+
                 Section.Choose(rule);
                 await Click(Get<Button>("TvChannelPageSave"), reveal: false);
                 var dialog = await DialogAsync(root, "TvChannelPageOnAirDialog");
@@ -776,8 +786,10 @@ internal static partial class AdminTvChannelPageNativeFixture
                 Check(Controller().IsDirty && server.Writes.Count == count, "cancel keeps the edit and sends no write");
 
                 await SizeAsync(420);
+                server.OnAir["viewer_count"] = 0;
                 await Click(Get<Button>("TvChannelPageSave"), reveal: false);
                 dialog = await DialogAsync(root, "TvChannelPageOnAirDialog");
+                Check(Texts(dialog).Contains("Nobody is watching this channel right now."), "the choice is offered when nobody is watching");
                 await CaptureAsync(Ground(dialog), "channel-page-on-air-420.png");
                 await Click(Answer("Keep"), reveal: false);
                 await Until(() => OpenDialog(root) == null && !Controller().IsBusy && !Controller().IsDirty, "the normal save settles");

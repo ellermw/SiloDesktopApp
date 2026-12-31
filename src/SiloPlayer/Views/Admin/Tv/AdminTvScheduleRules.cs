@@ -54,7 +54,7 @@ internal sealed class AdminTvScheduleRules
         _scope.Chosen += value => Change(query => query.MediaScope = value);
         _libraries = new("TvScheduleLibraries", 36, medium: true, 260, FlyoutPlacementMode.BottomEdgeAlignedLeft, PressLibrary);
         touch.Add(_libraries.Button);
-        _libraries.Button.MaxWidth = 420;
+        _libraries.Button.MaxWidth = 260;
         _libraries.Opening += ShowLibraries;
         _match = Inline("TvScheduleRulesMatch", Rules("howRulesCombine", "How the rules combine"), touch);
         _match.Chosen += value => Change(query => { if (query.Groups.Count > 0) query.Groups[0].Match = value; });
@@ -120,6 +120,8 @@ internal sealed class AdminTvScheduleRules
         _libraryNoticeText.Say(gone == 0 ? "" : Text.T(_section.AllLibrariesGone ? "builder.plays.librariesGone" : "builder.plays.someLibrariesGone"));
         Kit.Show(_libraryNotice, filter.LibraryIds.Count > 0);
         _libraryNotice.Opacity = gone == 0 ? 0 : 1;
+        // The inline sentence keeps its wrap points while the selected IDs acquire names.
+        _libraries.Button.Width = filter.LibraryIds.Count > 0 ? 260 : double.NaN;
         _libraries.Show(libraries, AppStrings.Get("web.home.addRow.libraries", null, "Libraries") + ": " + libraries);
         if (_libraries.IsOpen) ShowLibraries();
         AdminTvScheduleUi.Say(_unfinished, _section.UnfinishedNote);
