@@ -253,31 +253,12 @@
                 x:Name="ProgressRailContainer"
                 Width="144"
                 Height="2"
-                CornerRadius="2"
+                CornerRadius="1"
                 Background="#2EFFFFFF"
                 VerticalAlignment="Center">
-                <!-- The fill is the whole bar, slid in from the left so its own rounded end sits at the
-                     progress; the same bar held still draws its rounded start, and the first few widths
-                     are drawn by bars of exactly those widths (HeroCarousel.SetProgressRail). -->
-                <Grid>
-                    <Grid x:Name="ProgressRailTips" />
-                    <Border
-                        x:Name="ProgressRailStart"
-                        HorizontalAlignment="Left"
-                        Width="144"
-                        Height="2"
-                        CornerRadius="2"
-                        Background="#E0FFFFFF" />
-                    <Grid x:Name="ProgressRailBody">
-                        <Border
-                            x:Name="ProgressRailFill"
-                            HorizontalAlignment="Left"
-                            Width="144"
-                            Height="2"
-                            CornerRadius="2"
-                            Background="#E0FFFFFF" />
-                    </Grid>
-                </Grid>
+                <!-- Only the track clips the rectangle, as in the WebUI. -->
+                <Border x:Name="ProgressRailFill" Width="144" Height="2"
+                        HorizontalAlignment="Left" Background="#E0FFFFFF" />
             </Border>
             <Button
                 x:Name="PauseCarouselButton"
