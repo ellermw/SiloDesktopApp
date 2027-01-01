@@ -1537,6 +1537,17 @@ internal static partial class AdminUsersNativeFixture
             groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
             groups.SelectedItem = groups.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == "Books");
             await SettledAsync(() => Listed("8") && !Listed("3"));
+            server.ReadFaultStatus = HttpStatusCode.Forbidden;
+            server.ReadFaultPath = "/api/v2/admin/access-groups";
+            await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            Check(groups.Items.Count == 2 && groups.SelectedIndex == 0 && Listed("3") && ListText("Showing 1-25 of 28"),
+                "a refused group read restores All and the unfiltered first page");
+            server.ReadFaultPath = null;
+            await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            groups.SelectedItem = groups.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == "Books");
+            await SettledAsync(() => Listed("8") && !Listed("3"));
             server.MoreGroups = false;
             await Show(null, "users");
             groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];

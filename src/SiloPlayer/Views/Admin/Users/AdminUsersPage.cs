@@ -410,12 +410,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             var items = await _workspace.ReadAsync(generation, (lease, token) => _api.DirectoryAsync(lease, path, token));
             if (!CanPublish(generation)) return;
             _rows[key] = new(path, scope.Limit, false, items.ToList(), null, new(StringComparer.Ordinal), true, []);
-            if (key == "groups" && _data == _listData && _groupFilter is not ("" or "none") &&
-                !items.Any(group => group.Text("id") == _groupFilter))
-            {
-                _groupFilter = "";
-                _displayPage = 0;
-            }
+            if (key == "groups" && _data == _listData) AlignGroupFilter(items);
             _data.Fresh[key] = Environment.TickCount64;
             _data.Scopes[key] = scope;
             AcceptReloadReadback(generation, path, true);
@@ -467,10 +462,17 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         RetirePageActions();
         RenderAt();
     }
-    private static bool EvictRead(UsersData data, string key)
+    private void AlignGroupFilter(IReadOnlyList<JsonObject> groups)
+    {
+        if (_groupFilter is "" or "none" || groups.Any(group => group.Text("id") == _groupFilter)) return;
+        _groupFilter = "";
+        _displayPage = 0;
+    }
+    private bool EvictRead(UsersData data, string key)
     {
         data.Fresh.Remove(key);
         data.Scopes.Remove(key);
+        if (key == "groups" && data == _listData) AlignGroupFilter([]);
         return data.Rows.Remove(key) | data.Documents.Remove(key);
     }
     private bool EvictUnavailableDependents(string key, JsonObject? capability) => key switch
