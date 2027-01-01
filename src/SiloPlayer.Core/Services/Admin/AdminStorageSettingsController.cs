@@ -206,7 +206,7 @@ public sealed class AdminStorageSettingsController : IDisposable
     private async Task LoadSettingsAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
     {
         var effective = _store.GetEffectiveAsync(owner);
-        var sensitive = _store.GetSensitiveStatusAsync(owner);
+        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft);
         var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null;
         LoggingRestartKeys restartKeys = new();
@@ -222,7 +222,7 @@ public sealed class AdminStorageSettingsController : IDisposable
             var snapshot = await effective.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 // The form needs which credentials are saved to tell an emptied credential with nothing saved (nothing staged) from a clear.
                 _form.ApplyConfigured(status?.Configured);
@@ -451,7 +451,7 @@ public sealed class AdminStorageSettingsController : IDisposable
             if (_lifetime.IsCurrent(action)) savedKeys = keys;
         }
         catch (OperationCanceledException) when (!action.IsCurrent) { return false; }
-        catch (AdminSettingsConflictException) { Update(action, () => { _form?.EndSave(intent); InvalidateProbeLocked(); _state = _state with { Saving = false, Conflict = true, Review = null, SourceHealth = null, Error = "Settings changed on the server. Reload and review your changes." }; }); return false; }
+        catch (AdminSettingsConflictException) { Update(action, () => { _form?.EndSave(intent); InvalidateProbeLocked(); _state = _state with { Saving = false, Conflict = true, Review = null, SourceHealth = null, Error = AdminSettingsForm.ConflictMessage }; }); return false; }
         catch (AdminSettingsOutcomeUnknownException) { Update(action, () => { _form?.EndSave(intent); InvalidateProbeLocked(); _state = _state with { Saving = false, OutcomeUnknown = true, Review = null, SourceHealth = null, Error = "The save outcome is unknown. Reload and review before saving again." }; }); return false; }
         catch (Exception error) { Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Error = "Failed to update settings.", ErrorCode = (error as ApiException)?.ErrorCode, Failure = AdminFailures.Classify(error, action) }; }); return false; }
         finally { TryStartReconciliation(); }

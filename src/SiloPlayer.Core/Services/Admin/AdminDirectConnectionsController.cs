@@ -180,7 +180,7 @@ public sealed partial class AdminDirectConnectionsController : IDisposable
     private async Task LoadSettingsAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
     {
         var effective = _store.GetEffectiveAsync(owner);
-        var sensitive = _store.GetSensitiveStatusAsync(owner);
+        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft);
         var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null;
         LoggingRestartKeys restartKeys = new();
@@ -197,8 +197,9 @@ public sealed partial class AdminDirectConnectionsController : IDisposable
             {
                 // The form fills in missing keys with empty strings, so check support on the snapshot itself.
                 var hasEnabledSetting = snapshot.Values.ContainsKey(R.Enabled);
-                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft && hasEnabledSetting);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft && hasEnabledSetting, status);
                 else _form = new(R.Keys, R.Secrets, snapshot.Values, snapshot.ETag);
+                _form.ApplyConfigured(status?.Configured);
                 _hasEnabledSetting = hasEnabledSetting;
                 _environment = AdminEnvManagedSettings.Resolve(status, _environment).Restrict(R.Keys);
                 _form.ApplyEnvironment(_environment);

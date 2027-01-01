@@ -1,3 +1,5 @@
+using SiloPlayer.Core.Api;
+
 namespace SiloPlayer.Core.Services.Admin;
 
 /// <summary>A captured settings write, including the versions that it may settle.</summary>
@@ -27,6 +29,8 @@ public sealed class AdminSettingsSaveIntent
 /// </summary>
 public sealed class AdminSettingsForm
 {
+    public const string ConflictMessage = "Settings changed on the server. Reload to see the current values. If something on this page changed, or you edited a saved password or key, all your edits are undone. Otherwise they’re kept.";
+
     private readonly HashSet<string> _keys;
     private readonly HashSet<string> _secrets;
     private readonly Dictionary<string, string> _baseline = new(StringComparer.Ordinal);
@@ -50,7 +54,7 @@ public sealed class AdminSettingsForm
         _etag = etag;
         foreach (var key in _keys)
         {
-            if (!_secrets.Contains(key)) _baseline[key] = values.GetValueOrDefault(key, "");
+            if (!_secrets.Contains(key) && values.TryGetValue(key, out var value)) _baseline[key] = value;
             _values[key] = _baseline.GetValueOrDefault(key, "");
         }
     }
@@ -182,7 +186,7 @@ public sealed class AdminSettingsForm
             if (_secrets.Contains(key))
             {
                 // The write is acknowledged: the server now holds a secret exactly when a value was sent.
-                if (_configured != null) { if (submitted.Length > 0) _configured.Add(key); else _configured.Remove(key); }
+                if (_configured != null) { if (!string.IsNullOrWhiteSpace(submitted)) _configured.Add(key); else _configured.Remove(key); }
                 if (_versions.GetValueOrDefault(key) == intent.Versions[key])
                 {
                     _values[key] = "";
@@ -211,13 +215,47 @@ public sealed class AdminSettingsForm
         if (ReferenceEquals(_pending, intent)) { _pending = null; intent.Clear(); }
     }
 
+    /// <summary>
+    /// Reconcile a server reload before adopting its validator. A page is one draft:
+    /// an old credential must never be combined with a newly read endpoint. Losing
+    /// either read leaves the original draft and its conditional write guard intact.
+    /// </summary>
+    public bool ReloadPage(IReadOnlyDictionary<string, string> values, string etag, bool preserveDraft,
+        AdminSettingsSensitiveStatus? status)
+    {
+        RequireStrongETag(etag);
+        var undo = false;
+        if (preserveDraft && _dirty.Count != 0)
+        {
+            if (status == null) throw new InvalidDataException("Couldn’t reload settings. Try again.");
+            var configured = status.Configured;
+            var environment = status.Environment;
+            undo = _keys.Any(key =>
+                _environment.IsManaged(key) != environment.IsManaged(key) ||
+                _environment.Names.GetValueOrDefault(key) != environment.Names.GetValueOrDefault(key) ||
+                (!_secrets.Contains(key) && _baseline.GetValueOrDefault(key) != values.GetValueOrDefault(key)) ||
+                (_secrets.Contains(key) && _configured != null && _configured.Contains(key) != configured.Contains(key)));
+            if (etag != _etag)
+                undo |= _configured == null || _dirty.Overlaps(_secrets) ||
+                    (_dirty.Contains("redis.db") && configured.Contains("redis.url"));
+        }
+        Reload(values, etag, preserveDraft && !undo);
+        return !undo;
+    }
+
+    // Explicitly acknowledged local transitions have their own before/after
+    // validator checks. Remote refreshes use ReloadPage above.
     public void Reload(IReadOnlyDictionary<string, string> values, string etag, bool preserveDraft)
     {
         RequireStrongETag(etag);
         _pending?.Clear(); _pending = null;
         foreach (var key in _keys)
         {
-            if (!_secrets.Contains(key)) _baseline[key] = values.GetValueOrDefault(key, "");
+            if (!_secrets.Contains(key))
+            {
+                if (values.TryGetValue(key, out var value)) _baseline[key] = value;
+                else _baseline.Remove(key);
+            }
             if (!preserveDraft || !_dirty.Contains(key)) Reset(key);
         }
         _etag = etag;

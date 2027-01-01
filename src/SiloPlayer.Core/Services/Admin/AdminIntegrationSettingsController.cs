@@ -82,7 +82,7 @@ public sealed class AdminIntegrationSettingsController : IDisposable
 
     private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft, AdminChatGptSettingsTransition? transition = null)
     {
-        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.GetSensitiveStatusAsync(owner); var restart = _store.GetRestartKeysAsync(owner);
+        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft); var restart = _store.GetRestartKeysAsync(owner);
         try
         {
             var snapshot = await effective.ConfigureAwait(false);
@@ -100,11 +100,15 @@ public sealed class AdminIntegrationSettingsController : IDisposable
                     (_form.ETag != change.BeforeETag || snapshot.ETag != change.AfterETag ||
                      _state.DirtyKeys.Any(key => key is "ai.chat_model" or "ai.reasoning_effort" or AdminIntegrationsSettings.UnderstoryModel or AdminIntegrationsSettings.UnderstoryReasoning)))
                 {
-                    _state = _state with { Loading = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." };
+                    _state = _state with { Loading = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage };
                     return;
                 }
-                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (reload && _form != null && transition != null)
+                    _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                else if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
                 else _form = new(_keys, [], snapshot.Values, snapshot.ETag);
+                _form.ApplyConfigured(status?.Configured);
+                if (_form.DirtyKeys.Count == 0) _webOffRidesWithApi = false;
                 string? notice = null;
                 if (!AdminIntegrationsSettings.UnderstoryShown(snapshot.Values))
                 {
@@ -288,7 +292,7 @@ public sealed class AdminIntegrationSettingsController : IDisposable
     {
         _form?.EndSave(intent);
         _state = _state with { Saving = false, Conflict = conflict, OutcomeUnknown = unknown,
-            Error = conflict ? "Settings changed on the server. Reload and review your changes." : unknown ? "The save outcome is unknown. Reload and review before saving again." : "Failed to update settings.",
+            Error = conflict ? AdminSettingsForm.ConflictMessage : unknown ? "The save outcome is unknown. Reload and review before saving again." : "Failed to update settings.",
             Failure = error == null ? null : AdminFailures.Classify(error, action) };
     });
 

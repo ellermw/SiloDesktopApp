@@ -124,7 +124,6 @@ public sealed partial class AdminAppearanceSettingsController : IDisposable
         // rest degrade the way the official hooks do, and each failure says so with Reload.
         var settings = Attempt(() => _settings.GetEffectiveAsync(owner, Keys.Append(S3PublicBucketKey), [], owner.Token));
         // The official form waits for the sensitive status; no Appearance key is env-managed, so its failure only ends the wait.
-        var sensitive = Attempt(() => _settings.GetSensitiveStatusAsync(owner, owner.Token));
         var restart = Attempt(() => _settings.GetRestartKeysAsync(owner, owner.Token));
         var branding = Attempt(() => _api.GetBrandingAsync(owner, owner.Token));
         var overlays = Attempt(() => _api.GetOverlayConfigAsync(owner, owner.Token));
@@ -136,7 +135,7 @@ public sealed partial class AdminAppearanceSettingsController : IDisposable
         var presentation = _contract is null ? Task.FromResult<(ContractEffectiveSettingsResponse?, Exception?)>((null, null))
             : Attempt(() => _contract.GetContractEffectiveSettingsAsync(owner.Context, ["ui.card_presentation"], ct: owner.Token));
         var (snapshot, settingsError) = await settings.ConfigureAwait(false);
-        await sensitive.ConfigureAwait(false);
+        var (status, statusError) = await Attempt(() => _settings.GetSensitiveStatusAsync(owner, owner.Token)).ConfigureAwait(false);
         var (restartKeys, restartError) = await restart.ConfigureAwait(false);
         var (currentBranding, brandingError) = await branding.ConfigureAwait(false);
         var (currentOverlays, overlaysError) = await overlays.ConfigureAwait(false);
@@ -146,10 +145,17 @@ public sealed partial class AdminAppearanceSettingsController : IDisposable
         var partial = restartError != null || brandingError != null || overlaysError != null || capabilitiesError != null || ratingsError != null;
         Update(owner, () =>
         {
+            if (preserveDraft && status == null && _form?.DirtyKeys.Count > 0)
+            {
+                snapshot = null;
+                settingsError ??= statusError ?? new InvalidDataException("Missing settings status.");
+            }
             if (snapshot != null)
             {
-                if (_form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (_form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
                 else _form = new(Keys, [], snapshot.Values, snapshot.ETag);
+                _form.ApplyConfigured(status?.Configured);
+                _form.ApplyEnvironment(AdminEnvManagedSettings.Resolve(status, AdminEnvManagedSettings.None));
             }
             _state = _state with
             {
@@ -252,7 +258,7 @@ public sealed partial class AdminAppearanceSettingsController : IDisposable
             catch (OperationCanceledException) when (!action.IsCurrent) { }
             catch (AdminSettingsConflictException)
             {
-                Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." }; });
+                Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage }; });
             }
             catch (AdminSettingsOutcomeUnknownException)
             {
@@ -321,8 +327,8 @@ public sealed partial class AdminAppearanceSettingsController : IDisposable
                     var snapshot = await _settings.GetEffectiveAsync(action, Keys.Append(S3PublicBucketKey), [], action.Token).ConfigureAwait(false);
                     Update(action, () =>
                     {
-                        if (_form != null && _form.DirtyKeys.Any(key => _form.GetPersisted(key) != snapshot.Values.GetValueOrDefault(key, "")))
-                            _state = _state with { Conflict = true, Error = "Settings changed on the server. Reload and review your changes." };
+                        if (_form is { DirtyKeys.Count: > 0 } && _form.ETag != snapshot.ETag)
+                            _state = _state with { Conflict = true, Error = AdminSettingsForm.ConflictMessage };
                         else if (!_state.Conflict)
                             _form?.Reload(snapshot.Values, snapshot.ETag, preserveDraft: true);
                         _state = _state with { Branding = branding };

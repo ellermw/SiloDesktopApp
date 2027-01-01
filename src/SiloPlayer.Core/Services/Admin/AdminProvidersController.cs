@@ -143,7 +143,7 @@ public sealed class AdminProvidersController : IDisposable
     private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
     {
         var effectiveTask = _store.GetEffectiveAsync(owner);
-        var sensitiveTask = _store.GetSensitiveStatusAsync(owner);
+        var sensitiveTask = _store.ReadPageStatusAsync(owner, effectiveTask, preserveDraft);
         var restartTask = _store.GetRestartKeysAsync(owner);
         var subtitlesTask = _providers.ListSubtitleProvidersAsync(owner);
         var markersTask = _providers.ListMarkerProvidersAsync(owner);
@@ -176,7 +176,7 @@ public sealed class AdminProvidersController : IDisposable
             var snapshot = await effectiveTask.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, sensitive);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 _form.ApplyConfigured(sensitive?.Configured);
                 // A key the environment sets now loses its draft and is never sent. A read that failed after an answer keeps that list (the official form does);
@@ -299,7 +299,7 @@ public sealed class AdminProvidersController : IDisposable
                 if (_lifetime.IsCurrent(action)) { _store.Invalidate(); savedKeys = ["mdblist.api_key"]; }
             }
             catch (OperationCanceledException) when (!action.IsCurrent) { }
-            catch (AdminSettingsConflictException) { Update(action, () => { _form?.EndSave(intent); DropFailedClear(clear); _state = _state with { SavingSettings = false, SettingsConflict = true, Error = "Settings changed on the server. Reload and review your MDBList draft." }; }); }
+            catch (AdminSettingsConflictException) { Update(action, () => { _form?.EndSave(intent); DropFailedClear(clear); _state = _state with { SavingSettings = false, SettingsConflict = true, Error = AdminSettingsForm.ConflictMessage }; }); }
             catch (AdminSettingsOutcomeUnknownException) { Update(action, () => { _form?.EndSave(intent); DropFailedClear(clear); _state = _state with { SavingSettings = false, SettingsOutcomeUnknown = true, Error = "The save outcome is unknown. Reload and review your MDBList draft before saving again." }; }); }
             catch (Exception error) { Update(action, () => { _form?.EndSave(intent); DropFailedClear(clear); _state = _state with { SavingSettings = false, Error = "Failed to update MDBList settings.", ErrorCode = (error as ApiException)?.ErrorCode, Failure = AdminFailures.Classify(error, action) }; }); }
             if (savedKeys != null && Saved is { } handlers)

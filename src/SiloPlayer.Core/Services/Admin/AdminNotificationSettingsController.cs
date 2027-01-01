@@ -121,7 +121,7 @@ public sealed class AdminNotificationSettingsController : IDisposable
     }
     private async Task LoadSettings(MonitorAuthorityLease owner, bool preserveDraft)
     {
-        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.GetSensitiveStatusAsync(owner); var restart = _store.GetRestartKeysAsync(owner);
+        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft); var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null; LoggingRestartKeys restartKeys = new(); var sensitiveError = false;
         try { status = await sensitive.ConfigureAwait(false); } catch (OperationCanceledException) when (!owner.IsCurrent) { return; } catch { sensitiveError = true; }
         try { restartKeys = await restart.ConfigureAwait(false); } catch (OperationCanceledException) when (!owner.IsCurrent) { return; } catch { }
@@ -139,7 +139,7 @@ public sealed class AdminNotificationSettingsController : IDisposable
             }
             Update(owner, () =>
             {
-                if (_form == null) _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag); else _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (_form == null) _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag); else _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
                 // The form needs which secrets are saved to tell an emptied secret with nothing saved (nothing staged) from a clear.
                 _form.ApplyConfigured(status?.Configured);
                 if (sensitiveError) foreach (var key in DiscordKeys) _form.Reset(key);

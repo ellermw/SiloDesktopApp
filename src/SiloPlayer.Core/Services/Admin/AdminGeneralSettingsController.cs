@@ -86,7 +86,7 @@ public sealed class AdminGeneralSettingsController : IDisposable
     private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
     {
         var effective = _store.GetEffectiveAsync(owner);
-        var sensitive = _store.GetSensitiveStatusAsync(owner);
+        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft);
         var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null;
         LoggingRestartKeys restartKeys = new();
@@ -102,7 +102,7 @@ public sealed class AdminGeneralSettingsController : IDisposable
             var snapshot = await effective.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 // The form needs whether a Redis URL is saved to tell an emptied URL with nothing saved (nothing staged) from a clear.
                 _form.ApplyConfigured(status?.Configured);
@@ -213,7 +213,7 @@ public sealed class AdminGeneralSettingsController : IDisposable
                 if (_lifetime.IsCurrent(action)) { _store.Invalidate(); savedKeys = keys; }
             }
             catch (OperationCanceledException) when (!action.IsCurrent) { }
-            catch (AdminSettingsConflictException) { Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." }; }); }
+            catch (AdminSettingsConflictException) { Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage }; }); }
             catch (AdminSettingsOutcomeUnknownException) { Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, OutcomeUnknown = true, Error = "The save outcome is unknown. Reload and review before saving again." }; }); }
             catch (ApiException error) when (error is { StatusCode: 409, ProblemType: "sign_in_provider_required" })
             {
