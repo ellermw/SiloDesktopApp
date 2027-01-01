@@ -315,14 +315,18 @@ public class CollectionsApi(SiloApiClient client)
         return new() { Items = items, Total = items.Count };
     }
 
-    public async Task AddCollectionItemAsync(string collectionId, string itemId, CancellationToken ct = default)
+    public Task AddCollectionItemAsync(string collectionId, string itemId, CancellationToken ct = default)
+        => AddCollectionItemAsync(client.CaptureContext(), collectionId, itemId, ct);
+
+    public async Task AddCollectionItemAsync(ApiRequestContext context, string collectionId, string itemId, CancellationToken ct = default)
     {
-        var context = client.CaptureContext();
+        EnsureWriteCurrent(context, ct);
         var existing = await GetCollectionItemsAsync(collectionId, ct);
-        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Collection context changed.", ct);
+        EnsureWriteCurrent(context, ct);
         var position = existing.Items.Count == 0 ? 0 : existing.Items.Max(item => item.Position) + 1;
-        await client.PutNoContentAsync($"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/{Uri.EscapeDataString(itemId)}", new { position }, ct);
+        await client.SendNoContentRequestAsync(context, HttpMethod.Put, $"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/{Uri.EscapeDataString(itemId)}", new { position }, ct);
         client.RecordServerCollectionsWrite();
+        if (!client.IsCurrentContext(context)) return;
         RememberBaseline($"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items/order", new { ordered_ids = existing.Items.OrderBy(i => i.Position).Select(i => i.MediaItemId).Where(id => id != itemId).Append(itemId).ToArray() }, context);
     }
 

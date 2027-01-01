@@ -3,6 +3,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Controls;
@@ -19,7 +20,8 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     private CollectionPick? _selected;
     private Button? _selectedButton;
     private readonly SiloApiClient _client;
-    private readonly ApiRequestContext _owner;
+    private readonly ApiIdentityContext _owner;
+    private ApiRequestContext _choicesContext;
     private bool _saving;
     private Func<string>? _status;
 
@@ -31,7 +33,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         _collectionsApi = App.Services.GetRequiredService<CollectionsApi>();
 
         _client = App.Services.GetRequiredService<SiloApiClient>();
-        _owner = _client.CaptureContext();
+        _owner = _client.CaptureIdentityContext();
         InitializeComponent();
         SiloPlayer.Helpers.ScrollbarGutter.Reserve(CollectionsScroller); // checkboxes and badges keep clear of the scrollbar while they scroll
         DescriptionText.Text = string.IsNullOrWhiteSpace(itemTitle)
@@ -54,33 +56,67 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         IsPrimaryButtonEnabled = !_saving && _selected != null;
     }
 
+    private bool EnsureCurrentOwner()
+    {
+        if (_lifetimeCts.IsCancellationRequested) return false;
+        if (_client.IsCurrentIdentityContext(_owner)) return true;
+
+        // Leave only a dismissible notice, never the previous viewer's choices.
+        _saving = false;
+        ClearPicks();
+        DescriptionText.Visibility = Visibility.Collapsed;
+        LoadingRing.IsActive = false;
+        LoadingPanel.Visibility = Visibility.Collapsed;
+        EmptyText.Visibility = Visibility.Collapsed;
+        _status = () => AppStrings.Get("error.precondition_failed");
+        RefreshStatus();
+        return false;
+    }
+
+    private async Task<bool> LoadPicksAsync()
+    {
+        var context = _client.CaptureContext();
+        if (!EnsureCurrentOwner()) return false;
+        var userCollections = await _collectionsApi.GetCollectionsAsync(_lifetimeCts.Token);
+        if (!EnsureCurrentOwner()) return false;
+        var picks = userCollections.Collections
+            .Where(collection => string.Equals(collection.CollectionType, "manual", StringComparison.OrdinalIgnoreCase)
+                && PersonalCollectionOwnership.IsOwn(collection, _owner.ProfileId)
+                && !string.IsNullOrWhiteSpace(collection.Name))
+            .Select(collection => new CollectionPick(collection.Id, collection.Name, "My Collections"))
+            .ToList();
+        RenderPicks(picks);
+        _choicesContext = context;
+        return true;
+    }
+
     private async void OnOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
     {
         try
         {
-            var picks = new List<CollectionPick>();
-            var userTask = _collectionsApi.GetCollectionsAsync(_lifetimeCts.Token);
-            var userCollections = await userTask;
-            if (!_client.IsCurrentContext(_owner)) { Hide(); return; }
-            picks.AddRange(userCollections.Collections
-                .Where(collection => collection.CollectionType.Equals("manual", StringComparison.OrdinalIgnoreCase)
-                    && PersonalCollectionOwnership.IsOwn(collection, _owner.ProfileId))
-                .Select(collection => new CollectionPick(collection.Id, collection.Name, "My Collections")));
-
-            RenderPicks(picks);
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
+            await LoadPicksAsync();
         }
         catch (Exception ex)
         {
+            if (!EnsureCurrentOwner()) return;
             LoadingRing.IsActive = false;
             LoadingPanel.Visibility = Visibility.Collapsed;
-            _status = () => ex is ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message;
+            _status = () => ex is ApiException problem ? ApiProblemText.Display(problem) : ex.Message;
             RefreshStatus();
             MediaItemCardActions.Localize(EmptyText, text: "web.collections.addToCollection.loadFailed");
             EmptyText.Visibility = Visibility.Visible;
         }
+    }
+
+    private void ClearPicks()
+    {
+        CollectionSearch.TextChanging -= OnSearchTextChanging;
+        CollectionSearch.Visibility = Visibility.Collapsed;
+        CollectionsScroller.Visibility = Visibility.Collapsed;
+        GroupsPanel.Children.Clear();
+        _selected = null;
+        _selectedButton = null;
+        IsPrimaryButtonEnabled = false;
     }
 
     private void RenderPicks(IReadOnlyList<CollectionPick> picks)
@@ -88,7 +124,8 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         LoadingRing.IsActive = false;
         LoadingRing.Visibility = Visibility.Collapsed;
         LoadingPanel.Visibility = Visibility.Collapsed;
-        GroupsPanel.Children.Clear();
+        var selectedId = _selected?.Id;
+        ClearPicks();
 
         var groups = picks
             .GroupBy(pick => pick.Group)
@@ -138,6 +175,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
                 {
                     Content = row,
                     Tag = pick,
+                    IsEnabled = !_saving,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Padding = new Thickness(12, 10, 12, 10),
@@ -148,24 +186,32 @@ public sealed partial class AddToCollectionDialog : ContentDialog
                 button.Click += (_, _) =>
                 {
                     // A queued click can arrive after the search has hidden its row.
-                    if (_saving || button.Visibility != Visibility.Visible ||
-                        !pick.Title.Contains(CollectionSearch.Text.Trim(), StringComparison.OrdinalIgnoreCase)) return;
+                    if (_saving || button.Parent != GroupsPanel || button.Visibility != Visibility.Visible ||
+                        !pick.Matches(CollectionSearch.Text.Trim())) return;
                     if (_selectedButton != null)
                         _selectedButton.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                    _selected = pick;
-                    _selectedButton = button;
-                    button.Background = (Brush)Application.Current.Resources["SurfaceHoverBrush"];
-                    IsPrimaryButtonEnabled = true;
+                    SelectPick(pick, button);
                 };
-                MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.item.card.select", new Dictionary<string, object?> { ["title"] = pick.Title })));
+                MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, AppStrings.Get("web.item.card.select", new Dictionary<string, object?> { ["title"] = pick.Title })));
                 GroupsPanel.Children.Add(button);
+                if (pick.Id == selectedId) SelectPick(pick, button);
             }
         }
 
-        CollectionSearch.Visibility = Visibility.Visible;
-        CollectionSearch.TextChanging += (sender, _) => FilterChoices(sender.Text);
         FilterChoices(CollectionSearch.Text);
+        CollectionSearch.Visibility = Visibility.Visible;
+        CollectionSearch.TextChanging += OnSearchTextChanging;
     }
+
+    private void SelectPick(CollectionPick pick, Button button)
+    {
+        _selected = pick;
+        _selectedButton = button;
+        button.Background = (Brush)Application.Current.Resources["SurfaceHoverBrush"];
+        IsPrimaryButtonEnabled = !_saving;
+    }
+
+    private void OnSearchTextChanging(TextBox sender, TextBoxTextChangingEventArgs args) => FilterChoices(sender.Text);
 
     private void FilterChoices(string filter)
     {
@@ -173,7 +219,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         var found = false;
         foreach (var button in GroupsPanel.Children.OfType<Button>())
         {
-            var match = button.Tag is CollectionPick pick && pick.Title.Contains(query, StringComparison.OrdinalIgnoreCase);
+            var match = button.Tag is CollectionPick pick && pick.Matches(query);
             button.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
             found |= match;
             if (!match && _selected != null && Equals(button.Tag, _selected))
@@ -187,45 +233,43 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         CollectionsScroller.Visibility = found ? Visibility.Visible : Visibility.Collapsed;
         EmptyText.Visibility = found ? Visibility.Collapsed : Visibility.Visible;
         if (!found) MediaItemCardActions.BindText(EmptyText, "Text", element =>
-            element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.collections.addToCollection.noMatches",
+            element.Text = AppStrings.Get("web.collections.addToCollection.noMatches",
                 new Dictionary<string, object?> { ["query"] = query }));
     }
 
     private async void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
-        if (!_client.IsCurrentContext(_owner)) return;
-        if (_selected == null || _saving)
-        {
-            args.Cancel = true;
-            return;
-        }
+        args.Cancel = true;
+        if (_saving || !EnsureCurrentOwner() || _selected == null) return;
 
         var deferral = args.GetDeferral();
-        args.Cancel = true;
         _saving = true;
         CollectionSearch.IsEnabled = false;
         foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = false;
-        _status = () => SiloPlayer.Core.Localization.AppStrings.Get("web.collections.manual.saving");
+        _status = () => AppStrings.Get("web.collections.manual.saving");
         StatusText.Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"];
         RefreshStatus();
         try
         {
-            await _collectionsApi.AddCollectionItemAsync(_selected.Id, _mediaItemId, _lifetimeCts.Token);
-
+            // A reconnect retires the list, not its owner. Recheck writability before the PUT.
+            if (!_client.IsCurrentContext(_choicesContext) && !await LoadPicksAsync()) return;
+            if (_selected == null)
+            {
+                RestoreEditing(() => AppStrings.Get("web.catalog.page.collectionUnavailable"));
+                return;
+            }
+            await _collectionsApi.AddCollectionItemAsync(_choicesContext, _selected.Id, _mediaItemId, _lifetimeCts.Token);
+            if (!EnsureCurrentOwner()) return;
             ItemAdded?.Invoke();
             args.Cancel = false;
         }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-        }
         catch (Exception ex)
         {
-            _saving = false;
-            CollectionSearch.IsEnabled = true;
-            foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = true;
-            _status = () => MediaItemCardActions.Problem(ex);
-            StatusText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFC, 0xA5, 0xA5));
-            RefreshStatus();
+            if (!EnsureCurrentOwner()) return;
+            if (ex is OperationCanceledException && !_client.IsCurrentContext(_choicesContext))
+                RestoreEditing(() => AppStrings.Get("error.precondition_failed"));
+            else
+                RestoreEditing(() => MediaItemCardActions.Problem(ex));
         }
         finally
         {
@@ -233,5 +277,18 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         }
     }
 
-    private sealed record CollectionPick(string Id, string Title, string Group);
+    private void RestoreEditing(Func<string> status)
+    {
+        _saving = false;
+        CollectionSearch.IsEnabled = true;
+        foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = true;
+        _status = status;
+        StatusText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFC, 0xA5, 0xA5));
+        RefreshStatus();
+    }
+
+    private sealed record CollectionPick(string Id, string Title, string Group)
+    {
+        public bool Matches(string query) => Title?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+    }
 }

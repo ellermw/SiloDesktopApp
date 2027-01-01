@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Services;
@@ -13,7 +14,7 @@ using SiloPlayer.Views.Dialogs;
 internal static partial class SettingsLocalizationNativeFixture
 {
     private static readonly string[] ReviewLanguages13 = ["de", "ar", "ja", "en"];
-    private static async Task ReviewThirteenth(StackPanel parent, Wire wire)
+    private static async Task ReviewThirteenth(StackPanel parent, Wire wire, SiloApiClient client)
     {
         wire.ReviewThirteenthCase = true;
         try
@@ -30,7 +31,8 @@ internal static partial class SettingsLocalizationNativeFixture
                 }
             });
             await ReviewImageGallery13(parent, wire);
-            await ReviewCollectionPending13(parent, wire);
+            await ReviewCollectionPending13(parent, wire, client);
+            await ReviewCollectionOwner13(parent, wire, client);
             await ReviewHistoryPaging13(parent, wire);
             await ReviewHomeRowCommands13(parent);
         }
@@ -99,7 +101,7 @@ internal static partial class SettingsLocalizationNativeFixture
         }
     }
 
-    private static async Task ReviewCollectionPending13(StackPanel parent, Wire wire)
+    private static async Task ReviewCollectionPending13(StackPanel parent, Wire wire, SiloApiClient client)
     {
         var dialog = new AddToCollectionDialog("review-title", "Raw item 日本語") { XamlRoot = parent.XamlRoot };
         await OpenReviewDialog(dialog, async () =>
@@ -116,6 +118,7 @@ internal static partial class SettingsLocalizationNativeFixture
             await Until(() => choice.Visibility == Visibility.Visible);
             Click(choice);
             await Until(() => dialog.IsPrimaryButtonEnabled);
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "Could not simulate a reconnect.");
             wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
@@ -134,7 +137,65 @@ internal static partial class SettingsLocalizationNativeFixture
             }
             finally { wire.CollectionWrite.TrySetResult(new(HttpStatusCode.ServiceUnavailable)); }
             await Until(() => dialog.IsPrimaryButtonEnabled);
+            var beforeRead = client.CaptureContext();
+            wire.OnCollectionItemsRead = () => client.InvalidateAccessContext();
+            try
+            {
+                Click(Descendants(dialog).OfType<Button>().Single(button => button.Name == "PrimaryButton"));
+                await Until(() => !client.IsCurrentContext(beforeRead) && dialog.IsPrimaryButtonEnabled);
+                Check(wire.CollectionWrites == 1 && search.Text == "  RAW coll  " && search.IsEnabled,
+                    "Interrupted membership read sent a write or lost the query and selection.");
+            }
+            finally { wire.OnCollectionItemsRead = null; }
+            wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                Click(Descendants(dialog).OfType<Button>().Single(button => button.Name == "PrimaryButton"));
+                await Until(() => wire.CollectionWrites == 2);
+            }
+            finally { wire.CollectionWrite.TrySetResult(new(HttpStatusCode.ServiceUnavailable)); }
+            await Until(() => dialog.IsPrimaryButtonEnabled);
         });
+    }
+
+    private static async Task ReviewCollectionOwner13(StackPanel parent, Wire wire, SiloApiClient client)
+    {
+        // Switch before Add, or while a successful or failed PUT is outstanding.
+        foreach (var reply in new HttpStatusCode?[] { null, HttpStatusCode.NoContent, HttpStatusCode.ServiceUnavailable })
+        {
+            var dialog = new AddToCollectionDialog("review-title", "Raw item") { XamlRoot = parent.XamlRoot };
+            var added = 0;
+            dialog.ItemAdded += () => added++;
+            var writes = wire.CollectionWrites;
+            wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                await OpenReviewDialog(dialog, async () =>
+                {
+                    var groups = (StackPanel)dialog.FindName("GroupsPanel");
+                    await Until(() => groups.Children.OfType<Button>().Any());
+                    Click(groups.Children.OfType<Button>().Single());
+                    await Until(() => dialog.IsPrimaryButtonEnabled);
+                    if (reply == null) client.SetProfile("secondary");
+                    Click(Descendants(dialog).OfType<Button>().Single(button => button.Name == "PrimaryButton"));
+                    if (reply.HasValue)
+                    {
+                        await Until(() => wire.CollectionWrites == writes + 1);
+                        client.SetProfile("secondary");
+                        wire.CollectionWrite.TrySetResult(new(reply.Value));
+                    }
+                    var status = (TextBlock)dialog.FindName("StatusText");
+                    await Until(() => groups.Children.Count == 0 && status.Visibility == Visibility.Visible);
+                    Check(!dialog.IsPrimaryButtonEnabled && added == 0 && wire.CollectionWrites == writes + (reply.HasValue ? 1 : 0),
+                        "A retired collection picker wrote, notified the new viewer or restored editing.");
+                });
+            }
+            finally
+            {
+                wire.CollectionWrite.TrySetCanceled();
+                client.SetProfile("primary");
+            }
+        }
     }
 
     private static async Task ReviewHistoryPaging13(StackPanel parent, Wire wire)
