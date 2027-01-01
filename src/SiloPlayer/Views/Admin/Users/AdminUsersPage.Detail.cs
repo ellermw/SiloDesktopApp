@@ -36,7 +36,7 @@ public sealed partial class AdminUsersPage
                     Feature("watch_summary") ? DocumentAsync("watch-summary", root + "/watch-summary?days=30", generation) : Task.CompletedTask,
                     RowsAsync("watching", "/api/v2/admin/sessions?user_id=" + id, generation),
                     RowsAsync("overview-history", HistoryPath(), generation, limit: 25, filter: HistoryQuery),
-                    Feature("access_groups") && grouped ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask);
+                    Feature("access_groups") && grouped ? ReadGroupsAsync(generation) : Task.CompletedTask);
                 break;
             case "profiles":
                 await Task.WhenAll(RowsAsync("profiles", root + "/profiles", generation, true),
@@ -45,7 +45,7 @@ public sealed partial class AdminUsersPage
                 break;
             case "access":
                 await Task.WhenAll(
-                    Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask,
+                    Feature("access_groups") ? ReadGroupsAsync(generation) : Task.CompletedTask,
                     Feature("policy_defaults") ? DocumentAsync("defaults", "/api/v2/admin/users/policy-defaults", generation) : Task.CompletedTask,
                     DocumentAsync("quota", requestUser + "/limit", generation),
                     DocumentAsync("request-defaults", "/api/v2/admin/request-settings", generation),

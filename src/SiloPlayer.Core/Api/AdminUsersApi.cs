@@ -138,6 +138,40 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         else if (!unpaged) throw new InvalidDataException("Missing page state.");
         return new(items.Cast<JsonObject>().Select(item => item.Copy()).ToArray(), next, body);
     }
+    public const int DirectoryPageSize = 200;
+
+    // Search, sorting and group selection all need the same complete directory.
+    // Keep the read under one authority. Never publish a prefix as the whole list.
+    public async Task<IReadOnlyList<JsonObject>> DirectoryAsync(MonitorAuthorityLease lease, string path, CancellationToken ct = default)
+    {
+        var groups = path == "/api/v2/admin/access-groups";
+        var result = await AdminCollectionWalk.ReadAsync<JsonObject>(lease, new(path),
+            new(DirectoryPageSize, maxPages: 500, maxItems: 100_000), async (cursor, limit, token) =>
+            {
+                var page = await PageAsync(lease, path, limit, cursor, ct: token).ConfigureAwait(false);
+                return new ApiCollectionPage<JsonObject>
+                {
+                    Items = groups ? page.Items.ToList() : page.Items.Select(DirectoryRow).ToList(),
+                    Page = new() { HasMore = page.NextCursor != null, NextCursor = page.NextCursor }
+                };
+            }, row => row.Text("id"), ct).ConfigureAwait(false);
+        if (!result.IsComplete) throw new InvalidDataException("The account directory exceeded its safety limit.");
+        return groups ? result.Items.OrderBy(row => row.Text("name"), StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(row => row.Text("id"), StringComparer.Ordinal).ToArray() : result.Items;
+    }
+
+    // Do not retain every account's policy, permissions and library list for local search.
+    // Detail and actions always read the selected account again.
+    private static JsonObject DirectoryRow(JsonObject user)
+    {
+        var row = new JsonObject();
+        foreach (var key in DirectoryFields) row[key] = user[key]?.DeepClone();
+        return row;
+    }
+
+    private static readonly string[] DirectoryFields =
+        ["id", "username", "email", "role", "is_owner", "enabled", "access_group_id", "created_at", "last_active_at"];
+
     public async Task<AdminUserReview> ReviewAsync(MonitorAuthorityLease lease, string? id, CancellationToken ct = default)
     {
         var viewerPath = UserPath(lease.AccountId);

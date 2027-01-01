@@ -166,7 +166,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         RetirePageActions();
         RetireLiveCard();
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
-        _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
+        _signupsEnabled = null; _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = ""; _groupFilter = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
         _loadErrors.Clear(); _review = null; _body.Children.Clear(); _body.Children.Add(_notice);
     }
@@ -178,7 +178,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     }
     private void CancelPageActions()
     {
-        _lookup?.Cancel(); _lookup = null; _lookupText = ""; _lookupRows = [];
         // Detach first so a busy dialog can distinguish page retirement from a user dismissal.
         var dialog = _dialog;
         _dialog = null; _dialogDirty = false;
@@ -267,7 +266,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 _notice.Text = "";
                 QueueReadRender(generation);
             }
-            if (account == null) await ReadListAsync(generation);
+            if (account == null) await Task.WhenAll(ReadListAsync(generation), ReadSignupStatusAsync(generation));
             else await ReadDetailAsync(generation);
             if (!CanPublish(generation)) return;
             _notice.Text = ""; _loading = _loadingLocation = false; _pendingRender = 0;
@@ -357,7 +356,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         if (_location.Segment(0) is not { } account)
         {
-            if (_location.Get("tab") is not ("invitations" or "invite-codes")) AlignRead("users", new(UsersPath(), _pageSize));
+            if (_location.Get("tab") is not ("invitations" or "invite-codes")) AlignRead("users", new(UsersPath(), AdminUsersApi.DirectoryPageSize));
             return;
         }
         AlignRead("ips", new(AdminUsersApi.UserPath(account) + "/ips?days=" + _historyDays, 100));
@@ -393,6 +392,28 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         }
         catch (Exception error) when (CanPublish(generation)) { FailedRead(key, error); }
     }
+    private Task ReadGroupsAsync(long generation) => ReadDirectoryAsync("groups", "/api/v2/admin/access-groups", generation);
+
+    private async Task ReadDirectoryAsync(string key, string path, long generation)
+    {
+        if (!CanPublish(generation)) return;
+        var scope = new ReadScope(path, AdminUsersApi.DirectoryPageSize);
+        AlignRead(key, scope);
+        if (IsFresh(key)) return;
+        _loadErrors.Remove(key);
+        try
+        {
+            var items = await _workspace.ReadAsync(generation, (lease, token) => _api.DirectoryAsync(lease, path, token));
+            if (!CanPublish(generation)) return;
+            _rows[key] = new(path, scope.Limit, false, items.ToList(), null, new(StringComparer.Ordinal), true, []);
+            _data.Fresh[key] = Environment.TickCount64;
+            _data.Scopes[key] = scope;
+            AcceptReloadReadback(generation, path, true);
+            QueueReadRender(generation);
+        }
+        catch (Exception error) when (CanPublish(generation)) { FailedRead(key, error); }
+    }
+
     private async Task RowsAsync(string key, string path, long generation, bool unpaged = false, int limit = 100,
         string? filter = null, CancellationToken ct = default)
     {

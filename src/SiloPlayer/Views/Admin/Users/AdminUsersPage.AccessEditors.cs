@@ -14,9 +14,9 @@ public sealed partial class AdminUsersPage
     {
         if (groups && Feature("access_groups"))
         {
-            if (!_rows.ContainsKey("groups")) await RowsAsync("groups", "/api/v2/admin/access-groups", generation);
+            if (!_rows.ContainsKey("groups") || _loadErrors.ContainsKey("groups")) await ReadGroupsAsync(generation);
             RequireGeneration(generation);
-            if (!_rows.ContainsKey("groups")) throw new InvalidOperationException(T("admin.native.users.choicesFailed"));
+            if (!_rows.ContainsKey("groups") || _loadErrors.ContainsKey("groups")) throw new InvalidOperationException(T("admin.native.users.choicesFailed"));
             while (_rows["groups"] is { Complete: false } state && state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9)
             {
                 var seen = state.Seen.Count;

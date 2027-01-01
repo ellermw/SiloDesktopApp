@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -20,6 +21,21 @@ public sealed partial class AdminUsersPage
     private string UsersPath() => Feature("exact_identity_filter") && !string.IsNullOrWhiteSpace(_location.Get("identity"))
         ? "/api/v2/admin/users?identity=" + Uri.EscapeDataString(_location.Get("identity")!.Trim()) : "/api/v2/admin/users";
 
+    private bool? _signupsEnabled;
+
+    private async Task ReadSignupStatusAsync(long generation)
+    {
+        if (App.Services.GetService<AdminServerSettingsStore>() is not { } settings) return;
+        bool? enabled = null;
+        try
+        {
+            var snapshot = await _workspace.ReadAsync(generation, (lease, token) => settings.GetEffectiveAsync(lease, token));
+            enabled = snapshot.Values.GetValueOrDefault("signup.enabled") == "true";
+        }
+        catch (Exception) { /* The optional link is hidden when server settings are unavailable. */ }
+        if (CanPublish(generation)) _signupsEnabled = enabled;
+    }
+
     private async Task ReadListAsync(long generation)
     {
         switch (_location.Get("tab"))
@@ -29,7 +45,7 @@ public sealed partial class AdminUsersPage
                 if (_workspace.IsCurrent(generation) && !_loadErrors.ContainsKey("invitations-capabilities") &&
                     AdminUsersRules.Available(Document("invitations-capabilities")))
                     await Task.WhenAll(RowsAsync("invitations", "/api/v2/admin/invitations", generation),
-                        Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask);
+                        Feature("access_groups") ? ReadGroupsAsync(generation) : Task.CompletedTask);
                 break;
             case "invite-codes":
                 await DocumentAsync("codes-capabilities", "/api/v2/admin/invite-codes/capabilities", generation);
@@ -38,11 +54,8 @@ public sealed partial class AdminUsersPage
                 break;
             default:
                 if (!AdminUsersRules.Available(_review?.Capabilities)) return;
-                _lookupText = ""; _lookupRows = [];
-                var path = UsersPath();
-                await Task.WhenAll(RowsAsync("users", path, generation, limit: _pageSize),
-                    Feature("access_groups") ? RowsAsync("groups", "/api/v2/admin/access-groups", generation) : Task.CompletedTask);
-                if (CanPublish(generation) && _lookup == null && !_loadErrors.ContainsKey("users") && !path.Contains('?')) QueueExactLookup();
+                await Task.WhenAll(ReadDirectoryAsync("users", UsersPath(), generation),
+                    Feature("access_groups") ? ReadGroupsAsync(generation) : Task.CompletedTask);
                 break;
         }
     }
@@ -53,6 +66,13 @@ public sealed partial class AdminUsersPage
     {
         var available = AdminUsersRules.Available(_review?.Capabilities);
         var actions = new LogsWrapPanel { Spacing = 8, RowSpacing = 8 };
+        if (_signupsEnabled is bool enabled)
+        {
+            var label = T(enabled ? "web.admin.users.list.signupsOn" : "web.admin.users.list.signupsOff");
+            var badge = enabled ? ActiveBadge(label) : AdminLibrariesUi.Badge(label);
+            actions.Children.Add(Wire(AdminMonitorUi.Plain(badge, label, new Thickness(0, 4, 0, 4)),
+                () => { AdminShellPage.Open(new(AdminRoute.SignInSettings)); return Task.CompletedTask; }));
+        }
         actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.accessGroupsLink"), "settings-2"), () => { AdminShellPage.Open(new(AdminRoute.AccessGroups)); return Task.CompletedTask; }));
         actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.addUser"), "plus", "AccentButtonStyle"), CreateUserAsync, available && !_workspace.NeedsReloadReview));
         _body.Children.Add(LogsNativeUi.Header(T("web.admin.users.list.title"), T("web.admin.users.list.subtitle"), actions));
@@ -91,9 +111,7 @@ public sealed partial class AdminUsersPage
         var search = SearchBox(T("web.admin.users.list.searchPlaceholder"), T("web.admin.users.list.clearSearch"), _search, value =>
         {
             if (!CanPublish(generation)) return;
-            _lookupText = ""; _lookupRows = [];
             _search = value; _displayPage = 0; RefreshUsers();
-            if (!_loadErrors.ContainsKey("users") && !UsersPath().Contains('?') && (!_loadingLocation || IsFresh("users"))) QueueExactLookup();
         }, out var searchInput);
         KeepFilterFocus(searchInput, "users-search");
         var sort = Sorter();
@@ -115,7 +133,7 @@ public sealed partial class AdminUsersPage
             filters.Children.Add(sort);
         }
         panel.Children.Add(filters);
-        // The search box handles exact lookups. An already-filtered route can still be cleared for a full readback.
+        // An already-filtered route can still be cleared for a full readback.
         if (UsersPath().Contains('?'))
             panel.Children.Add(Action("Clear exact-identity filter", () =>
             {
@@ -163,31 +181,8 @@ public sealed partial class AdminUsersPage
         Render();
     }
 
-    private List<JsonObject> FilteredUsers(bool withLookup = true)
-    {
-        var users = (withLookup ? Rows("users").Concat(ExactExtras()) : Rows("users")).Where(user =>
-        {
-            if (_search.Length > 0 && !(user.Text("username").Contains(_search, StringComparison.CurrentCultureIgnoreCase) || user.Text("email").Contains(_search, StringComparison.CurrentCultureIgnoreCase)
-                || (user.Text("role") != "admin" && user.Text("access_group_id").Length > 0 && GroupName(user).Contains(_search, StringComparison.CurrentCultureIgnoreCase)))) return false;
-            if (_groupFilter.Length == 0) return true;
-            if (user.Text("role") == "admin") return false;
-            return _groupFilter == "none" ? user.Text("access_group_id").Length == 0 : user.Text("access_group_id") == _groupFilter;
-        });
-        string RoleText(JsonObject user) => user.Flag("is_owner") ? "Owner" : user.Text("role") == "admin" ? "Admin" : "User";
-        long Time(JsonObject user, string key) => Parse(user.Text(key)) is { } at ? at.ToUnixTimeMilliseconds() : long.MinValue;
-        var ordered = _sort switch
-        {
-            "email" => users.OrderBy(user => user.Text("email"), StringComparer.CurrentCultureIgnoreCase),
-            "role" => users.OrderBy(RoleText, StringComparer.CurrentCultureIgnoreCase),
-            "enabled" => users.OrderBy(user => user.Flag("enabled") ? "active" : "disabled", StringComparer.CurrentCultureIgnoreCase),
-            "created_at" => users.OrderBy(user => Time(user, "created_at")),
-            "last_active_at" => users.OrderBy(user => Time(user, "last_active_at")),
-            _ => users.OrderBy(user => user.Text("username"), StringComparer.CurrentCultureIgnoreCase),
-        };
-        var list = ordered.ThenBy(user => user.Text("username"), StringComparer.CurrentCultureIgnoreCase).ToList();
-        if (_descending) list.Reverse();
-        return list;
-    }
+    private List<JsonObject> FilteredUsers() => AdminUsersPresentation.FilterAndSort(
+        Rows("users"), Rows("groups"), _search, _groupFilter, _sort, _descending);
 
     /// <summary>Rebuilds only the results (table or compact list and its pager), so the search field keeps focus while it filters.</summary>
     private void RefreshUsers()
@@ -201,19 +196,6 @@ public sealed partial class AdminUsersPage
         if (shown.Length == 0 && !_loadErrors.ContainsKey("users"))
             stack.Children.Add(Empty(AwaitingRead("users") ? "Loading Users…" : _rows.ContainsKey("users") ? T("web.admin.users.list.noMatches") : T("admin.native.users.noSnapshot")));
         if (list.Count > _pageSize) stack.Children.Add(Pager(list.Count));
-        if (_rows.GetValueOrDefault("users") is { Complete: false } state)
-        {
-            var more = new LogsWrapPanel { Spacing = 12, RowSpacing = 8 };
-            more.Children.Add(Text(T("admin.native.users.partial", ("count", state.Items.Count)), 13, true));
-            more.Children.Add(Action(T("admin.native.users.loadMore"), () => MoreAsync("users"), state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9));
-            stack.Children.Add(new Border { Child = more, Padding = new(Gutter, 12, Gutter, 12), BorderThickness = new(0, 1, 0, 0), BorderBrush = Tint("BorderBrush", 0.6) });
-        }
-        if (_rows.GetValueOrDefault("groups") is { Complete: false } groupState)
-        {
-            var more = new LogsWrapPanel { Spacing = 12, RowSpacing = 8 };
-            more.Children.Add(Action(T("admin.native.users.loadMoreGroups"), () => MoreAsync("groups"), groupState.Items.Count < AdminUsersApi.MaxRows && groupState.Seen.Count < 9));
-            stack.Children.Add(new Border { Child = more, Padding = new(Gutter, 12, Gutter, 12), BorderThickness = new(0, 1, 0, 0), BorderBrush = Tint("BorderBrush", 0.6) });
-        }
         _usersResults.Content = Surface(stack);
     }
 
@@ -233,6 +215,8 @@ public sealed partial class AdminUsersPage
     }
 
     private bool RowManage(JsonObject user) => AdminUsersRules.CanManage(user, _review!.Viewer.Text("id"), _review.Viewer.Flag("is_owner"));
+
+    private bool RowDelete(JsonObject user) => RowManage(user) && !user.Flag("is_owner") && user.Text("id") != _review!.Viewer.Text("id");
 
     private void OpenHistory(JsonObject user) =>
         AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory, new Dictionary<string, string> { ["user_id"] = user.Text("id") }));
@@ -330,6 +314,9 @@ public sealed partial class AdminUsersPage
                 buttons.Children.Add(Wire(IconAction("user-round", T("web.admin.users.list.viewAsAria", ("username", username)), 28, 12), () => BeginViewAsAsync(id), !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs)));
             if (RowManage(user))
                 buttons.Children.Add(Wire(IconAction("pencil", T("web.admin.users.list.editAria", ("username", username)), 28, 12), () => { Navigate(id, "access"); return Task.CompletedTask; }));
+            if (RowDelete(user))
+                buttons.Children.Add(Wire(IconAction("trash-2", T("web.admin.users.list.deleteAria", ("username", username)), 28, 12),
+                    () => ConfirmDeleteAccountAsync(id), !_workspace.NeedsReloadReview));
             Place(buttons, 7);
             row++;
         }
@@ -373,6 +360,9 @@ public sealed partial class AdminUsersPage
             if (CanViewAs(user))
                 menuItems.Add(Wire(MenuButton(T("web.admin.users.list.viewAsAria", ("username", username))), () => BeginViewAsAsync(id), !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs)));
             if (RowManage(user)) menuItems.Add(Wire(MenuButton(T("web.admin.users.list.editAria", ("username", username))), () => { Navigate(id, "access"); return Task.CompletedTask; }));
+            if (RowDelete(user))
+                menuItems.Add(Wire(MenuButton(T("web.admin.users.list.deleteAria", ("username", username)), destructive: true),
+                    () => ConfirmDeleteAccountAsync(id), !_workspace.NeedsReloadReview));
             var menu = MenuTrigger(menuItems, T("web.admin.users.list.moreActions", ("username", username)), size: 40);
             menu.Margin = new(0, 2, 4, 0); menu.VerticalAlignment = VerticalAlignment.Top;
             Grid.SetColumn(menu, 1); grid.Children.Add(menu);
@@ -407,8 +397,6 @@ public sealed partial class AdminUsersPage
             AwaitingRead("invitations") && !_loadErrors.ContainsKey("invitations-capabilities") ? "Loading Users…" : T("admin.native.users.noSnapshot"), 14, true));
         else panel.Children.Add(_wideTable ? InvitationTable(items, capability!) : InvitationCards(items, capability!));
         AddMoreButton(panel, "invitations", T("web.admin.settings.invitations.loadMore"));
-        if (Feature("access_groups") && InvitationGroups != null)
-            AddMoreButton(panel, "groups", T("admin.native.users.loadMoreGroups"));
         return panel;
     }
 
