@@ -78,10 +78,12 @@ internal static class LibraryFilterClearNativeFixture
                 wire.SavedSearch = advanced
                     ? "?tab=library&sort=title&order=asc&groups[0][match]=all&groups[0][rules][0][field]=year&groups[0][rules][0][op]=gte&groups[0][rules][0][value]=2000&groups[0][rules][1][field]=resolution&groups[0][rules][1][op]=is&groups[0][rules][1][value]=2160p"
                     : "?tab=library&genre=Drama&year_min=2000&year_max=2009";
+                // Simulate the server change between scenarios, invalidating the prior confirmed snapshot.
+                settings.NotifyLocalizedSettingChanged("ui.library_page_state");
                 var page = await Mount();
                 await Task.Delay(700); // Let the initial ShowTab state save finish before testing removal.
                 var badges = (SiloPlayer.Controls.WrapPanel)page.FindName("FilterBadgesPanel");
-                if (badges.Children.Count != 2) throw new InvalidOperationException("Fixture failed to restore its two active filters.");
+                if (badges.Children.Count != 2) throw new InvalidOperationException($"Expected two filters (grouped={advanced}), saw {badges.Children.Count}. Query: {Uri.UnescapeDataString(wire.LastCatalogQuery ?? "")}");
                 if (!advanced)
                 {
                     var expected = SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearRange",
@@ -95,7 +97,15 @@ internal static class LibraryFilterClearNativeFixture
                 }
                 var writesBefore = wire.Writes;
                 if (clearAll) Invoke((Button)page.FindName("ClearAllFiltersButton"));
-                else foreach (var badge in badges.Children.ToArray()) Invoke(Descendants<Button>(badge).Single());
+                else
+                {
+                    for (int remaining = 1; remaining >= 0; remaining--)
+                    {
+                        Invoke(Descendants<Button>(badges.Children[0]).Single());
+                        await Until(() => badges.Children.Count == remaining && !page.ViewModel.IsLoading);
+                        page.UpdateLayout();
+                    }
+                }
                 await Task.Delay(750);
                 var label = $"{(advanced ? "grouped" : "guided")}/{(clearAll ? "Clear All" : "chip removal")}";
                 if (wire.Writes <= writesBefore) failures.Add(label + ": removing filters did not persist the new library state.");
