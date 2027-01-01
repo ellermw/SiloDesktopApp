@@ -72,12 +72,12 @@ internal static partial class SettingsLocalizationNativeFixture
             if (only is null or "household") await Household(parent);
             if (only is null or "metadata") await Metadata(parent);
             if (only is null or "language-picker") { await RegionalLanguagePicker(parent); await LanguagePicker(parent); }
-            if (only is null or "review-thirteenth") await ReviewThirteenth(parent, wire);
+            if (only is null or "review-thirteenth") await ReviewThirteenth(parent, wire, client);
             if (only is null or "review-twelfth") await ReviewTwelfth(parent);
             if (only is null or "review-eleventh") await ReviewEleventh(parent, wire, client);
             if (only is null or "review-tenth") await ReviewTenth(parent, wire, client);
             if (only is null or "review-ninth") await ReviewNinth(parent, wire, client);
-            if (only is null or "review-eighth") { await LanguageInitialLoadRecovery(parent); await ReviewEighthDialogs(parent, wire, client); }
+            if (only is null or "review-eighth") { await LanguageInitialLoadRecovery(parent); await ReviewEighthDialogs(parent, wire, client, auth); }
             if (only is null or "language-refresh") await LanguageRefreshRecovery(parent, reload: false);
             if (only is null or "language-reload") await LanguageRefreshRecovery(parent, reload: true);
         }
@@ -490,6 +490,7 @@ internal static partial class SettingsLocalizationNativeFixture
         public bool ReviewThirteenthCase { get; set; }
         public string ImageCase { get; set; } = "cards";
         public int ImageReads, ImageWrites, CollectionWrites, HistoryReads;
+        public Action? OnCollectionItemsRead;
         public bool HistoryFails;
         public TaskCompletionSource<HttpResponseMessage>? ImageWrite, CollectionWrite, HistoryReply;
         public bool RequirePin { get; set; }
@@ -517,8 +518,14 @@ internal static partial class SettingsLocalizationNativeFixture
                             new { type = "poster", original_url = "fixture-new", provider_id = "tmdb", url = "", language = "en" } },
                         current = new { poster_url = "fixture-current" }, provider_errors = new { tmdb = "Raw provider error" }, page = new { has_more = false } });
                 }
-                if (path == "/api/v2/collections") return Json(new { items = new[] { new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual" } } });
-                if (path == "/api/v2/collections/review-collection/items") return Json(new { items = Array.Empty<object>(), page = new { has_more = false } });
+                if (path == "/api/v2/collections") return Json(new { items = new[] { new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual", creator_profile_id = "primary" },
+                    new { id = "unnamed", name = (string)null!, collection_type = "manual", creator_profile_id = "primary" },
+                    new { id = "shared", name = "Read only", collection_type = "manual", creator_profile_id = "other" } } });
+                if (path == "/api/v2/collections/review-collection/items")
+                {
+                    OnCollectionItemsRead?.Invoke();
+                    return Json(new { items = Array.Empty<object>(), page = new { has_more = false } });
+                }
                 if (path.EndsWith("/items/review-title") && request.Method == HttpMethod.Put) { CollectionWrites++; return CollectionWrite!.Task.WaitAsync(ct); }
                 if (path == "/api/v2/admin/playback-history")
                 {

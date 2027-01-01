@@ -75,10 +75,15 @@ internal static class MediaToolsDialogsNativeFixture
         Invoke(Descendants<Button>(unchanged).Single(button => button.Name == "PrimaryButton")); await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started); await showing;
         Check(wire.Writes.Count == 0, "Untouched marker dialog resaves detected markers");
         Check(wire.Notices.Count == 0, "Unchanged markers invalidated playback snapshots");
-        var dialog = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; showing = dialog.ShowAsync(); await Task.Delay(130);
+        wire.MarkerHistoryPath = null;
+        var dialog = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; showing = dialog.ShowAsync();
         try
         {
             var status = (TextBlock)typeof(ItemScopedDialog).GetField("Status", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
+            // Loading both the selected version and its history crosses the dispatcher.
+            // Require a fresh read for this dialog before checking its rendered identity.
+            await Until(() => wire.MarkerHistoryPath != null &&
+                Descendants<TextBlock>(dialog).Any(text => text.Text.Contains("9007199254740993")));
             Check(status.Text.Length == 0 && status.Visibility == Visibility.Collapsed, "A ready marker dialog still reserves an empty status row");
             Check(wire.MarkerHistoryPath == "/api/v2/admin/markers/files/9007199254740993/history" &&
                 Descendants<TextBlock>(dialog).Any(text => text.Text.Contains("9007199254740993")), "The displayed version and its history must preserve the exact file ID.");
@@ -288,6 +293,7 @@ internal static class MediaToolsDialogsNativeFixture
         var restore = slot.GetValue(null); slot.SetValue(null, new GutterServices(original, client, auth));
         try
         {
+            auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Fixture", IsPrimary = true });
             wire.Collections = 2;
             var add = new AddToCollectionDialog("fixture", "Fixture movie"); showing = await Open(add);
             var collections = (ScrollViewer)add.FindName("CollectionsScroller");
