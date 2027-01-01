@@ -116,6 +116,7 @@ public class MediaItemDetail
     public TimeRange? Recap { get; set; }
     public TimeRange? Preview { get; set; }
     public string? EffectiveSubtitleLanguage { get; set; }
+    public string? EffectiveSubtitleFallbackLanguage { get; set; }
     public string? EffectiveSubtitleMode { get; set; }
     public bool? EffectiveShowForcedSubtitles { get; set; }
     public SubtitleTrackSignature? EffectiveSubtitleTrackSignature { get; set; }

@@ -352,7 +352,8 @@ public static class SubtitleAutoSelect
         bool ShowForcedSubtitles,
         SubtitleTrackSignature? PreferredTrackSignature = null,
         int? CurrentTrackIndex = null,
-        int? SavedTrackIndex = null);
+        int? SavedTrackIndex = null,
+        string? FallbackLanguage = null);
 
     private static int FindPreferredSubtitleIndexWithSignature(
         IReadOnlyList<SubtitleCandidate> tracks,
@@ -399,13 +400,31 @@ public static class SubtitleAutoSelect
             if (FindSignatureMatch(options.Tracks, signature, options.CurrentTrackIndex) is int exact) return exact;
         }
 
-        if (options.PreferredLanguage == "") return null;
-        if (mode == "auto" && (preferredSubtitleLang == null ||
-            LanguageMatchRank(effectiveAudioLang, CanonicalLanguageTag(preferredSubtitleLang)) >= 0))
+        // Older servers omit the fallback field. Keep their explicit None and Always behavior.
+        if (preferredSubtitleLang == null)
+            return options.FallbackLanguage != null || (mode == "auto" && options.PreferredLanguage != "")
+                ? ForcedForAudio() : null;
+
+        var preferredTag = CanonicalLanguageTag(preferredSubtitleLang);
+        if (mode == "auto" && LanguageMatchRank(effectiveAudioLang, preferredTag) >= 0)
             return ForcedForAudio();
 
-        var match = preferredSubtitleLang == null ? -1 : FindPreferredSubtitleIndexWithSignature(
+        var match = FindPreferredSubtitleIndexWithSignature(
             options.Tracks, preferredSubtitleLang, options.PreferredTrackSignature);
+        var fallback = NormalizeConcreteLanguage(options.FallbackLanguage);
+        if (fallback != null && LanguageMatchRank(fallback, preferredTag) < 0 &&
+            (mode == "always" || LanguageMatchRank(effectiveAudioLang, CanonicalLanguageTag(fallback)) < 0))
+        {
+            if (match < 0)
+                match = FindPreferredSubtitleIndexWithSignature(options.Tracks, fallback, options.PreferredTrackSignature);
+            else if (!options.Tracks.Any(t => !t.Forced && LanguageMatchRank(t.Language, preferredTag) >= 0))
+            {
+                // Signs alone give way only to full dialogue. Exact saved tracks already won above.
+                var full = FindPreferredSubtitleIndexWithSignature(
+                    options.Tracks.Where(t => !t.Forced).ToArray(), fallback, options.PreferredTrackSignature);
+                if (full >= 0) return full;
+            }
+        }
         return match >= 0 ? match : mode == "auto" ? ForcedForAudio() : null;
     }
 

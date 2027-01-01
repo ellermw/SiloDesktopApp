@@ -6354,6 +6354,7 @@ public sealed partial class ItemDetailPage : Page
             Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
             Tracks: candidates,
             PreferredLanguage: preferredLang,
+            FallbackLanguage: _watchDetail.EffectiveSubtitleFallbackLanguage,
             AudioLanguage: audioLang,
             ProfileLanguage: App.Services.GetRequiredService<Core.Services.AuthService>()
                 .SelectedProfile?.Language,

@@ -5713,6 +5713,7 @@ public partial class PlayerService : IDisposable
                 Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
                 Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks),
                 PreferredLanguage: preferredLanguage,
+                FallbackLanguage: watchDetail.EffectiveSubtitleFallbackLanguage,
                 AudioLanguage: audioLanguage,
                 ProfileLanguage: _authService.SelectedProfile?.Language,
                 ShowForcedSubtitles: showForced ?? true,

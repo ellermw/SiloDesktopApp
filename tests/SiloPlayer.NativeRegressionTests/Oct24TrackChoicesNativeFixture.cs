@@ -539,8 +539,9 @@ internal static class Oct24TrackChoicesNativeFixture
     {
         var originalTracks = version.SubtitleTracks;
         var originalLanguage = detail.EffectiveSubtitleLanguage;
+        var originalFallback = detail.EffectiveSubtitleFallbackLanguage;
         var flyout = (Flyout)page.FindName("SubtitlesPopoverFlyout");
-        var content = (UIElement)flyout.Content;
+        var content = (FrameworkElement)flyout.Content;
         var surface = new Border
         {
             Height = 320, Padding = new Thickness(8),
@@ -564,7 +565,19 @@ internal static class Oct24TrackChoicesNativeFixture
                 parent.UpdateLayout();
                 await Task.Delay(200);
                 await MediaParityNativeFixture.CaptureAsync(surface, $"subtitle-auto-forced-{width}.png");
+                var bounds = (content.ActualWidth, content.ActualHeight);
+                detail.EffectiveSubtitleFallbackLanguage = "es-MX";
+                Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+                await Until(() => ((TextBlock)page.FindName("SubtitlesSummary")).Text.Contains("Spanish", StringComparison.Ordinal)
+                    && content.IsLoaded && content.ActualHeight > 0);
+                Require(((VersionSubtitleTrack?)Call(page, "ResolveAutoSubtitle", version.SubtitleTracks))?.Index == 1,
+                    "Auto preview missed the full Spanish fallback after the German preference was unavailable.");
+                await MediaParityNativeFixture.CaptureAsync(surface, $"subtitle-auto-fallback-{width}.png");
+                Require(bounds == (content.ActualWidth, content.ActualHeight), "Fallback selection resized the subtitle popover.");
+                detail.EffectiveSubtitleFallbackLanguage = originalFallback;
+                Call(page, "BuildSubtitlesPopoverFlyout", version, false);
             }
+            Program.Log("PASS: Auto preview selects the regional fallback without resizing the popover at 1440 and 460.");
             Program.Log("PASS: native Auto preview shows the selected forced audio-language track after a preferred-language miss.");
         }
         finally
@@ -574,6 +587,7 @@ internal static class Oct24TrackChoicesNativeFixture
             flyout.Content = content;
             version.SubtitleTracks = originalTracks;
             detail.EffectiveSubtitleLanguage = originalLanguage;
+            detail.EffectiveSubtitleFallbackLanguage = originalFallback;
             Call(page, "BuildSubtitlesPopoverFlyout", version, false);
         }
     }
