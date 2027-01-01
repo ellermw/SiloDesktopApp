@@ -29,7 +29,7 @@ internal static partial class SettingsLocalizationNativeFixture
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string Host = "settings-localization.fixture.invalid";
 
-    internal static async Task RunAsync(StackPanel parent)
+    internal static async Task RunAsync(StackPanel parent, bool membershipOnly = false)
     {
         var locales = LocaleService.Shared;
         var before = locales.Current;
@@ -63,6 +63,14 @@ internal static partial class SettingsLocalizationNativeFixture
         try
         {
             Apply("en");
+            if (membershipOnly)
+            {
+                wire.ReviewThirteenthCase = true;
+                await ReviewCollectionPending13(parent, wire, client);
+                await ReviewCollectionOwner13(parent, wire, client);
+                await ReviewCollectionCreate(parent, wire);
+                return;
+            }
             var only = Environment.GetEnvironmentVariable("SILO_SETTINGS_LOCALIZATION_CASE");
             if (only is null or "review-followups") await ReviewFollowups(parent, client);
             if (only is null or "directory") await DirectoryCase(parent);
@@ -500,7 +508,9 @@ internal static partial class SettingsLocalizationNativeFixture
         public bool ReviewThirteenthCase { get; set; }
         public string ImageCase { get; set; } = "cards";
         public int ImageReads, ImageWrites, CollectionWrites, HistoryReads;
-        public Action? OnCollectionItemsRead;
+        public Action? OnMembershipRead;
+        public bool CollectionEmpty, RejectList, AlreadyMember;
+        public int Creates, CreatedAdds, Deletes;
         public bool HistoryFails;
         public TaskCompletionSource<HttpResponseMessage>? ImageWrite, CollectionWrite, HistoryReply;
         public bool RequirePin { get; set; }
@@ -528,13 +538,29 @@ internal static partial class SettingsLocalizationNativeFixture
                             new { type = "poster", original_url = "fixture-new", provider_id = "tmdb", url = "", language = "en" } },
                         current = new { poster_url = "fixture-current" }, provider_errors = new { tmdb = "Raw provider error" }, page = new { has_more = false } });
                 }
-                if (path == "/api/v2/collections") return Json(new { items = new[] { new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual", creator_profile_id = "primary" },
-                    new { id = "unnamed", name = (string)null!, collection_type = "manual", creator_profile_id = "primary" },
-                    new { id = "shared", name = "Read only", collection_type = "manual", creator_profile_id = "other" } } });
-                if (path == "/api/v2/collections/review-collection/items")
+                if (path == "/api/v2/collections")
                 {
-                    OnCollectionItemsRead?.Invoke();
-                    return Json(new { items = Array.Empty<object>(), page = new { has_more = false } });
+                    if (request.Method == HttpMethod.Post)
+                    {
+                        Creates++;
+                        return Json(new { id = "new-collection" });
+                    }
+                    Check(request.RequestUri.Query == "?contains_item=review-title", "Picker did not request the title's membership.");
+                    OnMembershipRead?.Invoke();
+                    if (RejectList) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+                    if (CollectionEmpty) return Json(new { items = Array.Empty<object>() });
+                    return Json(new { items = new object[] {
+                        new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual", creator_profile_id = "primary", contains = AlreadyMember, item_count = 4, is_shared = true },
+                        new { id = "unnamed", name = (string)null!, collection_type = "manual", creator_profile_id = "primary" },
+                        new { id = "shared", name = "Read only", collection_type = "manual", creator_profile_id = "other" },
+                        new { id = "smart", name = "Automatic", collection_type = "smart", creator_profile_id = "primary" } } });
+                }
+                if (path == "/api/v2/collections/new-collection/items/review-title" && request.Method == HttpMethod.Put)
+                    return Task.FromResult(new HttpResponseMessage(++CreatedAdds == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.NoContent));
+                if (path == "/api/v2/collections/review-collection/items/review-title" && request.Method == HttpMethod.Delete)
+                {
+                    Deletes++;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
                 }
                 if (path.EndsWith("/items/review-title") && request.Method == HttpMethod.Put) { CollectionWrites++; return CollectionWrite!.Task.WaitAsync(ct); }
                 if (path == "/api/v2/admin/playback-history")

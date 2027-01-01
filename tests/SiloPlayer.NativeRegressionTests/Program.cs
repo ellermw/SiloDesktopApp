@@ -1224,6 +1224,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await LocalizedPropertiesNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "collection-membership")
+            {
+                await SettingsLocalizationNativeFixture.RunAsync(parent, membershipOnly: true);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "settings-localization")
             {
                 await SettingsLocalizationNativeFixture.RunAsync(parent);

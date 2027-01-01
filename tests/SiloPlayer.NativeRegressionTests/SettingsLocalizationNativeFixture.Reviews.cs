@@ -51,7 +51,8 @@ internal static partial class SettingsLocalizationNativeFixture
             foreach (var language in new[] { "de", "ar", "ja" })
             {
                 Apply(language); await Settle(add);
-                Check(add.PrimaryButtonText == AppStrings.Get("web.collections.manual.add"), "Add-to-collection primary action did not refresh.");
+                Check(add.Title?.ToString() == AppStrings.Get("web.collections.addToCollection.title") &&
+                    ((TextBlock)add.FindName("DescriptionText")).Text == "Raw title", "Add-to-collection title or item did not refresh.");
             }
         });
         var split = new SplitVersionsDialog(new() { ContentId = "fixture-split", Title = "Raw split title", Type = "movie" }, null) { XamlRoot = parent.XamlRoot };
