@@ -913,11 +913,16 @@ public sealed class PlayerServiceSourceTests
             "Services",
             "PlayerService.cs"));
 
+        var selector = File.ReadAllText(Path.Combine(
+            FindRepositoryRoot(), "src", "SiloPlayer.Core", "Services", "SubtitleAutoSelect.cs"));
+
         Assert.Contains("ResolveInitialSubtitleSelection(", source);
-        Assert.Contains("Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks)", source);
-        Assert.Contains("CurrentTrackIndex: SubtitleAutoSelect.GrantedIndex(session)", source);
-        Assert.Contains("SavedTrackIndex: watchDetail.SavedSubtitleTrackIndex", source);
-        Assert.Contains("PreferredTrackSignature: watchDetail.EffectiveSubtitleTrackSignature", source);
+        Assert.Contains("var automatic = AutomaticSubtitleOptions(watchDetail, version, session, selectedAudioTrackIndex)", source);
+        Assert.Contains("SubtitleAutoSelect.Resolve(automatic)", source);
+        Assert.Contains("return SubtitleAutoSelect.ForPlayback(watchDetail, version, session, defaults, showForced ?? true, selectedAudioTrackIndex)", source);
+        Assert.Contains("return new Options(NormalizeSubtitleMode(mode), BuildCandidates(session.SubtitleUrls, version.SubtitleTracks),", selector);
+        Assert.Contains("detail.EffectiveSubtitleTrackSignature, GrantedIndex(session), detail.SavedSubtitleTrackIndex,", selector);
+        Assert.Contains("detail.EffectiveSubtitleFallbackLanguage);", selector);
         Assert.Contains("SelectSubtitleByServerIndexAsync(initialSubtitleIndex, persist: false)", source);
     }
 

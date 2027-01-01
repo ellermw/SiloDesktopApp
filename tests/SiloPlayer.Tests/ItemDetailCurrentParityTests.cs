@@ -343,7 +343,9 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("web.detail.tracks.autoSummary", page);
         Assert.Contains("MediaLanguageCatalog.Label(sub.Language)", page);
         Assert.Contains("\"srt\" or \"subrip\" => \"SRT\"", page);
-        Assert.Contains("PreferredTrackSignature: _watchDetail.EffectiveSubtitleTrackSignature", page);
+        Assert.Contains("PreferredTrackSignature: PreviewSubtitleSignature", page);
+        Assert.Matches(@"PreviewSubtitleSignature =>\s+_watchDetail\?\.EffectiveSubtitleTrackSignature \?\? PreviewCatalogItem\?\.EffectiveSubtitleTrackSignature;", page);
+        Assert.Contains("FallbackLanguage: _watchDetail?.EffectiveSubtitleFallbackLanguage ?? item?.EffectiveSubtitleFallbackLanguage", page);
         Assert.Contains("web.detail.mediaInfo.embedded", page);
         Assert.Contains("web.detail.mediaInfo.external", page);
         Assert.Contains("Text = \"Downloaded\"", page);

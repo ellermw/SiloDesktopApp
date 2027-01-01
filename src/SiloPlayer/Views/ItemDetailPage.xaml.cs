@@ -6529,19 +6529,32 @@ public sealed partial class ItemDetailPage : Page
         string mode)
     {
         var preferenceId = PrePlaySubtitlePreferenceId();
-        if (string.IsNullOrWhiteSpace(preferenceId) || _watchDetail is not { } detail) { _prePlaySubtitleRollback = null; return true; }
+        var contentId = _watchDetail?.ContentId;
+        if (string.IsNullOrWhiteSpace(preferenceId) || contentId == null) { _prePlaySubtitleRollback = null; return true; }
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var owner = client.CaptureContext();
         var api = App.Services.GetRequiredService<PlaybackApi>();
-        var contentId = detail.ContentId;
         var fileId = _selectedVersion?.FileId;
         var generation = _prePlaySubtitleGeneration;
         var revision = ++_prePlaySubtitleWriteRevision;
         var choice = (_selectedSubtitleIndex, signature);
         var token = _navigationCts?.Token ?? CancellationToken.None;
         bool OwnsPreference() => !token.IsCancellationRequested && client.IsCurrentContext(owner) &&
-            ReferenceEquals(_watchDetail, detail) && detail.ContentId == contentId && PrePlaySubtitlePreferenceId() == preferenceId;
+            _watchDetail?.ContentId == contentId && PrePlaySubtitlePreferenceId() == preferenceId;
         bool Current() => OwnsPreference() && generation == _prePlaySubtitleGeneration && _selectedVersion?.FileId == fileId;
+
+        void ApplyChoice(WatchDetailResponse detail)
+        {
+            detail.EffectiveSubtitleLanguage = signature?.Language;
+            detail.EffectiveSubtitleMode = mode;
+            if (!trackIndex.HasValue)
+            {
+                detail.EffectiveSubtitleFallbackLanguage = null;
+                detail.EffectiveShowForcedSubtitles = null;
+            }
+            detail.EffectiveSubtitleTrackSignature = signature;
+            detail.SavedSubtitleTrackIndex = trackIndex is >= 0 ? trackIndex : null;
+        }
 
         await _prePlaySubtitleWrites.WaitAsync();
         try
@@ -6557,16 +6570,8 @@ public sealed partial class ItemDetailPage : Page
             else
                 await api.DeleteSubtitlePrefsAsync(owner, preferenceId, token);
 
-            if (trackIndex.HasValue ? !Current() : !OwnsPreference()) return false;
-            detail.EffectiveSubtitleLanguage = signature?.Language;
-            detail.EffectiveSubtitleMode = mode;
-            if (!trackIndex.HasValue)
-            {
-                detail.EffectiveSubtitleFallbackLanguage = null;
-                detail.EffectiveShowForcedSubtitles = null;
-            }
-            detail.EffectiveSubtitleTrackSignature = signature;
-            detail.SavedSubtitleTrackIndex = trackIndex is >= 0 ? trackIndex : null;
+            if ((trackIndex.HasValue ? !Current() : !OwnsPreference()) || _watchDetail is not { } target) return false;
+            ApplyChoice(target);
             _prePlaySubtitleRollback = revision == _prePlaySubtitleWriteRevision ? null : choice;
             if (revision != _prePlaySubtitleWriteRevision) return false;
             if (trackIndex.HasValue) return true;
@@ -6589,7 +6594,7 @@ public sealed partial class ItemDetailPage : Page
         // DELETE is final. Paint Auto now and never serialize later writes behind
         // the optional read of inherited profile/library settings.
         BuildSubtitlesPopoverFlyout(_selectedVersion, false);
-        while (OwnsPreference() && revision == _prePlaySubtitleWriteRevision)
+        while (OwnsPreference() && revision == _prePlaySubtitleWriteRevision && _watchDetail is { } detail)
         {
             var activeFile = _selectedVersion?.FileId;
             var refreshFile = activeFile == fileId && detail.PreparedFileId == null ? null : activeFile ?? detail.PreparedFileId;
@@ -6604,7 +6609,14 @@ public sealed partial class ItemDetailPage : Page
             {
                 inherited = null;
             }
-            if (!OwnsPreference() || revision != _prePlaySubtitleWriteRevision) return false;
+            if (!OwnsPreference() || revision != _prePlaySubtitleWriteRevision || _watchDetail is not { } current) return false;
+            if (!ReferenceEquals(current, detail))
+            {
+                // A refresh started before DELETE may still carry the deleted override.
+                ApplyChoice(current);
+                BuildSubtitlesPopoverFlyout(_selectedVersion, false);
+                continue;
+            }
             if (_selectedVersion?.FileId != activeFile) continue;
             if (inherited == null) return false;
             detail.EffectiveSubtitleLanguage = inherited.EffectiveSubtitleLanguage;

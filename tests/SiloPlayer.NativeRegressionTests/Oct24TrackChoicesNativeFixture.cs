@@ -512,6 +512,22 @@ internal static class Oct24TrackChoicesNativeFixture
     {
         Button[] Choices() => rows.Children.OfType<Button>().ToArray();
         int? Selected() => Get<int?>(page, "_selectedSubtitleIndex");
+        void RefreshDetail(WatchDetailResponse snapshot)
+        {
+            detail = new WatchDetailResponse
+            {
+                ContentId = snapshot.ContentId, SeriesId = snapshot.SeriesId, Versions = [file],
+                PreparedLibraryId = snapshot.PreparedLibraryId, PreparedFileId = snapshot.PreparedFileId,
+                EffectiveSubtitleMode = snapshot.EffectiveSubtitleMode,
+                EffectiveSubtitleLanguage = snapshot.EffectiveSubtitleLanguage,
+                EffectiveSubtitleFallbackLanguage = snapshot.EffectiveSubtitleFallbackLanguage,
+                EffectiveShowForcedSubtitles = snapshot.EffectiveShowForcedSubtitles,
+                EffectiveSubtitleTrackSignature = snapshot.EffectiveSubtitleTrackSignature,
+                SavedSubtitleTrackIndex = snapshot.SavedSubtitleTrackIndex,
+            };
+            Set(page, "_watchDetail", detail);
+            Call(page, "BuildSubtitlesPopoverFlyout", file, false);
+        }
         async Task<TaskCompletionSource> HoldAsync(int button)
         {
             await Until(() => Choices()[button].IsLoaded);
@@ -561,9 +577,36 @@ internal static class Oct24TrackChoicesNativeFixture
 
         var refresh = await HoldAsync(2);
         Set(page, "_downloadedSubtitles", new List<SubtitleEntry> { new() { Id = 901, Language = "es", Format = "srt" } });
-        Call(page, "BuildSubtitlesPopoverFlyout", file, false);
+        RefreshDetail(detail);
         await FinishAsync(refresh);
         Require(Choices().Length == 5 && Selected() == 0, "A delayed PUT discarded the new same-file inventory.");
+        Require(detail.SavedSubtitleTrackIndex == 16 && detail.EffectiveSubtitleTrackSignature != null,
+            "A delayed PUT did not update the replacement watch detail.");
+
+        wire.FailNext = true;
+        var failed = await HoldAsync(3);
+        RefreshDetail(detail);
+        await FinishAsync(failed);
+        Require(Selected() == 0 && detail.SavedSubtitleTrackIndex == 16,
+            "A failed PUT after a detail refresh did not restore the last acknowledged track.");
+
+        var resetRead = wire.HeldResetRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayedReset = await HoldAsync(0);
+        var beforeReset = detail;
+        RefreshDetail(beforeReset);
+        await FinishAsync(delayedReset);
+        await Until(() => wire.HeldResetRead == null);
+        Require(detail.EffectiveSubtitleTrackSignature == null && detail.SavedSubtitleTrackIndex == null,
+            "A delayed DELETE left the override on the replacement watch detail.");
+        RefreshDetail(beforeReset);
+        resetRead.SetResult();
+        await Until(() => detail.EffectiveSubtitleFallbackLanguage == "es");
+        Require(detail.EffectiveSubtitleTrackSignature == null && detail.SavedSubtitleTrackIndex == null &&
+            detail.EffectiveSubtitleLanguage == "nl" && Selected() == null,
+            "A refresh during the inherited read restored the deleted track or lost the defaults.");
+        await Until(() => Choices()[2].IsLoaded);
+        Invoke(Choices()[2]);
+        await Until(() => detail.SavedSubtitleTrackIndex == 16);
 
         var heldRead = wire.HeldResetRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await Until(() => Choices()[0].IsLoaded);
@@ -830,8 +873,10 @@ internal static class Oct24TrackChoicesNativeFixture
                 return new(HttpStatusCode.OK) { Content = new StringContent(Subtitles.Last().GetRawText()) };
             if (path.Contains("/subtitle-prefs/", StringComparison.Ordinal))
             {
+                var fail = FailNext;
+                FailNext = false;
                 if (HeldSubtitleWrite is { } held) { HeldSubtitleWrite = null; await held.Task.WaitAsync(ct); }
-                else if (FailNext) { FailNext = false; return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") }; }
+                if (fail) return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
                 _reset = request.Method == HttpMethod.Delete;
                 if (!body.HasValue) return new(HttpStatusCode.NoContent);
                 Subtitles.Add(body.Value);
