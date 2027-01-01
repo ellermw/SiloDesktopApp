@@ -517,7 +517,8 @@ internal static partial class SettingsLocalizationNativeFixture
                             new { type = "poster", original_url = "fixture-new", provider_id = "tmdb", url = "", language = "en" } },
                         current = new { poster_url = "fixture-current" }, provider_errors = new { tmdb = "Raw provider error" }, page = new { has_more = false } });
                 }
-                if (path == "/api/v2/collections") return Json(new { items = new[] { new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual" } } });
+                if (path == "/api/v2/collections") return Json(new { items = new[] { new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual", creator_profile_id = "primary" },
+                    new { id = "shared", name = "Read only", collection_type = "manual", creator_profile_id = "other" } } });
                 if (path == "/api/v2/collections/review-collection/items") return Json(new { items = Array.Empty<object>(), page = new { has_more = false } });
                 if (path.EndsWith("/items/review-title") && request.Method == HttpMethod.Put) { CollectionWrites++; return CollectionWrite!.Task.WaitAsync(ct); }
                 if (path == "/api/v2/admin/playback-history")

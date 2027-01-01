@@ -17,12 +17,19 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock
-            x:Name="DescriptionText"
-            Grid.Row="0"
-            FontSize="13"
-            Foreground="{StaticResource SecondaryTextBrush}"
-            TextWrapping="Wrap" />
+        <StackPanel Spacing="10">
+            <TextBlock
+                x:Name="DescriptionText"
+                FontSize="13"
+                Foreground="{StaticResource SecondaryTextBrush}"
+                TextWrapping="Wrap" />
+            <TextBox
+                x:Name="CollectionSearch"
+                Visibility="Collapsed"
+                MinHeight="40"
+                loc:Localized.Name="web.collections.addToCollection.find"
+                loc:Localized.Placeholder="web.collections.addToCollection.find" />
+        </StackPanel>
 
         <Border
             Grid.Row="1"

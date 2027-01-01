@@ -105,7 +105,14 @@ internal static partial class SettingsLocalizationNativeFixture
         await OpenReviewDialog(dialog, async () =>
         {
             var groups = (StackPanel)dialog.FindName("GroupsPanel"); await Until(() => groups.Children.OfType<Button>().Any());
-            Click(groups.Children.OfType<Button>().Single());
+            var search = (TextBox)dialog.FindName("CollectionSearch");
+            var choice = groups.Children.OfType<Button>().Single();
+            Click(choice);
+            search.Text = "missing";
+            await Until(() => choice.Visibility == Visibility.Collapsed && !dialog.IsPrimaryButtonEnabled);
+            search.Text = "  RAW coll  ";
+            await Until(() => choice.Visibility == Visibility.Visible);
+            Click(choice);
             wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {

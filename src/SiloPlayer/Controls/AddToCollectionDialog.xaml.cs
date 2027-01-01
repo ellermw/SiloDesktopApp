@@ -18,6 +18,8 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     private readonly CancellationTokenSource _lifetimeCts = new();
     private CollectionPick? _selected;
     private Button? _selectedButton;
+    private readonly SiloApiClient _client;
+    private readonly ApiRequestContext _owner;
     private bool _saving;
     private Func<string>? _status;
 
@@ -28,7 +30,10 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         _mediaItemId = mediaItemId;
         _collectionsApi = App.Services.GetRequiredService<CollectionsApi>();
 
+        _client = App.Services.GetRequiredService<SiloApiClient>();
+        _owner = _client.CaptureContext();
         InitializeComponent();
+        CollectionSearch.TextChanged += (_, _) => FilterChoices();
         SiloPlayer.Helpers.ScrollbarGutter.Reserve(CollectionsScroller); // checkboxes and badges keep clear of the scrollbar while they scroll
         DescriptionText.Text = string.IsNullOrWhiteSpace(itemTitle)
             ? "Pick a manual collection."
@@ -57,8 +62,10 @@ public sealed partial class AddToCollectionDialog : ContentDialog
             var picks = new List<CollectionPick>();
             var userTask = _collectionsApi.GetCollectionsAsync(_lifetimeCts.Token);
             var userCollections = await userTask;
+            if (!_client.IsCurrentContext(_owner)) { Hide(); return; }
             picks.AddRange(userCollections.Collections
-                .Where(collection => collection.CollectionType.Equals("manual", StringComparison.OrdinalIgnoreCase))
+                .Where(collection => collection.CollectionType.Equals("manual", StringComparison.OrdinalIgnoreCase)
+                    && PersonalCollectionOwnership.IsOwn(collection, _owner.ProfileId))
                 .Select(collection => new CollectionPick(collection.Id, collection.Name, "My Collections")));
 
             RenderPicks(picks);
@@ -154,11 +161,37 @@ public sealed partial class AddToCollectionDialog : ContentDialog
             }
         }
 
-        CollectionsScroller.Visibility = Visibility.Visible;
+        CollectionSearch.Visibility = Visibility.Visible;
+        FilterChoices();
+    }
+
+    private void FilterChoices()
+    {
+        var query = CollectionSearch.Text.Trim();
+        var found = false;
+        foreach (var button in GroupsPanel.Children.OfType<Button>())
+        {
+            var match = button.Tag is CollectionPick pick && pick.Title.Contains(query, StringComparison.OrdinalIgnoreCase);
+            button.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+            found |= match;
+            if (!match && button == _selectedButton)
+            {
+                button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                _selectedButton = null;
+                _selected = null;
+                IsPrimaryButtonEnabled = false;
+            }
+        }
+        CollectionsScroller.Visibility = found ? Visibility.Visible : Visibility.Collapsed;
+        EmptyText.Visibility = found ? Visibility.Collapsed : Visibility.Visible;
+        if (!found) MediaItemCardActions.BindText(EmptyText, "Text", element =>
+            element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.collections.addToCollection.noMatches",
+                new Dictionary<string, object?> { ["query"] = query }));
     }
 
     private async void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
+        if (!_client.IsCurrentContext(_owner)) return;
         if (_selected == null || _saving)
         {
             args.Cancel = true;
@@ -168,6 +201,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         var deferral = args.GetDeferral();
         args.Cancel = true;
         _saving = true;
+        CollectionSearch.IsEnabled = false;
         foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = false;
         _status = () => SiloPlayer.Core.Localization.AppStrings.Get("web.collections.manual.saving");
         StatusText.Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"];
@@ -185,6 +219,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         catch (Exception ex)
         {
             _saving = false;
+            CollectionSearch.IsEnabled = true;
             foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = true;
             _status = () => MediaItemCardActions.Problem(ex);
             StatusText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFC, 0xA5, 0xA5));

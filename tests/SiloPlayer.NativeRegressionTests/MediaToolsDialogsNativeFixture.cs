@@ -288,6 +288,7 @@ internal static class MediaToolsDialogsNativeFixture
         var restore = slot.GetValue(null); slot.SetValue(null, new GutterServices(original, client, auth));
         try
         {
+            auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Fixture", IsPrimary = true });
             wire.Collections = 2;
             var add = new AddToCollectionDialog("fixture", "Fixture movie"); showing = await Open(add);
             var collections = (ScrollViewer)add.FindName("CollectionsScroller");
