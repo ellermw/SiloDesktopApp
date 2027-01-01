@@ -18,6 +18,19 @@ public sealed record AdminResourceDocument(JsonElement Value, string? ETag, stri
     public override string ToString() => nameof(AdminResourceDocument);
 }
 
+/// <summary>Only the fields needed to find and review a group member.</summary>
+public sealed record AdminGroupAccount(string Id, string Username, string Email, string GroupId, string? Requests)
+{
+    public bool Matches(string query) => query.Length == 0 ||
+        Username.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+        Email.Contains(query, StringComparison.CurrentCultureIgnoreCase);
+}
+
+public sealed record AdminImportAccount(string Id, string Username)
+{
+    public override string ToString() => Username;
+}
+
 public sealed record AdminResourcePage(IReadOnlyList<JsonElement> Items, string? NextCursor, int? Revision = null);
 /// <summary>One page of the accounts that have devices; the first carries the counts over every device.</summary>
 public sealed record AdminDeviceAccountsPage(IReadOnlyList<JsonElement> Items, string? NextCursor, JsonElement? Summary);

@@ -82,7 +82,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         if (Session.Owner is not { IsCurrent: true }) RetireLiveCard();
         else if (_liveSlot != null) _liveSlot.Child = null;
         _liveSlot = null; _liveSettings = null; _liveFacts.Clear();
-        _groups = _libraries = _accounts = []; _selected.Clear(); _addRetry.Clear(); _writes.Clear(); _available = _librariesReady = _accountsReady = _accountsFailed = false;
+        _groups = _libraries = []; _accounts = _groupMembers = []; _memberRows = null; _selected.Clear(); _addRetry.Clear(); _writes.Clear(); _available = _librariesReady = _accountsReady = _accountsFailed = false;
         _host.Recovery.Children.Clear();
     }
 

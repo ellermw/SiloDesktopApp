@@ -19,7 +19,8 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
     private readonly AdminUserResourceHost _host;
     FrameworkElement IAdminGutterScrollPage.ScrollContent => _host.Body;
     private AdminRouteRequest _route = new(AdminRoute.HistoryImport);
-    private IReadOnlyList<JsonElement> _sources = [], _accounts = [];
+    private IReadOnlyList<JsonElement> _sources = [];
+    private Dictionary<string, string>? _accountNames;
     private IReadOnlyList<AdminResourceDocument> _mappings = [];
     private bool GuardedRuns => _capabilities.Flag("guarded_runs");
     private bool ProfileEdits => GuardedRuns && _capabilities.Flag("guarded_profile_edits");
@@ -56,7 +57,7 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
         _sourceDataVersion++; _loadingSourceData = false; _expanded = null; _pollIndex = 0;
         _poll?.Stop(); if (_poll != null) _poll.Tick -= PollTick; _poll = null;
         foreach (var secret in _secrets) secret.Password = ""; _secrets.Clear();
-        _sources = _accounts = []; _mappings = []; _runs.Clear(); _runCursors.Clear(); _source = null; _capabilities = _bulk = default; _nextRun = null;
+        _sources = []; _accountNames = null; _mappings = []; _runs.Clear(); _runCursors.Clear(); _source = null; _capabilities = _bulk = default; _nextRun = null;
         _mappingPanel.Children.Clear(); _runPanel.Children.Clear(); _writes.Clear(); _mappingsReady = _mappingsFailed = _runsFailed = false;
     }
     private static string H(string key, params (string Name, object? Value)[] args) => T("web.admin.historyImport." + key, args);
@@ -144,9 +145,6 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
             {
                 await RefreshMappingsAsync(source, pageOwner, revision);
                 if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
-                // Historical runs can outlive a mapping. Their account may be absent from every current row.
-                if (_mappingsReady) await LoadAccountNamesAsync(pageOwner, revision);
-                if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
             }
             var page = await Session.ReadAsync("runs", owner => _api.ListImportRunsAsync(owner, id));
             if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
@@ -155,6 +153,8 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
             if (_source != source || Session.Owner is not { IsCurrent: true }) return;
             if (!GuardedRuns) RenderMappings();
             RenderRuns();
+            // Historical runs can outlive their mappings. Never hold up controls or polling for display names.
+            if (_mappingsReady) _ = LoadAccountNamesAsync(pageOwner, revision);
         }
         finally { if (revision == _sourceDataVersion) _loadingSourceData = false; }
     }
@@ -185,16 +185,27 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
     /// <summary>Account names for the mapping and run rows. They are display only: a failed read leaves "User #id" and raises no error.</summary>
     private async Task LoadAccountNamesAsync(MonitorAuthorityLease? pageOwner, long revision)
     {
-        if (_accounts.Count > 0) return;
-        var accounts = await Session.ReadAsync("account-names", async owner => { try { return await _api.ConfigurationAsync(owner, cursor => _api.ListAccountsAsync(owner, cursor)); } catch (Exception error) when (error is ApiException or InvalidDataException or AdminResourceTooManyException) { return null; } });
-        if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
-        if (accounts != null) _accounts = accounts;
+        if (_accountNames != null) return;
+        var accounts = await Session.ReadAsync("account-names", async owner =>
+        {
+            try { return await _api.ImportAccountsAsync(owner); }
+            catch (Exception error) when (error is ApiException or InvalidDataException or AdminResourceTooManyException or
+                AdminListInconsistentException or System.Net.Http.HttpRequestException or IOException or JsonException or TimeoutException ||
+                error is OperationCanceledException && owner.IsCurrent)
+            {
+                return null;
+            }
+        });
+        if (accounts == null || !Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
+        _accountNames ??= accounts.ToDictionary(x => x.Id, x => x.Username, StringComparer.Ordinal);
+        if (!GuardedRuns) RenderMappings();
+        RenderRuns();
     }
     private string AccountName(string id)
     {
         var currentName = _mappings.FirstOrDefault(x => x.Value.Text("silo_user_id") == id)?.Value.Text("silo_username");
         if (!string.IsNullOrEmpty(currentName)) return currentName;
-        return _accounts.FirstOrDefault(x => x.Text("id") == id).Text("username") is { Length: > 0 } name ? name : H("userFallback", ("id", id));
+        return _accountNames?.GetValueOrDefault(id) is { Length: > 0 } name ? name : H("userFallback", ("id", id));
     }
 
     private PasswordBox Secret(string label)
