@@ -161,6 +161,10 @@ public sealed class AdminLibrarySettingsControllerTests
         h.Effective = With(kept);
         await h.Controller.ReloadAsync(preserveDraft: true);
         Assert.Equal([dropped, R.SavedLanguages], h.Controller.State.UnreportedKeys);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        Assert.Single(bodies);
+        h.Controller.Set(kept, draft[kept]);
+        h.Controller.Set(R.MatcherWorkers, "12");
         Assert.Equal(new[] { kept, R.MatcherWorkers }.Order(), h.Controller.State.DirtyKeys.Order());
         // The hidden row cannot be edited either.
         h.Controller.Set(dropped, draft[dropped]);
