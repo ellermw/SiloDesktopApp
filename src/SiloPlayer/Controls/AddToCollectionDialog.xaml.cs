@@ -148,7 +148,9 @@ public sealed partial class AddToCollectionDialog : ContentDialog
                 };
                 button.Click += (_, _) =>
                 {
-                    if (_saving) return;
+                    // A queued click can arrive after the search has hidden its row.
+                    if (_saving || button.Visibility != Visibility.Visible ||
+                        !pick.Title.Contains(CollectionSearch.Text.Trim(), StringComparison.OrdinalIgnoreCase)) return;
                     if (_selectedButton != null)
                         _selectedButton.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                     _selected = pick;
@@ -174,7 +176,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
             var match = button.Tag is CollectionPick pick && pick.Title.Contains(query, StringComparison.OrdinalIgnoreCase);
             button.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
             found |= match;
-            if (!match && button == _selectedButton)
+            if (!match && _selected != null && Equals(button.Tag, _selected))
             {
                 button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 _selectedButton = null;

@@ -108,11 +108,13 @@ internal static partial class SettingsLocalizationNativeFixture
             var search = (TextBox)dialog.FindName("CollectionSearch");
             var choice = groups.Children.OfType<Button>().Single();
             Click(choice);
+            await Until(() => dialog.IsPrimaryButtonEnabled);
             search.Text = "missing";
             await Until(() => choice.Visibility == Visibility.Collapsed && !dialog.IsPrimaryButtonEnabled);
             search.Text = "  RAW coll  ";
             await Until(() => choice.Visibility == Visibility.Visible);
             Click(choice);
+            await Until(() => dialog.IsPrimaryButtonEnabled);
             wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
