@@ -2,13 +2,13 @@
   "format": 1,
   "generator": "tools/SiloTranslationsImport",
   "catalog_owner": "https://github.com/Silo-Server/silo-translations",
-  "catalog_release": "2026.12.30-4038ec1",
+  "catalog_release": "2026.12.31-eff6da6",
   "catalog_release_platform": "web",
-  "catalog_release_tarball_sha256": "fa6834f58164678c146e3a3c3a5886fd99835b5ef62da9f00a1c8d6459e37e84",
+  "catalog_release_tarball_sha256": "40f7fcc1b0e3877ad21d2df075ba92f956102bbfc89c1a068e4779ab5b01d28a",
   "source_repository": "https://github.com/Silo-Server/silo-server",
-  "source_commit": "e97518e28569d93fbb247225f911c201af2228ba",
+  "source_commit": "d875cae7d631f32685bc21f40a49b5aa3313de6e",
   "source_path": "web/src/locales",
-  "source_keys_sha256": "3de6f2852e91d0861027be981ef47990f0473dd392cac56dfc23ac2c603f9a2e",
+  "source_keys_sha256": "8f0b7cf4a71a72f35d1d219c9a1a4750b6830ccf6bc774e3f1bbc5b2012cbbce",
   "excluded_key_prefixes": [
     "web.admin."
   ],
@@ -17,391 +17,391 @@
       "tag": "en",
       "name": "English",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/en.json",
-      "source_sha256": "c717a54d68caf5e2e8d41f68a20727d6d3cce2b343d4ff8f67113e9d17fd42fc",
+      "source_sha256": "79b27f6b8b64fc2470805cda52c355cd8f1e0fdcff533ae3ee5d06902857fe0c",
       "output": "en.json",
-      "output_sha256": "a18b7a77cd505dfcde4bffc37676cc43af2ec31a88f7638a59d1d8080ccdffa9"
+      "output_sha256": "c43ea3e032c9346c93956681a1bc11208684b7c3fd2861361dc3cf9633fa8fb5"
     },
     {
       "tag": "es",
       "name": "Español",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/es.json",
-      "source_sha256": "0896340e3579f70fc72c61667959dc043c53150dec24fe9473bb3d2b630c8b38",
+      "source_sha256": "8e2161a19dbdde24d66f820311049129ce7ffa9b41b414588ee6f21d0362aba2",
       "output": "es.json",
-      "output_sha256": "2e0e7d23ce6a32c60cce4dcc514013353430685823dce6081218fe5187f65402"
+      "output_sha256": "8febd500a45839aa6b78a63be4c5fd452da4ca4f4d892aeec0c79b06e3123a59"
     },
     {
       "tag": "de",
       "name": "Deutsch",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/de.json",
-      "source_sha256": "cb25fc6ab3b5272bfdc69f66d0309d48a03faca35da3449543a915436bc17ec5",
+      "source_sha256": "85c95df998528ef0973a59bc4000593b357f372f1d62ebb99576b5615af62be8",
       "output": "de.json",
-      "output_sha256": "1c8c99ca2a5e38ff6d95ba9ad70051ec968715f3c4f26ef0b76c5203e9d16de5"
+      "output_sha256": "6624c9b11d44796afa0f49feb2d0e5f4f37136658e3a19d086c5b708c5d6ff36"
     },
     {
       "tag": "fr",
       "name": "Français",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/fr.json",
-      "source_sha256": "b595c09d6913b446db917a89d4844262fa12b6a0f280e6b1d67d3f91f113c0a4",
+      "source_sha256": "8245b2609b44ae59442468a8ec3bad912bce92cc585355c1d49aaaeaa2a0052f",
       "output": "fr.json",
-      "output_sha256": "ce580195fe37e790541dfaa251f9c5f00bdab40220d6a33efcbf35337e5428f4"
+      "output_sha256": "b41068bfc0ea3e6d6978c83514063369e9b89de1f0200858e18e3e6455e8cdcb"
     },
     {
       "tag": "pt-BR",
       "name": "Português (Brasil)",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/pt-BR.json",
-      "source_sha256": "50d4e3e910c3681001f89d08dd8fa62eb586ebeece671cf01ef80b81c2480094",
+      "source_sha256": "94825db0f20c274e0de9ab14b433961be09cc38968ca64231460c2f189ac9f15",
       "output": "pt-BR.json",
-      "output_sha256": "210273fb981453e878e79e6f091af4fd60031f2b7b14ae9021c67a6d7bd8cc3a"
+      "output_sha256": "b029f145d2cb318b1a9321da22c58eccef5d539f8e513cd182d1f69ec050dedc"
     },
     {
       "tag": "pt-PT",
       "name": "Português (Portugal)",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/pt-PT.json",
-      "source_sha256": "72e728c0db46ba2331814061f3663a8688723501a839e71984f2cab1329dad06",
+      "source_sha256": "978555a8fbc3606554b200573b92a3cdc7a01784c45838c25f4145bef170e0fd",
       "output": "pt-PT.json",
-      "output_sha256": "66ae64fb2483168225db12faae45b9027b90ac388990c4757af512913102f087"
+      "output_sha256": "2e0fe4577f9e0c823e0006f09f2ad0d6a3d02619ce5d64fc0ca41960f0fab6a6"
     },
     {
       "tag": "nl",
       "name": "Nederlands",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/nl.json",
-      "source_sha256": "99eaa135efa3e314df5947d26b307d4615f959adcea6ba7c6e87aa8453eea3f6",
+      "source_sha256": "5b5a120c4339fecc909d656eff642205d381e7aa5c280c83bf14fac6d11ec666",
       "output": "nl.json",
-      "output_sha256": "d00b48c2bfc8417f9b170c4f4ad4da2daae4cee5bdc9a739ed3d37cb840ee864"
+      "output_sha256": "bd320ec18eeef9573c5c214e1b4e8a01b0b4017bc1fd8b9309d4ca8f490fa7e0"
     },
     {
       "tag": "it",
       "name": "Italiano",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/it.json",
-      "source_sha256": "7a428f5c4347e61140748380419fc3f6297be70c3f92b17450589ca4d51ed13d",
+      "source_sha256": "02fcd1dce5bea3925df4758ac5fc3fbf91bf8cfd45c39c35a48532793d22ee2d",
       "output": "it.json",
-      "output_sha256": "b9a41a4130bee8c9f2c075ac681b1bc718e1418ac653d6e5dcd7b8ee6ff50fdd"
+      "output_sha256": "4761a412159b6355263c88a10ba2ece3cc14b909af304835496631500f78532d"
     },
     {
       "tag": "pl",
       "name": "Polski",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/pl.json",
-      "source_sha256": "65a04790821549bed45b588c6afcf878c87dad195b62227c8f217480cdee1768",
+      "source_sha256": "a7dd4bd0aa48ae8d9dc2f141eb39585d6dc9cca0d511fa4d9349b951422b927b",
       "output": "pl.json",
-      "output_sha256": "5b28d404b4ab2f52b5e8b1ca3183d096a2e5ab8471baaefab6360fa14576609a"
+      "output_sha256": "50c83301fa84cc41b179263c4aaf6669fe689c63a9da46cc8d2e8424256d8c21"
     },
     {
       "tag": "tr",
       "name": "Türkçe",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/tr.json",
-      "source_sha256": "6021866d69068a5f42dae8708c00bb0c8043318b3e52f354822ec5f47b075c26",
+      "source_sha256": "2dca28d06332b986ca6a447f001296465e8a623b4c2be5fe0a12c81dea5c3fc5",
       "output": "tr.json",
-      "output_sha256": "1753459a03c8a246a083a8d299819e80f3aae1eb48af45ac88c09b7b6f474c04"
+      "output_sha256": "03d080f75fcfe6c95ee73aac99eb458012095ff44e0dec1fe21204710426c8f9"
     },
     {
       "tag": "sv",
       "name": "Svenska",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/sv.json",
-      "source_sha256": "2b0433ea697cbf81ac1c7e14c1d0f0d82b7d55cbd85308efa673a325294600bc",
+      "source_sha256": "b95653dc31a6ba7a6f95ae0af328b2ab3adb0c6d50df3a91a0589e24314e6724",
       "output": "sv.json",
-      "output_sha256": "7c6cce6b04543a89587a41665f5d8dfd4a85714e5baa0674b0cd79a9e1980ecb"
+      "output_sha256": "e382aa8f505571639de0212cb8c419d4760aeb3b04d1d5fc9ece4f43361e2bff"
     },
     {
       "tag": "da",
       "name": "Dansk",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/da.json",
-      "source_sha256": "487d5d0c3878092d23e41e8a696ebf6db4d0d83e618aaa1a33083543ecb4fc01",
+      "source_sha256": "897dfdfd1e1db81c35b900d5844763c100e5de5d3787613a388984ed0a1b240b",
       "output": "da.json",
-      "output_sha256": "836998fe9426125c6bb0693da23cbd0a10b7adfe8125a120ef0b0be680b1f3b9"
+      "output_sha256": "13e40c072932684202b6ba5d5286348faf3ac5786f272160025e7b4819f4ecac"
     },
     {
       "tag": "nb",
       "name": "Norsk bokmål",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/nb.json",
-      "source_sha256": "c19805805d62c78d8044c939d2fc053cec718f81acc9727fa1e1b57533b7efc4",
+      "source_sha256": "a0e143e281da8ad95a70990197cd8253f81021cd760ebe71a266c846f707362c",
       "output": "nb.json",
-      "output_sha256": "fefc3fccaf68a8b79520d42e5c66a70c6433d8b5a09b5a262b1f6fed06a8e9ad"
+      "output_sha256": "53ef857e1e3ba42c1943a692519fe20e96455c0264cbbc5c4922b809f79033db"
     },
     {
       "tag": "fi",
       "name": "Suomi",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/fi.json",
-      "source_sha256": "be717010938820ec27c967151b5f84150b07237ddc021bfa81b74739e2505ae6",
+      "source_sha256": "f6d907c4d23b34f6f8ffef226747a4d6d3927bbf549ea073c5cebebdcaccc624",
       "output": "fi.json",
-      "output_sha256": "e97291c348d81f88dc71a8b36b3b3110a384e1515e221c1eaf75c459689e5741"
+      "output_sha256": "90ba6893b55885a0dc3afacf0940d39e71e140c83e708780f4d2d00bf98882f0"
     },
     {
       "tag": "cs",
       "name": "Čeština",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/cs.json",
-      "source_sha256": "a17b210012bc3cae6d120788f55c1f94912bbefa063aa2938267caffb0a1cba9",
+      "source_sha256": "525f7263abe5a5098df75363b0ddd9b72ef690bdfe4ae2907c3cf97d6cd95c5f",
       "output": "cs.json",
-      "output_sha256": "4f44b0c72904db493b8736a6413c8aacf4b7b38f7c5ff861f57d5f1dc43ea04e"
+      "output_sha256": "85076bcdbaac08184940445a49fe212ac464f0061204d7dd353e5db2bd092b1b"
     },
     {
       "tag": "hr",
       "name": "Hrvatski",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/hr.json",
-      "source_sha256": "59edb178a72326c0a5725304f73bae8ce2192e36191ee934f9ee30cf444abfb2",
+      "source_sha256": "744197115007106c3405fbb9214c11da1455fbad622fbaac554589331e49a7b3",
       "output": "hr.json",
-      "output_sha256": "a690e18871bd5dbe1b007d9012d30cdd0d0a37f15693ff7564036e5562135385"
+      "output_sha256": "13c696bc3ad49c5225966636c134af2737624fee4b0cc6777bf1167700271f3a"
     },
     {
       "tag": "hu",
       "name": "Magyar",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/hu.json",
-      "source_sha256": "399ab3ee18f25472de30dc3a5b5e803569103e8eff8bea3e8366b6c4a74847d3",
+      "source_sha256": "bae252267f0f24634ec83fab7e0a4d580b0393074f2f33ebf3f118e2a694271a",
       "output": "hu.json",
-      "output_sha256": "f73da276ee1828cf56868a645e91e6f1f1cb9d768223ad57e28a22c5084912b0"
+      "output_sha256": "494347626d1d770b6df0416b5fdb1bee6d9358b8d868f189fdaf5b248e899ae9"
     },
     {
       "tag": "ro",
       "name": "Română",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/ro.json",
-      "source_sha256": "63e78f6794770f6ff0da2159cd13e0009dd2862051936eebf56def8dbc071f64",
+      "source_sha256": "67300d89425247b8fcc2e7a099e90d3191a161de6344243959a4183d69972011",
       "output": "ro.json",
-      "output_sha256": "408f77a6389ea2ff6aeb72540fb0723d863b9c3869fc69b873745c4980d73676"
+      "output_sha256": "f2ff8754a64c43da115ec30ee98ba3ffa2db5e5f0493e4eebab2586aa40a966f"
     },
     {
       "tag": "sk",
       "name": "Slovenčina",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/sk.json",
-      "source_sha256": "d2d2d029233a2353b8f9be519ca3820b42817dbb300e1da2774715c2aabebfe1",
+      "source_sha256": "8d121247d8c23f92751a2d7fbe88d8423e05f44f7e08b622d1cdbc668fde276d",
       "output": "sk.json",
-      "output_sha256": "49f83aac91ffa23d0251e25b7f206790f1caee5e2aab17317f7d1ce6b369e903"
+      "output_sha256": "cf3a2f8b02cf81226da420a2ec159f14280dc521d14e1a8062be43d2321ff9b3"
     },
     {
       "tag": "sl",
       "name": "Slovenščina",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/sl.json",
-      "source_sha256": "38dde68144b82a88edfecc7d9a6bcec731a7132fd0224497584f6c89c6f0a8fa",
+      "source_sha256": "71ac06b62e1672c6c1c2cba1111789cf5f3161182890d0c9009226d00c8c5f2f",
       "output": "sl.json",
-      "output_sha256": "0c456d0bab9f167a0c6d9dc8a788cb4263de3e84cd858ddb14e70c1361882436"
+      "output_sha256": "4301e454b16bf4e65f6ff0a9641189d90efd2947a7df5931367c0f45d7cf1bab"
     },
     {
       "tag": "ca",
       "name": "Català",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/ca.json",
-      "source_sha256": "953e9c825f7af20c9c99346f5543f6e2874d7b7d7ccd386d0ad526c4085fbada",
+      "source_sha256": "54aca479bb416f140af3bd222918f63b82dc8b12a6fc2aba6a8e06a6367c78d5",
       "output": "ca.json",
-      "output_sha256": "3f41b4c1a08cf7a475cfa32db2ea646c97db74eb77442350422b20f11ed3afa3"
+      "output_sha256": "bcdd4d43ae19da0a89ae1f48d62eae993361b6f1d0a5c68e05fa327abc439a98"
     },
     {
       "tag": "lt",
       "name": "Lietuvių",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/lt.json",
-      "source_sha256": "cc5947ca880a0c026d017b8a02bca5c48b8eab360309b329e667ceef9ea28991",
+      "source_sha256": "9626e8451cf427d8dcdfa98f5e28712ef85688a6843b67153bf82c2bdee95178",
       "output": "lt.json",
-      "output_sha256": "10cfda212e3de65189225f152b67c2cf2e1d36a61094da1aecb24f3dcfeb9819"
+      "output_sha256": "3626dfaa92902565633c9efddddc9a232c81942c68fdf568be8db30c8f0944d0"
     },
     {
       "tag": "lv",
       "name": "Latviešu",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/lv.json",
-      "source_sha256": "d28569e4799eb2474fda03e756127072a6f2a333e7586486ee793a09bb596ce2",
+      "source_sha256": "e50ac7e856342728706d699e638779c4c42da151b3d3cc6de946c0b64ebb7a29",
       "output": "lv.json",
-      "output_sha256": "3684e6a5ddf0520f866126c52124a58089ccf5f9def2cc9824e032e49db60448"
+      "output_sha256": "bfe48d802beebf1ae925a2c4c376139b49a16820972870c0863435f03fb2b36b"
     },
     {
       "tag": "et",
       "name": "Eesti",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/et.json",
-      "source_sha256": "b171ffec5a8261c812fc1ac46d9c2256d759a310d7dd1a810cad37fe01d9e781",
+      "source_sha256": "8c466fb2075a446c83a138d5b9ca487a9a489064221208e8a02174851588e9d8",
       "output": "et.json",
-      "output_sha256": "deaeb12f6cee0ef0b3420e671f6abc873ca2778e341e8359bb4eb600b4874e95"
+      "output_sha256": "bfeabbb1d38aff8c9f5fdaf13332d31a5da2e5179c9c59a1fa11c24a57a6a8b7"
     },
     {
       "tag": "id",
       "name": "Bahasa Indonesia",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/id.json",
-      "source_sha256": "22c1380de4417b95e321b17a1cb8d353b4767f80adaee3cc780b6a2573aa3fe3",
+      "source_sha256": "fbec5daeedd8997bdb3191f7b2d5e6aeb6c4d9c8d0eac5ecc7bb27ab995817a9",
       "output": "id.json",
-      "output_sha256": "09e73a1a07bd1bbb7c0ae7257f3fc18f27668d1233ec7d1d7456671b584b467f"
+      "output_sha256": "1e2f9cdceeacb20a36779b8d19a9999341a4732f80d3099cffa5c33f8b278d19"
     },
     {
       "tag": "ms",
       "name": "Bahasa Melayu",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/ms.json",
-      "source_sha256": "8139fec0cd5dca62c8d201437bb56a016bc78c421fa8c650f9d366bfccdb6df6",
+      "source_sha256": "ca257eb131afa6f0acf3d0cdb73da9024232b1ce5b08a66218bc42b5393f8146",
       "output": "ms.json",
-      "output_sha256": "949f7d00e10db97d38b0d6b0c873a47a6d6f98cfc1d996c9ce46eb3ab7644d3f"
+      "output_sha256": "d1bf1e4d94cb7d5f3ab587b5c4418de3e9754f9d0d02854dd3c5cb1e203ab682"
     },
     {
       "tag": "vi",
       "name": "Tiếng Việt",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/vi.json",
-      "source_sha256": "c54b9b9b02ad84b97c2e46d620c9cdc842bad205f89d30f1b8ebb9f8269b7109",
+      "source_sha256": "218624b9b06d517cd7d5989cc0bf92ab54d49c46877bf121a525ce3a11463c5f",
       "output": "vi.json",
-      "output_sha256": "3e8f6fc366a21ad3517ab5ca8b748dd666440b5fb61c34f3b5d88f6e75e53138"
+      "output_sha256": "533e91e0ae6bebc0f43d65116c27363ac1efa1cff20181cd88617b5d05aebb91"
     },
     {
       "tag": "el",
       "name": "Ελληνικά",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/el.json",
-      "source_sha256": "adecd589653f6e549d17afd8a10479ecbe1d4f09e976e4b77e27e276da91aa92",
+      "source_sha256": "7111f004ac185aa3106dae922474295eac0c986712cd3e50b1156f4c5e833bc4",
       "output": "el.json",
-      "output_sha256": "21d144206690909587247bed529635a6ce57ba58dbf2637be79915494431aa4c"
+      "output_sha256": "22fa3380689467504eccaa8e06a954e2df137624d230fa3bba5d128afed591f5"
     },
     {
       "tag": "bg",
       "name": "Български",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/bg.json",
-      "source_sha256": "4a76b17ebb7fa1e650e29faceccb08b5b4e10600d1fc103eb5d99f0e61122ebe",
+      "source_sha256": "b6132a781d2571b99d3dbf69cdcaa34ebd1eba7629e5ed7df662f0c7d4734421",
       "output": "bg.json",
-      "output_sha256": "0565056e6a75dc0aa2f2905c0fc89402d3ff118d3d698e3bbc815c31921c4d70"
+      "output_sha256": "76de72cfaa01509b92109bc9f75a3056ce20554bc5d7f44b9186c36638133b65"
     },
     {
       "tag": "ru",
       "name": "Русский",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/ru.json",
-      "source_sha256": "7daf38a3fb14d424b2deaeaeae264b72ea037a5fb9855acf1ed88d9de26c021e",
+      "source_sha256": "d928206e9e6e993f8a1016a4df13f41127aeebb637e801664376e7e480c4cabd",
       "output": "ru.json",
-      "output_sha256": "f1e6fed9ec2505761e34370080f51c5263cf1df71adf257d27585573407a4215"
+      "output_sha256": "e4fb414712f5e320fae22ed5233bda0560465645ded5a52140041897cf277277"
     },
     {
       "tag": "uk",
       "name": "Українська",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/uk.json",
-      "source_sha256": "d3776617ffcc420b415278f04f2e10ed8ba70ab94cfff83a2b0d5914daeb523d",
+      "source_sha256": "987efb0da007bac30e2fc4b12c922c67c2a216595fd1e5a1c68f5dbec253aebb",
       "output": "uk.json",
-      "output_sha256": "5ac378ffea33c666b89fbf0dd9a5b00f1f0404969ab414e91b105fe212b93909"
+      "output_sha256": "f8253ad3ec18e5471432afea27180d8b6ccd6a4f39af426f4a3d561443fc8b1f"
     },
     {
       "tag": "hi",
       "name": "हिन्दी",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/hi.json",
-      "source_sha256": "48efdc9ec52ed07d8d703a13d66fcfb1bd6bc871936e11406cd11ce9e090831f",
+      "source_sha256": "d8ef0234a423ab1e68454138e8c383ab6ce1fba697249f33661fafa193b2f19b",
       "output": "hi.json",
-      "output_sha256": "d0073c64e632066ab18c4e9312508aad75fb2c688e7eb35501c3f9fac70f02c3"
+      "output_sha256": "6ee9582a168ad2992c25de4ae9aa388f4d660fcc46fec7a64f256dc790241189"
     },
     {
       "tag": "th",
       "name": "ไทย",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/th.json",
-      "source_sha256": "2a18e9b44c62bc820dee3334976712e7f6f7d606b196ba7b8bbb6d75e0a48ffc",
+      "source_sha256": "2259ca09a577237c81820248804868216d77ecd81fbdd1fe8170e28f46080706",
       "output": "th.json",
-      "output_sha256": "a3c679b15555c3f39c13ebec9188c176102e596dd57b6a874aef83cffcb89ad0"
+      "output_sha256": "2574234e2468812663d499d7bdc5117b20f4db0fbc955f50977c6767be3bc8ab"
     },
     {
       "tag": "ja",
       "name": "日本語",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/ja.json",
-      "source_sha256": "fe0102cea432bc4c8aca50dcf274a362a3ae2250d647659f8525793f237cea60",
+      "source_sha256": "20569ba2fd307a3e6fefb6409e1808cebbd5bf77fe2f7f58ddfae6fd3147d720",
       "output": "ja.json",
-      "output_sha256": "101b0666bc831e1fe355df884e6ef0828cecc652b52c8e8da6eac128b754de68"
+      "output_sha256": "c983e770cce60b8732fda736f9f8287cb7bfc312d602f91905ce5c2890248752"
     },
     {
       "tag": "ko",
       "name": "한국어",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/ko.json",
-      "source_sha256": "6aa748ba60892ec86bff967985c2cc8a3ca22b3556074285f8829e81046b6b55",
+      "source_sha256": "8f526f66f05adfc6fcf1d100f5a6df3303d905cb62c2696c086146041e53647f",
       "output": "ko.json",
-      "output_sha256": "0ff4fe4e43f979c9d3826a7fee728659f45e04e7a610fca2d73a906d9ec169b1"
+      "output_sha256": "19d38c13fa6c594d97874f9942db8a0f93ab10035466bc8c8483dbd9107a8c33"
     },
     {
       "tag": "zh-Hans",
       "name": "简体中文",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/zh-Hans.json",
-      "source_sha256": "5e40714f3755daa1a5efcc91cc4961b22b5bb8370fe38781d893bfcb67860536",
+      "source_sha256": "dc39ad653651ead08ff33c3c4cdcde8381a4190ce65d9cd1693a3ca807d2cbde",
       "output": "zh-Hans.json",
-      "output_sha256": "dd45e18b4184fd84d7035652ccb55d35708af42dd79cd96683b2ed5c310d15e9"
+      "output_sha256": "26d50b5a201090765a684e895666b7b75c9c9abf9c401694ee737f2f79f7ff8b"
     },
     {
       "tag": "zh-Hant",
       "name": "繁體中文",
       "dir": "ltr",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/zh-Hant.json",
-      "source_sha256": "087cec09942efa706bb67f5be70ab9784529022ba09ae14bf80d06325253e207",
+      "source_sha256": "303d1ec12c2a76cf8b0d7639434b25785ba5a685fef253019716e752abd68182",
       "output": "zh-Hant.json",
-      "output_sha256": "0caef706518842611fe227cce8cfaebb0cd051debb08815821f2dad85e1b2e71"
+      "output_sha256": "d3c98366f99643f6d7791f12cfe726717bd971254a744a7c9c84b5d7a52f6e40"
     },
     {
       "tag": "ar",
       "name": "العربية",
       "dir": "rtl",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/ar.json",
-      "source_sha256": "72631af8e0a2802168b1bf53025113c795c062166d86597a0999840de82a8f61",
+      "source_sha256": "bf5f1a3b8a00963bf4e22f7012882771e3160a69d436209bfec35671db703bc1",
       "output": "ar.json",
-      "output_sha256": "f96174d1fe642887d8555ff7bd270cd7281e5b1fafa90446a1edae9ab2ec3e7f"
+      "output_sha256": "0f057d5667f45ea9f235bc217a2ba2b9a3e1ba748ef7abc9537e1296434b0092"
     },
     {
       "tag": "he",
       "name": "עברית",
       "dir": "rtl",
-      "messages": 8760,
+      "messages": 8766,
       "source": "web/src/locales/he.json",
-      "source_sha256": "b9a7babd82b339a8dc6d3386ebab0e244e91fef031f7c1e245c3d3874d7b0289",
+      "source_sha256": "d6c89a1311e4ed92668c9dc2c8a3c11763c9d6a263646eae721136bb1918107e",
       "output": "he.json",
-      "output_sha256": "3b679d3ff63a1e117172d2097de77b88e8cf11ba0d919a66d9e5b46bb80110ed"
+      "output_sha256": "37c54226676057e2215178c5ae0e5d7540bb34bc4b59b7e34dee4dd391f606c0"
     }
   ]
 }
