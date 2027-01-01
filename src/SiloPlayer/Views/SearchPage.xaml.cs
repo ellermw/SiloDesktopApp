@@ -99,6 +99,9 @@ public sealed partial class SearchPage : Page
 
         ViewModel.PropertyChanged += (_, args) =>
         {
+            // Scope setters also prune incompatible rules before returning to the dispatcher.
+            if (args.PropertyName is nameof(ViewModel.MediaType) or nameof(ViewModel.MediaScope))
+                DispatcherQueue.TryEnqueue(UpdateActiveResultFilters);
             if (args.PropertyName is nameof(ViewModel.OutsidePage) or nameof(ViewModel.OutsideTotalPages) or nameof(ViewModel.OutsideError) or nameof(ViewModel.IsOutsideLoading)
                 or nameof(ViewModel.OutsideSettled) or nameof(ViewModel.OutsideFirstPageCount) or nameof(ViewModel.PeopleError) or nameof(ViewModel.IsPeopleSearching)
                 or nameof(ViewModel.SortField) or nameof(ViewModel.SortsByRelevance) or nameof(ViewModel.TotalCount) or nameof(ViewModel.IsLoading) or nameof(ViewModel.ErrorMessage)
@@ -1102,9 +1105,14 @@ public sealed partial class SearchPage : Page
         {
             _filterInitializing = priorInitializing;
         }
-        SearchQueryFilters.Load(ViewModel.AdvancedQuery, ViewModel.MediaScope, filters: ViewModel.AvailableFilters);
+        LoadResultFilterEditor();
         UpdateActiveResultFilters();
     }
+
+    private string ResultFilterScope => ViewModel.MediaType ?? ViewModel.MediaScope;
+
+    private void LoadResultFilterEditor() =>
+        SearchQueryFilters.Load(ViewModel.AdvancedQuery, ResultFilterScope, filters: ViewModel.AvailableFilters);
 
     private static void FillResultCombo(ComboBox combo, string allLabel, IEnumerable<string> values)
     {
@@ -1183,10 +1191,11 @@ public sealed partial class SearchPage : Page
             var group = new SiloPlayer.Core.Models.Collections.QueryGroup();
             foreach (var (field, value) in new[] { ("genre", ViewModel.Genre), ("content_rating", ViewModel.ContentRating), ("resolution", ViewModel.Resolution), ("country", ViewModel.Country) })
                 if (!string.IsNullOrWhiteSpace(value)) group.Rules.Add(new() { Field = field, Op = "is", Value = value });
-            ViewModel.AdvancedQuery.Groups.Add(group);
+            if (group.Rules.Count > 0) ViewModel.AdvancedQuery.Groups.Add(group);
             ViewModel.Genre = ViewModel.ContentRating = ViewModel.Resolution = ViewModel.Country = null;
         }
-        SearchQueryFilters.Load(ViewModel.AdvancedQuery, ViewModel.MediaScope, filters: ViewModel.AvailableFilters);
+        LoadResultFilterEditor();
+        UpdateActiveResultFilters();
         ResultFiltersSheet.PreferredWidth = Math.Min(ActualWidth * .75, ActualWidth >= 640 ? 448 : double.PositiveInfinity);
         ResultFiltersSheet.IsOpen = true;
         await EnsureSearchFiltersLoadedAsync();
@@ -1227,10 +1236,17 @@ public sealed partial class SearchPage : Page
         AddActiveResultFilter("rating", ViewModel.ContentRating, value => SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeContentRating", new Dictionary<string, object?> { ["rating"] = value }));
         AddActiveResultFilter("resolution", ViewModel.Resolution, value => SiloPlayer.Core.Localization.AppStrings.Get("catalog.sort.resolution") + ": " + value);
         AddActiveResultFilter("country", ViewModel.Country, value => SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeCountry", new Dictionary<string, object?> { ["country"] = value }));
-        var badges = SiloPlayer.Core.Services.CatalogFilterBadges.Create(ViewModel.AdvancedQuery, ViewModel.MediaScope, out var ruleCount);
+        var scope = ResultFilterScope;
+        var badges = SiloPlayer.Core.Services.CatalogFilterBadges.CreatePopulated(ViewModel.AdvancedQuery, scope, out var ruleCount);
         foreach (var badge in badges)
         {
-            var chip = CatalogFilterBadgeView.Build(badge, ViewModel.MediaScope, async () => { badge.Remove(); SearchQueryFilters.Load(ViewModel.AdvancedQuery, ViewModel.MediaScope, filters: ViewModel.AvailableFilters); UpdateActiveResultFilters(); await ViewModel.SearchCommand.ExecuteAsync(null); });
+            var chip = CatalogFilterBadgeView.Build(badge, scope, async () =>
+            {
+                badge.Remove();
+                LoadResultFilterEditor();
+                UpdateActiveResultFilters();
+                await ViewModel.SearchCommand.ExecuteAsync(null);
+            });
             ActiveResultFiltersPanel.Children.Add(chip);
         }
 
@@ -1267,9 +1283,7 @@ public sealed partial class SearchPage : Page
             switch (key)
             {
                 case "advanced":
-                    ViewModel.AdvancedQuery.Groups.Clear(); ViewModel.AdvancedQuery.Match = "all";
-                    AdvancedSearchHost.Visibility = Visibility.Collapsed;
-                    GuidedSearchFilters.Visibility = AdvancedSearchButton.Visibility = Visibility.Visible;
+                    ClearResultQuery();
                     break;
                 case "genre":
                     ResultGenreCombo.SelectedIndex = 0;
@@ -1311,11 +1325,17 @@ public sealed partial class SearchPage : Page
         ViewModel.ContentRating = null;
         ViewModel.Resolution = null;
         ViewModel.Country = null;
-        ViewModel.AdvancedQuery.Groups.Clear(); ViewModel.AdvancedQuery.Match = "all";
-        AdvancedSearchHost.Visibility = Visibility.Collapsed;
-        GuidedSearchFilters.Visibility = AdvancedSearchButton.Visibility = Visibility.Visible;
+        ClearResultQuery();
         UpdateActiveResultFilters();
         if (!string.IsNullOrWhiteSpace(ViewModel.Query)) await ViewModel.SearchCommand.ExecuteAsync(null);
+    }
+
+    private void ClearResultQuery()
+    {
+        ViewModel.AdvancedQuery.Groups.Clear();
+        ViewModel.AdvancedQuery.Match = "all";
+        AdvancedSearchHost.Visibility = GuidedSearchFilters.Visibility = AdvancedSearchButton.Visibility = Visibility.Collapsed;
+        LoadResultFilterEditor();
     }
 
     private static string? SelectedTag(ComboBox combo)

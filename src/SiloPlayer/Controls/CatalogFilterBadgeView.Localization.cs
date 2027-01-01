@@ -8,12 +8,15 @@ public static partial class CatalogFilterBadgeView
     public static Border Build(CatalogFilterBadges.Badge badge, string? scope, Action remove)
         => Build(() => DisplayLabel(badge, scope), remove);
 
+    internal static string LanguageName(string code) =>
+        AppStrings.Get("language." + code, fallback: CatalogFilterBadges.Language(code));
+
     internal static string DisplayLabel(CatalogFilterBadges.Badge badge, string? scope)
     {
         var rule = badge.Rules[0];
         var value = QueryRuleValues.Format(rule.Value);
         if (rule.Field == "original_language" && rule.Op == "is")
-            value = AppStrings.Get("language." + value, fallback: value);
+            value = LanguageName(value);
         if (rule.Field == "year" && badge.Rules.Count == 2)
             return AppStrings.Get("web.catalog.filters.badgeYearRange", new Dictionary<string, object?>
             { ["from"] = QueryRuleValues.Format(badge.Rules.First(bound => bound.Op == "gte").Value),

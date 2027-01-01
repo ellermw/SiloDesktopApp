@@ -1026,7 +1026,7 @@ public sealed partial class CatalogPage : Page,
     {
         if (_initializing) return;
         if (ReferenceEquals(sender, TypeCombo))
-            QueryEditing.SetMediaScope(_catalogQuery, SelectedTag(TypeCombo) ?? _scope);
+            QueryEditing.SetMediaScope(_catalogQuery, QueryScope);
         if (ReferenceEquals(sender, LibraryCombo) || ReferenceEquals(sender, TypeCombo))
             _ = RefreshQueryScopeAsync();
         if (ReferenceEquals(sender, OrderCombo) && _source is "favorites" or "watchlist" or "history")
@@ -1273,7 +1273,7 @@ public sealed partial class CatalogPage : Page,
     private void OpenFilters_Click(object sender, RoutedEventArgs e)
     {
         _catalogQuery.Sort = new() { Field = SelectedTag(SortCombo) ?? "added_at", Order = SelectedTag(OrderCombo) ?? "desc" };
-        _queryFilters?.Load(_catalogQuery, SelectedTag(TypeCombo) ?? _scope, SelectedLibrary());
+        _queryFilters?.Load(_catalogQuery, QueryScope, SelectedLibrary());
         FiltersSheet.IsOpen = true;
     }
     private void CloseFilters_Click(object sender, RoutedEventArgs e) => FiltersSheet.IsOpen = false;

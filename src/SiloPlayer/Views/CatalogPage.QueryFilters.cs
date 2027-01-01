@@ -14,19 +14,20 @@ public sealed partial class CatalogPage
     private QueryDefinition _catalogQuery = new();
     private WrapPanel? _queryChips;
     private CancellationTokenSource? _queryOptionsOwner;
+    private string? QueryScope => SelectedTag(TypeCombo) ?? _scope;
 
     private async Task RefreshQueryScopeAsync()
     {
         if (_queryFilters == null) return;
         var owner = new CancellationTokenSource();
         Interlocked.Exchange(ref _queryOptionsOwner, owner)?.Cancel();
-        var library = SelectedLibrary(); var scope = SelectedTag(TypeCombo) ?? _scope;
+        var library = SelectedLibrary(); var scope = QueryScope;
         _queryFilters.Load(_catalogQuery, scope, library);
         try
         {
             var options = await _api.GetFiltersAsync(libraryId: library, scope: scope,
                 source: _source == "library" ? null : _source, sectionId: _sectionId, ct: owner.Token);
-            if (_queryOptionsOwner == owner && !owner.IsCancellationRequested && library == SelectedLibrary() && scope == (SelectedTag(TypeCombo) ?? _scope))
+            if (_queryOptionsOwner == owner && !owner.IsCancellationRequested && library == SelectedLibrary() && scope == QueryScope)
                 _queryFilters.Load(_catalogQuery, scope, library, options);
         }
         catch (OperationCanceledException) { }
@@ -51,7 +52,7 @@ public sealed partial class CatalogPage
             _catalogQuery.Groups.Add(new QueryGroup { Rules = rules });
         _queryFilters = new QueryFilterEditor();
         _queryFilters.ConfigureSort(_source is not ("favorites" or "watchlist" or "history"), _source == "history" ? "date_viewed" : null);
-        _queryFilters.Load(_catalogQuery, _scope, SelectedLibrary(), filters);
+        _queryFilters.Load(_catalogQuery, QueryScope, SelectedLibrary(), filters);
         FiltersSheet.ConfigureFilterHeader(_queryFilters.DetachModeSelector(), "Refine your catalog results", "web.catalog.filters.subtitle");
         ConfigureCatalogFilterSheetBody();
         SizeChanged += (_, _) => SizeCatalogFilterSheet();
@@ -114,7 +115,17 @@ public sealed partial class CatalogPage
     private void ClearQueryFilters()
     {
         _catalogQuery = new();
-        _queryFilters?.Load(_catalogQuery, _scope, SelectedLibrary());
+        QueryEditing.SetMediaScope(_catalogQuery, QueryScope);
+        if (_fixedLibraryId is not > 0 && SelectedLibrary() is > 0)
+        {
+            // ClearFilters_Click already reloads the catalog; only refresh suggestions here.
+            var previous = _initializing;
+            _initializing = true;
+            try { LibraryCombo.SelectedIndex = 0; }
+            finally { _initializing = previous; }
+            _ = RefreshQueryScopeAsync();
+        }
+        else _queryFilters?.Load(_catalogQuery, QueryScope, SelectedLibrary());
         UpdateQueryFilterChips();
     }
 
@@ -122,10 +133,24 @@ public sealed partial class CatalogPage
     {
         if (_queryChips == null) return;
         _queryChips.Children.Clear();
-        var badges = CatalogFilterBadges.Create(_catalogQuery, _scope, out var count);
+        var scope = QueryScope;
+        var badges = CatalogFilterBadges.Create(_catalogQuery, scope, out var count);
+        if (_fixedLibraryId is not > 0 && LibraryCombo.SelectedItem is ComboBoxItem { Tag: int id } library && id > 0)
+        {
+            count++;
+            _queryChips.Children.Add(CatalogFilterBadgeView.Build(
+                () => $"{SiloPlayer.Core.Localization.AppStrings.Get("web.library.page.titleFallback")}: {library.Content}",
+                () => LibraryCombo.SelectedIndex = 0));
+        }
         foreach (var badge in badges)
         {
-            var chip = CatalogFilterBadgeView.Build(badge, _scope, () => { badge.Remove(); _queryFilters?.Load(_catalogQuery, _scope, SelectedLibrary()); UpdateQueryFilterChips(); if (_queryFilters != null) Filter_Changed(_queryFilters, new RoutedEventArgs()); });
+            var chip = CatalogFilterBadgeView.Build(badge, scope, () =>
+            {
+                badge.Remove();
+                _queryFilters?.Load(_catalogQuery, scope, SelectedLibrary());
+                UpdateQueryFilterChips();
+                if (_queryFilters != null) Filter_Changed(_queryFilters, new RoutedEventArgs());
+            });
             _queryChips.Children.Add(chip);
         }
         FilterCountText.Text = count.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture); FilterCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;

@@ -6,6 +6,23 @@ namespace SiloPlayer.Tests;
 public sealed class CurrentFilterBadgeBehaviorTests
 {
     [Fact]
+    public void BlankEditorRowsNeitherCountNorHideRemovableBounds()
+    {
+        var blank = new QueryRule { Field = "genre", Op = "is", Value = "" };
+        var query = new QueryDefinition { Groups = [new() { Rules = [blank] }] };
+        Assert.Empty(CatalogFilterBadges.CreatePopulated(query, "movie", out var count));
+        Assert.Equal(0, count);
+
+        query.Groups[0].Rules.Add(new() { Field = "year", Op = "gte", Value = 2000 });
+        query.Groups[0].Rules.Add(new() { Field = "year", Op = "lte", Value = 2009 });
+        var range = Assert.Single(CatalogFilterBadges.CreatePopulated(query, "movie", out count));
+        Assert.Equal(1, count);
+        range.Remove();
+        Assert.Same(blank, Assert.Single(Assert.Single(query.Groups).Rules));
+        Assert.Empty(QueryEditing.PopulatedGroups(query));
+    }
+
+    [Fact]
     public void OneDisplayPassCountsCombinedBoundsAndOpaqueRules()
     {
         var query = new QueryDefinition { Groups = [new() { Rules = [

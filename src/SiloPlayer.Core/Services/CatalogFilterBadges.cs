@@ -31,6 +31,21 @@ public static class CatalogFilterBadges
     public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope = null) =>
         Create(query, mediaScope, out _);
 
+    /// <summary>Display only applied rules, but remove them from the editor's original groups.</summary>
+    public static IReadOnlyList<Badge> CreatePopulated(QueryDefinition draft, string? mediaScope, out int count)
+    {
+        var applied = new QueryDefinition
+        {
+            Match = draft.Match, MediaScope = mediaScope, Groups = QueryEditing.PopulatedGroups(draft)
+        };
+        // PopulatedGroups copies the lists, not the rules. Keep unfinished rows in the draft.
+        return Create(applied, mediaScope, out count).Select(badge => badge with
+        {
+            Query = draft,
+            Group = draft.Groups.First(group => group.Rules.Contains(badge.Rules[0]))
+        }).ToList();
+    }
+
     /// <summary>Compute the count from the same display pass. Opaque advanced rules count individually.</summary>
     public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope, out int count)
     {
@@ -110,9 +125,13 @@ public static class CatalogFilterBadges
         return $"{field}: {op}{value}";
     }
 
-    private static string Language(string value)
+    public static string Language(string value)
     {
-        try { return CultureInfo.GetCultureInfo(value).EnglishName; }
+        try
+        {
+            var name = CultureInfo.GetCultureInfo(value).EnglishName;
+            return name.StartsWith("Unknown language", StringComparison.OrdinalIgnoreCase) ? value : name;
+        }
         catch (CultureNotFoundException) { return value; }
     }
 }
