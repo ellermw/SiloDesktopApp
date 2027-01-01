@@ -114,7 +114,11 @@ internal static partial class SettingsLocalizationNativeFixture
                 foreach (var language in ReviewLanguages13)
                 {
                     Apply(language); await Settle(dialog);
-                    Check(((TextBlock)dialog.FindName("StatusText")).Text == AppStrings.Get("web.collections.manual.saving") && !dialog.IsPrimaryButtonEnabled, "Collection pending status/state did not refresh.");
+                    var status = (TextBlock)dialog.FindName("StatusText");
+                    Check(status.Text == AppStrings.Get("web.collections.manual.saving") && status.Visibility == Visibility.Visible,
+                        $"Collection pending status did not refresh in {language}.");
+                    Check(!dialog.IsPrimaryButtonEnabled && groups.Children.OfType<Button>().All(button => !button.IsEnabled),
+                        $"Pending collection choices re-enabled in {language}.");
                     Check(wire.CollectionWrites == 1 && groups.Children.OfType<Button>().Count() == 1, "Locale update changed collection selection or write count.");
                 }
             }

@@ -18,6 +18,8 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     private readonly CancellationTokenSource _lifetimeCts = new();
     private CollectionPick? _selected;
     private Button? _selectedButton;
+    private bool _saving;
+    private Func<string>? _status;
 
     public event Action? ItemAdded;
 
@@ -32,9 +34,20 @@ public sealed partial class AddToCollectionDialog : ContentDialog
             ? "Pick a manual collection."
             : $"Pick a manual collection to add \u201c{itemTitle}\u201d to.";
         IsPrimaryButtonEnabled = false;
+        // The popup can move its template while the status block is collapsed.
+        // Keep the pending message attached for the whole open dialog lifetime.
+        SiloPlayer.Services.AppLocalization.Register(this, RefreshStatus);
         Opened += OnOpened;
         Closed += (_, _) => _lifetimeCts.Cancel();
         PrimaryButtonClick += OnPrimaryButtonClick;
+    }
+
+    private void RefreshStatus()
+    {
+        if (_status == null) return;
+        StatusText.Text = _status();
+        StatusText.Visibility = Visibility.Visible;
+        IsPrimaryButtonEnabled = !_saving && _selected != null;
     }
 
     private async void OnOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
@@ -57,8 +70,8 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         {
             LoadingRing.IsActive = false;
             LoadingPanel.Visibility = Visibility.Collapsed;
-            MediaItemCardActions.BindText(StatusText, "Text", element => element.Text = ex is ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message);
-            StatusText.Visibility = Visibility.Visible;
+            _status = () => ex is ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message;
+            RefreshStatus();
             MediaItemCardActions.Localize(EmptyText, text: "web.collections.addToCollection.loadFailed");
             EmptyText.Visibility = Visibility.Visible;
         }
@@ -128,6 +141,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
                 };
                 button.Click += (_, _) =>
                 {
+                    if (_saving) return;
                     if (_selectedButton != null)
                         _selectedButton.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                     _selected = pick;
@@ -145,7 +159,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
 
     private async void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
-        if (_selected == null)
+        if (_selected == null || _saving)
         {
             args.Cancel = true;
             return;
@@ -153,10 +167,11 @@ public sealed partial class AddToCollectionDialog : ContentDialog
 
         var deferral = args.GetDeferral();
         args.Cancel = true;
-        IsPrimaryButtonEnabled = false;
-        MediaItemCardActions.BindText(StatusText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.collections.manual.saving"));
+        _saving = true;
+        foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = false;
+        _status = () => SiloPlayer.Core.Localization.AppStrings.Get("web.collections.manual.saving");
         StatusText.Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"];
-        StatusText.Visibility = Visibility.Visible;
+        RefreshStatus();
         try
         {
             await _collectionsApi.AddCollectionItemAsync(_selected.Id, _mediaItemId, _lifetimeCts.Token);
@@ -169,9 +184,11 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         }
         catch (Exception ex)
         {
-            MediaItemCardActions.BindText(StatusText, "Text", element => element.Text = MediaItemCardActions.Problem(ex));
+            _saving = false;
+            foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = true;
+            _status = () => MediaItemCardActions.Problem(ex);
             StatusText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFC, 0xA5, 0xA5));
-            IsPrimaryButtonEnabled = true;
+            RefreshStatus();
         }
         finally
         {
