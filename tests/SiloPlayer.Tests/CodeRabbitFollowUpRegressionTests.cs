@@ -128,7 +128,9 @@ public sealed class CodeRabbitFollowUpRegressionTests
         var badges = ExtractMethod(source, "private void UpdateActiveFilterBadge");
 
         // The badges and the applied request are both read from the one applied query.
-        Assert.Contains("CatalogFilterBadges.Create(_browseQuery, _mediaScope)", badges, StringComparison.Ordinal);
+        Assert.Contains("CatalogFilterBadges.Create(_browseQuery, _mediaScope, out var activeCount)", badges, StringComparison.Ordinal);
+        Assert.Contains("CatalogFilterBadgeView.Build(badge, _mediaScope,", badges, StringComparison.Ordinal);
+        Assert.Contains("ActiveFilterCountText.Text = CollectionText.Number(activeCount)", badges, StringComparison.Ordinal);
         Assert.Contains("queryGroups: _browseQuery.Groups", source, StringComparison.Ordinal);
         Assert.DoesNotContain("AddText(\"IMDb\", \"rating_imdb\", MinimumRatingBox.Text)", source, StringComparison.Ordinal);
     }
