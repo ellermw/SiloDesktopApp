@@ -430,10 +430,35 @@ internal static class ScrollSmoothnessNativeFixture
         await Task.Delay(200);
     }
 
-    /// <summary>A row builds the cards within a pixel distance of its viewport: 16 or more posters, or 11 or more
-    /// of the wider Continue Watching cards (a row of movies is wide, as the WebUI draws it).</summary>
-    private static bool EveryRowBuilt(IEnumerable<SiloPlayer.Controls.SectionRow> rows) => rows.All(row =>
-        ScrollArtworkCensus.RealizedCards([row])[0] >= (row.Section?.SectionType == "continue_watching" ? 11 : 16));
+    // WinUI can clamp the requested 3440px window to the desktop. Before vertical scrolling,
+    // even a clipped row must have every card intersecting its horizontal viewport ready.
+    // Count the actual positions, so cached cards cannot mask a hole in the visible range.
+    private static bool EveryRowBuilt(IEnumerable<SiloPlayer.Controls.SectionRow> rows, int? expectedRows = null)
+    {
+        var checkedRows = 0;
+        foreach (var row in rows)
+        {
+            if (row.Section is not { Items.Count: > 0 } section ||
+                row.FindName("CardsScrollViewer") is not ScrollViewer { ViewportWidth: > 0 } scroller ||
+                row.FindName("CardsRepeater") is not ItemsRepeater repeater ||
+                repeater.TryGetElement(0) is not { DesiredSize.Width: > 0 } first) return false;
+
+            var width = first.DesiredSize.Width;
+            var pitch = width + SiloPlayer.Controls.SectionRowLayout.GetSpacing(repeater);
+            var left = scroller.HorizontalOffset - repeater.Margin.Left;
+            var right = left + scroller.ViewportWidth;
+            var matched = false;
+            for (var i = 0; i < section.Items.Count && i * pitch < right; i++)
+            {
+                if (i * pitch + width <= left) continue;
+                if (repeater.TryGetElement(i) is not { RenderSize.Width: > 0, RenderSize.Height: > 0 }) return false;
+                matched = true;
+            }
+            if (!matched) return false;
+            checkedRows++;
+        }
+        return checkedRows == (expectedRows ?? HomeWire.RowCount);
+    }
 
     private static async Task CollapseWhileBuildingAsync(Window window, Grid root)
     {
@@ -460,7 +485,7 @@ internal static class ScrollSmoothnessNativeFixture
             Check(first != null, "collapsed the first waiting Home row while other rows were queued");
             if (first == null) return;
 
-            bool OtherRowsBuilt() => EveryRowBuilt(rows.Where(row => row != first));
+            bool OtherRowsBuilt() => EveryRowBuilt(rows.Where(row => row != first), HomeWire.RowCount - 1);
             await Until(() => waiting.Count == 0 && OtherRowsBuilt(), 15000, 50);
             Check(first.Visibility == Visibility.Collapsed && waiting.Count == 0 && OtherRowsBuilt(),
                 "a collapsed waiting row leaves the queue and other rows finish building");
