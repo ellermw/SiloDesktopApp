@@ -36,6 +36,16 @@ using SiloPlayer.Views.Admin;
 /// </summary>
 internal static class AdminSubtitlesNativeFixture
 {
+    // Keep the selectable account beyond the old five-page picker ceiling.
+    private static string Uploaders(Uri request)
+    {
+        var cursor = request.Query.TrimStart('?').Split('&').SingleOrDefault(item => item.StartsWith("cursor=", StringComparison.Ordinal));
+        var index = cursor == null ? 0 : int.Parse(cursor["cursor=u".Length..], System.Globalization.CultureInfo.InvariantCulture);
+        if (index == 5) return """{"items":[{"id":"2","username":"uploader"}],"page":{"has_more":false}}""";
+        var items = Enumerable.Range(100 + index * 200, 200).Select(id => new { id = id.ToString(), username = "Viewer " + id });
+        return JsonSerializer.Serialize(new { items, page = new { has_more = true, next_cursor = "u" + (index + 1) } });
+    }
+
     private static readonly List<string> Failures = [];
 
     private static void Check(bool condition, string label)
@@ -123,7 +133,7 @@ internal static class AdminSubtitlesNativeFixture
             }
             var json = path switch
             {
-                "/api/v2/admin/users" => "{\"items\":[{\"id\":\"1\",\"username\":\"synthetic-admin\"},{\"id\":\"2\",\"username\":\"uploader\"}],\"page\":{\"has_more\":false}}",
+                "/api/v2/admin/users" => Uploaders(request.RequestUri),
                 "/api/v2/admin/sessions" => "{\"items\":[],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/tasks" => "{\"items\":[]}",
                 "/api/v2/libraries" => "{\"items\":[]}",
@@ -249,6 +259,7 @@ internal static class AdminSubtitlesNativeFixture
 
             var uploader = Find<ComboBox>(shell, "SubtitlesUploader")!;
             await Until(() => uploader.IsLoaded && uploader.IsEnabled && uploader.Items.Contains("uploader"));
+            Check(uploader.Items.Count == 1002, "Uploader choices include all six pages and All uploaders");
             uploader.SelectedItem = "uploader";
             await Until(() => page.Controller.State is { Loading: false, Query.UserId: "2" });
             Check(shell.CurrentRequest.Get("user_id") == "2", "Uploader choice filters by account ID");
