@@ -71,7 +71,8 @@ internal static class MediaToolsDialogsNativeFixture
     }
     private static async Task MarkersAsync(FrameworkElement owner, Wire wire)
     {
-        var unchanged = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; var showing = unchanged.ShowAsync(); await Task.Delay(130);
+        var unchanged = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; var showing = unchanged.ShowAsync();
+        await Until(() => unchanged.IsPrimaryButtonEnabled && Descendants<Button>(unchanged).Any(button => button.Name == "PrimaryButton" && button.IsLoaded && button.IsEnabled));
         Invoke(Descendants<Button>(unchanged).Single(button => button.Name == "PrimaryButton")); await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started); await showing;
         Check(wire.Writes.Count == 0, "Untouched marker dialog resaves detected markers");
         Check(wire.Notices.Count == 0, "Unchanged markers invalidated playback snapshots");
