@@ -87,30 +87,42 @@ internal static class Oct24ShellNativeFixture
             Program.Log("PASS: direct PaneOpening callback defers mode mutation; authenticated shell navigation and repeated compact/expanded/responsive pane transitions.");
             await EpisodeQuickPlayNativeFixture.VerifyDesktopSidebarToggleAsync(window, nav, presentation);
             var frame = navigation.Frame!;
-            var firstSettingsFrame = new TaskCompletionSource<(bool Open, double Offset)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            void ObserveSettingsFrame(object? sender, object args)
+            Check(frame.ContentTransitions.Count == 0, "Shell retained its implicit navigation transition.");
+            var inner = new Frame();
+            navigation.Guard(inner);
+            Check(inner.ContentTransitions.Count == 0, "Nested frame retained its implicit navigation transition.");
+            // Let the explicit user toggle finish, then sample every rendered frame.
+            await Task.Delay(450);
+            double Left(FrameworkElement element) => element.TransformToVisual(root).TransformPoint(new(0, 0)).X;
+            var start = Left(frame);
+            var offsets = new List<double>();
+            void Observe(object? sender, object args)
             {
-                if (frame.Content is SettingsPage { IsLoaded: true })
-                    firstSettingsFrame.TrySetResult((nav.IsPaneOpen && nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left,
-                        frame.TransformToVisual(root).TransformPoint(new(0, 0)).X));
+                if (frame.Content is FrameworkElement { IsLoaded: true } page)
+                    offsets.Add(Left(page));
             }
-            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += ObserveSettingsFrame;
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Observe;
             try
             {
                 Check(navigation.Navigate<SettingsPage>(), "The Settings route was rejected.");
-                var (open, offset) = await firstSettingsFrame.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                Check(open && !presentation.BrowsingOpen,
-                    $"First routed Settings frame still used the compact pane state. Offset={offset}.");
+                await Task.Delay(500);
+                Check(!nav.IsPaneOpen && !presentation.BrowsingOpen && frame.Content is SettingsPage settings &&
+                    ((FrameworkElement)settings.FindName("SettingsNavigationScroller")).Visibility == Visibility.Visible,
+                    "Compact mode should leave the Settings directory on the page.");
+                navigation.GoBackImmediately();
+                await Task.Delay(400);
+                Check(frame.Content is not SettingsPage, "Back did not leave Settings.");
+                navigation.GoForwardImmediately();
+                await Task.Delay(400);
+                Check(frame.Content is SettingsPage, "Forward did not restore Settings.");
+                Check(navigation.Navigate<Page>(), "The return to browsing was rejected.");
+                await Task.Delay(400);
             }
-            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= ObserveSettingsFrame; }
-            // WinUI's existing SplitView animation interpolates the content inset
-            // even when the first composition frame already has the open state.
-            bool HasExpandedInset() => frame.TransformToVisual(root).TransformPoint(new(0, 0)).X >= nav.OpenPaneLength - 1;
-            for (var attempt = 0; attempt < 150 && !HasExpandedInset(); attempt++) await Task.Delay(20);
-            Check(HasExpandedInset(), "The routed Settings page did not settle to the full desktop sidebar width.");
-            Check(navigation.Navigate<Page>(), "The return to browsing was rejected.");
-            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Restore the compact browsing pane after Settings");
-            Program.Log("PASS: routed Settings has the expanded pane state at its first frame, settles to the full inset, and restores compact browsing on exit.");
+            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Observe; }
+            Check(offsets.Count > 0 && offsets.All(x => Math.Abs(x - start) < 1),
+                $"Page moved from {start} across {offsets.Count} frames (first offsets {string.Join(",", offsets.Take(8))}).");
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Keep the compact pane after Settings");
+            Program.Log($"PASS: Settings, Back, Forward and browsing stay at x={start} across {offsets.Count} rendered frames.");
         }
         finally
         {

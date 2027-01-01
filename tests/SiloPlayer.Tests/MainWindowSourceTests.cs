@@ -415,7 +415,10 @@ public sealed class MainWindowSourceTests
         Assert.Contains("if (NavView.IsPaneOpen != DesktopSidebarIsOpen)", code);
         Assert.Contains("NavView.IsPaneOpen = DesktopSidebarIsOpen", code);
         Assert.Contains("before revealing it so the wrong state cannot render for a frame", code);
-        Assert.Contains("_sidebarPresentation.Navigate(e.SourcePageType == typeof(ItemDetailPage)", code);
+        Assert.DoesNotContain("_sidebarPresentation.Navigate(", code);
+        Assert.Contains("DesktopSidebarIsOpen => _sidebarPresentation.BrowsingOpen;", code);
+        Assert.Contains("frame.ContentTransitions = new TransitionCollection();",
+            File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Helpers", "NavigationService.cs")));
         Assert.Contains("if (!_sidebarPresentation.Toggle(isOpen)) return", code);
         Assert.Contains("RememberDesktopSidebarState(!NavView.IsPaneOpen)", code);
         Assert.Contains("NavView.PaneOpening += NavView_PaneOpening", code);

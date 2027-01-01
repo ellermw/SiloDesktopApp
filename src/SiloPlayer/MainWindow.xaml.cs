@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window
     private int _notificationEventRevision;
     private bool _isNarrowShell;
     private readonly SidebarPresentationState _sidebarPresentation = new();
-    private bool DesktopSidebarIsOpen => ContentFrame.Content is SettingsPage || _sidebarPresentation.IsOpen;
+    private bool DesktopSidebarIsOpen => _sidebarPresentation.BrowsingOpen;
     private bool _synchronizingDesktopPaneState;
     private long _paneOpenPropertyCallbackToken;
     private bool _mobileHeaderHidden;
@@ -318,8 +318,8 @@ public sealed partial class MainWindow : Window
                 : NavigationViewPaneDisplayMode.LeftCompact;
         // Frame.Navigated runs while ContentFrame, inside NavView, is still
         // committing. Switching the pane mode there re-templates that content and
-        // WinUI fails the navigation (0x80004005, NavigationFailed). A detail
-        // route changes the desktop mode, so reconcile it after the callback,
+        // WinUI fails the navigation (0x80004005, NavigationFailed). If a resize
+        // also changes the desktop mode, reconcile it after the callback,
         // as PaneOpening does.
         var deferDesktopPane = duringFrameNavigation && !isNarrow && NavView.PaneDisplayMode != desiredPaneDisplayMode;
         var paneModeRefused = false;
@@ -2932,11 +2932,6 @@ public sealed partial class MainWindow : Window
     private void OnNavigated_SynchronizeShellChrome(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         if (!_navigationService.IsRefreshingCurrentEntry) LeaveLiveDockGuide();
-        _sidebarPresentation.Navigate(e.SourcePageType == typeof(ItemDetailPage)
-            || e.SourcePageType == typeof(BoxSetPage)
-            || e.SourcePageType == typeof(PersonDetailPage)
-            || e.SourcePageType == typeof(RequestDetailPage)
-            || e.Content is LivePage live && live.OpensOnGuide(e));
         _lastShellPageType = e.SourcePageType;
         _lastShellParameter = e.Parameter;
         UpdateLiveNavItem();
@@ -3340,8 +3335,7 @@ public sealed partial class MainWindow : Window
 
     private void RememberDesktopSidebarState(bool isOpen)
     {
-        // A detail-page expansion is temporary; returning to browsing restores
-        // the saved preference rather than persisting route-driven changes.
+        // Only an explicit click or key press changes the saved pane width.
         if (!_sidebarPresentation.Toggle(isOpen)) return;
         try
         {
