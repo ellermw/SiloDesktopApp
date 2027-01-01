@@ -77,7 +77,7 @@ internal static partial class SettingsLocalizationNativeFixture
             if (only is null or "review-eleventh") await ReviewEleventh(parent, wire, client);
             if (only is null or "review-tenth") await ReviewTenth(parent, wire, client);
             if (only is null or "review-ninth") await ReviewNinth(parent, wire, client);
-            if (only is null or "review-eighth") { await LanguageInitialLoadRecovery(parent); await ReviewEighthDialogs(parent, wire, client); }
+            if (only is null or "review-eighth") { await LanguageInitialLoadRecovery(parent); await ReviewEighthDialogs(parent, wire, client, auth); }
             if (only is null or "language-refresh") await LanguageRefreshRecovery(parent, reload: false);
             if (only is null or "language-reload") await LanguageRefreshRecovery(parent, reload: true);
         }

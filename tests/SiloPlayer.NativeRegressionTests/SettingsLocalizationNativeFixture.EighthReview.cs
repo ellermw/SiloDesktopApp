@@ -49,7 +49,7 @@ internal static partial class SettingsLocalizationNativeFixture
         Program.Log("PASS initial language capabilities/profile failures stay visible, translate and retry without writes.");
     }
 
-    private static async Task ReviewEighthDialogs(StackPanel parent, Wire wire, SiloApiClient client)
+    private static async Task ReviewEighthDialogs(StackPanel parent, Wire wire, SiloApiClient client, AuthService auth)
     {
         var notifications = new NotificationSettingsControl(); parent.Children.Add(notifications);
         try
@@ -116,10 +116,18 @@ internal static partial class SettingsLocalizationNativeFixture
         }
         finally { parent.Children.Remove(requestPage); }
         var detail = new ItemDetailPage(); parent.Children.Add(detail);
+        var viewer = auth.CurrentUser!;
+        var downloadAllowed = viewer.DownloadAllowed;
         try
         {
             await Settle(detail);
             const string raw = "Raw title 東京";
+            // Both pickers require a current detail visit. The download picker
+            // also requires permission even when only inspecting its title.
+            viewer.DownloadAllowed = true;
+            detail.ViewModel.Item = new MediaItemDetail { ContentId = "party-fixture", Title = raw, Type = "movie" };
+            typeof(ItemDetailPage).GetField("_currentContentId", Private)!.SetValue(detail, "party-fixture");
+            typeof(ItemDetailPage).GetField("_navigationCts", Private)!.SetValue(detail, new CancellationTokenSource());
             await InspectOpenedDialog(parent, () => _ = (Task)Invoke(detail, "ShowDownloadDialogAsync", raw, Array.Empty<FileVersion>(), false)!, async dialog =>
             {
                 foreach (var language in new[] { "de", "ar", "ja" })
@@ -128,9 +136,6 @@ internal static partial class SettingsLocalizationNativeFixture
                     Check(Equals(dialog.Title, AppStrings.Get("web.downloads.versionPicker.titleWithName", new Dictionary<string, object?> { ["title"] = raw })), "Download heading did not refresh with its raw title.");
                 }
             });
-            detail.ViewModel.Item = new MediaItemDetail { ContentId = "party-fixture", Title = raw, Type = "movie" };
-            typeof(ItemDetailPage).GetField("_currentContentId", Private)!.SetValue(detail, "party-fixture");
-            typeof(ItemDetailPage).GetField("_navigationCts", Private)!.SetValue(detail, new CancellationTokenSource());
             await InspectOpenedDialog(parent, () => _ = (Task)Invoke(detail, "ShowStartPartyAsync")!, async dialog =>
             {
                 var mode = Descendants(dialog).OfType<ComboBox>().Single();
@@ -147,7 +152,7 @@ internal static partial class SettingsLocalizationNativeFixture
                 }
             });
         }
-        finally { parent.Children.Remove(detail); Apply("en"); }
+        finally { viewer.DownloadAllowed = downloadAllowed; parent.Children.Remove(detail); Apply("en"); }
         Program.Log("PASS retained Discord, Home reset, data PIN, request cancellation, download and party dialogs translate through de/ar/ja and preserve drafts/raw titles.");
     }
 
