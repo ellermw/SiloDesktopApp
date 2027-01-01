@@ -274,7 +274,10 @@ public sealed partial class AdminUsersPage
         // Re-reading the same directory changes the load generation. A change
         // of authority, however, retires even a link in an open flyout.
         var epoch = _dataEpoch;
-        bool Current() => _activePage && epoch != null && _dataEpoch == epoch &&
+        var actions = _actionRevision;
+        var tab = _location.Get("tab") ?? "users";
+        bool Current() => _activePage && _review != null && epoch != null && _dataEpoch == epoch &&
+            actions == _actionRevision && tab == (_location.Get("tab") ?? "users") &&
             _location.Segment(0) == null && CanPublish(_generation);
         button.Click += (_, _) =>
         {

@@ -1538,8 +1538,9 @@ internal static partial class AdminUsersNativeFixture
                 var load = CallAsync(users, "LoadAsync", Field(users, "_location"));
                 try
                 {
-                    await SettledAsync(() => GroupReads() > groupReads && server.DirectoryContinuations > continuations);
-                    await Task.Delay(300);
+                    var fresh = typeof(AdminUsersPage).GetMethod("IsFresh", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                    await SettledAsync(() => GroupReads() > groupReads && server.DirectoryContinuations > continuations &&
+                        (bool)fresh.Invoke(users, ["users"])! && (long)Field(users, "_pendingRender")! == 0);
                     Check(!Ready(users), "the access groups answer is still pending");
                     await act();
                 }
@@ -1559,7 +1560,8 @@ internal static partial class AdminUsersNativeFixture
             await SettledAsync(() => Listed("8") && !Listed("3"));
             await WhileListIsReadAsync(async () =>
             {
-                Check(Listed("8") && !Listed("3"), "the group and email filters hold while the list is read again");
+                Check((string)Field(users, "_groupFilter")! == "books" && (string)Field(users, "_search")! == "REMOTE@example" &&
+                    Listed("8") && !Listed("3"), "the group and email filters hold while the list is read again");
                 await InvokeAsync(FindButton(users, "Zed Remote"));
                 await SettledAsync(() => Location().Segment(0) == "8");
             });
