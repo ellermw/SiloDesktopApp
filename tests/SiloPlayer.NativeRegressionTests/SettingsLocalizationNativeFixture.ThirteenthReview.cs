@@ -234,7 +234,7 @@ internal static partial class SettingsLocalizationNativeFixture
             await Until(() => ((StackPanel)dialog.FindName("Recovery")).Visibility == Visibility.Visible);
             Check(wire.Creates == 1 && wire.CreatedAdds == 1 && changes == 0 && !create.IsEnabled, "Create failure recovery was not isolated to the item.");
             Click((Button)dialog.FindName("RetryAdd"));
-            await Until(() => changes == 1);
+            await Until(() => changes == 1 && ((ItemsRepeater)dialog.FindName("GroupsPanel")).TryGetElement(0) is CheckBox { IsChecked: true });
             Check(wire.Creates == 1 && wire.CreatedAdds == 2 && input.Text == "" &&
                 ((ItemsRepeater)dialog.FindName("GroupsPanel")).TryGetElement(0) is CheckBox { IsChecked: true },
                 "Retry must add to the same new collection exactly once.");
