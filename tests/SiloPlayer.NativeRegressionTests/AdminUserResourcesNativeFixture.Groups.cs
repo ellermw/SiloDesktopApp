@@ -261,8 +261,12 @@ internal static partial class AdminUserResourcesNativeFixture
 
             Find<CheckBox>(c.Groups, "GroupMember_10").IsChecked = true; SelectTag(Find<ComboBox>(c.Groups, "GroupMoveTarget"), "2");
             await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupMoveMembers"), "second move confirmation opened");
+            s.Fail("GET", "/api/v2/admin/users", 400);
             s.Fail("PUT", "/api/v2/admin/users/10", 409, ProblemBody("This account is locked.", 409)); Click(Primary(Dialog(c.Frame)!));
-            await Until(() => HasText(c.Groups, "This account is locked."), "a refused move is listed by account with the reason");
+            await Until(() => Has(c.Groups, "GroupRetryMembers") && Find<Button>(c.Groups, "GroupRetryMembers").IsEnabled, "failed account refresh offers retry");
+            Check(!Find<Button>(c.Groups, "GroupAddMembers").IsEnabled && !Has(c.Groups, "GroupMember_10"), "stale accounts cannot be moved");
+            Click(Find<Button>(c.Groups, "GroupRetryMembers"));
+            await Until(() => Has(c.Groups, "GroupMember_10") && HasText(c.Groups, "This account is locked."), "a refused move is listed by account with the reason after retry");
             Check(Has(c.Groups, "GroupMember_10") && Find<CheckBox>(c.Groups, "GroupMember_10").IsChecked == true, "the failed account stays selected for a retry");
 
             await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupAddMembers"), "add users dialog opened");

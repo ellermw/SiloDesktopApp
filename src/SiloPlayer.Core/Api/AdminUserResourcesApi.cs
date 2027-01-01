@@ -85,9 +85,8 @@ public sealed partial class AdminUserResourcesApi(SiloApiClient client)
         var rows = await DirectoryAsync(owner, row => (Role: row.Text("role"), Account: GroupAccount(row)),
             x => x.Account.Id, ct).ConfigureAwait(false);
         if (rows.Any(x => x.Role is not ("user" or "admin"))) throw new InvalidDataException("Invalid account role.");
-        // Sort once per snapshot, not on every search, selection and Show more.
-        var accounts = rows.Where(x => x.Role == "user").Select(x => x.Account)
-            .OrderBy(x => x.Username, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        // Preserve the server order for confirmed batches, including where to stop after a lost response.
+        var accounts = rows.Where(x => x.Role == "user").Select(x => x.Account).ToArray();
         owner.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
         return accounts;

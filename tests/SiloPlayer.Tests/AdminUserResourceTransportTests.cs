@@ -53,12 +53,15 @@ public sealed class AdminUserResourceTransportTests
         var api = new AdminUserResourcesApi(kit.Client);
         kit.Http.Respond = (request, _) =>
         {
-            var id = !repeatIdentity && request.RequestUri!.Query.Contains("cursor=") ? "2" : "1";
-            return Task.FromResult(Reply($$$"""{"items":[{"id":"{{{id}}}","role":"user"}],"page":{"has_more":true,"next_cursor":"again"}}"""));
+            var cursor = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query)["cursor"];
+            var id = repeatIdentity || cursor == null ? "1" : cursor == "a" ? "2" : "3";
+            var next = cursor == "a" ? "b" : "a";
+            return Task.FromResult(Reply($$$"""{"items":[{"id":"{{{id}}}","role":"user"}],"page":{"has_more":true,"next_cursor":"{{{next}}}"}}"""));
         };
-        await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.GroupAccountsAsync(lease));
-        await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.ImportAccountsAsync(lease));
-        Assert.Equal(4, kit.Http.Requests.Count);
+        var expected = repeatIdentity ? AdminListProblem.DuplicateIdentity : AdminListProblem.RepeatedContinuation;
+        Assert.Equal(expected, (await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.GroupAccountsAsync(lease))).Problem);
+        Assert.Equal(expected, (await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.ImportAccountsAsync(lease))).Problem);
+        Assert.Equal(repeatIdentity ? 4 : 6, kit.Http.Requests.Count);
     }
 
     [Theory]

@@ -50,9 +50,10 @@ public sealed partial class AdminAccessGroupsPage
         _members.Children.Clear(); _memberWrites.Clear();
         if (_editor == null) return;
         var groupId = _editor.Value.Text("id");
-        var members = _groupMembers = _accounts.Where(x => x.GroupId == groupId).ToArray();
-        var currentIds = members.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
-        _selected.IntersectWith(currentIds);
+        var members = _groupMembers = _accounts.Where(x => x.GroupId == groupId)
+            .OrderBy(x => x.Username, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        if (_accountsReady && _selected.Count > 0)
+            _selected.IntersectWith(members.Select(x => x.Id));
         var head = Inline(8); head.Children.Add(Text(G("members.heading"), 16)); if (_accountsReady && members.Length > 0) head.Children.Add(Chip(members.Length.ToString()));
         var top = new Grid { ColumnSpacing = 12 }; top.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); top.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var titles = Stack(2); titles.Children.Add(head); titles.Children.Add(Text(G("members.manageHelp"), 12, true));
@@ -90,7 +91,8 @@ public sealed partial class AdminAccessGroupsPage
         UpdateActions();
     }
     private StackPanel? _memberRows;
-    private AdminGroupAccount[] SelectedMembers() => _groupMembers.Where(x => _selected.Contains(x.Id)).ToArray();
+    private AdminGroupAccount[] SelectedMembers() =>
+        _accounts.Where(x => x.GroupId == _editor?.Value.Text("id") && _selected.Contains(x.Id)).ToArray();
 
     private void RenderMemberRows()
     {
@@ -134,7 +136,8 @@ public sealed partial class AdminAccessGroupsPage
     private async Task AddMembersAsync()
     {
         if (_editor == null || !_accountsReady) return; var owner = Session.Owner; var editor = _editor; var accounts = _accounts; var groups = _groups; var group = editor.Value; var groupId = group.Text("id");
-        var eligible = _accounts.Where(x => x.GroupId != groupId).ToArray();
+        var eligible = _accounts.Where(x => x.GroupId != groupId)
+            .OrderBy(x => x.Username, StringComparer.CurrentCultureIgnoreCase).ToArray();
         var chosen = eligible.Where(x => _addRetry.Contains(x.Id)).Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
         var names = _groups.ToDictionary(x => x.Text("id"), x => x.Text("name"), StringComparer.Ordinal);
         var panel = Stack(8); panel.Children.Add(Text(G("addUsers.description"), 12, true));
