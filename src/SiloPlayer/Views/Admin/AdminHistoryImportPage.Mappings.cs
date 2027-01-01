@@ -133,16 +133,17 @@ public sealed partial class AdminHistoryImportPage
         // Let the ComboBox realize only the visible rows and preserve the server's order.
         var accountSelect = Select(H("discover.siloUser"), [], "");
         accountSelect.ItemsSource = accounts;
-        accountSelect.SelectionChanged += (_, _) =>
-        {
-            if (accountSelect.SelectedItem is AdminImportAccount chosen) _ = LoadProfilesAsync(chosen.Id);
-        };
         accountSelect.PlaceholderText = H("discover.selectUser"); Id(accountSelect, "ImportSiloUser");
         profileSelect = Select(H("discover.profile"), [], ""); profileSelect.PlaceholderText = H("discover.selectProfile"); profileSelect.IsEnabled = false; Id(profileSelect, "ImportSiloProfile");
         var prompt = Text("", 14); var saveRow = Inline(8); var mapped = new HashSet<string>(_mappings.Select(x => x.Value.Text("external_user_id")), StringComparer.Ordinal);
         var saving = false;
-        var save = Button(H("discover.saveMapping"), "ImportSaveMapping", () => _ = SaveMappingAsync(), accent: true);
+        Button save = null!;
+        save = Button(H("discover.saveMapping"), "ImportSaveMapping", () => _ = SaveMappingAsync(), accent: true);
         void UpdateSave() => save.IsEnabled = !saving && selected.ValueKind == JsonValueKind.Object && account.Length > 0 && profile.Length > 0;
+        accountSelect.SelectionChanged += (_, _) =>
+        {
+            if (accountSelect.SelectedItem is AdminImportAccount chosen) _ = LoadProfilesAsync(chosen.Id);
+        };
         profileSelect.SelectionChanged += (_, _) =>
         {
             profile = (profileSelect.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
@@ -179,14 +180,19 @@ public sealed partial class AdminHistoryImportPage
             prompt.Text = selected.ValueKind == JsonValueKind.Object ? H("discover.mapPrompt", ("name", Safe(selected.Text("name"))), ("highlight", "")) : "";
         }
         search.TextChanged += (_, _) => { count = 50; Render(); };
+        void SetSaving(bool pending)
+        {
+            saving = pending;
+            search.IsEnabled = accountSelect.IsEnabled = profileSelect.IsEnabled = !pending;
+            foreach (var control in rows.Children.Concat(saveRow.Children).OfType<Control>()) control.IsEnabled = !pending;
+            save.Content = H(pending ? "credential.saving" : "discover.saveMapping");
+            UpdateSave();
+        }
         async Task SaveMappingAsync()
         {
             if (saving || !Session.IsCurrent(pageOwner) || !ReferenceEquals(_source, source) || selected.ValueKind != JsonValueKind.Object || account.Length == 0 || profile.Length == 0 || Session.Busy || Session.NeedsReview) return;
             var target = selected; var targetUser = account; var targetProfile = profile;
-            saving = true;
-            UpdateSave();
-            save.Content = H("credential.saving");
-            rows.IsEnabled = saveRow.IsEnabled = accountSelect.IsEnabled = profileSelect.IsEnabled = false;
+            SetSaving(true);
             try
             {
                 var ok = await Session.WriteAsync(async owner =>
@@ -198,13 +204,7 @@ public sealed partial class AdminHistoryImportPage
                 });
                 if (!Session.IsCurrent(pageOwner) || !ReferenceEquals(_source, source) || !ok) return;
             }
-            finally
-            {
-                saving = false;
-                rows.IsEnabled = saveRow.IsEnabled = accountSelect.IsEnabled = profileSelect.IsEnabled = true;
-                save.Content = H("discover.saveMapping");
-                UpdateSave();
-            }
+            finally { SetSaving(false); }
             mapped.Add(target.Text("id")); selected = default; account = ""; profile = ""; accountSelect.SelectedItem = null; profileSelect.Items.Clear(); profileSelect.IsEnabled = false; Render();
             await LoadSourceDataAsync();
         }
