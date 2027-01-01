@@ -95,7 +95,9 @@ internal static class MarkerVersionPickerNativeFixture
             {
                 await Until(() => dialog.IsPrimaryButtonEnabled);
                 var picker = Picker(dialog)!;
-                Check(picker.FontSize > 14, "The marker version picker uses the saved Extra Large text scale.");
+                Check(Math.Abs(picker.FontSize - 17.5) < .01, $"Extra Large should size the 14px marker picker to 17.5. Actual size {picker.FontSize}.");
+                accessibility.ApplySaved(dialog);
+                Check(Math.Abs(picker.FontSize - 17.5) < .01, "Applying the saved scale again must not enlarge the picker twice.");
                 await CaptureAsync(dialog, picker, "extra-large");
             }
             finally { dialog.Hide(); await showing; }
