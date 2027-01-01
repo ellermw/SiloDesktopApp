@@ -23,7 +23,8 @@ public static class AdminTvNavigation
             "web.admin.tv.nav.collections", ["tv", "channel collections", "channel groups", "kids channels", "grants"], AdminRouteDescendants.Entity),
         new(AdminRoute.LiveTvSettings, "/admin/settings/live-tv", false, "tv", "web.admin.shell.nav.item.settings", "web.admin.tv.settings.description",
             "web.admin.common.title.header.settings", "web.admin.common.title.tab.settings",
-            ["settings", "configuration", "tv", "channels", "scheduled channels", "guide", "lineup", "iptv", "tuners", "playlists", "timeshift", "access", "permissions", "who can watch"],
+            ["settings", "configuration", "tv", "channels", "scheduled channels", "guide", "lineup", "iptv", "tuners", "playlists", "timeshift", "access", "permissions", "who can watch",
+            "show source groups in the guide", "default live tv buffer", "when a source is full"],
             [TopicLabel],
             ["web.admin.tv.streamLimits.general", "web.admin.tv.settings.live", "web.admin.tv.access.settings.group", "web.admin.tv.streamLimits.timeshift", "web.admin.tv.streamLimits.window"]),
     ]);

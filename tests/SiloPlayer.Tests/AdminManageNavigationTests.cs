@@ -312,6 +312,20 @@ public sealed class AdminManageNavigationTests
         Assert.Empty(AdminNavigation.SearchGroups("approvals", route => route == AdminRoute.RequestDiscover));
     }
 
+    [Theory]
+    [InlineData("Show missing and upcoming episodes", AdminRoute.LibrarySettings)]
+    [InlineData("Maximum log entries", AdminRoute.LoggingSettings)]
+    [InlineData("STUN servers", AdminRoute.NetworkAccessSettings)]
+    [InlineData("Sign in with the Silo app", AdminRoute.SignInSettings)]
+    [InlineData("Default live TV buffer", AdminRoute.LiveTvSettings)]
+    [InlineData("Connection speed tests", AdminRoute.PlaybackSettings)]
+    public void SearchFindsCurrentWebControlLabelsOnlyOnVisiblePages(string query, AdminRoute target)
+    {
+        var matches = AdminNavigation.SearchGroups(query, _ => true).SelectMany(group => group.Pages);
+        Assert.Contains(matches, page => page.Route == target);
+        Assert.Empty(AdminNavigation.SearchGroups(query, _ => false));
+    }
+
     [Fact]
     public void SearchFindsIndexedSettingsAndWholeGroupsByName()
     {
