@@ -58,6 +58,10 @@ public class ThemeColors
 
 public class ThemeService
 {
+    // The WebUI uses Cinema Dark. WinUI templates also resolve system resources outside
+    // our brush dictionary, including headers, popups, toggles and text selection.
+    public const ApplicationTheme NativeTheme = ApplicationTheme.Dark;
+
     private readonly SettingsService _settingsService;
     private readonly SharedAppearanceState _sharedAppearance;
 
@@ -552,6 +556,7 @@ public class ThemeService
         CopyBrushColor(resources, "PrimaryTextBrush",
             "ButtonForeground", "ButtonForegroundPointerOver",
             "TextControlForeground", "TextControlForegroundPointerOver", "TextControlForegroundFocused",
+            "TextControlHeaderForeground", "ComboBoxHeaderForeground", "ToggleSwitchHeaderForeground", "SliderHeaderForeground",
             "ComboBoxForeground", "ComboBoxItemForeground", "ComboBoxItemForegroundSelected",
             "MenuFlyoutItemForeground", "MenuFlyoutItemForegroundPointerOver",
             "NavigationViewItemForeground", "NavigationViewItemForegroundPointerOver",

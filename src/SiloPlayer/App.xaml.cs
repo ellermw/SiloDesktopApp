@@ -31,6 +31,7 @@ public partial class App : Application
     {
         StartupTiming.Current?.AppConstructing();
         TaskbarIdentity.InitializeProcess();
+        RequestedTheme = ThemeService.NativeTheme;
         this.InitializeComponent();
         _services = ConfigureServices();
 

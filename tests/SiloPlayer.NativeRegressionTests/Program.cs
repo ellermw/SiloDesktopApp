@@ -90,7 +90,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
 
     public RegressionApp()
     {
-        if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "settings-visual-regressions" or "live-tv-settings") RequestedTheme = ApplicationTheme.Dark;
+        RequestedTheme = SiloPlayer.Services.ThemeService.NativeTheme;
         UnhandledException += (_, e) =>
         {
             Program.Log(e.Exception.ToString());
@@ -1492,6 +1492,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-tv-schedule")
             {
                 await AdminTvScheduleNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-field-theme")
+            {
+                await AdminUserResourcesNativeFixture.RunAsync(_window, fieldsOnly: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-history-import")

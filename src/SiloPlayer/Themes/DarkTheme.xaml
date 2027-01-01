@@ -283,6 +283,10 @@
     <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{StaticResource BorderColor}" />
 
     <!-- ── TextBox / PasswordBox / NumberBox ── -->
+    <SolidColorBrush x:Key="TextControlHeaderForeground" Color="{StaticResource PrimaryTextColor}" />
+    <SolidColorBrush x:Key="ComboBoxHeaderForeground" Color="{StaticResource PrimaryTextColor}" />
+    <SolidColorBrush x:Key="ToggleSwitchHeaderForeground" Color="{StaticResource PrimaryTextColor}" />
+    <SolidColorBrush x:Key="SliderHeaderForeground" Color="{StaticResource PrimaryTextColor}" />
     <SolidColorBrush x:Key="TextControlBackground" Color="{StaticResource AppBackgroundColor}" />
     <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="{StaticResource AppBackgroundColor}" />
     <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="{StaticResource AppBackgroundColor}" />
@@ -675,8 +679,13 @@
         <Setter Property="CornerRadius" Value="{StaticResource RadiusSM}" />
     </Style>
     <!-- A placeholder too long for its box ends in an ellipsis (official #5470); typed values keep the plain clip. Based on the WinUI
-         implicit style it replaces, so every other TextBox setter and its template stay as they were. -->
+         implicit style it replaces. Keep the native editing template, and use the same live brushes as the named style. -->
     <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+        <Setter Property="Background" Value="{StaticResource AppBackgroundBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}" />
+        <Setter Property="CornerRadius" Value="{StaticResource RadiusMD}" />
+        <Setter Property="FontFamily" Value="{ThemeResource ThemeFontFamily}" />
         <Setter Property="helpers:PlaceholderEllipsis.Enabled" Value="True" />
     </Style>
     <Style x:Key="DarkTextBoxStyle" TargetType="TextBox">

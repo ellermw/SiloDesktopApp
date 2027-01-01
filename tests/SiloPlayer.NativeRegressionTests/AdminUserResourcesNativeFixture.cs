@@ -140,7 +140,7 @@ internal static partial class AdminUserResourcesNativeFixture
             if (Dialog(Frame) is { } prompt && prompt.PrimaryButtonText == "Discard") { Click(Primary(prompt)); await Task.Delay(150); }
         }
     }
-    internal static async Task RunAsync(Window window, bool historyOnly = false)
+    internal static async Task RunAsync(Window window, bool historyOnly = false, bool fieldsOnly = false)
     {
         using var server = new AdminUserResourcesFakeServer(); using var http = new HttpClient(server);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid");
@@ -168,6 +168,28 @@ internal static partial class AdminUserResourcesNativeFixture
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
             Check(!services.GetServices<AdminPageRegistration>().Any(x => x.Route == AdminRoute.Users), "family does not register or reimplement the Users page");
             Check(new[] { AdminRoute.AccessGroups, AdminRoute.Devices, AdminRoute.HistoryImport }.All(route => services.GetServices<AdminPageRegistration>().Any(x => x.Route == route)), "all three routes are registered");
+            if (fieldsOnly)
+            {
+                server.Reset();
+                await context.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor");
+                await Until(() => Has(context.Groups, "GroupMember_9"), "group fields realized");
+                foreach (var width in new[] { 1440, 800, 560 })
+                {
+                    window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900));
+                    await Task.Delay(350);
+                    context.Groups.Background = (Brush)Application.Current.Resources["AppBackgroundBrush"];
+                    await CaptureAsync(context.Groups, "group-fields-" + width + ".png");
+                }
+                var nameInput = Find<TextBox>(context.Groups, "GroupName");
+                Check(nameInput.ActualTheme == ElementTheme.Dark, "native control defaults follow Cinema Dark");
+                var header = All(nameInput).OfType<ContentPresenter>().Single(x => x.Name == "HeaderContentPresenter");
+                Check(header.Foreground is SolidColorBrush { Color: { R: > 180, G: > 180, B: > 180 } }, "the group name header is light on a dark card");
+                Check(nameInput.Background is SolidColorBrush background && background.Color == ((SolidColorBrush)Application.Current.Resources["AppBackgroundBrush"]).Color &&
+                      nameInput.Foreground is SolidColorBrush foreground && foreground.Color == ((SolidColorBrush)Application.Current.Resources["PrimaryTextBrush"]).Color,
+                    "the field uses Silo's background and text colors");
+                Check(nameInput.FontFamily.Source.Contains("Plus Jakarta Sans", StringComparison.Ordinal), "the field uses the bundled WebUI typeface");
+                return;
+            }
             if (!historyOnly)
             {
                 await AccessGroupsAsync(context);
