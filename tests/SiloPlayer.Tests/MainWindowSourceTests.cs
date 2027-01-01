@@ -410,7 +410,8 @@ public sealed class MainWindowSourceTests
         Assert.Contains("NavView.IsPaneToggleButtonVisible = shouldShowDesktopToggle", code);
         Assert.Contains("private readonly SidebarPresentationState _sidebarPresentation = new()", code);
         Assert.Contains("_settingsService.Load().DesktopSidebarOpen", code);
-        Assert.Contains("RememberDesktopSidebarState(!NavView.IsPaneOpen)", code);
+        Assert.Contains("button.Click += PaneToggle_Click", code);
+        Assert.Contains("NavView.PreviewKeyDown += NavView_PreviewKeyDown", code);
         Assert.Contains("settings.DesktopSidebarOpen = isOpen", code);
         Assert.Contains("if (NavView.IsPaneOpen != DesktopSidebarIsOpen)", code);
         Assert.Contains("NavView.IsPaneOpen = DesktopSidebarIsOpen", code);
@@ -420,7 +421,12 @@ public sealed class MainWindowSourceTests
         Assert.Contains("frame.ContentTransitions = new TransitionCollection();",
             File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Helpers", "NavigationService.cs")));
         Assert.Contains("if (!_sidebarPresentation.Toggle(isOpen)) return", code);
-        Assert.Contains("RememberDesktopSidebarState(!NavView.IsPaneOpen)", code);
+        var toggleClick = code.IndexOf("private void PaneToggle_Click(", StringComparison.Ordinal);
+        var togglePress = code.IndexOf("private void NavView_PointerPressed(", StringComparison.Ordinal);
+        Assert.True(togglePress >= 0 && toggleClick > togglePress);
+        Assert.DoesNotContain("RememberDesktopSidebarState(", code[togglePress..toggleClick]);
+        Assert.Contains("RememberDesktopSidebarState(!DesktopSidebarIsOpen)",
+            code[toggleClick..code.IndexOf("private void RememberDesktopSidebarState(", StringComparison.Ordinal)]);
         Assert.Contains("NavView.PaneOpening += NavView_PaneOpening", code);
         Assert.Contains("private void NavView_PaneOpening", code);
         Assert.Contains("ScheduleDesktopPaneSynchronization();", code);

@@ -160,10 +160,8 @@ public sealed partial class MainWindow : Window
             new Microsoft.UI.Xaml.Input.PointerEventHandler(RootGrid_PointerPressed), handledEventsToo: true);
         RootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(
             static (_, e) => NotePointerAction("wheel", e)), handledEventsToo: true);
-        NavView.AddHandler(
-            UIElement.KeyDownEvent,
-            new Microsoft.UI.Xaml.Input.KeyEventHandler(NavView_KeyDown),
-            handledEventsToo: true);
+        // Enter can raise Click before a bubbling KeyDown reaches NavigationView.
+        NavView.PreviewKeyDown += NavView_PreviewKeyDown;
         _paneOpenPropertyCallbackToken = NavView.RegisterPropertyChangedCallback(
             NavigationView.IsPaneOpenProperty,
             OnNavViewIsPaneOpenChanged);
@@ -3333,13 +3331,10 @@ public sealed partial class MainWindow : Window
         object sender,
         Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
     {
-        if (!_isNarrowShell && IsPaneToggleInputSource(args.OriginalSource as DependencyObject))
-        {
-            RememberDesktopSidebarState(!NavView.IsPaneOpen);
-        }
+        if (!_isNarrowShell) ObservePaneToggle(args.OriginalSource as DependencyObject);
     }
 
-    private void NavView_KeyDown(
+    private void NavView_PreviewKeyDown(
         object sender,
         Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
     {
@@ -3349,15 +3344,21 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (IsPaneToggleInputSource(args.OriginalSource as DependencyObject))
-        {
-            RememberDesktopSidebarState(!NavView.IsPaneOpen);
-        }
+        ObservePaneToggle(args.OriginalSource as DependencyObject);
+    }
+
+    private void PaneToggle_Click(object sender, RoutedEventArgs args)
+    {
+        if (_isNarrowShell || !NavView.IsPaneVisible || !CanExposeAuthenticatedNavigation) return;
+        // WinUI may already have opened the pane or had its close canceled by
+        // PaneClosing. Toggle the saved state, not that transient native state.
+        RememberDesktopSidebarState(!DesktopSidebarIsOpen);
+        ScheduleDesktopPaneSynchronization();
     }
 
     private void RememberDesktopSidebarState(bool isOpen)
     {
-        // Only an explicit click or key press changes the saved pane width.
+        // Only a committed activation changes the saved pane width.
         if (!_sidebarPresentation.Toggle(isOpen)) return;
         try
         {
@@ -3374,7 +3375,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool IsPaneToggleInputSource(DependencyObject? source)
+    private void ObservePaneToggle(DependencyObject? source)
     {
         for (var current = source;
              current != null && !ReferenceEquals(current, NavView);
@@ -3383,12 +3384,22 @@ public sealed partial class MainWindow : Window
             if (current is not Button button)
                 continue;
 
-            var name = button.Name ?? string.Empty;
-            return name.Contains("TogglePane", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("PaneToggle", StringComparison.OrdinalIgnoreCase);
+            // The template can replace its button. Input only identifies the live
+            // instance; a canceled press leaves no pending change to commit.
+            if (IsPaneToggleInputSource(button))
+            {
+                button.Click -= PaneToggle_Click;
+                button.Click += PaneToggle_Click;
+            }
+            return;
         }
+    }
 
-        return false;
+    private static bool IsPaneToggleInputSource(Button button)
+    {
+        var name = button.Name ?? string.Empty;
+        return name.Contains("TogglePane", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("PaneToggle", StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnNavViewIsPaneOpenChanged(
