@@ -81,8 +81,8 @@ internal static class Oct24ShellNativeFixture
                     await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftMinimal, false, "Switch to the narrow pane");
                 window.AppWindow.ResizeClient(new(1920, 1080));
                 window.RestoreMainPane();
-                await WaitForPaneAsync(nav, state.IsOpen ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact,
-                    state.IsOpen, "Restore the saved desktop pane after navigation and resize");
+                await WaitForPaneAsync(nav, state.BrowsingOpen ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact,
+                    state.BrowsingOpen, "Restore the saved desktop pane after navigation and resize");
             }
             Program.Log("PASS: direct PaneOpening callback defers mode mutation; authenticated shell navigation and repeated compact/expanded/responsive pane transitions.");
             await EpisodeQuickPlayNativeFixture.VerifyDesktopSidebarToggleAsync(window, nav, presentation);
@@ -106,9 +106,15 @@ internal static class Oct24ShellNativeFixture
             {
                 Check(navigation.Navigate<SettingsPage>(), "The Settings route was rejected.");
                 await Task.Delay(500);
-                Check(!nav.IsPaneOpen && !presentation.BrowsingOpen && frame.Content is SettingsPage settings &&
-                    ((FrameworkElement)settings.FindName("SettingsNavigationScroller")).Visibility == Visibility.Visible,
-                    "Compact mode should leave the Settings directory on the page.");
+                Check(!nav.IsPaneOpen && !presentation.BrowsingOpen && nav.IsPaneToggleButtonVisible &&
+                    frame.Content is SettingsPage settings &&
+                    settings.FindName("SettingsOverviewPanel") is FrameworkElement { Visibility: Visibility.Visible, ActualWidth: > 0 },
+                    "Compact mode should leave the Settings overview on the page.");
+                var directory = (SettingsPage)frame.Content;
+                directory.SelectSettingsSection("Playback");
+                await Task.Delay(160);
+                Check(directory.FindName("SettingsNavigationScroller") is FrameworkElement { Visibility: Visibility.Visible, ActualWidth: > 0 },
+                    "Compact Settings section lost its directory.");
                 navigation.GoBackImmediately();
                 await Task.Delay(400);
                 Check(frame.Content is not SettingsPage, "Back did not leave Settings.");
@@ -123,6 +129,32 @@ internal static class Oct24ShellNativeFixture
                 $"Page moved from {start} across {offsets.Count} frames (first offsets {string.Join(",", offsets.Take(8))}).");
             await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Keep the compact pane after Settings");
             Program.Log($"PASS: Settings, Back, Forward and browsing stay at x={start} across {offsets.Count} rendered frames.");
+
+            presentation.BrowsingOpen = true;
+            window.RestoreMainPane();
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.Left, true, "Expand before switching shells");
+            await Task.Delay(400);
+            var expanded = Left(frame);
+            offsets.Clear();
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Observe;
+            try
+            {
+                // Admin and profile selection both use this shell hide/restore path.
+                window.HideMainNavigation();
+                await Task.Delay(400);
+                var hidden = Left(frame);
+                Check(hidden < expanded && offsets.Count > 0 &&
+                    offsets.All(x => Math.Abs(x - expanded) < 1 || Math.Abs(x - hidden) < 1),
+                    $"Shell slid when hidden between {expanded} and {hidden}: {string.Join(",", offsets.Take(12))}.");
+                offsets.Clear();
+                window.ShowMainNavigation();
+                await Task.Delay(450);
+                Check(Math.Abs(Left(frame) - expanded) < 1 && offsets.Count > 0 &&
+                    offsets.All(x => Math.Abs(x - expanded) < 1 || Math.Abs(x - hidden) < 1),
+                    $"Shell slid on restore: {string.Join(",", offsets.Take(12))}.");
+                Program.Log($"PASS: shell switches directly between x={hidden} and {expanded}.");
+            }
+            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Observe; }
         }
         finally
         {

@@ -87,6 +87,7 @@ public sealed partial class MainWindow : Window
         _profileFlyoutBaseStyle = ProfileFooterFlyout.FlyoutPresenterStyle;
         RootGrid.SizeChanged += (_, _) => { ReflowProfileFlyout(); ReportArtworkViewport(); };
         RootGrid.Loaded += (_, _) => ReportArtworkViewport();
+        ContentFrame.Loaded += (_, _) => SuppressShellSlide();
         foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>())
         {
             var icon = (item.Tag as string) switch
@@ -349,7 +350,7 @@ public sealed partial class MainWindow : Window
 
         // Desktop sidebar state is controlled only by NavigationView's
         // explicit toggle. The custom mobile header owns its own menu button.
-        var shouldShowDesktopToggle = !isNarrow && ContentFrame.Content is not SettingsPage;
+        var shouldShowDesktopToggle = !isNarrow && (!DesktopSidebarIsOpen || ContentFrame.Content is not SettingsPage);
         if (NavView.IsPaneToggleButtonVisible != shouldShowDesktopToggle)
             NavView.IsPaneToggleButtonVisible = shouldShowDesktopToggle;
 
@@ -463,6 +464,26 @@ public sealed partial class MainWindow : Window
         UpdateSidebarPanePresentation(isOpen: false);
     }
 
+    // NavigationView owns a SplitView whose inline transitions translate the
+    // entire content slot. This also runs on first sign-in and when Admin
+    // replaces the app sidebar, independently of Frame's navigation effect.
+    // Limit the change to the shell template, leaving page controls alone.
+    private void SuppressShellSlide()
+    {
+        for (DependencyObject? node = ContentFrame; node != null && node != NavView;
+             node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (node is not FrameworkElement element) continue;
+            foreach (var group in VisualStateManager.GetVisualStateGroups(element))
+            {
+                if (group.Name != "DisplayModeStates" ||
+                    !group.States.Any(state => state.Name == "OpenInlineLeft")) continue;
+                group.Transitions.Clear();
+                return;
+            }
+        }
+    }
+
     private void NavView_PaneOpening(object sender, object e)
     {
         // PaneDisplayMode mutates WinUI's own pane state. Doing that from
@@ -473,6 +494,7 @@ public sealed partial class MainWindow : Window
 
     private void NavView_PaneOpened(object sender, object e)
     {
+        if (ContentFrame.Content is SettingsPage) QueueSettingsSidebarSynchronization();
         if (!_isNarrowShell && NavView.IsPaneVisible && CanExposeAuthenticatedNavigation)
         {
             ScheduleDesktopPaneSynchronization();

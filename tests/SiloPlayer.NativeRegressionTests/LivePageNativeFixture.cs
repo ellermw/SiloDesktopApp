@@ -288,7 +288,7 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(900);
             await CaptureAsync(s_root, "live-guide-1440.png");
             Check(!Descendants(grid).OfType<FrameworkElement>().Any(node => node.GetType().Name == "ProgramArtworkView"), "no cell of the guide holds a picture, the selected one either");
-            Check(!nav.IsPaneOpen, "the guide has the sidebar's room");
+            Check(nav.IsPaneOpen, "the guide keeps the expanded sidebar in place");
             Check(Server.Count("guide?") is > 0 and <= 5, $"a few blocks of the lineup are read, not all of it: {Server.Count("guide?")}");
             Check(GuideCells(page).Count < 700, $"only the programs near the screen are made: {GuideCells(page).Count}");
             Check(Scroller(page).ScrollableHeight < 1, "the page itself does not scroll");
@@ -373,7 +373,7 @@ internal static partial class LivePageNativeFixture
             await ResizeAsync(1440, 1000);
             Press(Named<Button>(page, "Details panel"));
             Press(Named<Button>(page, "On Now"));
-            await Until(() => Items(page).Length >= 8 && nav.IsPaneOpen, "On Now comes back, and the sidebar with it");
+            await Until(() => Items(page).Length >= 8 && nav.IsPaneOpen, "On Now comes back with the sidebar still open");
         });
 
         // ---- the dialogs -------------------------------------------------------------------------------------------

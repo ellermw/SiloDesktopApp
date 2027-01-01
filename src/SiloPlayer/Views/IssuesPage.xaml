@@ -26,6 +26,7 @@
         <ListView x:Name="IssuesList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="IssuesList_ItemClick"
                   ContainerContentChanging="IssuesList_ContainerContentChanging" Padding="16,48,16,48" Visibility="Collapsed"
                   AutomationProperties.Name="Issues" loc:Localized.Name="web.issues.page.title">
+            <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
             <ListView.Resources>
                 <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
                 <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="Transparent" />
