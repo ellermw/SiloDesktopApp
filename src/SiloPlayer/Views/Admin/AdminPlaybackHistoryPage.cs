@@ -477,7 +477,7 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
             _user.IsEnabled = _completion.IsEnabled = state.IsOpen;
             _search.IsEnabled = _library.IsEnabled = _method.IsEnabled = _network.IsEnabled = _burnIn.IsEnabled = richFilters;
             _profile.IsEnabled = state.IsOpen && state.ProfilePickerEnabled;
-            _accounts.Set(_user, U.T("web.admin.history.filter.allUsers"), state.Users?.Items.Select(user => (user.Id, user.Username)),
+            _accounts.Set(_user, U.T("web.admin.history.filter.allUsers"), state.Users?.Items, static user => (user.Id, user.Username),
                 filter.UserId, filter.UserId == null ? null : U.T("web.admin.activity.userFallback", ("id", filter.UserId)));
             RenderOptions(_profile, filter.HasUser ? "web.admin.history.filter.allProfiles" : "web.admin.history.filter.chooseUserFirst",
                 state.Profiles?.Items.Select(profile => (profile.Id, profile.Name.Length > 0 ? profile.Name : profile.Id)),

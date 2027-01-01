@@ -339,7 +339,7 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
     private void RebuildUploaderOptions(AdminSubtitlesSnapshot? state, string? selected)
     {
         _accounts.Set(_uploader, S("web.admin.common.subtitles.filters.allUploaders"),
-            state?.Uploaders.Select(user => (user.Id, user.Username)), selected,
+            state?.Uploaders, static user => (user.Id, user.Username), selected,
             selected == null ? null : S("admin.native.subtitles.uploaderId", ("id", selected)));
         _uploaderNote.Text = state?.UploadersTruncated == true
             ? S("admin.native.subtitles.uploadersTruncated", ("count_text", state.Uploaders.Count.ToString("N0", Core.Localization.AppStrings.FormatCulture)))

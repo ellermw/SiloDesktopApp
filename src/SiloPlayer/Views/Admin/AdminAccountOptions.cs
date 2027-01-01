@@ -7,6 +7,9 @@ namespace SiloPlayer.Views.Admin;
 internal sealed class AdminAccountOptions
 {
     private List<(string Id, string Label)> _choices = [];
+    private object? _source;
+    private string? _selected;
+    private string? _missing;
 
     internal string? Selected(ComboBox picker)
     {
@@ -15,11 +18,17 @@ internal sealed class AdminAccountOptions
     }
 
     // Call while the page suppresses selection changes during a filter refresh.
-    internal void Set(ComboBox picker, string all, IEnumerable<(string Id, string Label)>? users,
+    internal void Set<T>(ComboBox picker, string all, IReadOnlyList<T>? users, Func<T, (string Id, string Label)> option,
         string? selected, string? missing)
     {
-        var choices = new List<(string Id, string Label)> { ("all", all) };
-        if (users != null) choices.AddRange(users);
+        // History repaints on activity. Avoid enumerating the same immutable account list on every paint.
+        if (ReferenceEquals(users, _source) && selected == _selected && _missing == missing &&
+            _choices.Count != 0 && _choices[0].Label == all && Selected(picker) == (selected ?? "all")) return;
+        _source = users;
+        _selected = selected;
+        _missing = missing;
+        var choices = new List<(string Id, string Label)>((users?.Count ?? 0) + 1) { ("all", all) };
+        if (users != null) choices.AddRange(users.Select(option));
         var index = selected == null ? 0 : choices.FindIndex(item => item.Id == selected);
         if (index < 0 && selected != null)
         {
