@@ -5142,12 +5142,12 @@ public sealed partial class LibraryPage : Page,
         if (ViewModel.UseAdvancedRules)
         {
             var query = BuildLibraryRuleDraft(); query.Groups = QueryEditing.PopulatedGroups(query);
-            foreach (var badge in CatalogFilterBadges.Create(query, query.MediaScope))
+            var badges = CatalogFilterBadges.Create(query, query.MediaScope, out var count);
+            foreach (var badge in badges)
                 FilterBadgesPanel.Children.Add(CatalogFilterBadgeView.Build(badge, ViewModel.Library?.Type, async () =>
                 {
                     badge.Remove(); StoreLibraryRuleDraft(query); BuildAdvancedRulesPanel(); await ApplyAdvancedRulesAsync();
                 }));
-            var count = CatalogFilterBadges.ActiveCount(query, query.MediaScope);
             ActiveFiltersBar.Visibility = FilterBadgesPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             FilterCountText.Text = count.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture); FilterCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ClearAllFiltersButton.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -5184,19 +5184,28 @@ public sealed partial class LibraryPage : Page,
             if (!string.IsNullOrEmpty(ViewModel.SelectedCountry))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeCountry", new Dictionary<string, object?> { ["country"] = ViewModel.SelectedCountry }), () => { ViewModel.SelectedCountry = null; CountryComboBox.SelectedIndex = 0; }));
             if (!string.IsNullOrEmpty(ViewModel.SelectedResolution))
-                filters.Add(("Quality", ViewModel.SelectedResolution, () => { ViewModel.SelectedResolution = null; ResolutionComboBox.SelectedIndex = 0; }));
+                filters.Add((SiloPlayer.Core.Localization.AppStrings.Get("catalog.sort.resolution"), ViewModel.SelectedResolution, () => { ViewModel.SelectedResolution = null; ResolutionComboBox.SelectedIndex = 0; }));
             if (!string.IsNullOrEmpty(ViewModel.SelectedAudioLanguage))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeLanguage", new Dictionary<string, object?> { ["language"] = ViewModel.SelectedAudioLanguage }), () => { ViewModel.SelectedAudioLanguage = null; AudioLangComboBox.SelectedIndex = 0; }));
-            if (!string.IsNullOrEmpty(ViewModel.SelectedYearMin))
+            if (!string.IsNullOrEmpty(ViewModel.SelectedYearMin) && !string.IsNullOrEmpty(ViewModel.SelectedYearMax))
+            {
+                filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearRange",
+                    new Dictionary<string, object?> { ["from"] = ViewModel.SelectedYearMin, ["to"] = ViewModel.SelectedYearMax }), () =>
+                {
+                    ViewModel.SelectedYearMin = ViewModel.SelectedYearMax = null;
+                    YearMinBox.Text = YearMaxBox.Text = "";
+                }));
+            }
+            else if (!string.IsNullOrEmpty(ViewModel.SelectedYearMin))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearFrom", new Dictionary<string, object?> { ["year"] = ViewModel.SelectedYearMin }), () => { ViewModel.SelectedYearMin = null; YearMinBox.Text = ""; }));
-            if (!string.IsNullOrEmpty(ViewModel.SelectedYearMax))
+            else if (!string.IsNullOrEmpty(ViewModel.SelectedYearMax))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearTo", new Dictionary<string, object?> { ["year"] = ViewModel.SelectedYearMax }), () => { ViewModel.SelectedYearMax = null; YearMaxBox.Text = ""; }));
             if (!string.IsNullOrEmpty(ViewModel.SelectedMinimumRating))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeMinImdb", new Dictionary<string, object?> { ["rating"] = ViewModel.SelectedMinimumRating }), () => { ViewModel.SelectedMinimumRating = null; MinimumRatingBox.Text = ""; }));
             foreach (var selectedLanguage in _selectedOriginalLanguages.ToList())
             {
                 var capturedLanguage = selectedLanguage;
-                filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeLanguage", new Dictionary<string, object?> { ["language"] = capturedLanguage }), () =>
+                filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeLanguage", new Dictionary<string, object?> { ["language"] = SiloPlayer.Core.Localization.AppStrings.Get("language." + capturedLanguage, fallback: capturedLanguage) }), () =>
                 {
                     _selectedOriginalLanguages.Remove(capturedLanguage);
                     ViewModel.SelectedOriginalLanguages = _selectedOriginalLanguages.ToList();
@@ -5237,11 +5246,11 @@ public sealed partial class LibraryPage : Page,
             if (!string.IsNullOrEmpty(ViewModel.SelectedReleasedInLast))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeReleasedInLast", new Dictionary<string, object?> { ["span"] = ViewModel.SelectedReleasedInLast }), () => { ViewModel.SelectedReleasedInLast = null; ReleasedInLastBox.Text = ""; }));
             if (ViewModel.SelectedFourK)
-                filters.Add(("Quality", "4K", () => { ViewModel.SelectedFourK = false; FourKToggle.IsChecked = false; }));
+                filters.Add(("", "4K", () => { ViewModel.SelectedFourK = false; FourKToggle.IsChecked = false; }));
             if (ViewModel.SelectedHdr)
-                filters.Add(("Quality", "HDR", () => { ViewModel.SelectedHdr = false; HdrToggle.IsChecked = false; }));
+                filters.Add(("", "HDR", () => { ViewModel.SelectedHdr = false; HdrToggle.IsChecked = false; }));
             if (ViewModel.SelectedDolbyVision)
-                filters.Add(("Quality", "Dolby Vision", () => { ViewModel.SelectedDolbyVision = false; DolbyVisionToggle.IsChecked = false; }));
+                filters.Add(("", "DOVI", () => { ViewModel.SelectedDolbyVision = false; DolbyVisionToggle.IsChecked = false; }));
         }
 
         if (filters.Count == 0)
@@ -5264,57 +5273,19 @@ public sealed partial class LibraryPage : Page,
         }
     }
 
-    private Border CreateFilterBadge(string label, string value, Action clearAction)
-    {
-        var closeBtn = new Button
+    private Border CreateFilterBadge(string label, string value, Action clearAction) =>
+        CatalogFilterBadgeView.Build(string.IsNullOrEmpty(label) ? value : $"{label}: {value}", async () =>
         {
-            Style = (Style)Application.Current.Resources["GhostButtonStyle"],
-            Padding = new Thickness(2),
-            MinWidth = 0,
-            MinHeight = 0,
-            Content = new FontIcon
-            {
-                Glyph = "\uE711",
-                FontSize = 10,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"]
-            }
-        };
-        closeBtn.Click += async (_, _) =>
-        {
+            MarkLibraryStateEdited();
+            var previous = _suppressFilterEvents;
             _suppressFilterEvents = true;
-            clearAction();
-            _suppressFilterEvents = false;
+            try { clearAction(); }
+            finally { _suppressFilterEvents = previous; }
             SaveViewState(_currentTab);
+            UpdateActiveFilterBadges();
             await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
             await FillViewportAsync();
-            UpdateActiveFilterBadges();
-        };
-
-        var content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = string.IsNullOrEmpty(label) ? value : $"{label}: {value}",
-                    FontSize = 12,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
-                    VerticalAlignment = VerticalAlignment.Center
-                },
-                closeBtn
-            }
-        };
-
-        return new Border
-        {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBrush"],
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(10, 4, 6, 4),
-            Child = content
-        };
-    }
+        });
 
     private async void ClearAllFilters_Click(object sender, RoutedEventArgs e)
     {

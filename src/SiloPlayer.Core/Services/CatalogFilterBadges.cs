@@ -22,13 +22,24 @@ public static class CatalogFilterBadges
         }
     }
 
-    public static int ActiveCount(QueryDefinition query, string? mediaScope = null) => GuidedQuerySupport.CanEdit(query, mediaScope)
-        ? Create(query, mediaScope).Count : query.Groups.Sum(group => group.Rules.Count);
+    public static int ActiveCount(QueryDefinition query, string? mediaScope = null)
+    {
+        Create(query, mediaScope, out var count);
+        return count;
+    }
 
-    public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope = null)
+    public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope = null) =>
+        Create(query, mediaScope, out _);
+
+    /// <summary>Compute the count from the same display pass. Opaque advanced rules count individually.</summary>
+    public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope, out int count)
     {
         var badges = new List<Badge>();
-        if (!GuidedQuerySupport.CanEdit(query, mediaScope)) return badges;
+        if (!GuidedQuerySupport.CanEdit(query, mediaScope))
+        {
+            count = query.Groups.Sum(group => group.Rules.Count);
+            return badges;
+        }
         foreach (var group in query.Groups)
         {
             // Bounds in an OR group are independent alternatives, not a range.
@@ -54,6 +65,7 @@ public static class CatalogFilterBadges
                 badges.Add(new(Label(rule, mediaScope), group, [rule], query));
             }
         }
+        count = badges.Count;
         return badges;
     }
 

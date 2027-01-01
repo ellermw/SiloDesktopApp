@@ -256,6 +256,11 @@ internal static class BrowseParityNativeFixture
                     throw new InvalidOperationException("Search chip visual fixture did not enter its actual queried surface.");
                 var chips = ChipRemoveButtons(panel);
                 AssertChipVisuals(panel);
+                if (panel is not WrapPanel { HorizontalSpacing: 8, VerticalSpacing: 8 })
+                    throw new InvalidOperationException("Search and collection badges must wrap at the WebUI spacing.");
+                var number = (TextBlock)page.FindName(page is SearchPage ? "ResultFiltersButtonCount" : "ActiveFilterCountText");
+                if (number.Text != "2" || number.FontSize != 10 || number.FontWeight.Weight != 500)
+                    throw new InvalidOperationException("The Filters count must use the small medium-weight WebUI badge.");
                 Program.Log($"{page.GetType().Name} active chips: {string.Join(";", chips.Select(button => button.Content))}.");
                 if (chips.Length != 2 || !chips.Any(button => AutomationProperties.GetName(button) == "Remove Year: 1980–1999"))
                     throw new InvalidOperationException("Search and collection browse must share readable, combined year chips with native removal actions.");
@@ -278,6 +283,12 @@ internal static class BrowseParityNativeFixture
             try
             {
                 await LayoutAsync(page, 460, 800);
+                ((TextBox)page.FindName("ActorBox")).Text = "Actor";
+                ((TextBox)page.FindName("DirectorBox")).Text = "Director";
+                Invoke(page, "UpdateFilterCount");
+                if (((TextBlock)page.FindName("FilterCountText")).Text != "2")
+                    throw new InvalidOperationException("Each active person filter must count separately.");
+                ((TextBox)page.FindName("ActorBox")).Text = ((TextBox)page.FindName("DirectorBox")).Text = "";
                 Invoke(page, "InitializeQueryFilters", new CatalogFiltersResponse());
                 var query = Field<QueryDefinition>(page, "_catalogQuery"); query.Groups.Clear();
                 query.Groups.Add(new() { Rules = [new() { Field = "genre", Op = "is", Value = "Crime" }, new() { Field = "year", Op = "gte", Value = 1980 }, new() { Field = "year", Op = "lte", Value = 1999 }, new() { Field = "rating_imdb", Op = "gte", Value = 7 }] });
@@ -323,8 +334,8 @@ internal static class BrowseParityNativeFixture
             if (Math.Abs(badge.ActualHeight - 21.333333) > 1)
                 throw new InvalidOperationException("Filter badge chrome must match the official 21.333px secondary badge, instead of a full-size action button.");
             var caption = Descendants<TextBlock>(badge).FirstOrDefault(text => text.Text.Contains(":", StringComparison.Ordinal));
-            if (caption == null || caption.FontSize != 12 || caption.LineHeight != 16 || caption.FontWeight.Weight != 500)
-                throw new InvalidOperationException("Filter badge caption must render at Outfit 12px/16px, weight 500.");
+            if (caption == null || !caption.FontFamily.Source.Contains("Plus Jakarta Sans", StringComparison.Ordinal) || caption.FontSize != 12 || caption.LineHeight != 16 || caption.FontWeight.Weight != 500)
+                throw new InvalidOperationException("Filter badge caption must render at Plus Jakarta Sans 12px/16px, weight 500.");
             var remove = ChipRemoveButtons(panel).Single(button => Descendants<Button>(badge).Contains(button) || ReferenceEquals(button, badge));
             if (remove.ActualWidth != 16 || remove.ActualHeight != 16)
                 throw new InvalidOperationException("Filter badge removal must have its own 16px hit target.");

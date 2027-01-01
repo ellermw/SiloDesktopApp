@@ -1225,26 +1225,28 @@ public sealed partial class SearchPage : Page
         ActiveResultFiltersPanel.Children.Clear();
         AddActiveResultFilter("genre", ViewModel.Genre, value => SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeGenre", new Dictionary<string, object?> { ["genre"] = value }));
         AddActiveResultFilter("rating", ViewModel.ContentRating, value => SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeContentRating", new Dictionary<string, object?> { ["rating"] = value }));
-        AddActiveResultFilter("resolution", ViewModel.Resolution, value => $"Resolution: {value}");
+        AddActiveResultFilter("resolution", ViewModel.Resolution, value => SiloPlayer.Core.Localization.AppStrings.Get("catalog.sort.resolution") + ": " + value);
         AddActiveResultFilter("country", ViewModel.Country, value => SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeCountry", new Dictionary<string, object?> { ["country"] = value }));
-        foreach (var badge in SiloPlayer.Core.Services.CatalogFilterBadges.Create(ViewModel.AdvancedQuery, ViewModel.MediaScope))
+        var badges = SiloPlayer.Core.Services.CatalogFilterBadges.Create(ViewModel.AdvancedQuery, ViewModel.MediaScope, out var ruleCount);
+        foreach (var badge in badges)
         {
             var chip = CatalogFilterBadgeView.Build(badge, ViewModel.MediaScope, async () => { badge.Remove(); SearchQueryFilters.Load(ViewModel.AdvancedQuery, ViewModel.MediaScope, filters: ViewModel.AvailableFilters); UpdateActiveResultFilters(); await ViewModel.SearchCommand.ExecuteAsync(null); });
             ActiveResultFiltersPanel.Children.Add(chip);
         }
 
         var count = new[] { ViewModel.Genre, ViewModel.ContentRating, ViewModel.Resolution, ViewModel.Country }.Count(value => !string.IsNullOrWhiteSpace(value))
-            + SiloPlayer.Core.Services.CatalogFilterBadges.ActiveCount(ViewModel.AdvancedQuery, ViewModel.MediaScope);
+            + ruleCount;
         ActiveResultFiltersPanel.Visibility = ActiveResultFiltersPanel.Children.Count > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
         ResultFiltersButtonCountBadge.Visibility = count > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
-        ResultFiltersButtonCount.Text = count.ToString();
+        ResultFiltersButtonCount.Text = count.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture);
+        var filtersLabel = SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.open");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
             ResultFiltersButton,
-            count > 0 ? $"Filters, {count} active" : "Filters");
+            count > 0 ? $"{filtersLabel} ({ResultFiltersButtonCount.Text})" : filtersLabel);
     }
 
     private void AddActiveResultFilter(string key, string? value, Func<string, string> label)

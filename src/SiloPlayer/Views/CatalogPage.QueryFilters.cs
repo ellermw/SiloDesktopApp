@@ -122,13 +122,12 @@ public sealed partial class CatalogPage
     {
         if (_queryChips == null) return;
         _queryChips.Children.Clear();
-        var badges = CatalogFilterBadges.Create(_catalogQuery, _scope);
+        var badges = CatalogFilterBadges.Create(_catalogQuery, _scope, out var count);
         foreach (var badge in badges)
         {
             var chip = CatalogFilterBadgeView.Build(badge, _scope, () => { badge.Remove(); _queryFilters?.Load(_catalogQuery, _scope, SelectedLibrary()); UpdateQueryFilterChips(); if (_queryFilters != null) Filter_Changed(_queryFilters, new RoutedEventArgs()); });
             _queryChips.Children.Add(chip);
         }
-        var count = CatalogFilterBadges.ActiveCount(_catalogQuery, _scope);
-        FilterCountText.Text = count.ToString(); FilterCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FilterCountText.Text = count.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture); FilterCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 }

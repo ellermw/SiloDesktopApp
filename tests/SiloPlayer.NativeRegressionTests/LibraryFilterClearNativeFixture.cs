@@ -77,11 +77,22 @@ internal static class LibraryFilterClearNativeFixture
             {
                 wire.SavedSearch = advanced
                     ? "?tab=library&sort=title&order=asc&groups[0][match]=all&groups[0][rules][0][field]=year&groups[0][rules][0][op]=gte&groups[0][rules][0][value]=2000&groups[0][rules][1][field]=resolution&groups[0][rules][1][op]=is&groups[0][rules][1][value]=2160p"
-                    : "?tab=library&genre=Drama&year_min=2000";
+                    : "?tab=library&genre=Drama&year_min=2000&year_max=2009";
                 var page = await Mount();
                 await Task.Delay(700); // Let the initial ShowTab state save finish before testing removal.
                 var badges = (SiloPlayer.Controls.WrapPanel)page.FindName("FilterBadgesPanel");
                 if (badges.Children.Count != 2) throw new InvalidOperationException("Fixture failed to restore its two active filters.");
+                if (!advanced)
+                {
+                    var expected = SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearRange",
+                        new Dictionary<string, object?> { ["from"] = "2000", ["to"] = "2009" });
+                    var range = Descendants<TextBlock>(badges).Single(text => text.Text == expected);
+                    var remove = SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.removeBadge",
+                        new Dictionary<string, object?> { ["filter"] = expected });
+                    if (range.FontSize != 12 || range.FontWeight.Weight != 500 || !range.FontFamily.Source.Contains("Plus Jakarta Sans") ||
+                        !Descendants<Button>(badges).Any(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == remove))
+                        failures.Add("Guided year bounds need one themed badge with an accessible remove button.");
+                }
                 var writesBefore = wire.Writes;
                 if (clearAll) Invoke((Button)page.FindName("ClearAllFiltersButton"));
                 else foreach (var badge in badges.Children.ToArray()) Invoke(Descendants<Button>(badge).Single());

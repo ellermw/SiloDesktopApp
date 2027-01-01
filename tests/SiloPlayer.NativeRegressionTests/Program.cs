@@ -1810,6 +1810,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 parent.Children.Clear(); await Task.Delay(100);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-filter-clear")
+            {
+                await LibraryFilterClearNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "library-studio-link")
             {
                 await LibraryFilterClearNativeFixture.RunAsync(parent, studioLinkOnly: true);
