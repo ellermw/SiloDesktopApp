@@ -173,14 +173,6 @@ internal static partial class AdminUserResourcesNativeFixture
                 server.Reset();
                 await context.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor");
                 await Until(() => Has(context.Groups, "GroupMember_9"), "group fields realized");
-                var field = Find<TextBox>(context.Groups, "GroupName");
-                Check(field.ActualTheme == ElementTheme.Dark, "native control defaults follow Cinema Dark");
-                var header = All(field).OfType<ContentPresenter>().Single(x => x.Name == "HeaderContentPresenter");
-                Check(header.Foreground is SolidColorBrush { Color: { R: > 180, G: > 180, B: > 180 } }, "the group name header is light on a dark card");
-                Check(field.Background is SolidColorBrush background && background.Color == ((SolidColorBrush)Application.Current.Resources["AppBackgroundBrush"]).Color &&
-                      field.Foreground is SolidColorBrush foreground && foreground.Color == ((SolidColorBrush)Application.Current.Resources["PrimaryTextBrush"]).Color,
-                    "the field uses Silo's background and text colors");
-                Check(field.FontFamily.Source.Contains("Plus Jakarta Sans", StringComparison.Ordinal), "the field uses the bundled WebUI typeface");
                 foreach (var width in new[] { 1440, 800, 560 })
                 {
                     window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900));
@@ -188,6 +180,14 @@ internal static partial class AdminUserResourcesNativeFixture
                     context.Groups.Background = (Brush)Application.Current.Resources["AppBackgroundBrush"];
                     await CaptureAsync(context.Groups, "group-fields-" + width + ".png");
                 }
+                var nameInput = Find<TextBox>(context.Groups, "GroupName");
+                Check(nameInput.ActualTheme == ElementTheme.Dark, "native control defaults follow Cinema Dark");
+                var header = All(nameInput).OfType<ContentPresenter>().Single(x => x.Name == "HeaderContentPresenter");
+                Check(header.Foreground is SolidColorBrush { Color: { R: > 180, G: > 180, B: > 180 } }, "the group name header is light on a dark card");
+                Check(nameInput.Background is SolidColorBrush background && background.Color == ((SolidColorBrush)Application.Current.Resources["AppBackgroundBrush"]).Color &&
+                      nameInput.Foreground is SolidColorBrush foreground && foreground.Color == ((SolidColorBrush)Application.Current.Resources["PrimaryTextBrush"]).Color,
+                    "the field uses Silo's background and text colors");
+                Check(nameInput.FontFamily.Source.Contains("Plus Jakarta Sans", StringComparison.Ordinal), "the field uses the bundled WebUI typeface");
                 return;
             }
             if (!historyOnly)
