@@ -58,17 +58,24 @@ public sealed partial class AdminUsersPage
                 await Task.WhenAll(ReadDirectoryAsync("users", UsersPath(), generation),
                     Feature("access_groups") ? ReadGroupsAsync(generation) : Task.CompletedTask);
                 if (CanPublish(generation) && _reconcileGeneration == generation && !_loadErrors.ContainsKey("users") &&
-                    _workspace.Reconciliation is { AccountId: { } id, Operation: AdminUsersOperation.DeleteAccount or AdminUsersOperation.UpdateAccount } pending)
-                    await VerifyRowChangeAsync(generation, id, pending.Operation);
+                    _workspace.Reconciliation is { AccountId: { } id, Operation: AdminUsersOperation.DeleteAccount or AdminUsersOperation.UpdateAccount })
+                    await VerifyRowChangeAsync(generation, id);
                 break;
         }
     }
 
     // ── The list page: header, tab strip, one tab ─────────────────────────────────────────────────────
 
+    private void RemoveMissingUser(string id)
+    {
+        if (_listData.Rows.TryGetValue("users", out var directory))
+            directory.Items.RemoveAll(row => row.Text("id") == id);
+        _listData.Fresh.Remove("users");
+    }
+
     // When a row action loses its reply, the account may no longer be in the directory.
     // Only an authoritative read of that account can settle it. Never repeat the write.
-    private async Task VerifyRowChangeAsync(long generation, string id, AdminUsersOperation operation)
+    private async Task VerifyRowChangeAsync(long generation, string id)
     {
         try
         {
@@ -76,8 +83,12 @@ public sealed partial class AdminUsersPage
             if (!CanPublish(generation)) return;
             if (!AdminUsersRules.Available(review.Capabilities)) { InvalidateGeneralCapability(); return; }
         }
-        catch (ApiException error) when (operation == AdminUsersOperation.DeleteAccount && error.StatusCode == 404 &&
-            AdminUsersApi.RefusedReadPath(error) == AdminUsersApi.UserPath(id)) { }
+        catch (ApiException error) when (CanPublish(generation) && error.StatusCode == 404 &&
+            id != _review?.Viewer.Text("id") && AdminUsersApi.RefusedReadPath(error) == AdminUsersApi.UserPath(id))
+        {
+            // This read is newer than the directory, even if another admin deleted the account.
+            RemoveMissingUser(id);
+        }
         catch (Exception error) when (CanPublish(generation))
         {
             HandlePreflightRefusal(generation, error);

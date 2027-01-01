@@ -95,7 +95,7 @@ internal static partial class AdminUsersNativeFixture
         internal bool FailContinuation;
         internal int DirectoryContinuations;
         internal int RowDeletes, MissingRowReads;
-        internal bool RemovedRow;
+        internal bool RemovedRow, StaleDirectory;
         internal bool MoreGroups;
         internal string? InvitationRows;
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
@@ -132,7 +132,7 @@ internal static partial class AdminUsersNativeFixture
                 if (MoreUsers && request.RequestUri.Query.Contains("cursor=c2", StringComparison.Ordinal))
                 {
                     DirectoryContinuations++;
-                    if (RemovedRow) return Items("");
+                    if (RemovedRow && !StaleDirectory) return Items("");
                     if (FailContinuation) throw new HttpRequestException("Synthetic continuation failure.");
                     return Items(string.Join(",", Enumerable.Range(9, 20).Select(id =>
                         User(id.ToString(), "Reader " + id, "reader" + id + "@example.test", "user", false, true, null, "2026-06-01T10:00:00Z", null))
@@ -1534,20 +1534,74 @@ internal static partial class AdminUsersNativeFixture
                 "a failed continuation reports the failure and retains the previous whole directory");
             server.FailContinuation = false;
             await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            groups.SelectedItem = groups.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == "Books");
+            await SettledAsync(() => Listed("8") && !Listed("3"));
+            server.MoreGroups = false;
+            await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            Check(groups.SelectedIndex == 0 && Listed("3") && ListText("Showing 1-25 of 28"),
+                "removing the selected group restores All and the unfiltered first page");
+
+            async Task<ContentDialog> PrepareRowDelete()
+            {
+                await InvokeAsync(FindButton(users, "Delete Zed Remote"));
+                await SettledAsync(() => Field(users, "_dialog") is ContentDialog { IsLoaded: true });
+                var confirm = (ContentDialog)Field(users, "_dialog")!;
+                Descendants((DependencyObject)confirm.Content).OfType<TextBox>().Single(box => AutomationProperties.GetAutomationId(box) == "ConfirmTyped").Text = "Zed Remote";
+                await SettledAsync(() => confirm.IsPrimaryButtonEnabled);
+                return confirm;
+            }
             Search().Text = "zed.remote";
             await SettledAsync(() => Listed("8"));
-            await InvokeAsync(FindButton(users, "Delete Zed Remote"));
-            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
-            var lostDelete = (ContentDialog)Field(users, "_dialog")!;
-            Descendants((DependencyObject)lostDelete.Content).OfType<TextBox>().Single(box => AutomationProperties.GetAutomationId(box) == "ConfirmTyped").Text = "Zed Remote";
-            await SettledAsync(() => lostDelete.IsPrimaryButtonEnabled);
+            var vanished = await PrepareRowDelete();
+            var confirmationClosed = false;
+            vanished.Closed += (_, _) => confirmationClosed = true;
+            server.ReadFaultStatus = HttpStatusCode.NotFound;
+            server.ReadFaultPath = "/api/v2/admin/users/8";
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => confirmationClosed && Field(users, "_dialog") == null && !Listed("8"));
+            Check(server.RowDeletes == 0 && Field(users, "_notice") is TextBlock { Visibility: Visibility.Visible, Text.Length: > 0 },
+                "a vanished target closes the confirmation with a visible notice and no delete");
+            server.ReadFaultPath = null;
+            Search().Text = "";
+            await SettledAsync(() => Listed("3") && ListText("Showing 1-25 of 27"));
+
+            // Lose the disable reply, then lose the account itself before the dialog's reload.
             var directoryWorkspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
-            await SettledAsync(() => directoryWorkspace.OutcomeUnknown && !lostDelete.IsPrimaryButtonEnabled);
-            await CloseDialogAsync(users, "Lost row delete response");
+            Search().Text = "target@example.test";
+            await SettledAsync(() => Listed("2"));
+            await InvokeAsync(FindButton(users, "Delete Target"));
+            await SettledAsync(() => DialogButton(window, "SecondaryButton") is { IsEnabled: true });
+            server.LoseNextWriteResponse = true;
+            await InvokeAsync(DialogButton(window, "SecondaryButton"));
+            await SettledAsync(() => directoryWorkspace.OutcomeUnknown);
+            server.ReadFaultPath = "/api/v2/admin/users/2";
+            await CloseDialogAsync(users, "Lost row disable response");
             await SettledAsync(() => Ready(users) && !directoryWorkspace.NeedsReview);
-            Check(!Listed("8") && server.RowDeletes == 1 && server.MissingRowReads == 1 && FindButton(users, "Add User") is { IsEnabled: true },
-                "list reload verifies the missing account without replaying delete or leaving writes blocked");
+            Check(!Listed("2") && server.AccountBodies.TryDequeue(out var disableBody) && disableBody["enabled"]?.GetValue<bool>() == false && server.AccountBodies.IsEmpty,
+                "the missing account settles Disable instead without replaying it");
+            server.ReadFaultPath = null;
+            server.ReadFaultStatus = HttpStatusCode.Forbidden;
+            server.Target["enabled"] = true;
+
+            // A different account can be changed, whether or not the directory already reflects deletion.
+            Search().Text = "zed.remote";
+            foreach (var stale in new[] { false, true })
+            {
+                server.StaleDirectory = stale;
+                if (stale) { server.RemovedRow = false; await Show(null, "users"); }
+                await SettledAsync(() => Listed("8"));
+                var lostDelete = await PrepareRowDelete();
+                await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                await SettledAsync(() => directoryWorkspace.OutcomeUnknown && !lostDelete.IsPrimaryButtonEnabled);
+                await CloseDialogAsync(users, "Lost row delete response");
+                await SettledAsync(() => Ready(users) && !directoryWorkspace.NeedsReview);
+                var expected = stale ? 2 : 1;
+                Check(!Listed("8") && server.RowDeletes == expected && server.MissingRowReads == expected && FindButton(users, "Add User") is { IsEnabled: true },
+                    "list reload verifies the missing account without replaying delete or leaving writes blocked; stale directory: " + stale);
+            }
+            server.StaleDirectory = false;
             Search().Text = "";
             await SettledAsync(() => (string)Field(users, "_search")! == "");
             server.RemovedRow = server.MoreUsers = server.MoreGroups = false;

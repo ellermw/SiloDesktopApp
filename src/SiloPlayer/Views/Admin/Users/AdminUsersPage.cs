@@ -410,6 +410,12 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             var items = await _workspace.ReadAsync(generation, (lease, token) => _api.DirectoryAsync(lease, path, token));
             if (!CanPublish(generation)) return;
             _rows[key] = new(path, scope.Limit, false, items.ToList(), null, new(StringComparer.Ordinal), true, []);
+            if (key == "groups" && _data == _listData && _groupFilter is not ("" or "none") &&
+                !items.Any(group => group.Text("id") == _groupFilter))
+            {
+                _groupFilter = "";
+                _displayPage = 0;
+            }
             _data.Fresh[key] = Environment.TickCount64;
             _data.Scopes[key] = scope;
             AcceptReloadReadback(generation, path, true);
@@ -487,17 +493,14 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         {
             InvalidateReview();
         }
+        else if (_location.Segment(0) == null && error is ApiException { StatusCode: 404 } &&
+            resource.Split('/') is ["", "api", "v2", "admin", "users", var missing] && missing.Length > 0)
+        {
+            RemoveMissingUser(Uri.UnescapeDataString(missing));
+            RetirePageActions();
+        }
         else
         {
-            // A single account can disappear between rendering the list and opening a row action.
-            if (_location.Segment(0) == null && error is ApiException { StatusCode: 404 } &&
-                resource.Split('/') is ["", "api", "v2", "admin", "users", var missing] &&
-                _rows.TryGetValue("users", out var directory) && directory.Items.RemoveAll(row => row.Text("id") == missing) > 0)
-            {
-                _data.Fresh.Remove("users");
-                RenderAt(); ShowError(error);
-                return true;
-            }
             var key = resource switch
             {
                 "/api/v2/admin/invite-codes/capabilities" => "codes-capabilities",

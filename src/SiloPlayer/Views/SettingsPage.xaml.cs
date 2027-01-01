@@ -1130,7 +1130,7 @@ _webhookPlexAuthCts?.Cancel();
             (L("web.settings.nav.group.connections", "Connections"),
             [
                 ("ConnectApps", L("web.settings.connectApps.title", "Connect Apps"), L("web.settings.nav.connectApps.description", "Sign-in details for Silo and Jellyfin-compatible apps."), "\uE839", "jellyfin infuse swiftfin jellycon findroid sign in login server username password pin compatibility address"),
-                ("ApiKeys", L("web.settings.apiKeys.title", "API Keys"), L("web.settings.nav.apiKeys.description", "Keys for scripts and apps that work with your watch history and lists."), "", "api key token script automation export sync websocket create"),
+                ("ApiKeys", L("web.settings.apiKeys.title", "API Keys"), L("web.settings.nav.apiKeys.description", "Keys for scripts and apps that work with your watch history and lists."), "", "api keys key token script automation export sync websocket revoke scopes" + (_apiKeysCanCreate ? " create" : "")),
                 ("WatchProviders", L("web.settings.watchProviders.title", "Watch Providers"), L("web.settings.nav.watchProviders.description", "Sync watch history, ratings, and watchlists with services like Simkl."), "\uE823", "simkl import export scrobble favorites watch history watchlist ratings"),
                 ("WebhookSync", L("web.settings.webhooks.title", "Webhook Sync"), L("web.settings.nav.webhookSync.description", "Take progress from Plex, Emby, and Jellyfin webhooks."), "\uE968", "plex emby jellyfin webhook progress watched live"),
                 ("HistoryImport", L("web.settings.historyImport.title", "History Import"), L("web.settings.nav.historyImport.description", "Bring an existing Emby watch history into Silo."), "\uE8B5", "emby watched history import mapping sync plex jellyfin migrate"),
@@ -1176,7 +1176,8 @@ _webhookPlexAuthCts?.Cancel();
             if (cards.Children.Count > 0)
                 SettingsOverviewGroups.Children.Add(section);
         }
-        ReflowSettingsDirectory();
+        if (SettingsSearchBox.Text.Length > 0) SettingsSearchBox_TextChanged(SettingsSearchBox, null!);
+        else ReflowSettingsDirectory();
         TextSizeWatch.Rebuilt(SettingsOverviewGroups);
         TextSizeWatch.Rebuilt(SettingsCurrentProfileButton, profileContent);
     }
@@ -1390,7 +1391,7 @@ _webhookPlexAuthCts?.Cancel();
             (DevicesTab, "your devices device tv phone tablet browser this device forget hdr dolby vision frame rate fill screen audio subtitle sync offset profile launch remember ask who's watching"),
             (NotificationsSettingsTab, "notifications new episodes email discord browser push webhooks per episode alerts digest url"),
             (ConnectAppsTab, "connect apps silo jellyfin compatible infuse swiftfin jellycon findroid sign in login server address username password pin"),
-            (ApiKeysTab, "api keys key token script automation export sync websocket create revoke scopes"),
+            (ApiKeysTab, ""), // Use the capability-aware terms from SidebarEntries.
             (ProfilesTab, "profiles profile names pin access rules primary household library create delete"),
             (AccountPasswordTab, "account password credential sign in security"),
             (YourDataTab, "your data export import profile backup transfer history ratings favorites collections preferences"),
