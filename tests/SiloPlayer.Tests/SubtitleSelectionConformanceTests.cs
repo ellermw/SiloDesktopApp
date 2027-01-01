@@ -23,6 +23,21 @@ public sealed class SubtitleSelectionConformanceTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("und")]
+    [InlineData("unknown")]
+    [InlineData("original")]
+    [InlineData("x-silo-original")]
+    public void IgnoredFallbackDoesNotEnableForcedAudio(string? fallback)
+    {
+        SubtitleAutoSelect.SubtitleCandidate[] tracks = [new(3, "eng", "embedded", true)];
+        Assert.Null(SubtitleAutoSelect.Resolve(new("always", tracks, null, "en", null, true, FallbackLanguage: fallback)));
+        Assert.Null(SubtitleAutoSelect.Resolve(new("auto", tracks, "", "en", null, true, FallbackLanguage: fallback)));
+    }
+
+    [Theory]
     [MemberData(nameof(CaseNames))]
     public void PlaybackStartSelectsTheContractTrack(string name)
     {

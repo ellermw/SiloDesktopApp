@@ -5685,41 +5685,7 @@ public partial class PlayerService : IDisposable
         }
         else if (explicitSelection == null)
         {
-            var mode = watchDetail.EffectiveSubtitleMode;
-            var preferredLanguage = watchDetail.EffectiveSubtitleLanguage;
-            var showForced = watchDetail.EffectiveShowForcedSubtitles;
-            // The watch response owns content-specific defaults. A server
-            // that omits them can still supply the current profile defaults.
-            if ((_initialSubtitleProfile ?? _authService.SelectedProfile) is { } profile)
-            {
-                if (string.IsNullOrWhiteSpace(mode)) mode = profile.SubtitleMode;
-                if (preferredLanguage == null && !string.IsNullOrWhiteSpace(profile.SubtitleLanguage))
-                    preferredLanguage = profile.SubtitleLanguage;
-                showForced ??= profile.ShowForcedSubtitles;
-            }
-
-            string? audioLanguage = null;
-            var audioTracks = version.AudioTracks ?? [];
-            var audioIndex = session.ProtocolVersion >= 3 ? session.AudioTrackIndex :
-                selectedAudioTrackIndex ?? version.EffectiveAudioTrackIndex ?? audioTracks.FindIndex(track => track.Default);
-            if (audioIndex < 0) audioIndex = 0;
-            if (audioIndex < audioTracks.Count)
-                audioLanguage = audioTracks[audioIndex].Language;
-            if (string.IsNullOrWhiteSpace(audioLanguage) &&
-                version.EffectiveAudioTrackIndex == audioIndex)
-                audioLanguage = version.EffectiveAudioLanguage;
-
-            var automatic = new SubtitleAutoSelect.Options(
-                Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
-                Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks),
-                PreferredLanguage: preferredLanguage,
-                FallbackLanguage: watchDetail.EffectiveSubtitleFallbackLanguage,
-                AudioLanguage: audioLanguage,
-                ProfileLanguage: _authService.SelectedProfile?.Language,
-                ShowForcedSubtitles: showForced ?? true,
-                PreferredTrackSignature: watchDetail.EffectiveSubtitleTrackSignature,
-                CurrentTrackIndex: SubtitleAutoSelect.GrantedIndex(session),
-                SavedTrackIndex: watchDetail.SavedSubtitleTrackIndex);
+            var automatic = AutomaticSubtitleOptions(watchDetail, version, session, selectedAudioTrackIndex);
             _pendingAutomaticSubtitleSelection = automatic;
             var selectedIndex = SubtitleAutoSelect.Resolve(automatic);
             if (selectedIndex is int index)
@@ -5812,6 +5778,15 @@ public partial class PlayerService : IDisposable
             // Sidecars are added by URL once FileLoaded fires.
             _pendingSubtitleSelection = null;
         }
+    }
+
+    private SubtitleAutoSelect.Options AutomaticSubtitleOptions(WatchDetailResponse watchDetail,
+        FileVersion version, PlaybackStartResponse session, int? selectedAudioTrackIndex = null)
+    {
+        var showForced = watchDetail.EffectiveShowForcedSubtitles;
+        var defaults = _initialSubtitleProfile ?? _authService.SelectedProfile;
+        if (defaults is { } profile) showForced ??= profile.ShowForcedSubtitles;
+        return SubtitleAutoSelect.ForPlayback(watchDetail, version, session, defaults, showForced ?? true, selectedAudioTrackIndex);
     }
 
     private async Task<PlaybackStartResponse> ReconcileInitialSubtitlePlanAsync(
@@ -7465,6 +7440,21 @@ public partial class PlayerService : IDisposable
                 PlayMethod = session.PlayMethod;
                 Resolution = effectiveVersion.Resolution;
                 ApplyPreparedTransport(prepared);
+                if (previousSession?.MediaFileId != session.MediaFileId && manager.WatchDetail is { } watch)
+                {
+                    lock (_subtitleTrackStateLock)
+                    lock (manager.SubtitleInventorySyncRoot)
+                    {
+                        // FILE_LOADED can verify native routes unavailable at plan time.
+                        if (manager.CaptureLocalSubtitleIntent() is { IsAutomatic: true, HasSelection: true } intent &&
+                            intent.MediaFileId == session.MediaFileId && ReferenceEquals(manager.CurrentSession, session))
+                        {
+                            _pendingInitialSubtitleFileId = session.MediaFileId;
+                            _pendingInitialServerSubtitleIndex = manager.SubtitleSelectionForLoad;
+                            _pendingAutomaticSubtitleSelection = AutomaticSubtitleOptions(watch, ActiveVersion ?? effectiveVersion, session);
+                        }
+                    }
+                }
                 BeginOwnedMpvLoad(prepared, restorePaused: PauseIntent(),
                     acceptLoad: generation =>
                     {

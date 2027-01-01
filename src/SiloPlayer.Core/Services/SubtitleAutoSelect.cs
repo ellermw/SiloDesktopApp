@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Core.Services;
@@ -121,7 +122,7 @@ public static class SubtitleAutoSelect
     private static bool NeedsBitmapBurnIn(string? codec)
         => Normalize(codec) is "dvdsub" or "dvd_subtitle" or "vobsub" or "dvbsub" or "dvb_subtitle";
 
-    private static bool CanServerDeliverCodec(string? codec)
+    public static bool CanServerDeliverCodec(string? codec)
         => Normalize(codec) is "" or "srt" or "subrip" or "vtt" or "webvtt" or "ass" or "ssa"
             or "mov_text" or "tx3g" or "eia_608" or "eia608" or "cea_608" or "cea608"
             || IsBitmapCodec(codec);
@@ -355,6 +356,29 @@ public static class SubtitleAutoSelect
         int? SavedTrackIndex = null,
         string? FallbackLanguage = null);
 
+    public static Options ForPlayback(WatchDetailResponse detail, FileVersion version,
+        PlaybackStartResponse session, Profile? profile, bool showForced, int? selectedAudioTrackIndex = null)
+    {
+        var mode = detail.EffectiveSubtitleMode;
+        var preferred = detail.EffectiveSubtitleLanguage;
+        if (string.IsNullOrWhiteSpace(mode)) mode = profile?.SubtitleMode;
+        if (preferred == null && !string.IsNullOrWhiteSpace(profile?.SubtitleLanguage))
+            preferred = profile.SubtitleLanguage;
+
+        var audioTracks = version.AudioTracks ?? [];
+        var audioIndex = session.ProtocolVersion >= 3 ? session.AudioTrackIndex :
+            selectedAudioTrackIndex ?? version.EffectiveAudioTrackIndex ?? audioTracks.FindIndex(track => track.Default);
+        if (audioIndex < 0) audioIndex = 0;
+        var audioLanguage = audioTracks.ElementAtOrDefault(audioIndex)?.Language;
+        if (string.IsNullOrWhiteSpace(audioLanguage) && version.EffectiveAudioTrackIndex == audioIndex)
+            audioLanguage = version.EffectiveAudioLanguage;
+
+        return new Options(NormalizeSubtitleMode(mode), BuildCandidates(session.SubtitleUrls, version.SubtitleTracks),
+            preferred, audioLanguage, profile?.Language, showForced,
+            detail.EffectiveSubtitleTrackSignature, GrantedIndex(session), detail.SavedSubtitleTrackIndex,
+            detail.EffectiveSubtitleFallbackLanguage);
+    }
+
     private static int FindPreferredSubtitleIndexWithSignature(
         IReadOnlyList<SubtitleCandidate> tracks,
         string language,
@@ -400,9 +424,10 @@ public static class SubtitleAutoSelect
             if (FindSignatureMatch(options.Tracks, signature, options.CurrentTrackIndex) is int exact) return exact;
         }
 
+        var fallback = NormalizeConcreteLanguage(options.FallbackLanguage);
         // Older servers omit the fallback field. Keep their explicit None and Always behavior.
         if (preferredSubtitleLang == null)
-            return options.FallbackLanguage != null || (mode == "auto" && options.PreferredLanguage != "")
+            return fallback != null || (mode == "auto" && options.PreferredLanguage != "")
                 ? ForcedForAudio() : null;
 
         var preferredTag = CanonicalLanguageTag(preferredSubtitleLang);
@@ -411,7 +436,6 @@ public static class SubtitleAutoSelect
 
         var match = FindPreferredSubtitleIndexWithSignature(
             options.Tracks, preferredSubtitleLang, options.PreferredTrackSignature);
-        var fallback = NormalizeConcreteLanguage(options.FallbackLanguage);
         if (fallback != null && LanguageMatchRank(fallback, preferredTag) < 0 &&
             (mode == "always" || LanguageMatchRank(effectiveAudioLang, CanonicalLanguageTag(fallback)) < 0))
         {
