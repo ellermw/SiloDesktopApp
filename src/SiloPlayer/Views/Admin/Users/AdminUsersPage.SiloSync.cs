@@ -14,10 +14,30 @@ public sealed partial class AdminUsersPage
     private async Task ReadAdminAppDevicesAsync(long generation, string root)
     {
         if (!Feature("app_keys")) return;
+        _ = ReadAppKeyHintAsync(generation);
         await Task.WhenAll(
-            DocumentAsync("app-key-capability", "/api/v2/auth/keys/capability", generation),
             DocumentAsync("app-keys", root + "/keys", generation),
             DocumentAsync("device-preapprovals", root + "/device-preapprovals", generation));
+    }
+
+    private long _pendingKeyHint;
+    private async Task ReadAppKeyHintAsync(long generation)
+    {
+        const string key = "app-key-capability";
+        if (IsFresh(key)) return;
+        _pendingKeyHint = generation;
+        EvictRead(_data, key);
+        JsonObject? capability = null;
+        try { capability = (await _workspace.AppKeyCapabilityAsync(generation, _api)).Body; }
+        catch (Exception) { /* The devices card offers a retry. */ }
+        if (!CanPublish(generation)) return;
+        _pendingKeyHint = 0;
+        if (capability != null)
+        {
+            _documents[key] = capability;
+            _data.Fresh[key] = Environment.TickCount64;
+        }
+        if (!_loading) RenderAt();
     }
 
     private FrameworkElement AdminAppDevicesCard()
@@ -28,7 +48,7 @@ public sealed partial class AdminUsersPage
         var approvals = Document("device-preapprovals");
         var panel = new StackPanel { Spacing = 12 };
         var capability = Document("app-key-capability");
-        if (capability == null)
+        if (capability == null && _pendingKeyHint != _generation)
             panel.Children.Add(Failure("app-key-capability", "Couldn't check whether Silo app sign-in is available.", Action("Retry", () => LoadAsync(_location))));
         else if (capability.Text("state") == "disabled")
             panel.Children.Add(Text(SyncText("web.settings.appKeys.off", "Silo app sign-in is off. You can still remove devices.")));
