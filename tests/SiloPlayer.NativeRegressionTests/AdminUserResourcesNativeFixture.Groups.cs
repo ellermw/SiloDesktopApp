@@ -16,6 +16,27 @@ internal static partial class AdminUserResourcesNativeFixture
     {
         var s = c.Server;
         await LiveStreamGroupsAsync(c);
+        await ScenarioAsync(c, "groups: search and selection beyond the first 2,000 accounts", async () =>
+        {
+            s.Reset(); s.AddDirectory();
+            await c.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor");
+            await Until(() => Has(c.Groups, "GroupMemberSearch"), "all account pages loaded");
+            var search = Find<TextBox>(c.Groups, "GroupMemberSearch");
+            Check(search.PlaceholderText == "Search by username or email..." && Has(c.Groups, "GroupMoreMembers"), "member search and paging match Users");
+            await SetTextAsync(search, "  BOOKS-3000@  ");
+            await Until(() => Has(c.Groups, "GroupMember_3000"), "late member found by partial email");
+            Find<CheckBox>(c.Groups, "GroupMember_3000").IsChecked = true;
+            await SetTextAsync(search, "guest-one");
+            await Until(() => Has(c.Groups, "GroupMember_9") && !Has(c.Groups, "GroupMember_3000"), "filter hides the selected row");
+            await SetTextAsync(search, "viewer-3000");
+            await Until(() => Has(c.Groups, "GroupMember_3000") && Find<CheckBox>(c.Groups, "GroupMember_3000").IsChecked == true, "selection survives searching");
+            await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupAddMembers"), "picker opened");
+            var picker = Dialog(c.Frame)!;
+            await SetTextAsync(Find<TextBox>(picker, "GroupAddSearch"), "BOOKS-300");
+            await Until(() => Has(picker, "GroupAddUser_3001"), "eligible user from the last page found");
+            Check(!Has(picker, "GroupAddUser_3000") && !Has(picker, "GroupAddUser_1"), "members and admins are not candidates");
+            picker.Hide(); await GoneAsync(c, "no move made");
+        });
         await ScenarioAsync(c, "groups: empty list, failed read with retry, populated list", async () =>
         {
             s.Reset(); s.EmptyGroups = true;

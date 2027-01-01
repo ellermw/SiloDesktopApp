@@ -14,7 +14,7 @@ namespace SiloPlayer.Views.Admin;
 /// <summary>Official AccessGroupMembers: move selected members, add users, and the confirmation that names what changes for them.</summary>
 public sealed partial class AdminAccessGroupsPage
 {
-    private IReadOnlyList<JsonElement> _accounts = [];
+    private AdminGroupAccount[] _accounts = [], _groupMembers = [];
     private bool _accountsReady, _accountsFailed, _failedAdding;
     private bool _movePending;
     private long _selectionRevision;
@@ -27,7 +27,7 @@ public sealed partial class AdminAccessGroupsPage
 
     private async Task LoadMembersAsync(MonitorAuthorityLease? pageOwner)
     {
-        var accounts = await Session.ReadAsync("members", owner => _api.ConfigurationAsync(owner, cursor => _api.ListAccountsAsync(owner, cursor)));
+        var accounts = await Session.ReadAsync("members", owner => _api.GroupAccountsAsync(owner));
         if (!Session.IsCurrent(pageOwner) || _editor == null) return;
         _accounts = accounts ?? []; _accountsReady = accounts != null; _accountsFailed = accounts == null;
         RenderMembers();
@@ -38,7 +38,6 @@ public sealed partial class AdminAccessGroupsPage
         if (!Session.IsCurrent(pageOwner) || groups == null) return;
         _groups = groups.OrderBy(x => x.Text("name").ToLowerInvariant(), StringComparer.CurrentCulture).ThenBy(x => long.TryParse(x.Text("id"), out var id) ? id : long.MaxValue).ToArray();
     }
-    private static bool Matches(JsonElement user, string needle) => needle.Length == 0 || user.Text("username").Contains(needle, StringComparison.CurrentCultureIgnoreCase) || user.Text("email").Contains(needle, StringComparison.CurrentCultureIgnoreCase);
     private Button MemberButton(string label, string id, Action command, Func<bool>? enabled = null)
     {
         var owner = Session.Owner;
@@ -50,8 +49,10 @@ public sealed partial class AdminAccessGroupsPage
     {
         _members.Children.Clear(); _memberWrites.Clear();
         if (_editor == null) return;
-        var groupId = _editor.Value.Text("id"); var regular = _accounts.Where(x => x.Text("role") != "admin").ToArray();
-        var members = regular.Where(x => x.Text("access_group_id") == groupId).OrderBy(x => x.Text("username"), StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var groupId = _editor.Value.Text("id");
+        var members = _groupMembers = _accounts.Where(x => x.GroupId == groupId).ToArray();
+        var currentIds = members.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+        _selected.IntersectWith(currentIds);
         var head = Inline(8); head.Children.Add(Text(G("members.heading"), 16)); if (_accountsReady && members.Length > 0) head.Children.Add(Chip(members.Length.ToString()));
         var top = new Grid { ColumnSpacing = 12 }; top.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); top.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var titles = Stack(2); titles.Children.Add(head); titles.Children.Add(Text(G("members.manageHelp"), 12, true));
@@ -67,10 +68,11 @@ public sealed partial class AdminAccessGroupsPage
             _members.Children.Add(failures);
         }
         if (members.Length == 0) _members.Children.Add(Text(G("members.empty"), 12, true));
-        var searchable = members.Length > MemberPage; var needle = searchable ? _memberQuery.Trim() : "";
+        var searchable = members.Length > MemberPage;
         if (searchable)
         {
             var search = Input(G("members.search"), "GroupMemberSearch", _memberQuery);
+            search.PlaceholderText = SiloPlayer.Core.Services.Admin.Users.AdminUsersText.T("web.admin.users.list.searchPlaceholder");
             search.TextChanged += (_, _) => { _memberQuery = search.Text; _memberVisible = MemberPage; RenderMemberRows(); };
             _members.Children.Add(search);
         }
@@ -80,34 +82,31 @@ public sealed partial class AdminAccessGroupsPage
         {
             var target = Select(G("members.moveTarget"), others.Select(x => (x.Text("id"), x.Text("name"))), _moveTarget, value => { _moveTarget = value; _selectionRevision++; UpdateActions(); }); Id(target, "GroupMoveTarget");
             target.PlaceholderText = G("members.moveTargetPlaceholder"); target.MaxWidth = 360; target.HorizontalAlignment = HorizontalAlignment.Left;
-            var selectedCount = members.Count(x => _selected.Contains(x.Text("id")));
+            var selectedCount = _selected.Count;
             var move = MemberButton(selectedCount > 0 ? G("members.moveSelectedCount", ("count", selectedCount.ToString())) : G("members.moveSelected"), "GroupMoveMembers",
-                () => _ = MoveSelectedAsync(), () => _accountsReady && _moveTarget.Length > 0 && SelectedMembers().Length > 0);
+                () => _ = MoveSelectedAsync(), () => _accountsReady && _moveTarget.Length > 0 && _selected.Count > 0);
             _members.Children.Add(target); _members.Children.Add(move);
         }
         UpdateActions();
     }
     private StackPanel? _memberRows;
-    private JsonElement[] SelectedMembers()
-    {
-        var groupId = _editor?.Value.Text("id") ?? "";
-        return _accounts.Where(x => x.Text("role") != "admin" && x.Text("access_group_id") == groupId && _selected.Contains(x.Text("id"))).ToArray();
-    }
+    private AdminGroupAccount[] SelectedMembers() => _groupMembers.Where(x => _selected.Contains(x.Id)).ToArray();
+
     private void RenderMemberRows()
     {
         if (_memberRows == null || _editor == null) return; _memberRows.Children.Clear();
-        var groupId = _editor.Value.Text("id"); var needle = _memberQuery.Trim();
-        var members = _accounts.Where(x => x.Text("role") != "admin" && x.Text("access_group_id") == groupId).OrderBy(x => x.Text("username"), StringComparer.CurrentCultureIgnoreCase).ToArray();
-        var matches = (members.Length > MemberPage ? members.Where(x => Matches(x, needle)).ToArray() : members);
-        if (members.Length > 0 && matches.Length == 0) _memberRows.Children.Add(Text(G("members.noMatches"), 12, true));
-        var shown = matches.Take(_memberVisible).ToArray(); var shownIds = shown.Select(x => x.Text("id")).ToHashSet(StringComparer.Ordinal);
-        foreach (var member in shown)
+        var needle = _groupMembers.Length > MemberPage ? _memberQuery.Trim() : "";
+        var matches = _groupMembers.Where(x => x.Matches(needle)).Take(_memberVisible + 1).ToArray();
+        if (_groupMembers.Length > 0 && matches.Length == 0) _memberRows.Children.Add(Text(G("members.noMatches"), 12, true));
+        var hidden = _selected.Count;
+        foreach (var member in matches.Take(_memberVisible))
         {
-            var id = member.Text("id"); var username = member.Text("username");
+            var id = member.Id; var username = member.Username;
+            if (_selected.Contains(id)) hidden--;
             var row = new Grid { ColumnSpacing = 8 }; row.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             var check = Toggle("", _selected.Contains(id), on => { if (on) _selected.Add(id); else _selected.Remove(id); _selectionRevision++; RenderMemberSelection(); }); check.MinWidth = 0;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, G("members.selectMember", ("username", Safe(username)))); Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(check, "GroupMember_" + id);
-            var identity = Stack(0); identity.Children.Add(Truncated(username, 14, auto: true)); if (member.Text("email").Length > 0) identity.Children.Add(EmailLine(member.Text("email")));
+            var identity = Stack(0); identity.Children.Add(Truncated(username, 14, auto: true)); if (member.Email.Length > 0) identity.Children.Add(EmailLine(member.Email));
             FrameworkElement name = identity;
             if (AdminShellPage.CanOpen(AdminRouteRequest.UserDetail(id)))
             {
@@ -116,8 +115,7 @@ public sealed partial class AdminAccessGroupsPage
             }
             Grid.SetColumn(name, 1); row.Children.Add(check); row.Children.Add(name); _memberRows.Children.Add(row);
         }
-        if (matches.Length > shown.Length) _memberRows.Children.Add(Button(T("web.admin.downloads.deviceCopies.showMore") is { Length: > 0 } more && more != "web.admin.downloads.deviceCopies.showMore" ? more : "Show more", "GroupMoreMembers", () => { _memberVisible += MemberPage; RenderMemberRows(); }));
-        var hidden = SelectedMembers().Count(x => !shownIds.Contains(x.Text("id")));
+        if (matches.Length > _memberVisible) _memberRows.Children.Add(Button(AdminPreparedFilesText.T("web.admin.downloads.deviceCopies.showMore"), "GroupMoreMembers", () => { _memberVisible += MemberPage; RenderMemberRows(); }));
         if (hidden > 0) _memberRows.Children.Add(Text(G("members.selectedHidden", ("count", hidden)), 12, true));
         UpdateActions();
     }
@@ -127,7 +125,7 @@ public sealed partial class AdminAccessGroupsPage
         UpdateActions();
         if (_memberWrites.FirstOrDefault(x => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(x) == "GroupMoveMembers") is { } move)
         {
-            var count = SelectedMembers().Length; var label = count > 0 ? G("members.moveSelectedCount", ("count", count.ToString())) : G("members.moveSelected");
+            var count = _selected.Count; var label = count > 0 ? G("members.moveSelectedCount", ("count", count.ToString())) : G("members.moveSelected");
             move.Content = label; Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(move, label);
         }
     }
@@ -136,8 +134,8 @@ public sealed partial class AdminAccessGroupsPage
     private async Task AddMembersAsync()
     {
         if (_editor == null || !_accountsReady) return; var owner = Session.Owner; var editor = _editor; var accounts = _accounts; var groups = _groups; var group = editor.Value; var groupId = group.Text("id");
-        var eligible = _accounts.Where(x => x.Text("role") != "admin" && x.Text("access_group_id") != groupId).OrderBy(x => x.Text("username"), StringComparer.CurrentCultureIgnoreCase).ToArray();
-        var chosen = new HashSet<string>(_addRetry.Where(id => eligible.Any(x => x.Text("id") == id)), StringComparer.Ordinal);
+        var eligible = _accounts.Where(x => x.GroupId != groupId).ToArray();
+        var chosen = eligible.Where(x => _addRetry.Contains(x.Id)).Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
         var names = _groups.ToDictionary(x => x.Text("id"), x => x.Text("name"), StringComparer.Ordinal);
         var panel = Stack(8); panel.Children.Add(Text(G("addUsers.description"), 12, true));
         var search = Input(G("addUsers.search"), "GroupAddSearch", ""); search.PlaceholderText = G("addUsers.searchPlaceholder");
@@ -145,28 +143,28 @@ public sealed partial class AdminAccessGroupsPage
         panel.Children.Add(search); panel.Children.Add(rows); panel.Children.Add(summary);
         void Render()
         {
-            rows.Children.Clear(); var needle = search.Text.Trim(); var matches = eligible.Where(x => Matches(x, needle)).ToArray();
+            rows.Children.Clear(); var needle = search.Text.Trim(); var matches = eligible.Where(x => x.Matches(needle)).Take(visible + 1).ToArray();
             if (eligible.Length == 0) rows.Children.Add(Text(G("addUsers.none"), 12, true));
             else if (matches.Length == 0) rows.Children.Add(Text(G("addUsers.noMatches"), 12, true));
             foreach (var user in matches.Take(visible))
             {
-                var id = user.Text("id"); var current = user.Text("access_group_id");
+                var id = user.Id; var current = user.GroupId;
                 var check = Toggle("", chosen.Contains(id), on => { if (on) chosen.Add(id); else chosen.Remove(id); Summarize(); });
                 // The username is the checkbox's content, cut at the row's share, and the account's current group sits at the row's end.
-                check.Content = Truncated(user.Text("username"), 14, auto: true);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, AdminNameText.Label(user.Text("username"), 200));
+                check.Content = Truncated(user.Username, 14, auto: true);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, AdminNameText.Label(user.Username, 200));
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(check, "GroupAddUser_" + id);
                 var where = Truncated(current.Length == 0 ? G("addUsers.noGroup") : names.TryGetValue(current, out var name) ? name : G("addUsers.unknownGroup"), 12, true, auto: true);
                 rows.Children.Add(new SharedNamesRow(check, where));
             }
-            if (matches.Length > visible) rows.Children.Add(Button("Show more", "GroupAddMore", () => { visible += PickerPage; Render(); }));
+            if (matches.Length > visible) rows.Children.Add(Button(AdminPreparedFilesText.T("web.admin.downloads.deviceCopies.showMore"), "GroupAddMore", () => { visible += PickerPage; Render(); }));
             Summarize();
         }
         void Summarize() => summary.Text = chosen.Count > 0 ? G("addUsers.addSelectedCount", ("count", chosen.Count.ToString())) : "";
         search.TextChanged += (_, _) => { visible = PickerPage; Render(); }; Render();
         var accepted = await _host.DialogAsync(G("addUsers.title", ("group", Safe(group.Text("name")))), SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = panel, MaxHeight = 520 }), G("addUsers.addSelected"), () => chosen.Count > 0, stillCurrent: () => ReferenceEquals(_editor, editor) && ReferenceEquals(_accounts, accounts) && ReferenceEquals(_groups, groups));
         if (!accepted || !Session.IsCurrent(owner)) return;
-        await ConfirmMoveAsync(eligible.Where(x => chosen.Contains(x.Text("id"))).ToArray(), groupId, isAdd: true);
+        await ConfirmMoveAsync(eligible.Where(x => chosen.Contains(x.Id)).ToArray(), groupId, isAdd: true);
     }
 
     private async Task MoveSelectedAsync()
@@ -176,7 +174,7 @@ public sealed partial class AdminAccessGroupsPage
     }
 
     // ---------- confirmation and apply ----------
-    private async Task ConfirmMoveAsync(IReadOnlyList<JsonElement> users, string targetId, bool isAdd)
+    private async Task ConfirmMoveAsync(IReadOnlyList<AdminGroupAccount> users, string targetId, bool isAdd)
     {
         if (_movePending || users.Count == 0 || !_accountsReady) return;
         _movePending = true;
@@ -184,7 +182,7 @@ public sealed partial class AdminAccessGroupsPage
         finally { _movePending = false; UpdateActions(); }
     }
 
-    private async Task ReviewMoveAsync(IReadOnlyList<JsonElement> users, string targetId, bool isAdd)
+    private async Task ReviewMoveAsync(IReadOnlyList<AdminGroupAccount> users, string targetId, bool isAdd)
     {
         var owner = Session.Owner; var selection = _selectionRevision;
         var editor = _editor; var accounts = _accounts; var groups = _groups;
@@ -195,11 +193,11 @@ public sealed partial class AdminAccessGroupsPage
         if (!Current() || policies == null) return;
         var target = policies.FirstOrDefault(x => x.Text("id") == targetId);
         if (target.ValueKind != JsonValueKind.Object) { _memberNotice = ReviewMoveAgain; RenderMembers(); return; }
-        var bySource = users.GroupBy(user => user.Text("access_group_id")).ToArray();
+        var bySource = users.GroupBy(user => user.GroupId).ToArray();
         var unresolved = bySource.Any(group => group.Key.Length > 0 && policies.All(x => x.Text("id") != group.Key));
         var groupIds = bySource.Select(group => group.Key).Append(targetId).Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
         // Request limits and approval are stored per group apart from the group's policy. An account override can allow requests even when the target does not.
-        var termsMatter = users.Any(user => user.Member("requests_allowed") is { ValueKind: JsonValueKind.True or JsonValueKind.False } value ? value.ValueKind == JsonValueKind.True : target.Flag("requests_allowed"));
+        var termsMatter = users.Any(user => user.Requests is "true" or "false" ? user.Requests == "true" : target.Flag("requests_allowed"));
         AdminRequestServerDefaults? server = null; var layers = new Dictionary<string, AdminRequestLayer>(StringComparer.Ordinal); var termsFailed = false;
         if (termsMatter)
         {
@@ -245,7 +243,7 @@ public sealed partial class AdminAccessGroupsPage
     /// One account at a time, each re-read first and refused if its group or request switch changed since the confirmation. A failure is reported
     /// for that account and never repeated; an unknown outcome stops the rest, which are listed as not attempted.
     /// </summary>
-    private async Task ApplyMoveAsync(IReadOnlyList<JsonElement> users, string targetId, string targetName, bool isAdd,
+    private async Task ApplyMoveAsync(IReadOnlyList<AdminGroupAccount> users, string targetId, string targetName, bool isAdd,
         IReadOnlyDictionary<string, JsonObject> reviewed)
     {
         var owner = Session.Owner; var failures = new List<string>(); var failedIds = new HashSet<string>(StringComparer.Ordinal); var moved = 0;
@@ -258,7 +256,7 @@ public sealed partial class AdminAccessGroupsPage
         }
         foreach (var user in users)
         {
-            var id = user.Text("id"); var username = user.Text("username");
+            var id = user.Id; var username = user.Username;
             if (!Session.IsCurrent(owner)) return;
             if (stop || Session.NeedsReview) { failedIds.Add(id); failures.Add(G("members.failure", ("username", Safe(username)), ("reason", "not attempted; reload and review first"))); continue; }
             var ok = await Session.WriteAsync(async lease =>
@@ -267,7 +265,7 @@ public sealed partial class AdminAccessGroupsPage
                 // The PUT takes only the account validator. Recheck both policies after the account read, destination last.
                 try
                 {
-                    var sourceId = user.Text("access_group_id");
+                    var sourceId = user.GroupId;
                     if (sourceId.Length > 0) await CheckGroupAsync(lease, sourceId);
                     await CheckGroupAsync(lease, targetId);
                 }
@@ -289,9 +287,9 @@ public sealed partial class AdminAccessGroupsPage
         if (!Session.NeedsReview)
         {
             await ReloadGroupsAsync(owner); if (!Session.IsCurrent(owner)) return;
-            var accounts = await Session.ReadAsync("members", lease => _api.ConfigurationAsync(lease, cursor => _api.ListAccountsAsync(lease, cursor)));
+            var accounts = await Session.ReadAsync("members", lease => _api.GroupAccountsAsync(lease));
             if (!Session.IsCurrent(owner)) return;
-            if (accounts != null) _accounts = accounts; else _accountsFailed = true;
+            _accounts = accounts ?? []; _accountsReady = accounts != null; _accountsFailed = accounts == null;
         }
         RenderMembers(); UpdateActions();
     }

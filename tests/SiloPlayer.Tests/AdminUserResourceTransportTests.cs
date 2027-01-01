@@ -17,6 +17,50 @@ public sealed class AdminUserResourceTransportTests
         return response;
     }
 
+    [Fact]
+    public async Task DirectoryReadsAllShortPagesAndKeepsAdminOutOfMemberMoves()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var lease = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (request, _) =>
+        {
+            var page = int.Parse(System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query)["cursor"] ?? "0");
+            var rows = Enumerable.Range(1 + 100 * page, 100).Select(id => new
+            {
+                id = id.ToString(), username = $"viewer-{id}", role = id == 1 ? "admin" : "user",
+                email = $"reader-{id}@example.invalid", access_group_id = "7", requests_allowed = false
+            });
+            return Task.FromResult(Reply(System.Text.Json.JsonSerializer.Serialize(new { items = rows,
+                page = new { has_more = page < 20, next_cursor = page < 20 ? (page + 1).ToString() : null } })));
+        };
+        var members = await api.GroupAccountsAsync(lease);
+        Assert.Equal(2099, members.Length);
+        Assert.DoesNotContain(members, x => x.Id == "1");
+        var last = Assert.Single(members, x => x.Matches("READER-2100@"));
+        Assert.Equal(("2100", "7", "false"), (last.Id, last.GroupId, last.Requests));
+        Assert.Equal(21, kit.Http.Requests.Count);
+        var accounts = await api.ImportAccountsAsync(lease);
+        Assert.Equal(2100, accounts.Count);
+        Assert.Equal("2100", accounts[^1].Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AccountPickersRejectDuplicateIdentitiesOrRepeatedCursors(bool repeatIdentity)
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var lease = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (request, _) =>
+        {
+            var id = !repeatIdentity && request.RequestUri!.Query.Contains("cursor=") ? "2" : "1";
+            return Task.FromResult(Reply($$$"""{"items":[{"id":"{{{id}}}","role":"user"}],"page":{"has_more":true,"next_cursor":"again"}}"""));
+        };
+        await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.GroupAccountsAsync(lease));
+        await Assert.ThrowsAsync<AdminListInconsistentException>(() => api.ImportAccountsAsync(lease));
+        Assert.Equal(4, kit.Http.Requests.Count);
+    }
+
     [Theory]
     [InlineData(400)] [InlineData(403)] [InlineData(404)] [InlineData(409)] [InlineData(422)] [InlineData(429)]
     public async Task EveryOtherRefusalIsDefiniteAndLeavesTheAdminFreeToCorrectAndRetry(int status)

@@ -50,13 +50,63 @@ public sealed partial class AdminUserResourcesApi(SiloApiClient client)
     }
     // Member assignment is a minimal account projection for group workflows, never an alternate Users editor.
     public Task<AdminResourcePage> ListAccountsAsync(MonitorAuthorityLease owner, string? cursor = null, CancellationToken ct = default) => PageAsync(owner, Users, cursor, Id, ct);
+
+    // Project one strict page at a time under one lease. Never feed partial results to a write dialog.
+    private async Task<IReadOnlyList<T>> DirectoryAsync<T>(MonitorAuthorityLease owner, Func<JsonElement, T> project,
+        Func<T, string> identity, CancellationToken ct)
+    {
+        async Task<ApiCollectionPage<T>?> Fetch(string? cursor, int limit, CancellationToken token)
+        {
+            var page = await PageAsync(owner, Users, cursor, Id, token, limit).ConfigureAwait(false);
+            return new ApiCollectionPage<T>
+            {
+                Items = page.Items.Select(project).ToList(),
+                Page = new ApiPageInfo { HasMore = page.NextCursor != null, NextCursor = page.NextCursor }
+            };
+        }
+
+        var result = await AdminCollectionWalk.ReadAsync(owner, new AdminCollectionScope("admin-users", "resource-picker"),
+            new AdminWalkLimits(200, 500, 100_000), Fetch, identity, ct).ConfigureAwait(false);
+        if (!result.IsComplete) throw new AdminResourceTooManyException("The account directory exceeds the desktop safety limit.");
+        return result.Items;
+    }
+
+    private static string AccountId(JsonElement row)
+    {
+        try { return NumericId(Id(row)); }
+        catch (ArgumentException error) { throw new InvalidDataException("Invalid account identity.", error); }
+    }
+
+    public Task<IReadOnlyList<AdminImportAccount>> ImportAccountsAsync(MonitorAuthorityLease owner, CancellationToken ct = default) =>
+        DirectoryAsync(owner, row => new AdminImportAccount(AccountId(row), row.Text("username")), x => x.Id, ct);
+
+    public async Task<AdminGroupAccount[]> GroupAccountsAsync(MonitorAuthorityLease owner, CancellationToken ct = default)
+    {
+        var rows = await DirectoryAsync(owner, row => (Role: row.Text("role"), Account: GroupAccount(row)),
+            x => x.Account.Id, ct).ConfigureAwait(false);
+        if (rows.Any(x => x.Role is not ("user" or "admin"))) throw new InvalidDataException("Invalid account role.");
+        // Sort once per snapshot, not on every search, selection and Show more.
+        var accounts = rows.Where(x => x.Role == "user").Select(x => x.Account)
+            .OrderBy(x => x.Username, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        owner.ThrowIfRetired();
+        ct.ThrowIfCancellationRequested();
+        return accounts;
+    }
+
+    private static AdminGroupAccount GroupAccount(JsonElement row) =>
+        new(AccountId(row), row.Text("username"), row.Text("email"), row.Text("access_group_id"),
+            row.Member("requests_allowed")?.GetRawText());
+
     public Task<AdminResourcePage> ListProfilesAsync(MonitorAuthorityLease owner, string account, string? cursor = null, CancellationToken ct = default) => PageAsync(owner, Users + "/" + NumericId(account) + "/profiles", cursor, Id, ct);
     public Task<AdminResourceDocument> GetMemberAsync(MonitorAuthorityLease owner, string id, CancellationToken ct = default) => DocumentAsync(owner, Users + "/" + NumericId(id), id, ct);
-    public async Task MoveMemberAsync(MonitorAuthorityLease owner, JsonElement confirmed, AdminResourceDocument fresh, string groupId, CancellationToken ct = default)
+    public Task MoveMemberAsync(MonitorAuthorityLease owner, JsonElement confirmed, AdminResourceDocument fresh, string groupId, CancellationToken ct = default) =>
+        MoveMemberAsync(owner, GroupAccount(confirmed), fresh, groupId, ct);
+
+    public async Task MoveMemberAsync(MonitorAuthorityLease owner, AdminGroupAccount confirmed, AdminResourceDocument fresh, string groupId, CancellationToken ct = default)
     {
-        var path = Users + "/" + NumericId(confirmed.Text("id")); fresh.RequireOwner(owner, path);
-        if (fresh.Value.Text("role") == "admin" || fresh.Value.Text("access_group_id") != confirmed.Text("access_group_id") ||
-            fresh.Value.Member("requests_allowed")?.GetRawText() != confirmed.Member("requests_allowed")?.GetRawText())
+        var path = Users + "/" + NumericId(confirmed.Id); fresh.RequireOwner(owner, path);
+        if (fresh.Value.Text("role") != "user" || fresh.Value.Text("access_group_id") != confirmed.GroupId ||
+            fresh.Value.Member("requests_allowed")?.GetRawText() != confirmed.Requests)
             throw new InvalidOperationException("The account policy changed. Review the move again.");
         await SendAsync(owner, HttpMethod.Put, path, new { access_group_id = NumericId(groupId) }, fresh.ETag, ct).ConfigureAwait(false);
     }

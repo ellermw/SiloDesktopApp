@@ -97,6 +97,12 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     internal JsonArray Values => _values;
     internal JsonArray Devices => _devices;
     internal JsonArray Users => _users;
+    internal void AddDirectory()
+    {
+        for (var i = 1000; i <= 3001; i++)
+            _users.Add(new JsonObject { ["id"] = i.ToString(), ["username"] = $"viewer-{i}", ["role"] = "user",
+                ["access_group_id"] = i % 2 == 0 ? "3" : "2", ["email"] = $"books-{i}@example.invalid", ["requests_allowed"] = null });
+    }
     internal JsonArray Mappings => _mappings;
     internal JsonArray Runs => _runs;
     internal JsonArray Groups => _groups;
@@ -187,7 +193,15 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         if (Is("GET", "admin", "settings", "effective")) return Json(Obj("""{"download.enabled":"false","download.transcode_enabled":"true"}"""), etag: "\"settings-1\"");
         if (Is("GET", "admin", "request-settings")) return Json(Obj("""{"requests_enabled":true,"global_max_requests":10,"global_window_days":7,"global_auto_approval_enabled":false}"""));
         if (Is("GET", "admin", "users", "capabilities")) return Json(Obj("""{"access_groups":true}"""));
-        if (Is("GET", "admin", "users")) return Json(Page(Clone2(_users)));
+        if (Is("GET", "admin", "users"))
+        {
+            var offset = int.TryParse(q["cursor"], out var start) ? start : 0;
+            var count = Math.Min(100, int.Parse(q["limit"]!));
+            var page = Page(new JsonArray(_users.Skip(offset).Take(count).Select(x => x!.DeepClone()).ToArray()));
+            if (offset + count < _users.Count)
+                page["page"] = new JsonObject { ["has_more"] = true, ["next_cursor"] = (offset + count).ToString() };
+            return Json(page);
+        }
         if (Is("GET", "admin", "users", "*"))
         {
             var user = _users.OfType<JsonObject>().FirstOrDefault(x => x["id"]!.GetValue<string>() == Id(2)); if (user == null) return Problem(HttpStatusCode.NotFound, "Not found", "No such account.", "not_found");

@@ -120,13 +120,20 @@ internal static partial class AdminUserResourcesNativeFixture
 
         await ScenarioAsync(c, "history import: discover and map users, refusal, run with lookback, lost answer, cancel, bulk", async () =>
         {
-            s.Reset();
+            s.Reset(); s.AddDirectory();
             await c.OpenAsync(SourceRoute(), "History Import");
             await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportDiscover") && Find<Button>(c.History, "ImportDiscover").IsEnabled, "page ready");
             Click(Find<Button>(c.History, "ImportDiscover")); await Until(() => NativeDialogs.IsRealized(Dialog(c.Frame)) && Has(Dialog(c.Frame)!, "ImportExternal_ext-2"), "discovery lists the source's unmapped users");
             var dialog = Dialog(c.Frame)!; Check(!Has(dialog, "ImportExternal_ext-1"), "an already mapped user is not offered");
             Click(Find<Button>(dialog, "ImportExternal_ext-2")); await Until(() => Has(dialog, "ImportSiloUser") && Find<ComboBox>(dialog, "ImportSiloUser").Visibility == Visibility.Visible, "choosing a user shows the mapping form");
-            SelectTag(Find<ComboBox>(dialog, "ImportSiloUser"), "8"); await Until(() => Find<ComboBox>(dialog, "ImportSiloProfile").IsEnabled && Find<ComboBox>(dialog, "ImportSiloProfile").Items.Count > 0, "the account's profiles load");
+            var picker = Find<ComboBox>(dialog, "ImportSiloUser");
+            Check(!Find<Button>(dialog, "ImportSaveMapping").IsEnabled, "save is disabled without an account and profile");
+            Check(picker.Items.Count == 2008 && picker.Items[2007] is SiloPlayer.Core.Models.Admin.AdminImportAccount { Id: "3001" },
+                "the selector binds plain data through the final page without prebuilding controls");
+            picker.SelectedIndex = 2007;
+            await Until(() => Find<ComboBox>(dialog, "ImportSiloProfile").IsEnabled, "the last account loads its profiles");
+            Check(s.Count("GET", "/admin/users/3001/profiles") == 1, "last page selection uses its own id");
+            picker.SelectedItem = picker.Items.OfType<SiloPlayer.Core.Models.Admin.AdminImportAccount>().Single(x => x.Id == "8"); await Until(() => Find<ComboBox>(dialog, "ImportSiloProfile").IsEnabled && Find<ComboBox>(dialog, "ImportSiloProfile").Items.Count > 0, "the account's profiles load");
             Find<ComboBox>(dialog, "ImportSiloProfile").SelectedIndex = 0;
             s.Fail("POST", ImportPath + "/mappings", 409, ProblemBody("That user is already mapped.", 409)); Click(Find<Button>(dialog, "ImportSaveMapping"));
             await Until(() => HasText(dialog, "That user is already mapped."), "a refused mapping shows the server's detail");
