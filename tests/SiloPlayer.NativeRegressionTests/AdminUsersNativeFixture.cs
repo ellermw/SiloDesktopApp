@@ -1528,6 +1528,68 @@ internal static partial class AdminUsersNativeFixture
             Check(Search().Text == "zed.remote", "returning to the list preserves the search");
             Search().Text = "";
             await SettledAsync(() => (string)Field(users, "_search")! == "");
+
+            // A list that is being read again stays on screen, and its links and pager work without waiting for the answer.
+            async Task WhileListIsReadAsync(Func<Task> act)
+            {
+                int GroupReads() => server.Requests.Count(request => request.StartsWith("GET /api/v2/admin/access-groups?", StringComparison.Ordinal));
+                var held = server.HoldGroups = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var (groupReads, continuations) = (GroupReads(), server.DirectoryContinuations);
+                var load = CallAsync(users, "LoadAsync", Field(users, "_location"));
+                try
+                {
+                    await SettledAsync(() => GroupReads() > groupReads && server.DirectoryContinuations > continuations);
+                    await Task.Delay(300);
+                    Check(!Ready(users), "the access groups answer is still pending");
+                    await act();
+                }
+                finally { server.HoldGroups = null; held.TrySetResult(); await load; }
+                await SettledAsync(() => Ready(users));
+            }
+            AdminRouteRequest Location() => (AdminRouteRequest)Field(users, "_location")!;
+            async Task FilterAsync(string group, string text)
+            {
+                var filter = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+                filter.SelectedItem = filter.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == group);
+                Search().Text = text;
+                await SettledAsync(() => (string)Field(users, "_search")! == text);
+            }
+            var allGroups = AdminUsersText.T("web.admin.users.list.groupFilterAll");
+            await FilterAsync("Books", "REMOTE@example");
+            await SettledAsync(() => Listed("8") && !Listed("3"));
+            await WhileListIsReadAsync(async () =>
+            {
+                Check(Listed("8") && !Listed("3"), "the group and email filters hold while the list is read again");
+                await InvokeAsync(FindButton(users, "Zed Remote"));
+                await SettledAsync(() => Location().Segment(0) == "8");
+            });
+            Check(Location().Segment(0) == "8" && ListText("Zed Remote") &&
+                Descendants(body).OfType<TextBlock>().Any(text => text.Text.Contains("Books", StringComparison.Ordinal)),
+                "a filtered account from a later server page opens while the list is still being read");
+            await InvokeAsync(FindButton(users, "Users"));
+            await SettledAsync(() => Ready(users) && Listed("8") && !Listed("3"));
+            Check(Search().Text == "REMOTE@example" && ((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"] is ComboBox { SelectedItem: ComboBoxItem { Content: "Books" } },
+                "returning from that account keeps both filters");
+            await FilterAsync(allGroups, "target@example.test");
+            await SettledAsync(() => Listed("2") && !Listed("8"));
+            await WhileListIsReadAsync(async () =>
+            {
+                await InvokeAsync(FindButton(users, "Edit Target"));
+                await SettledAsync(() => Location().Segment(0) == "2");
+            });
+            Check(Location().Segment(0) == "2" && Location().Get("tab") == "access", "the row's Edit link opens Access while the list is still being read");
+            await InvokeAsync(FindButton(users, "Users"));
+            await SettledAsync(() => Ready(users) && Listed("2"));
+            await FilterAsync(allGroups, "");
+            await SettledAsync(() => ListText("Showing 1-25 of 28"));
+            await WhileListIsReadAsync(async () =>
+            {
+                await InvokeAsync(FindButton(users, "Next"));
+                await SettledAsync(() => Listed("8") && ListText("Showing 26-28 of 28"));
+            });
+            Check(Listed("8") && ListText("Showing 26-28 of 28"), "the page chosen during the read stays when the answer arrives");
+            await InvokeAsync(FindButton(users, "Previous"));
+            await SettledAsync(() => ListText("Showing 1-25 of 28"));
             server.FailContinuation = true;
             await Show(null, "users");
             Check(FindButton(users, AdminUsersText.T("admin.native.users.reload")) != null && ListText("Showing 1-25 of 28"),
