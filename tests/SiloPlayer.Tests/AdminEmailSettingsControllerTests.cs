@@ -200,6 +200,37 @@ public sealed class AdminEmailSettingsControllerTests
     }
 
     [Fact]
+    public async Task ReloadAfterConflictWaitsForStatusBeforeRetiringSmtpCredentialsAndPort()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        h.Write = _ => Task.FromResult(AdminMonitorKit.Json("""{"type":"precondition_failed","status":412}""", HttpStatusCode.PreconditionFailed));
+        h.Controller.SetPassword("staged");
+        h.Controller.Set("email.smtp_port", "2525");
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.Conflict);
+
+        var status = h.Sensitive;
+        h.Sensitive = "fail";
+        h.Effective = h.Effective.Replace("smtp.example.com", "replacement.example.com");
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.True(h.Controller.State.Conflict);
+        Assert.Equal("smtp.example.com", h.Controller.State.Values["email.smtp_host"]);
+        Assert.Equal("staged", h.Controller.State.Values[Password]);
+        await h.Controller.SaveAsync();
+        Assert.Single(h.Writes);
+
+        h.Sensitive = status;
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.Conflict);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        Assert.Equal("replacement.example.com", h.Controller.State.Values["email.smtp_host"]);
+        Assert.Equal("587", h.Controller.State.Values["email.smtp_port"]);
+        Assert.Equal("", h.Controller.State.Values[Password]);
+        Assert.Single(h.Writes);
+    }
+
+    [Fact]
     public async Task ConflictRetainsDraftBlocksSaveAndExplicitReloadReconciles()
     {
         using var h = new Harness();
