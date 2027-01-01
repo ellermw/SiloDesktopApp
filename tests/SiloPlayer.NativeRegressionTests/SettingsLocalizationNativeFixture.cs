@@ -112,6 +112,16 @@ internal static partial class SettingsLocalizationNativeFixture
             Check(page.SidebarEntries.Any(item => item.Section == "YourData" && item.Label == yourDataTitle), "Your Data sidebar label stayed English.");
 
             var search = (TextBox)page.FindName("SettingsSearchBox");
+            string[] webOrder = ["Playback", "Subtitles", "Devices", "Interface", "TitlePages", "Accessibility",
+                "HomeScreen", "Libraries", "Personalize", "Requests", "ConnectApps", "ApiKeys", "WatchProviders",
+                "WebhookSync", "HistoryImport", "NotificationsSettings", "YourData", "Profiles", "Account", "Sessions"];
+            var visible = page.SidebarEntries.Select(item => item.Section).ToArray();
+            Check(visible.SequenceEqual(webOrder.Where(visible.Contains)), "Visible settings are out of WebUI order.");
+            var quality = AppStrings.Get("settingsManifest.playback.preferred_quality.label");
+            Check(quality != AppStrings.English("settingsManifest.playback.preferred_quality.label") &&
+                entry.SearchText.Contains(quality, StringComparison.OrdinalIgnoreCase), "The localized quality setting is missing from sidebar search.");
+            search.Text = quality; await Settle(page);
+            Check(playbackCard.Visibility == Visibility.Visible, "The localized quality setting did not find Playback.");
             search.Text = yourDataTitle; await Settle(page);
             Check(OverviewCard(page, "YourData").Visibility == Visibility.Visible && playbackCard.Visibility == Visibility.Collapsed,
                 "Localized label search did not find the right directory card.");

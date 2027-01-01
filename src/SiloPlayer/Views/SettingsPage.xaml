@@ -247,18 +247,18 @@
                                     <TextBlock Text="Home Screen" loc:Localized.Text="web.settings.homeScreen.title" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="PersonalizeTab" Click="Tab_Click" Tag="Personalize"
-                                    Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
-                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <FontIcon Glyph="&#xE735;" FontSize="16" />
-                                    <TextBlock Text="Personalize" loc:Localized.Text="web.settings.personalize.title" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
                             <Button x:Name="LibrariesTab" Click="Tab_Click" Tag="Libraries"
                                     Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                     <FontIcon Glyph="&#xE8F1;" FontSize="16" />
                                     <TextBlock Text="Libraries" loc:Localized.Text="web.settings.library.title" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="PersonalizeTab" Click="Tab_Click" Tag="Personalize"
+                                    Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <FontIcon Glyph="&#xE735;" FontSize="16" />
+                                    <TextBlock Text="Personalize" loc:Localized.Text="web.settings.personalize.title" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="RequestsTab" Click="Tab_Click" Tag="Requests" Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
@@ -311,11 +311,18 @@
                             <TextBlock Text="ACCOUNT" FontSize="10" FontWeight="SemiBold"
                                        CharacterSpacing="180" Foreground="{StaticResource TertiaryTextBrush}"
                                        Margin="12,0,0,6" />
-                            <Button x:Name="AccountPasswordTab" Click="Tab_Click" Tag="Account"
+                            <Button x:Name="NotificationsSettingsTab" Click="Tab_Click" Tag="NotificationsSettings"
                                     Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <FontIcon Glyph="&#xE72E;" FontSize="16" />
-                                    <TextBlock Text="Account" loc:Localized.Text="web.settings.account.title" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="&#xEA8F;" FontSize="16" />
+                                    <TextBlock Text="Notifications" loc:Localized.Text="web.settings.notifications.title" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="YourDataTab" Click="Tab_Click" Tag="YourData"
+                                    Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <FontIcon Glyph="&#xEBC3;" FontSize="16" />
+                                    <TextBlock Text="Your Data" loc:Localized.Text="web.settings.yourData.title" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="ProfilesTab" Click="Tab_Click" Tag="Profiles"
@@ -325,11 +332,11 @@
                                     <TextBlock Text="Profiles" loc:Localized.Text="web.settings.profiles.title" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="NotificationsSettingsTab" Click="Tab_Click" Tag="NotificationsSettings"
+                            <Button x:Name="AccountPasswordTab" Click="Tab_Click" Tag="Account"
                                     Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <FontIcon Glyph="&#xEA8F;" FontSize="16" />
-                                    <TextBlock Text="Notifications" loc:Localized.Text="web.settings.notifications.title" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="&#xE72E;" FontSize="16" />
+                                    <TextBlock Text="Account" loc:Localized.Text="web.settings.account.title" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="PluginsTab" Click="Tab_Click" Tag="Plugins"
@@ -337,13 +344,6 @@
                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                     <FontIcon Glyph="&#xEA86;" FontSize="16" />
                                     <TextBlock Text="Plugins" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="YourDataTab" Click="Tab_Click" Tag="YourData"
-                                    Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
-                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <FontIcon Glyph="&#xEBC3;" FontSize="16" />
-                                    <TextBlock Text="Your Data" loc:Localized.Text="web.settings.yourData.title" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="SessionsTab" Click="Tab_Click" Tag="Sessions"
