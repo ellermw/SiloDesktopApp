@@ -491,8 +491,9 @@ internal static class MediaToolsDialogsNativeFixture
                 return Json(new { files = Enumerable.Range(1, SeekFiles).Select(index => new { file_id = index.ToString(), state = "ready", thumbnail_count = 100, thumbnail_width = 320, interval_ms = 10000 }) });
             if (path.EndsWith("/match/search") && Candidates > 0)
                 return Json(new { truncated = false, candidates = Enumerable.Range(1, Candidates).Select(index => new { title = $"Fixture candidate {index} with a longer title", year = 2000 + index, content_type = "movie", provider_ids = new Dictionary<string, string> { ["tmdb"] = (1000 + index).ToString() } }) });
+            if (path == "/api/v2/collections/capabilities") return Json(new { contains_item = true });
             if (path == "/api/v2/collections" && Collections > 0)
-                return Json(new { items = Enumerable.Range(1, Collections).Select(index => new { id = $"collection-{index}", name = $"Fixture collection {index} with a longer name", collection_type = "manual", creator_profile_id = "fixture" }), groups = Array.Empty<object>() });
+                return Json(new { items = Enumerable.Range(1, Collections).Select(index => new { id = $"collection-{index}", name = $"Fixture collection {index} with a longer name", collection_type = "manual", creator_profile_id = "fixture", contains = false }), groups = Array.Empty<object>() });
             if (path == "/api/v2/admin/playback-history")
                 return Json(new { items = Enumerable.Range(1, PlayRows).Select(index => new { username = "Fixture", profile_name = $"Profile {index}", title = "Fixture movie", started_at = "2026-10-09T16:04:00Z", play_method = "DirectPlay", end_position_seconds = 600 + index }), page = new { has_more = false } });
             if (path == "/api/v2/libraries/capabilities")

@@ -538,6 +538,7 @@ internal static partial class SettingsLocalizationNativeFixture
                             new { type = "poster", original_url = "fixture-new", provider_id = "tmdb", url = "", language = "en" } },
                         current = new { poster_url = "fixture-current" }, provider_errors = new { tmdb = "Raw provider error" }, page = new { has_more = false } });
                 }
+                if (path == "/api/v2/collections/capabilities") return Json(new { contains_item = true });
                 if (path == "/api/v2/collections")
                 {
                     if (request.Method == HttpMethod.Post)

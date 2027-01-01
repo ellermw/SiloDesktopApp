@@ -48,7 +48,7 @@ public class CollectionsApi(SiloApiClient client)
         public string Name { get; set; } = "";
         public string CollectionType { get; set; } = "";
         public string CreatorProfileId { get; set; } = "";
-        public bool Contains { get; set; }
+        public bool? Contains { get; set; }
         public int ItemCount { get; set; }
         public bool IsShared { get; set; }
         public string? PosterUrl { get; set; }
@@ -61,11 +61,26 @@ public class CollectionsApi(SiloApiClient client)
         EnsureWriteCurrent(context, ct);
         var profile = client.CaptureIdentityContext().ProfileId;
         if (string.IsNullOrWhiteSpace(profile)) throw new OperationCanceledException(ct);
-        var result = await client.SendRequestAsync<MembershipList>(context, HttpMethod.Get,
-            "/api/v2/collections?contains_item=" + Uri.EscapeDataString(itemId), null, ct);
+        var supportsMarks = false;
+        try { supportsMarks = (await GetCollectionCapabilitiesAsync(ct)).ContainsItem; }
+        catch (ApiException e) when (e.StatusCode == 404) { /* Pre-capability server. */ }
         EnsureWriteCurrent(context, ct);
-        return result.Items.Where(c => c.CollectionType == "manual" && c.CreatorProfileId == profile &&
+        var path = "/api/v2/collections" + (supportsMarks ? "?contains_item=" + Uri.EscapeDataString(itemId) : "");
+        var result = await client.SendRequestAsync<MembershipList>(context, HttpMethod.Get, path, null, ct);
+        EnsureWriteCurrent(context, ct);
+        var own = result.Items.Where(c => c.CollectionType == "manual" && c.CreatorProfileId == profile &&
             !string.IsNullOrWhiteSpace(c.Id) && !string.IsNullOrWhiteSpace(c.Name)).DistinctBy(c => c.Id).ToList();
+        // A missing mark is unknown. Only old servers need member reads. Keep
+        // them sequential, cancellable and separate from the editor's order baseline.
+        foreach (var choice in own.Where(c => !supportsMarks || c.Contains == null))
+        {
+            EnsureWriteCurrent(context, ct);
+            var members = await client.GetAllItemsAsync<CollectionItem>(
+                $"/api/v2/collections/{Uri.EscapeDataString(choice.Id)}/items", ct);
+            EnsureWriteCurrent(context, ct);
+            choice.Contains = members.Any(m => m.MediaItemId == itemId);
+        }
+        return own;
     }
 
     public async Task<string> CreatePersonalManualAsync(ApiRequestContext context, string name, CancellationToken ct)

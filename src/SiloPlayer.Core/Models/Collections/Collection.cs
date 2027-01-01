@@ -119,6 +119,7 @@ public class CollectionCapabilitiesResponse
     public bool ItemReorder { get; set; }
     public bool Artwork { get; set; }
     /// <summary>PATCH /api/v2/collections/{id}/items changes many manual members in one request (official #6505).</summary>
+    public bool ContainsItem { get; set; }
     public bool ItemsBatch { get; set; }
     public int MaxItemsPerPatch { get; set; }
     public bool? Imports { get; set; }

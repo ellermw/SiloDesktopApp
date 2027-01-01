@@ -8,7 +8,7 @@
     <ContentDialog.Resources>
         <x:Double x:Key="ContentDialogMaxWidth">520</x:Double>
     </ContentDialog.Resources>
-    <Grid MaxWidth="472" RowSpacing="16">
+    <Grid x:Name="PanelRoot" Width="472" RowSpacing="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -48,9 +48,16 @@
                 <ScrollViewer x:Name="CollectionsScroller" MaxHeight="280" VerticalScrollBarVisibility="Auto"
                               HorizontalScrollMode="Disabled" Padding="6" Visibility="Collapsed">
                     <ItemsRepeater x:Name="GroupsPanel" ElementPrepared="PrepareRow" ElementClearing="ClearRow">
+                        <ItemsRepeater.Resources>
+                            <StaticResource x:Key="CheckBoxBackgroundChecked" ResourceKey="MutedBrush"/>
+                            <StaticResource x:Key="CheckBoxBackgroundCheckedPointerOver" ResourceKey="InputBorderBrush"/>
+                            <StaticResource x:Key="CheckBoxBackgroundUncheckedPointerOver" ResourceKey="MutedBrush"/>
+                            <StaticResource x:Key="CheckBoxBackgroundCheckedPressed" ResourceKey="InputBorderBrush"/>
+                            <StaticResource x:Key="CheckBoxBackgroundUncheckedPressed" ResourceKey="InputBorderBrush"/>
+                        </ItemsRepeater.Resources>
                         <ItemsRepeater.ItemTemplate>
                             <DataTemplate>
-                                <CheckBox Padding="12,8" CornerRadius="12" HorizontalAlignment="Stretch"
+                                <CheckBox Background="Transparent" Margin="6,0" Padding="6,8" CornerRadius="12" HorizontalAlignment="Stretch"
                                           HorizontalContentAlignment="Stretch" MinHeight="70">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions>
@@ -66,7 +73,12 @@
                                             <Grid ColumnSpacing="8">
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                                 <TextBlock x:Name="Meta" FontSize="12.5" Foreground="{StaticResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock x:Name="Shared" Grid.Column="1" FontSize="11" FontWeight="SemiBold" Padding="8,2" loc:Localized.Text="web.collections.tags.shared"/>
+                                                <Border x:Name="Shared" Grid.Column="1" Background="{StaticResource MutedBrush}" CornerRadius="10" Padding="8,2">
+                                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                                        <FontIcon Glyph="&#xE716;" FontSize="12"/>
+                                                        <TextBlock FontSize="11" FontWeight="SemiBold" loc:Localized.Text="web.collections.tags.shared"/>
+                                                    </StackPanel>
+                                                </Border>
                                             </Grid>
                                         </StackPanel>
                                         <ProgressRing x:Name="Saving" Grid.Column="2" Width="14" Height="14" IsActive="False"/>
@@ -92,7 +104,12 @@
                                      loc:Localized.Name="web.collections.addToCollection.newManual"
                                      loc:Localized.Placeholder="web.collections.addToCollection.namePlaceholder"/>
                             <Button x:Name="CreateButton" Grid.Column="1" MinHeight="40" IsEnabled="False"
-                                    loc:Localized.Content="web.collections.addToCollection.createAndAdd" Click="Create_Click"/>
+                                    Click="Create_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <ProgressRing x:Name="CreateSpinner" Width="16" Height="16" Visibility="Collapsed" IsActive="False"/>
+                                    <TextBlock loc:Localized.Text="web.collections.addToCollection.createAndAdd"/>
+                                </StackPanel>
+                            </Button>
                         </Grid>
                     </StackPanel>
                 </Grid>
@@ -103,6 +120,7 @@
                        Visibility="Collapsed" loc:Localized.Text="web.collections.copy.addToCollectionFootnote"/>
             <TextBlock x:Name="SmartLink" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" Visibility="Collapsed"/>
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive" Foreground="{StaticResource ErrorLabelBrush}"/>
+            <TextBlock x:Name="PartialText" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
             <StackPanel x:Name="Recovery" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
                 <Button x:Name="RetryAdd" loc:Localized.Content="common.tryAgain" Click="RetryAdd_Click"/>
                 <Button x:Name="OpenIt" loc:Localized.Content="web.collections.addToCollection.openIt" Click="OpenIt_Click"/>
