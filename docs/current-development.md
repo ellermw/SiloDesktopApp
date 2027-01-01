@@ -1,3 +1,33 @@
+# January 1, 2027 — Silo Server changes after 0.24.2 from desktop v1.2.3399-beta.1
+
+The [official comparison](https://github.com/Silo-Server/silo-server/compare/e97518e28569d93fbb247225f911c201af2228ba...d875cae7d631f32685bc21f40a49b5aa3313de6e) covers **30 commits and 294 changed files**, with six new English messages and none revised or removed. It starts at the December 31 checkpoint `e97518e28569d93fbb247225f911c201af2228ba` and ends at official main `d875cae7d631f32685bc21f40a49b5aa3313de6e` as fetched on January 1. All 30 commits follow v0.24.2.
+
+Both changes and this record started on Beta `85cfdd25808b6051e4d29ed6ff718167094685b3` (1.2.3399-beta.1). The pass changed no desktop version and published no release.
+
+## Changes sent to Beta
+
+Heads and checks below refer to the original submissions.
+
+- **Fallback subtitles** ([#750](https://github.com/ellermw/SiloDesktopApp/pull/750), `53521abb0`). The item preview and player use the server’s second language when the preferred language is missing or has only forced tracks ([#7215](https://github.com/Silo-Server/silo-server/pull/7215)). A saved exact track wins. Auto takes the audio language into account and rereads inherited preferences after a series reset. The head passed 1,035 focused checks, 25 native track-choice checks and 43 native subtitle compatibility checks.
+- **Translations** ([#751](https://github.com/ellermw/SiloDesktopApp/pull/751), `f3789752b`). The official `2026.12.31-eff6da6` import adds the fallback and language prompt text. All 39 catalogs have 8,766 messages each. All 901 focused checks passed. The source and output checksums matched for every language.
+
+## Changes checked without a desktop patch
+
+- People search sends the query to the server and retains its accent and typo matches ([#7519](https://github.com/Silo-Server/silo-server/pull/7519)). The server keeps namesakes with conflicting IDs separate. The desktop already displays the server’s identification of the other person on a rejected edit ([#6943](https://github.com/Silo-Server/silo-server/pull/6943)).
+- Admin device rows already wrap long keys in a separate column from the controls ([#7546](https://github.com/Silo-Server/silo-server/pull/7546)).
+- The remaining changes concern server scanning, storage, catalog queries, startup, resource use, FFmpeg and tone mapping, artwork logging, Jellyfin compatibility, remote playback polling and socket account reads. They require no new desktop requests.
+
+## Not built, raised with the owner
+
+**Choosing subtitle languages across settings** ([#7215](https://github.com/Silo-Server/silo-server/pull/7215), [#7228](https://github.com/Silo-Server/silo-server/pull/7228)). Viewers can set the fallback in a supporting WebUI. Desktop still needs the picker and the prompt that asks for a language when choosing Always on. Allow at least three pull requests for personal and library preferences, device overrides, and admin user preferences and new-profile defaults. Each editor needs to distinguish inherited choices from explicit None, cancel without writing, and save the language and mode together. Older servers must never receive an unsupported key.
+
+## Verification notes
+
+- The full playback run on `a1e31e158` passed 20,984 tests with 11 initial failures and one skip. The full translation run passed 20,941 with 13 initial failures and one skip. All failures except the documented elevated-account artwork ownership check passed on retry. Unlisted cases passed on unchanged Beta in groups of 7 and 30.
+- All 53 official selection cases passed. Scripted WinUI checks covered the granted playback tracks and a series reset scoped to the same library and file. At 1440 and 460 pixels, Auto changed from forced English to Spanish without moving or clipping the menu. When the fallback field is absent, explicit None and Always without a language retain their prior desktop behavior. No live server, phone, HDR display or Nvidia upscaling was tested.
+
+The next comparison starts at `d875cae7d631f32685bc21f40a49b5aa3313de6e`.
+
 # December 31 — Silo Server changes after 0.24.1 from desktop v1.2.3386
 
 The [official comparison](https://github.com/Silo-Server/silo-server/compare/878cd81c9c73fa17494292ac6c96f02f61e74619...e97518e28569d93fbb247225f911c201af2228ba) covers **21 commits and 306 changed files**, with 13 new English strings and 10 revised ones. It starts at the December 30 checkpoint `878cd81c9c73fa17494292ac6c96f02f61e74619` (v0.24.1) and ends at official main `e97518e28569d93fbb247225f911c201af2228ba` as fetched on December 31.
