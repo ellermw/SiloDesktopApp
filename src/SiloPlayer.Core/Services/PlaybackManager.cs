@@ -1431,6 +1431,26 @@ public partial class PlaybackManager : IDisposable
                 previousPreparation != null ? double.NaN : Math.Max(0, previousFinalPosition ?? startPosition));
         }
 
+        // A resolved Auto track is local to its file. Reconsider it before a
+        // retained fallback can force a track_change away from the new grant.
+        if (previousSession != null && previousSession.MediaFileId != response.MediaFileId &&
+            WatchDetail is { } watch && FindWatchVersion(response.MediaFileId) is { } version &&
+            (watch.EffectiveSubtitleLanguage != null || watch.EffectiveSubtitleTrackSignature != null ||
+             _authService.SelectedProfile?.SubtitleLanguage != null))
+        {
+            lock (_trackIntentGate)
+            {
+                if (ReferenceEquals(CurrentSession, response) && IsSubtitleSelectionAutomatic)
+                {
+                    var profile = _authService.SelectedProfile;
+                    var options = SubtitleAutoSelect.ForPlayback(watch, version, response, profile,
+                        watch.EffectiveShowForcedSubtitles ?? profile?.ShowForcedSubtitles ?? true);
+                    RecordLocalSubtitleSelection(SubtitleAutoSelect.Resolve(options), isAutomatic: true);
+                    AcknowledgeGrantedSubtitleIntent(_subtitleRevision);
+                }
+            }
+        }
+
         // Start omission means Auto, not Off. Reconcile any different grant
         // through the established track_change contract before loading video
         // (including burned-in subtitles). Only this plan's inventory supplies

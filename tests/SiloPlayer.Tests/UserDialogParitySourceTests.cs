@@ -163,7 +163,10 @@ public sealed class UserDialogParitySourceTests
         Assert.Contains("_loadingDownloadedSubtitles = false", source);
         Assert.Contains("Text = \"No subtitles available.\"", source);
         Assert.Contains("SelectedProfile?.Language", source);
-        Assert.Contains("ProfileLanguage: _authService.SelectedProfile?.Language", player);
+        var selector = ReadRepoFile("src", "SiloPlayer.Core", "Services", "SubtitleAutoSelect.cs");
+        Assert.Contains("var defaults = _initialSubtitleProfile ?? _authService.SelectedProfile;", player);
+        Assert.Contains("return SubtitleAutoSelect.ForPlayback(watchDetail, version, session, defaults,", player);
+        Assert.Contains("preferred, audioLanguage, profile?.Language, showForced,", selector);
     }
 
     [Fact]

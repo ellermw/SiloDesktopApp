@@ -59,24 +59,37 @@ internal static class Oct24TrackChoicesNativeFixture
             Call(page, "BuildAudioTracksFlyout", version);
             var flyout = (Flyout)page.FindName("AudioTracksFlyout");
             var panel = (StackPanel)page.FindName("AudioTracksFlyoutContent");
+            var subtitleSummary = (TextBlock)page.FindName("SubtitlesSummary");
+            detail.EffectiveSubtitleLanguage = "nl";
+            detail.EffectiveSubtitleFallbackLanguage = "en";
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(subtitleSummary.Text.Contains("Off"), "English audio did not suppress the English fallback.");
             flyout.ShowAt((FrameworkElement)page.FindName("AudioTracksButton")); await Task.Delay(60);
             Invoke(panel.Children.OfType<Button>().ElementAt(2));
             await Until(() => wire.Audio.Count == 1 && Get<int?>(page, "_selectedAudioTrackIndex") == 1);
+            Require(subtitleSummary.Text.Contains("English"), "Japanese audio did not reveal the English fallback.");
             Call(page, "BuildAudioTracksFlyout", version);
             Require(Get<int?>(page, "_selectedAudioTrackIndex") == 1, "Same-file repaint erased the explicit audio choice.");
-            Call(page, "BuildAudioTracksFlyout", otherVersion);
-            Require(Get<int?>(page, "_selectedAudioTrackIndex") == null, "Different-file repaint retained an invalid audio index.");
-            Call(page, "BuildAudioTracksFlyout", version);
             var put = wire.Audio[0]; Require(put.Method == HttpMethod.Put && put.Body!.Value.GetProperty("track_signature").GetProperty("embedded_title").GetString() == "Original", "Actual detail audio click did not save the selected signature.");
             flyout.ShowAt((FrameworkElement)page.FindName("AudioTracksButton")); await Task.Delay(60);
             Invoke(panel.Children.OfType<Button>().First());
             await Until(() => wire.Audio.Count == 2 && Get<int?>(page, "_selectedAudioTrackIndex") == null);
+            Require(subtitleSummary.Text.Contains("Off"), "Returning to English audio left a stale fallback.");
             Require(wire.Audio[1].Method == HttpMethod.Delete && ((TextBlock)page.FindName("AudioTracksSummary")).Text.StartsWith("Auto:", StringComparison.Ordinal), "Actual Auto audio click did not delete the saved preference.");
             wire.FailNext = true;
             flyout.ShowAt((FrameworkElement)page.FindName("AudioTracksButton")); await Task.Delay(60);
             Invoke(panel.Children.OfType<Button>().ElementAt(2));
             await Until(() => wire.Audio.Count == 3 && Get<int?>(page, "_selectedAudioTrackIndex") == null);
             Require(((TextBlock)page.FindName("AudioTracksSummary")).Text.StartsWith("Auto:", StringComparison.Ordinal), "Failed native audio write left an unsaved selection visible.");
+            Require(subtitleSummary.Text.Contains("Off"), "Failed audio write did not roll the fallback preview back.");
+            flyout.ShowAt((FrameworkElement)page.FindName("AudioTracksButton")); await Task.Delay(60);
+            Invoke(panel.Children.OfType<Button>().ElementAt(2));
+            await Until(() => wire.Audio.Count == 4 && Get<int?>(page, "_selectedAudioTrackIndex") == 1);
+            Call(page, "BuildAudioTracksFlyout", otherVersion);
+            Require(Get<int?>(page, "_selectedAudioTrackIndex") == null, "Different-file repaint retained an invalid audio index.");
+            Call(page, "BuildAudioTracksFlyout", version);
+            detail.EffectiveSubtitleLanguage = "es";
+            detail.EffectiveSubtitleFallbackLanguage = null;
 
             var automatic = (VersionSubtitleTrack?)Call(page, "ResolveAutoSubtitle", version.SubtitleTracks);
             Require(automatic?.Language == "spa", "Native Auto preview compared English profile/audio instead of Spanish subtitle preference.");
@@ -151,10 +164,12 @@ internal static class Oct24TrackChoicesNativeFixture
             page.ViewModel.Item = new SiloPlayer.Core.Models.Catalog.MediaItemDetail
             {
                 ContentId = "episode", Type = "movie", Versions = allFiles,
+                EffectiveSubtitleMode = "auto", EffectiveSubtitleLanguage = "nl", EffectiveSubtitleFallbackLanguage = "es",
                 UserData = new() { PositionSeconds = 42, DurationSeconds = 200 },
             };
             Set(page, "_watchDetail", null);
             Call(page, "ChooseDetailAuto", allFiles, variants, "");
+            Require(subtitleSummary.Text.Contains("Spanish"), "Pre-watch version choice ignored the catalog fallback.");
             Require(((MenuFlyout)page.FindName("VersionFlyout")).Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Play from Start"),
                 "Pre-watch Auto selection dropped the catalog resume action.");
             page.ViewModel.Item = new SiloPlayer.Core.Models.Catalog.MediaItemDetail { ContentId = "book", Type = "audiobook" };
@@ -311,6 +326,7 @@ internal static class Oct24TrackChoicesNativeFixture
     {
         var originalTracks = version.SubtitleTracks;
         var originalLanguage = detail.EffectiveSubtitleLanguage;
+        var originalFallback = detail.EffectiveSubtitleFallbackLanguage;
         var originalMode = detail.EffectiveSubtitleMode;
         var originalSignature = detail.EffectiveSubtitleTrackSignature;
         var originalIndex = detail.SavedSubtitleTrackIndex;
@@ -397,8 +413,15 @@ internal static class Oct24TrackChoicesNativeFixture
             await Until(() => Choices().Length == 4 && Choices()[3].IsLoaded);
             Require(Choices().Count(Checked) == 1 && Checked(Choices()[3]) && fresh.SavedSubtitleTrackIndex == 27,
                 "A fresh watch detail restored the first anonymous track instead of the saved second one.");
+            fresh.EffectiveSubtitleFallbackLanguage = "de";
+            fresh.PreparedLibraryId = 7;
+            fresh.PreparedFileId = 42;
             Invoke(Choices()[0]);
-            await Until(() => invalidations.Count == 2 && fresh.EffectiveSubtitleTrackSignature == null && fresh.SavedSubtitleTrackIndex == null);
+            await Until(() => invalidations.Count == 2 && fresh.EffectiveSubtitleTrackSignature == null && fresh.SavedSubtitleTrackIndex == null && fresh.EffectiveSubtitleLanguage == "nl");
+            Require(fresh.EffectiveSubtitleLanguage == "nl" && fresh.EffectiveSubtitleFallbackLanguage == "es" &&
+                fresh.EffectiveShowForcedSubtitles == false && wire.ResetQuery == "?library_id=7&file_id=42",
+                "Reset kept the deleted series languages or lost the original watch scope.");
+            Program.Log("PASS: Auto refreshes both inherited languages and forced visibility for the same library and file.");
             Require(invalidations.SequenceEqual(new[] { "series", "series" }), "Saving and resetting must retire the series prefetch.");
             await VerifyDelayedSubtitleWritesAsync(page, file, fresh, rows, wire);
             Set(page, "_watchDetail", detail);
@@ -439,9 +462,24 @@ internal static class Oct24TrackChoicesNativeFixture
                 "The first sidecar saved its absolute catalog position instead of external index zero.");
             Call(page, "RetirePrePlayTrackChoices");
             Call(page, "BuildSubtitlesPopoverFlyout", version, false);
-            version.SubtitleTracks = [new() { Index = 0, Language = "en", Codec = "srt" }];
-            var downloaded = new List<SubtitleEntry> { new() { Id = 12, Language = "en", Format = "srt", ReleaseName = "Downloaded captions" } };
+            var downloaded = new List<SubtitleEntry> { new() { Id = 12, Language = "es", Format = "srt" } };
             Set(page, "_downloadedSubtitles", downloaded);
+            detail.EffectiveSubtitleTrackSignature = null;
+            detail.EffectiveSubtitleMode = "auto";
+            detail.EffectiveSubtitleLanguage = "nl";
+            detail.EffectiveSubtitleFallbackLanguage = "es";
+            version.SubtitleTracks = [];
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(summary.Text.Contains("Spanish") && ReferenceEquals(Call(page, "ResolveAutoSubtitle", version.SubtitleTracks), downloaded[0]),
+                "Auto ignored a downloaded-only fallback.");
+            downloaded[0] = new() { Id = 13, Language = "nl", Format = "srt" };
+            version.SubtitleTracks = [new() { Index = 0, Language = "es", Codec = "srt" }];
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(summary.Text.Contains("Dutch") && ReferenceEquals(Call(page, "ResolveAutoSubtitle", version.SubtitleTracks), downloaded[0]),
+                "An embedded fallback beat a downloaded preferred track.");
+            downloaded[0] = new() { Id = 12, Language = "en", Format = "srt", ReleaseName = "Downloaded captions" };
+            version.SubtitleTracks = [new() { Index = 0, Language = "en", Codec = "srt" }];
+            detail.EffectiveSubtitleFallbackLanguage = originalFallback;
             detail.EffectiveSubtitleMode = "always";
             detail.EffectiveSubtitleLanguage = "en";
             detail.EffectiveSubtitleTrackSignature = new() { Source = "downloaded", Language = "en", Codec = "srt", Label = "Downloaded captions" };
@@ -461,6 +499,7 @@ internal static class Oct24TrackChoicesNativeFixture
             flyout.Content = content;
             version.SubtitleTracks = originalTracks;
             detail.EffectiveSubtitleLanguage = originalLanguage;
+            detail.EffectiveSubtitleFallbackLanguage = originalFallback;
             detail.EffectiveSubtitleMode = originalMode;
             detail.EffectiveSubtitleTrackSignature = originalSignature;
             detail.SavedSubtitleTrackIndex = originalIndex;
@@ -473,6 +512,22 @@ internal static class Oct24TrackChoicesNativeFixture
     {
         Button[] Choices() => rows.Children.OfType<Button>().ToArray();
         int? Selected() => Get<int?>(page, "_selectedSubtitleIndex");
+        void RefreshDetail(WatchDetailResponse snapshot)
+        {
+            detail = new WatchDetailResponse
+            {
+                ContentId = snapshot.ContentId, SeriesId = snapshot.SeriesId, Versions = [file],
+                PreparedLibraryId = snapshot.PreparedLibraryId, PreparedFileId = snapshot.PreparedFileId,
+                EffectiveSubtitleMode = snapshot.EffectiveSubtitleMode,
+                EffectiveSubtitleLanguage = snapshot.EffectiveSubtitleLanguage,
+                EffectiveSubtitleFallbackLanguage = snapshot.EffectiveSubtitleFallbackLanguage,
+                EffectiveShowForcedSubtitles = snapshot.EffectiveShowForcedSubtitles,
+                EffectiveSubtitleTrackSignature = snapshot.EffectiveSubtitleTrackSignature,
+                SavedSubtitleTrackIndex = snapshot.SavedSubtitleTrackIndex,
+            };
+            Set(page, "_watchDetail", detail);
+            Call(page, "BuildSubtitlesPopoverFlyout", file, false);
+        }
         async Task<TaskCompletionSource> HoldAsync(int button)
         {
             await Until(() => Choices()[button].IsLoaded);
@@ -522,9 +577,50 @@ internal static class Oct24TrackChoicesNativeFixture
 
         var refresh = await HoldAsync(2);
         Set(page, "_downloadedSubtitles", new List<SubtitleEntry> { new() { Id = 901, Language = "es", Format = "srt" } });
-        Call(page, "BuildSubtitlesPopoverFlyout", file, false);
+        RefreshDetail(detail);
         await FinishAsync(refresh);
         Require(Choices().Length == 5 && Selected() == 0, "A delayed PUT discarded the new same-file inventory.");
+        Require(detail.SavedSubtitleTrackIndex == 16 && detail.EffectiveSubtitleTrackSignature != null,
+            "A delayed PUT did not update the replacement watch detail.");
+
+        wire.FailNext = true;
+        var failed = await HoldAsync(3);
+        RefreshDetail(detail);
+        await FinishAsync(failed);
+        Require(Selected() == 0 && detail.SavedSubtitleTrackIndex == 16,
+            "A failed PUT after a detail refresh did not restore the last acknowledged track.");
+
+        var resetRead = wire.HeldResetRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayedReset = await HoldAsync(0);
+        var beforeReset = detail;
+        RefreshDetail(beforeReset);
+        await FinishAsync(delayedReset);
+        await Until(() => wire.HeldResetRead == null);
+        Require(detail.EffectiveSubtitleTrackSignature == null && detail.SavedSubtitleTrackIndex == null,
+            "A delayed DELETE left the override on the replacement watch detail.");
+        RefreshDetail(beforeReset);
+        resetRead.SetResult();
+        await Until(() => detail.EffectiveSubtitleFallbackLanguage == "es");
+        Require(detail.EffectiveSubtitleTrackSignature == null && detail.SavedSubtitleTrackIndex == null &&
+            detail.EffectiveSubtitleLanguage == "nl" && Selected() == null,
+            "A refresh during the inherited read restored the deleted track or lost the defaults.");
+        await Until(() => Choices()[2].IsLoaded);
+        Invoke(Choices()[2]);
+        await Until(() => detail.SavedSubtitleTrackIndex == 16);
+
+        var heldRead = wire.HeldResetRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Until(() => Choices()[0].IsLoaded);
+        Invoke(Choices()[0]);
+        await Until(() => wire.HeldResetRead == null && Choices()[2].IsLoaded);
+        try
+        {
+            Require(detail.EffectiveSubtitleTrackSignature == null && detail.SavedSubtitleTrackIndex == null,
+                "DELETE left the deleted track active during the inherited settings read.");
+            var before = wire.Subtitles.Count;
+            Invoke(Choices()[2]);
+            await Until(() => wire.Subtitles.Count == before + 1 && detail.SavedSubtitleTrackIndex == 16);
+        }
+        finally { heldRead.TrySetResult(); }
 
         var stale = await HoldAsync(3);
         var other = new FileVersion { FileId = 43, SubtitleTracks = [new() { Language = "fr", Codec = "ass" }] };
@@ -533,14 +629,28 @@ internal static class Oct24TrackChoicesNativeFixture
         await FinishAsync(stale);
         Require(Choices().Length == 3 && Selected() == null && detail.SavedSubtitleTrackIndex == 16,
             "A delayed PUT restored another file's rows or choice.");
+
+        var versionRead = wire.HeldResetRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Until(() => Choices()[0].IsLoaded);
+        Invoke(Choices()[0]);
+        await Until(() => wire.HeldResetRead == null);
+        var next = new FileVersion { FileId = 44, SubtitleTracks = [new() { Language = "es", Codec = "srt" }] };
+        Set(page, "_selectedVersion", next);
+        Call(page, "BuildSubtitlesPopoverFlyout", next, false);
+        versionRead.SetResult();
+        await Until(() => detail.EffectiveSubtitleFallbackLanguage == "es");
+        Require(wire.ResetQuery == "?library_id=7&file_id=44" && detail.EffectiveSubtitleTrackSignature == null &&
+            ((TextBlock)page.FindName("SubtitlesSummary")).Text.Contains("Spanish"),
+            "A version switch during reset retained the deleted override or lost the new file's fallback.");
     }
 
     private static async Task CaptureSubtitleAutoAsync(StackPanel parent, ItemDetailPage page, FileVersion version, WatchDetailResponse detail)
     {
         var originalTracks = version.SubtitleTracks;
         var originalLanguage = detail.EffectiveSubtitleLanguage;
+        var originalFallback = detail.EffectiveSubtitleFallbackLanguage;
         var flyout = (Flyout)page.FindName("SubtitlesPopoverFlyout");
-        var content = (UIElement)flyout.Content;
+        var content = (FrameworkElement)flyout.Content;
         var surface = new Border
         {
             Height = 320, Padding = new Thickness(8),
@@ -564,7 +674,19 @@ internal static class Oct24TrackChoicesNativeFixture
                 parent.UpdateLayout();
                 await Task.Delay(200);
                 await MediaParityNativeFixture.CaptureAsync(surface, $"subtitle-auto-forced-{width}.png");
+                var bounds = (content.ActualWidth, content.ActualHeight);
+                detail.EffectiveSubtitleFallbackLanguage = "es-MX";
+                Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+                await Until(() => ((TextBlock)page.FindName("SubtitlesSummary")).Text.Contains("Spanish", StringComparison.Ordinal)
+                    && content.IsLoaded && content.ActualHeight > 0);
+                Require(((VersionSubtitleTrack?)Call(page, "ResolveAutoSubtitle", version.SubtitleTracks))?.Index == 1,
+                    "Auto preview missed the full Spanish fallback after the German preference was unavailable.");
+                await MediaParityNativeFixture.CaptureAsync(surface, $"subtitle-auto-fallback-{width}.png");
+                Require(bounds == (content.ActualWidth, content.ActualHeight), "Fallback selection resized the subtitle popover.");
+                detail.EffectiveSubtitleFallbackLanguage = originalFallback;
+                Call(page, "BuildSubtitlesPopoverFlyout", version, false);
             }
+            Program.Log("PASS: Auto preview selects the regional fallback without resizing the popover at 1440 and 460.");
             Program.Log("PASS: native Auto preview shows the selected forced audio-language track after a preferred-language miss.");
         }
         finally
@@ -574,6 +696,7 @@ internal static class Oct24TrackChoicesNativeFixture
             flyout.Content = content;
             version.SubtitleTracks = originalTracks;
             detail.EffectiveSubtitleLanguage = originalLanguage;
+            detail.EffectiveSubtitleFallbackLanguage = originalFallback;
             Call(page, "BuildSubtitlesPopoverFlyout", version, false);
         }
     }
@@ -701,6 +824,9 @@ internal static class Oct24TrackChoicesNativeFixture
         public List<(HttpMethod Method, JsonElement? Body)> Audio = [];
         public List<JsonElement> Subtitles = [];
         public TaskCompletionSource? HeldSubtitleWrite;
+        public TaskCompletionSource? HeldResetRead;
+        private bool _reset;
+        public string? ResetQuery;
         public bool FailNext, GlobalForced = true;
         public bool HasDownloadedSubtitle;
         public int InventoryReads;
@@ -727,6 +853,15 @@ internal static class Oct24TrackChoicesNativeFixture
                 Audio.Add((request.Method, body));
                 if (FailNext) { FailNext = false; return new(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":{\"code\":\"fixture_refused\",\"message\":\"Fixture refused\"}}") }; }
             }
+            if (path == "/api/v2/watch/episode" && request.Method == HttpMethod.Get && _reset)
+            {
+                ResetQuery = request.RequestUri.Query;
+                if (HeldResetRead is { } held) { HeldResetRead = null; await held.Task.WaitAsync(ct); }
+                return new(HttpStatusCode.OK) { Content = new StringContent("""
+                    {"content_id":"episode","series_id":"series","effective_subtitle_mode":"auto",
+                     "effective_subtitle_language":"nl","effective_subtitle_fallback_language":"es","effective_show_forced_subtitles":false}
+                    """) };
+            }
             if (path == "/api/v2/watch/episode" && request.Method == HttpMethod.Get)
                 return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
                 {
@@ -738,8 +873,11 @@ internal static class Oct24TrackChoicesNativeFixture
                 return new(HttpStatusCode.OK) { Content = new StringContent(Subtitles.Last().GetRawText()) };
             if (path.Contains("/subtitle-prefs/", StringComparison.Ordinal))
             {
+                var fail = FailNext;
+                FailNext = false;
                 if (HeldSubtitleWrite is { } held) { HeldSubtitleWrite = null; await held.Task.WaitAsync(ct); }
-                else if (FailNext) { FailNext = false; return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") }; }
+                if (fail) return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
+                _reset = request.Method == HttpMethod.Delete;
                 if (!body.HasValue) return new(HttpStatusCode.NoContent);
                 Subtitles.Add(body.Value);
                 if (body.Value.TryGetProperty("show_forced_subtitles", out var forced)) _forcedOverride = forced.GetBoolean();

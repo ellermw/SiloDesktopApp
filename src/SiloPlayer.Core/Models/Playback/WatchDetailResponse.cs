@@ -29,6 +29,7 @@ public class WatchDetailResponse
     [JsonPropertyName("air_date")]
     public string? AirDate { get; set; }
     public string? EffectiveSubtitleLanguage { get; set; }
+    public string? EffectiveSubtitleFallbackLanguage { get; set; }
     public string? EffectiveSubtitleMode { get; set; }
     public bool? EffectiveShowForcedSubtitles { get; set; }
     public SubtitleTrackSignature? EffectiveSubtitleTrackSignature { get; set; }

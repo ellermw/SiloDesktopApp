@@ -1139,6 +1139,31 @@ public sealed class PlaybackTrackIntentTests
         Assert.Equal(1, scope.Wire.Replans[^1].GetProperty("selected_tracks").GetProperty("subtitle").GetProperty("index").GetInt32());
     }
 
+    [Theory]
+    [InlineData(true, 1, 1)]
+    [InlineData(true, 0, 1)]
+    [InlineData(false, 1, 0)]
+    public async Task ReplacementReconsidersOnlyAutomaticFallback(bool automatic, int grant, int expected)
+    {
+        using var scope = new Fixture();
+        var watch = scope.Manager.WatchDetail!;
+        watch.EffectiveSubtitleMode = "auto";
+        watch.EffectiveSubtitleLanguage = "es";
+        watch.EffectiveSubtitleFallbackLanguage = "en";
+        scope.Wire.InitialAudioSelection = 1; // Japanese; only English captions on file 43.
+        var initial = await scope.Manager.StartSessionAsync(43);
+        var options = SubtitleAutoSelect.ForPlayback(watch, watch.Versions.Single(v => v.FileId == 43), initial, null, true);
+        var fallback = SubtitleAutoSelect.Resolve(options);
+        Assert.Equal(0, fallback);
+        scope.Manager.RecordLocalSubtitleSelection(fallback, isAutomatic: automatic);
+
+        scope.Wire.InitialSubtitleSelection = grant;
+        await scope.Manager.StartReplacementSessionAsync(42, 14);
+        Assert.Equal(expected, scope.Manager.SubtitleSelectionForLoad);
+        Assert.Equal(automatic, scope.Manager.IsSubtitleSelectionAutomatic);
+        Assert.Equal(grant == expected ? 0 : 1, scope.Wire.Replans.Count);
+    }
+
     [Fact]
     public async Task VersionSwitchPreservesExplicitOffAndNeverSavesAutomaticFallback()
     {
