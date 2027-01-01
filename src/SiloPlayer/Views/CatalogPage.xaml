@@ -82,13 +82,12 @@
                 <ComboBoxItem Content="Descending" Tag="desc"  loc:Localized.Content="web.catalog.sort.descending"/>
                 <ComboBoxItem Content="Ascending" Tag="asc" IsSelected="True"  loc:Localized.Content="web.catalog.sort.ascending"/>
             </ComboBox>
-            <Button Style="{StaticResource OutlineButtonStyle}" Click="OpenFilters_Click">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <FontIcon Glyph="&#xE71C;" FontSize="14" />
-                    <TextBlock Text="Filters"  loc:Localized.Text="web.catalog.filters.heading"/>
-                    <Border x:Name="FilterCountBadge" Visibility="Collapsed" MinWidth="18" Height="18"
-                            CornerRadius="9" Background="{StaticResource AccentBrush}">
-                        <TextBlock x:Name="FilterCountText" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Button Style="{StaticResource CatalogFiltersButtonStyle}" Click="OpenFilters_Click">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <ContentPresenter Content="Filters" ContentTemplate="{StaticResource CatalogFiltersIcon}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
+                    <TextBlock Text="Filters" FontSize="14" FontWeight="Medium" VerticalAlignment="Center" loc:Localized.Text="web.catalog.filters.open" />
+                    <Border x:Name="FilterCountBadge" Style="{StaticResource CatalogFilterCountStyle}" Visibility="Collapsed">
+                        <TextBlock x:Name="FilterCountText" Style="{StaticResource CatalogFilterNumberStyle}" />
                     </Border>
                 </StackPanel>
             </Button>

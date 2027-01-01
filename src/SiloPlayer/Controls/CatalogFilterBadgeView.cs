@@ -12,10 +12,13 @@ public static partial class CatalogFilterBadgeView
     public static Border Build(Func<string> label, Action remove)
     {
         var foreground = (Brush)Application.Current.Resources["SecondaryForegroundBrush"];
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        // Constrain only the label. The remove action must remain reachable even for a long translated value.
+        var content = new Grid { ColumnSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        content.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        content.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         content.Children.Add(new TextBlock
         {
-            Text = label(), FontFamily = new FontFamily("Outfit"), FontSize = 12,
+            FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1,
             FontWeight = Microsoft.UI.Text.FontWeights.Medium, LineHeight = 16,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             Foreground = foreground, VerticalAlignment = VerticalAlignment.Center,
@@ -28,22 +31,30 @@ public static partial class CatalogFilterBadgeView
         var button = new Button
         {
             Width = 16, Height = 16, MinWidth = 0, MinHeight = 0, Padding = new Thickness(2),
-            Margin = new Thickness(2, 0, 0, 0), CornerRadius = new CornerRadius(2),
+            Margin = new Thickness(2, 0, 0, 0), CornerRadius = new CornerRadius(8),
             Content = icon, BorderThickness = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.removeBadge", new Dictionary<string, object?> { ["filter"] = label() })));
-        MediaItemCardActions.BindText((TextBlock)content.Children[0], "Text", element => element.Text = label());
-        button.Click += (_, _) => remove();
-        button.PointerEntered += (_, _) => button.Background = (Brush)Application.Current.Resources["SurfaceHoverBrush"];
-        button.PointerExited += (_, _) => button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        Grid.SetColumn(button, 1);
         content.Children.Add(button);
-        return new Border
+        var badge = new Border
         {
-            Child = content, Tag = label(), Background = (Brush)Application.Current.Resources["SecondaryBackgroundBrush"],
+            Child = content, Background = (Brush)Application.Current.Resources["SecondaryBackgroundBrush"],
             Padding = new Thickness(8, 2, 4, 2), CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(2d / 3), BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             UseLayoutRounding = false, VerticalAlignment = VerticalAlignment.Center,
         };
+        MediaItemCardActions.BindText(badge, "Label", element =>
+        {
+            var value = label();
+            ((TextBlock)content.Children[0]).Text = value;
+            element.Tag = value;
+            AutomationProperties.SetName(button, SiloPlayer.Core.Localization.AppStrings.Get(
+                "web.catalog.filters.removeBadge", new Dictionary<string, object?> { ["filter"] = value }));
+        });
+        button.Click += (_, _) => remove();
+        button.PointerEntered += (_, _) => button.Background = (Brush)Application.Current.Resources["MutedBrush"];
+        button.PointerExited += (_, _) => button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        return badge;
     }
 }

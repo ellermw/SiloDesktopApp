@@ -22,13 +22,39 @@ public static class CatalogFilterBadges
         }
     }
 
-    public static int ActiveCount(QueryDefinition query, string? mediaScope = null) => GuidedQuerySupport.CanEdit(query, mediaScope)
-        ? Create(query, mediaScope).Count : query.Groups.Sum(group => group.Rules.Count);
+    public static int ActiveCount(QueryDefinition query, string? mediaScope = null)
+    {
+        Create(query, mediaScope, out var count);
+        return count;
+    }
 
-    public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope = null)
+    public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope = null) =>
+        Create(query, mediaScope, out _);
+
+    /// <summary>Display only applied rules, but remove them from the editor's original groups.</summary>
+    public static IReadOnlyList<Badge> CreatePopulated(QueryDefinition draft, string? mediaScope, out int count)
+    {
+        var applied = new QueryDefinition
+        {
+            Match = draft.Match, MediaScope = mediaScope, Groups = QueryEditing.PopulatedGroups(draft)
+        };
+        // PopulatedGroups copies the lists, not the rules. Keep unfinished rows in the draft.
+        return Create(applied, mediaScope, out count).Select(badge => badge with
+        {
+            Query = draft,
+            Group = draft.Groups.First(group => group.Rules.Contains(badge.Rules[0]))
+        }).ToList();
+    }
+
+    /// <summary>Compute the count from the same display pass. Opaque advanced rules count individually.</summary>
+    public static IReadOnlyList<Badge> Create(QueryDefinition query, string? mediaScope, out int count)
     {
         var badges = new List<Badge>();
-        if (!GuidedQuerySupport.CanEdit(query, mediaScope)) return badges;
+        if (!GuidedQuerySupport.CanEdit(query, mediaScope))
+        {
+            count = query.Groups.Sum(group => group.Rules.Count);
+            return badges;
+        }
         foreach (var group in query.Groups)
         {
             // Bounds in an OR group are independent alternatives, not a range.
@@ -54,6 +80,7 @@ public static class CatalogFilterBadges
                 badges.Add(new(Label(rule, mediaScope), group, [rule], query));
             }
         }
+        count = badges.Count;
         return badges;
     }
 
@@ -98,9 +125,13 @@ public static class CatalogFilterBadges
         return $"{field}: {op}{value}";
     }
 
-    private static string Language(string value)
+    public static string Language(string value)
     {
-        try { return CultureInfo.GetCultureInfo(value).EnglishName; }
+        try
+        {
+            var name = CultureInfo.GetCultureInfo(value).EnglishName;
+            return name.StartsWith("Unknown language", StringComparison.OrdinalIgnoreCase) ? value : name;
+        }
         catch (CultureNotFoundException) { return value; }
     }
 }

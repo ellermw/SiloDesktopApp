@@ -1026,7 +1026,7 @@ public sealed partial class CatalogPage : Page,
     {
         if (_initializing) return;
         if (ReferenceEquals(sender, TypeCombo))
-            QueryEditing.SetMediaScope(_catalogQuery, SelectedTag(TypeCombo) ?? _scope);
+            QueryEditing.SetMediaScope(_catalogQuery, QueryScope);
         if (ReferenceEquals(sender, LibraryCombo) || ReferenceEquals(sender, TypeCombo))
             _ = RefreshQueryScopeAsync();
         if (ReferenceEquals(sender, OrderCombo) && _source is "favorites" or "watchlist" or "history")
@@ -1273,7 +1273,7 @@ public sealed partial class CatalogPage : Page,
     private void OpenFilters_Click(object sender, RoutedEventArgs e)
     {
         _catalogQuery.Sort = new() { Field = SelectedTag(SortCombo) ?? "added_at", Order = SelectedTag(OrderCombo) ?? "desc" };
-        _queryFilters?.Load(_catalogQuery, SelectedTag(TypeCombo) ?? _scope, SelectedLibrary());
+        _queryFilters?.Load(_catalogQuery, QueryScope, SelectedLibrary());
         FiltersSheet.IsOpen = true;
     }
     private void CloseFilters_Click(object sender, RoutedEventArgs e) => FiltersSheet.IsOpen = false;
@@ -1464,7 +1464,7 @@ public sealed partial class CatalogPage : Page,
         if (_advancedMode)
         {
             var advancedCount = BuildAdvancedRules().Count;
-            FilterCountText.Text = advancedCount.ToString();
+            FilterCountText.Text = advancedCount.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture);
             FilterCountBadge.Visibility = advancedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
             return;
         }
@@ -1480,16 +1480,21 @@ public sealed partial class CatalogPage : Page,
         if (SelectedTag(AudioLanguageCombo) != null) count++;
         if (SelectedTag(MinimumRatingCombo) != null) count++;
         if (TextOrNull(YearFromBox) != null || TextOrNull(YearToBox) != null) count++;
-        if (TextOrNull(ActorBox) != null || TextOrNull(DirectorBox) != null || TextOrNull(WriterBox) != null || TextOrNull(ProducerBox) != null) count++;
+        if (TextOrNull(ActorBox) != null) count++;
+        if (TextOrNull(DirectorBox) != null) count++;
+        if (TextOrNull(WriterBox) != null) count++;
+        if (TextOrNull(ProducerBox) != null) count++;
         if (SelectedTag(StatusCombo) != null) count++;
         if (SelectedTag(WatchStatusCombo) != null) count++;
         if (SelectedTag(AddedInLastCombo) != null) count++;
         if (SelectedTag(ReleasedInLastCombo) != null) count++;
-        if (SelectedTag(AuthorCombo) != null || SelectedTag(NarratorCombo) != null || SelectedTag(SeriesCombo) != null) count++;
+        if (SelectedTag(AuthorCombo) != null) count++;
+        if (SelectedTag(NarratorCombo) != null) count++;
+        if (SelectedTag(SeriesCombo) != null) count++;
         if (FourKCheckBox.IsChecked == true) count++;
         if (HdrCheckBox.IsChecked == true) count++;
         if (DolbyVisionCheckBox.IsChecked == true) count++;
-        FilterCountText.Text = count.ToString();
+        FilterCountText.Text = count.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture);
         FilterCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     private int? SelectedLibrary() => _fixedLibraryId is > 0 ? _fixedLibraryId : (LibraryCombo.SelectedItem as ComboBoxItem)?.Tag as int?;

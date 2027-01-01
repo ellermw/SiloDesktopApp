@@ -6,6 +6,39 @@ namespace SiloPlayer.Tests;
 public sealed class CurrentFilterBadgeBehaviorTests
 {
     [Fact]
+    public void BlankEditorRowsNeitherCountNorHideRemovableBounds()
+    {
+        var blank = new QueryRule { Field = "genre", Op = "is", Value = "" };
+        var query = new QueryDefinition { Groups = [new() { Rules = [blank] }] };
+        Assert.Empty(CatalogFilterBadges.CreatePopulated(query, "movie", out var count));
+        Assert.Equal(0, count);
+
+        query.Groups[0].Rules.Add(new() { Field = "year", Op = "gte", Value = 2000 });
+        query.Groups[0].Rules.Add(new() { Field = "year", Op = "lte", Value = 2009 });
+        var range = Assert.Single(CatalogFilterBadges.CreatePopulated(query, "movie", out count));
+        Assert.Equal(1, count);
+        range.Remove();
+        Assert.Same(blank, Assert.Single(Assert.Single(query.Groups).Rules));
+        Assert.Empty(QueryEditing.PopulatedGroups(query));
+    }
+
+    [Fact]
+    public void OneDisplayPassCountsCombinedBoundsAndOpaqueRules()
+    {
+        var query = new QueryDefinition { Groups = [new() { Rules = [
+            new() { Field = "year", Op = "gte", Value = 1980 },
+            new() { Field = "year", Op = "lte", Value = 1999 },
+            new() { Field = "genre", Op = "is", Value = "Crime" }
+        ] }] };
+        var badges = CatalogFilterBadges.Create(query, "movie", out var count);
+        Assert.Equal(2, count);
+        Assert.Equal(count, badges.Count);
+        query.Groups[0].Rules.Add(new() { Field = "unknown", Op = "fixture", Value = "opaque" });
+        Assert.Empty(CatalogFilterBadges.Create(query, "movie", out count));
+        Assert.Equal(4, count);
+    }
+
+    [Fact]
     public void ComplexRulesHaveNoMisleadingGuidedBadges()
     {
         var query = new QueryDefinition { Groups = [new() { Rules = [new() { Field = "genre", Op = "is_not", Value = "Crime" }, new() { Field = "fixture_unknown", Op = "fixture_op", Value = "Retain me" }] }] };

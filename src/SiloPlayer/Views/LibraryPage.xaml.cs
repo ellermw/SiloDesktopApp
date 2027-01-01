@@ -51,6 +51,7 @@ public sealed partial class LibraryPage : Page,
         public string Tab { get; set; } = "Recommended";
         public string Axis { get; set; } = "books";
         public string Match { get; set; } = "all";
+        public bool UseAdvancedRules { get; set; }
         public List<QueryGroup> QueryGroups { get; set; } = [];
         public string Sort { get; set; } = "title";
         public string Order { get; set; } = "asc";
@@ -574,7 +575,7 @@ public sealed partial class LibraryPage : Page,
                 state.Genres = [requestedGenre];
                 foreach (var group in state.QueryGroups) group.Rules.RemoveAll(rule => rule.Field == "genre");
                 state.QueryGroups.RemoveAll(group => group.Rules.Count == 0);
-                if (state.QueryGroups.Count > 0 || temporaryGenreView)
+                if (state.UseAdvancedRules || state.QueryGroups.Count > 0 || temporaryGenreView)
                     state.QueryGroups.Add(new() { Rules = [new() { Field = "genre", Op = "is", Value = requestedGenre }] });
             }
 
@@ -723,7 +724,7 @@ public sealed partial class LibraryPage : Page,
                 ViewModel.AdvancedGroups.Add(restoredGroup);
             }
             if (ViewModel.AdvancedGroups.Count == 0) ViewModel.AdvancedGroups.Add(new());
-            ViewModel.UseAdvancedRules = state.QueryGroups.Any(group => group.Rules.Count > 0);
+            ViewModel.UseAdvancedRules = state.UseAdvancedRules || state.QueryGroups.Any(group => group.Rules.Count > 0);
             ViewModel.AdvancedRulesMatch = state.Match;
             if (retainedQueryScope != ViewModel.CatalogQueryScopeKey())
             {
@@ -1289,6 +1290,7 @@ public sealed partial class LibraryPage : Page,
         {
             Tab = tab,
             Axis = _currentAudiobookAxis,
+            UseAdvancedRules = ViewModel.UseAdvancedRules,
             Match = ViewModel.UseAdvancedRules ? ViewModel.AdvancedRulesMatch : "all",
             QueryGroups = ViewModel.UseAdvancedRules ? ViewModel.AdvancedGroups.Select(group => new QueryGroup { Match = group.Match, AdditionalProperties = group.AdditionalProperties, Rules = group.Rules.ToList() }).ToList() : [],
             Sort = ViewModel.SelectedSort ?? "title",
@@ -1678,6 +1680,7 @@ public sealed partial class LibraryPage : Page,
         {
             ViewModel.SeedAdvancedRulesFromGuided();
             ViewModel.UseAdvancedRules = true;
+            UpdateActiveFilterBadges();
         }
         BuildAdvancedRulesPanel();
         GuidedFiltersScroll.Visibility = Visibility.Collapsed;
@@ -1794,6 +1797,8 @@ public sealed partial class LibraryPage : Page,
             foreach (var rule in group.Rules) editable.Rules.Add(rule);
             ViewModel.AdvancedGroups.Add(editable);
         }
+        // Replace callbacks over the previous draft before the debounced catalog read.
+        UpdateActiveFilterBadges();
     }
 
     private void SizeLibraryFilterSheet()
@@ -1862,16 +1867,27 @@ public sealed partial class LibraryPage : Page,
         if (_suppressFilterEvents) return;
         if (MediaTypeComboBox.SelectedItem is ComboBoxItem item && item.Tag is string type)
         {
-            ViewModel.SelectedType = string.IsNullOrEmpty(type) ? null : type;
+            SetLibraryType(type);
             RefreshSharedLibraryScope();
-            _suppressFilterEvents = true;
+            await ApplyPendingFiltersAsync();
+        }
+    }
+
+    private void SetLibraryType(string? type)
+    {
+        var previous = _suppressFilterEvents;
+        _suppressFilterEvents = true;
+        try
+        {
+            ViewModel.SelectedType = string.IsNullOrEmpty(type) ? null : type;
+            MediaTypeComboBox.SelectedIndex = IndexOfMediaType(ViewModel.SelectedType);
             if (BrowseTypeComboBox.ItemsSource is IEnumerable<FilterOption> browseOptions)
-                BrowseTypeComboBox.SelectedItem = browseOptions.FirstOrDefault(option => option.Value == type)
+                BrowseTypeComboBox.SelectedItem = browseOptions.FirstOrDefault(option => option.Value == (type ?? ""))
                     ?? browseOptions.FirstOrDefault();
             if (ViewModel.Library is { } library)
             {
                 UpdateSortOptions(library.Type, ViewModel.SelectedSort, type);
-                if (SortComboBox.SelectedItem is SortOption sort)
+                if (SortComboBox.SelectedItem is SortOption sort && sort.Value != ViewModel.SelectedSort)
                 {
                     ViewModel.SelectedSort = sort.Value;
                     ViewModel.SelectedOrder = sort.DefaultOrder;
@@ -1879,12 +1895,8 @@ public sealed partial class LibraryPage : Page,
                     UpdateOrderButton();
                 }
             }
-            _suppressFilterEvents = false;
-            await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
-            await FillViewportAsync();
-            UpdateActiveFilterBadges();
-            SaveViewState(_currentTab); // B42
         }
+        finally { _suppressFilterEvents = previous; }
     }
 
     private async void GenreComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2380,26 +2392,9 @@ public sealed partial class LibraryPage : Page,
         if (_suppressFilterEvents || BrowseTypeComboBox.SelectedItem is not FilterOption option)
             return;
 
-        ViewModel.SelectedType = string.IsNullOrEmpty(option.Value) ? null : option.Value;
+        SetLibraryType(option.Value);
         RefreshSharedLibraryScope();
-        _suppressFilterEvents = true;
-        MediaTypeComboBox.SelectedIndex = IndexOfMediaType(ViewModel.SelectedType);
-        if (ViewModel.Library is { } library)
-        {
-            UpdateSortOptions(library.Type, ViewModel.SelectedSort, option.Value);
-            if (SortComboBox.SelectedItem is SortOption sort)
-            {
-                ViewModel.SelectedSort = sort.Value;
-                ViewModel.SelectedOrder = sort.DefaultOrder;
-                _orderAsc = sort.DefaultOrder == "asc";
-                UpdateOrderButton();
-            }
-        }
-        _suppressFilterEvents = false;
-        await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
-        await FillViewportAsync();
-        UpdateActiveFilterBadges();
-        SaveViewState(_currentTab);
+        await ApplyPendingFiltersAsync();
     }
 
     private async void AudiobookAxis_Click(object sender, RoutedEventArgs e)
@@ -5141,13 +5136,14 @@ public sealed partial class LibraryPage : Page,
 
         if (ViewModel.UseAdvancedRules)
         {
-            var query = BuildLibraryRuleDraft(); query.Groups = QueryEditing.PopulatedGroups(query);
-            foreach (var badge in CatalogFilterBadges.Create(query, query.MediaScope))
-                FilterBadgesPanel.Children.Add(CatalogFilterBadgeView.Build(badge, ViewModel.Library?.Type, async () =>
+            var query = BuildLibraryRuleDraft();
+            var badges = CatalogFilterBadges.CreatePopulated(query, query.MediaScope, out var count);
+            foreach (var badge in badges)
+                FilterBadgesPanel.Children.Add(CatalogFilterBadgeView.Build(badge, query.MediaScope, async () =>
                 {
+                    CancelPendingFilterEdits();
                     badge.Remove(); StoreLibraryRuleDraft(query); BuildAdvancedRulesPanel(); await ApplyAdvancedRulesAsync();
                 }));
-            var count = CatalogFilterBadges.ActiveCount(query, query.MediaScope);
             ActiveFiltersBar.Visibility = FilterBadgesPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             FilterCountText.Text = count.ToString(SiloPlayer.Core.Localization.AppStrings.FormatCulture); FilterCountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ClearAllFiltersButton.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -5164,7 +5160,7 @@ public sealed partial class LibraryPage : Page,
                     "episode" => SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.mediaType.episodes"),
                     _ => ViewModel.SelectedType
                 };
-                filters.Add((SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.typePlaceholder"), label, () => { ViewModel.SelectedType = null; MediaTypeComboBox.SelectedIndex = 0; }));
+                filters.Add((SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.typePlaceholder"), label, () => SetLibraryType(null)));
             }
             foreach (var selectedGenre in _selectedGenres.ToList())
             {
@@ -5184,19 +5180,28 @@ public sealed partial class LibraryPage : Page,
             if (!string.IsNullOrEmpty(ViewModel.SelectedCountry))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeCountry", new Dictionary<string, object?> { ["country"] = ViewModel.SelectedCountry }), () => { ViewModel.SelectedCountry = null; CountryComboBox.SelectedIndex = 0; }));
             if (!string.IsNullOrEmpty(ViewModel.SelectedResolution))
-                filters.Add(("Quality", ViewModel.SelectedResolution, () => { ViewModel.SelectedResolution = null; ResolutionComboBox.SelectedIndex = 0; }));
+                filters.Add((SiloPlayer.Core.Localization.AppStrings.Get("catalog.sort.resolution"), ViewModel.SelectedResolution, () => { ViewModel.SelectedResolution = null; ResolutionComboBox.SelectedIndex = 0; }));
             if (!string.IsNullOrEmpty(ViewModel.SelectedAudioLanguage))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeLanguage", new Dictionary<string, object?> { ["language"] = ViewModel.SelectedAudioLanguage }), () => { ViewModel.SelectedAudioLanguage = null; AudioLangComboBox.SelectedIndex = 0; }));
-            if (!string.IsNullOrEmpty(ViewModel.SelectedYearMin))
+            if (!string.IsNullOrEmpty(ViewModel.SelectedYearMin) && !string.IsNullOrEmpty(ViewModel.SelectedYearMax))
+            {
+                filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearRange",
+                    new Dictionary<string, object?> { ["from"] = ViewModel.SelectedYearMin, ["to"] = ViewModel.SelectedYearMax }), () =>
+                {
+                    ViewModel.SelectedYearMin = ViewModel.SelectedYearMax = null;
+                    YearMinBox.Text = YearMaxBox.Text = "";
+                }));
+            }
+            else if (!string.IsNullOrEmpty(ViewModel.SelectedYearMin))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearFrom", new Dictionary<string, object?> { ["year"] = ViewModel.SelectedYearMin }), () => { ViewModel.SelectedYearMin = null; YearMinBox.Text = ""; }));
-            if (!string.IsNullOrEmpty(ViewModel.SelectedYearMax))
+            else if (!string.IsNullOrEmpty(ViewModel.SelectedYearMax))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeYearTo", new Dictionary<string, object?> { ["year"] = ViewModel.SelectedYearMax }), () => { ViewModel.SelectedYearMax = null; YearMaxBox.Text = ""; }));
             if (!string.IsNullOrEmpty(ViewModel.SelectedMinimumRating))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeMinImdb", new Dictionary<string, object?> { ["rating"] = ViewModel.SelectedMinimumRating }), () => { ViewModel.SelectedMinimumRating = null; MinimumRatingBox.Text = ""; }));
             foreach (var selectedLanguage in _selectedOriginalLanguages.ToList())
             {
                 var capturedLanguage = selectedLanguage;
-                filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeLanguage", new Dictionary<string, object?> { ["language"] = capturedLanguage }), () =>
+                filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeLanguage", new Dictionary<string, object?> { ["language"] = CatalogFilterBadgeView.LanguageName(capturedLanguage) }), () =>
                 {
                     _selectedOriginalLanguages.Remove(capturedLanguage);
                     ViewModel.SelectedOriginalLanguages = _selectedOriginalLanguages.ToList();
@@ -5237,11 +5242,11 @@ public sealed partial class LibraryPage : Page,
             if (!string.IsNullOrEmpty(ViewModel.SelectedReleasedInLast))
                 filters.Add(("", SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeReleasedInLast", new Dictionary<string, object?> { ["span"] = ViewModel.SelectedReleasedInLast }), () => { ViewModel.SelectedReleasedInLast = null; ReleasedInLastBox.Text = ""; }));
             if (ViewModel.SelectedFourK)
-                filters.Add(("Quality", "4K", () => { ViewModel.SelectedFourK = false; FourKToggle.IsChecked = false; }));
+                filters.Add(("", "4K", () => { ViewModel.SelectedFourK = false; FourKToggle.IsChecked = false; }));
             if (ViewModel.SelectedHdr)
-                filters.Add(("Quality", "HDR", () => { ViewModel.SelectedHdr = false; HdrToggle.IsChecked = false; }));
+                filters.Add(("", "HDR", () => { ViewModel.SelectedHdr = false; HdrToggle.IsChecked = false; }));
             if (ViewModel.SelectedDolbyVision)
-                filters.Add(("Quality", "Dolby Vision", () => { ViewModel.SelectedDolbyVision = false; DolbyVisionToggle.IsChecked = false; }));
+                filters.Add(("", "DOVI", () => { ViewModel.SelectedDolbyVision = false; DolbyVisionToggle.IsChecked = false; }));
         }
 
         if (filters.Count == 0)
@@ -5264,70 +5269,32 @@ public sealed partial class LibraryPage : Page,
         }
     }
 
-    private Border CreateFilterBadge(string label, string value, Action clearAction)
-    {
-        var closeBtn = new Button
+    private Border CreateFilterBadge(string label, string value, Action clearAction) =>
+        CatalogFilterBadgeView.Build(string.IsNullOrEmpty(label) ? value : $"{label}: {value}", async () =>
         {
-            Style = (Style)Application.Current.Resources["GhostButtonStyle"],
-            Padding = new Thickness(2),
-            MinWidth = 0,
-            MinHeight = 0,
-            Content = new FontIcon
-            {
-                Glyph = "\uE711",
-                FontSize = 10,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SecondaryTextBrush"]
-            }
-        };
-        closeBtn.Click += async (_, _) =>
-        {
+            MarkLibraryStateEdited();
+            var previous = _suppressFilterEvents;
             _suppressFilterEvents = true;
-            clearAction();
-            _suppressFilterEvents = false;
+            try { clearAction(); }
+            finally { _suppressFilterEvents = previous; }
             SaveViewState(_currentTab);
+            UpdateActiveFilterBadges();
             await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
             await FillViewportAsync();
-            UpdateActiveFilterBadges();
-        };
-
-        var content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = string.IsNullOrEmpty(label) ? value : $"{label}: {value}",
-                    FontSize = 12,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
-                    VerticalAlignment = VerticalAlignment.Center
-                },
-                closeBtn
-            }
-        };
-
-        return new Border
-        {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBrush"],
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(10, 4, 6, 4),
-            Child = content
-        };
-    }
+        });
 
     private async void ClearAllFilters_Click(object sender, RoutedEventArgs e)
     {
         MarkLibraryStateEdited();
+        CancelPendingFilterEdits();
         _suppressFilterEvents = true;
         if (ViewModel.UseAdvancedRules)
         {
             ViewModel.AdvancedGroups.Clear();
             ViewModel.AdvancedRulesMatch = "all";
             AdvancedMatchComboBox.SelectedIndex = 0;
-            BuildAdvancedRulesPanel();
         }
-        ViewModel.SelectedType = null;
+        if (ViewModel.SelectedType != null) SetLibraryType(null);
         ViewModel.SelectedGenre = null;
         ViewModel.SelectedGenres = [];
         _selectedGenres.Clear();
@@ -5357,7 +5324,6 @@ public sealed partial class LibraryPage : Page,
         ViewModel.SelectedFourK = false;
         ViewModel.SelectedHdr = false;
         ViewModel.SelectedDolbyVision = false;
-        MediaTypeComboBox.SelectedIndex = 0;
         GenreComboBox.SelectedIndex = 0;
         ContentRatingComboBox.SelectedIndex = 0;
         StudioComboBox.SelectedIndex = 0;
@@ -5387,10 +5353,7 @@ public sealed partial class LibraryPage : Page,
         if (ViewModel.UseAdvancedRules) BuildAdvancedRulesPanel();
         _suppressFilterEvents = false;
 
-        ActiveFiltersBar.Visibility = Visibility.Collapsed;
-        FilterCountBadge.Visibility = Visibility.Collapsed;
-        FilterCountText.Text = "";
-
+        UpdateActiveFilterBadges();
         SaveViewState(_currentTab);
         await ViewModel.ApplyFilterCommand.ExecuteAsync(null);
         await FillViewportAsync();

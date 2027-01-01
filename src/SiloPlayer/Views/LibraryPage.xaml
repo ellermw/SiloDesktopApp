@@ -224,21 +224,12 @@
                 x:Name="OpenFiltersButton"
                 Grid.Row="1"
                 Grid.Column="3"
-                Style="{StaticResource OutlineButtonStyle}"
-                Height="36"
-                MinWidth="0"
-                Padding="12,0"
-                Click="OpenFilters_Click">
+                Style="{StaticResource CatalogFiltersButtonStyle}" Click="OpenFilters_Click">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <FontIcon Glyph="&#xE71C;" FontSize="14" />
-                    <TextBlock Text="Filters" FontSize="13"  loc:Localized.Text="web.catalog.filters.heading"/>
-                    <Border x:Name="FilterCountBadge"
-                            MinWidth="18" Height="18" Padding="5,0"
-                            Background="{StaticResource AccentBrush}"
-                            CornerRadius="9" Visibility="Collapsed">
-                        <TextBlock x:Name="FilterCountText" FontSize="10" FontWeight="Bold"
-                                   Foreground="White" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" />
+                    <ContentPresenter Content="Filters" ContentTemplate="{StaticResource CatalogFiltersIcon}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
+                    <TextBlock Text="Filters" FontSize="14" FontWeight="Medium" VerticalAlignment="Center" loc:Localized.Text="web.catalog.filters.open" />
+                    <Border x:Name="FilterCountBadge" Style="{StaticResource CatalogFilterCountStyle}" Visibility="Collapsed">
+                        <TextBlock x:Name="FilterCountText" Style="{StaticResource CatalogFilterNumberStyle}" />
                     </Border>
                 </StackPanel>
             </Button>
@@ -293,11 +284,11 @@
         <controls:WrapPanel
             x:Name="ActiveFiltersBar"
             Grid.Row="2"
-            HorizontalSpacing="6"
-            VerticalSpacing="6"
+            HorizontalSpacing="8"
+            VerticalSpacing="8"
             Margin="48,0,48,12"
             Visibility="Collapsed">
-            <controls:WrapPanel x:Name="FilterBadgesPanel" HorizontalSpacing="6" VerticalSpacing="6" />
+            <controls:WrapPanel x:Name="FilterBadgesPanel" HorizontalSpacing="8" VerticalSpacing="8" />
             <Button
                 x:Name="ClearAllFiltersButton"
                 Style="{StaticResource GhostButtonStyle}"

@@ -265,7 +265,8 @@ public sealed partial class LibraryPage
         Param("tab", state.Tab.ToLowerInvariant()); Param("sort", state.Sort); Param("order", state.Order); Param("match", state.Match);
         Param("type", state.Axis == "author" ? "authors" : state.Axis == "narrator" ? "narrators" : state.Axis != "books" ? state.Axis : state.MediaType);
         var groups = state.QueryGroups;
-        if (groups.Count == 0)
+        // After promotion an empty grouped draft means the user removed the last rule.
+        if (!state.UseAdvancedRules && groups.Count == 0)
         {
             var rules = new List<QueryRule>();
             void Rule(string field, object? value, string op = "is") { if (QueryRuleValues.HasValue(value)) rules.Add(new() { Field = field, Op = op, Value = value }); }

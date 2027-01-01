@@ -646,12 +646,12 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private void UpdateActiveFilterBadge()
     {
         ActiveFiltersPanel.Children.Clear();
-        foreach (var badge in SiloPlayer.Core.Services.CatalogFilterBadges.Create(_browseQuery, _mediaScope))
+        var badges = SiloPlayer.Core.Services.CatalogFilterBadges.Create(_browseQuery, _mediaScope, out var activeCount);
+        foreach (var badge in badges)
         {
-            var button = CatalogFilterBadgeView.Build(badge.Label, async () => { badge.Remove(); CollectionQueryFilters.Load(_browseQuery, _mediaScope, _currentArgs?.LibraryId); UpdateActiveFilterBadge(); await LoadFirstPageAsync(); });
+            var button = CatalogFilterBadgeView.Build(badge, _mediaScope, async () => { badge.Remove(); CollectionQueryFilters.Load(_browseQuery, _mediaScope, _currentArgs?.LibraryId); UpdateActiveFilterBadge(); await LoadFirstPageAsync(); });
             ActiveFiltersPanel.Children.Add(button);
         }
-        var activeCount = SiloPlayer.Core.Services.CatalogFilterBadges.ActiveCount(_browseQuery, _mediaScope);
         ActiveFilterCountText.Text = CollectionText.Number(activeCount);
         ActiveFilterCountBadge.Visibility = activeCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         ActiveFiltersPanel.Visibility = ActiveFiltersPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

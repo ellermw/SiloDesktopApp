@@ -194,24 +194,12 @@
                     <ComboBoxItem Content="Ascending" Tag="asc"  loc:Localized.Content="web.catalog.sort.ascending"/>
                 </ComboBox>
                 <Button x:Name="ResultFiltersButton"
-                        Style="{StaticResource OutlineButtonStyle}"
-                        Click="OpenResultFilters_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE71C;" FontSize="14" />
-                        <TextBlock Text="Filters"  loc:Localized.Text="web.catalog.filters.heading"/>
-                        <Border x:Name="ResultFiltersButtonCountBadge"
-                                Visibility="Collapsed"
-                                Padding="6,0"
-                                MinWidth="18"
-                                Height="18"
-                                CornerRadius="9"
-                                Background="{StaticResource AccentBrush}">
-                            <TextBlock x:Name="ResultFiltersButtonCount"
-                                       FontSize="10"
-                                       FontWeight="Bold"
-                                       Foreground="{StaticResource AccentForegroundBrush}"
-                                       HorizontalAlignment="Center"
-                                       VerticalAlignment="Center" />
+                        Style="{StaticResource CatalogFiltersButtonStyle}" Click="OpenResultFilters_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <ContentPresenter Content="Filters" ContentTemplate="{StaticResource CatalogFiltersIcon}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock Text="Filters" FontSize="14" FontWeight="Medium" VerticalAlignment="Center" loc:Localized.Text="web.catalog.filters.open" />
+                        <Border x:Name="ResultFiltersButtonCountBadge" Style="{StaticResource CatalogFilterCountStyle}" Visibility="Collapsed">
+                            <TextBlock x:Name="ResultFiltersButtonCount" Style="{StaticResource CatalogFilterNumberStyle}" />
                         </Border>
                     </StackPanel>
                 </Button>

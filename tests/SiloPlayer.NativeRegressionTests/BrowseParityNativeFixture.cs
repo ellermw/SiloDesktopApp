@@ -256,6 +256,11 @@ internal static class BrowseParityNativeFixture
                     throw new InvalidOperationException("Search chip visual fixture did not enter its actual queried surface.");
                 var chips = ChipRemoveButtons(panel);
                 AssertChipVisuals(panel);
+                if (panel is not WrapPanel { HorizontalSpacing: 8, VerticalSpacing: 8 })
+                    throw new InvalidOperationException("Search and collection badges must wrap at the WebUI spacing.");
+                var number = (TextBlock)page.FindName(page is SearchPage ? "ResultFiltersButtonCount" : "ActiveFilterCountText");
+                if (number.Text != "2" || number.FontSize != 10 || number.FontWeight.Weight != 500)
+                    throw new InvalidOperationException("The Filters count must use the small medium-weight WebUI badge.");
                 Program.Log($"{page.GetType().Name} active chips: {string.Join(";", chips.Select(button => button.Content))}.");
                 if (chips.Length != 2 || !chips.Any(button => AutomationProperties.GetName(button) == "Remove Year: 1980–1999"))
                     throw new InvalidOperationException("Search and collection browse must share readable, combined year chips with native removal actions.");
@@ -264,10 +269,53 @@ internal static class BrowseParityNativeFixture
                 await LayoutAsync(page, 460, 800);
                 if (query.Groups[0].Rules.Count != 1 || query.Groups[0].Rules[0].Field != "genre" || panel.Children.Count != 1)
                     throw new InvalidOperationException("Native search/collection year removal changed unrelated query refinement or did not update count.");
+                if (page is SearchPage)
+                {
+                    query.Groups[0].Rules = [new() { Field = "watched", Op = "is", Value = true },
+                        new() { Field = "narrator", Op = "is", Value = "Reader" }];
+                    foreach (var type in new[] { "audiobook", "ebook", "manga" })
+                    {
+                        await search.ViewModel.SetMediaTypeAsync(type);
+                        await LayoutAsync(page, 460, 800);
+                        var expected = type == "audiobook" ? "2" : "1";
+                        if (number.Text != expected || !AutomationProperties.GetName((Button)page.FindName("ResultFiltersButton")).Contains($"({expected})") ||
+                            !Descendants<TextBlock>(panel).Any(text => text.Text == ProgressLabel(type)))
+                            throw new InvalidOperationException($"Search did not refresh progress and narrator badges for {type} with the sheet closed.");
+                    }
+                    search.ViewModel.CancelPendingSearch();
+                }
+                else
+                {
+                    query.Groups[0].Rules = [new() { Field = "original_language", Op = "is", Value = "bg" }];
+                    Invoke(collection, "UpdateActiveFilterBadge");
+                    await LayoutAsync(page, 460, 800);
+                    if (AutomationProperties.GetName(ChipRemoveButtons(panel).Single()) != "Remove Language: Bulgarian")
+                        throw new InvalidOperationException("An uncatalogued language code lost its readable remove label.");
+                    query.Groups[0].Rules[0].Value = "invalid!";
+                    for (var i = 0; i < 24; i++)
+                        query.Groups[0].Rules.Add(new() { Field = "genre", Op = "is", Value = $"Long collection genre {i} {new string('x', 80)}" });
+                    ((TextBlock)page.FindName("TitleText")).Text = string.Join(" ", Enumerable.Repeat("Long title", 80));
+                    Invoke(collection, "UpdateActiveFilterBadge");
+                    await LayoutAsync(page, 460, 800);
+                    var scroll = (ScrollViewer)page.FindName("ActiveFiltersScroll");
+                    if (scroll.ScrollableHeight <= 0 || ((ScrollViewer)page.FindName("ContentScroll")).ActualHeight <= 0 ||
+                        !ChipRemoveButtons(panel).Any(button => AutomationProperties.GetName(button) == "Remove Language: invalid!"))
+                        throw new InvalidOperationException("Wrapped badges must scroll independently of results and retain unknown language codes.");
+                    scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+                    await LayoutAsync(page, 460, 800);
+                    var last = ChipRemoveButtons(panel).Last();
+                    var origin = last.TransformToVisual(scroll).TransformPoint(new(0, 0));
+                    if (origin.Y < 0 || origin.Y + last.ActualHeight > scroll.ActualHeight + 1 || origin.X + last.ActualWidth > scroll.ActualWidth + 1)
+                        throw new InvalidOperationException("The final long filter's remove button is unreachable.");
+                }
             }
             finally { parent.Children.Remove(page); }
         }
     }
+
+    private static string ProgressLabel(string type) => SiloPlayer.Core.Localization.AppStrings.Get(
+        type == "audiobook" ? "web.catalog.filters.badgeListening" : "web.catalog.filters.badgeRead",
+        new Dictionary<string, object?> { ["status"] = "watched" });
 
     private static async Task CatalogChipRemovalAsync(StackPanel parent)
     {
@@ -278,6 +326,12 @@ internal static class BrowseParityNativeFixture
             try
             {
                 await LayoutAsync(page, 460, 800);
+                ((TextBox)page.FindName("ActorBox")).Text = "Actor";
+                ((TextBox)page.FindName("DirectorBox")).Text = "Director";
+                Invoke(page, "UpdateFilterCount");
+                if (((TextBlock)page.FindName("FilterCountText")).Text != "2")
+                    throw new InvalidOperationException("Each active person filter must count separately.");
+                ((TextBox)page.FindName("ActorBox")).Text = ((TextBox)page.FindName("DirectorBox")).Text = "";
                 Invoke(page, "InitializeQueryFilters", new CatalogFiltersResponse());
                 var query = Field<QueryDefinition>(page, "_catalogQuery"); query.Groups.Clear();
                 query.Groups.Add(new() { Rules = [new() { Field = "genre", Op = "is", Value = "Crime" }, new() { Field = "year", Op = "gte", Value = 1980 }, new() { Field = "year", Op = "lte", Value = 1999 }, new() { Field = "rating_imdb", Op = "gte", Value = 7 }] });
@@ -305,9 +359,55 @@ internal static class BrowseParityNativeFixture
                     throw new InvalidOperationException("Advanced OR year rules must stay intact and counted without Guided chips.");
                 Invoke(page, "ClearQueryFilters"); await LayoutAsync(page, 460, 800);
                 if (Field<WrapPanel>(page, "_queryChips").Children.Count != 0 || ((FrameworkElement)page.FindName("FilterCountBadge")).Visibility != Visibility.Collapsed) throw new InvalidOperationException("Catalog clear-all retained chips/count.");
+                if (source == "library") await CatalogScopeAsync(page);
             }
             finally { parent.Children.Remove(page); }
         }
+    }
+
+    private static async Task CatalogScopeAsync(CatalogPage page)
+    {
+        var type = (ComboBox)page.FindName("TypeCombo");
+        var library = (ComboBox)page.FindName("LibraryCombo");
+        library.Items.Add(new ComboBoxItem { Content = "All libraries" });
+        library.Items.Add(new ComboBoxItem { Content = "Fixture library", Tag = 11 });
+        library.SelectedIndex = 0;
+        Set(page, "_initializing", false);
+        var editor = Field<QueryFilterEditor>(page, "_queryFilters");
+        var panel = Field<WrapPanel>(page, "_queryChips");
+        var count = (TextBlock)page.FindName("FilterCountText");
+        type.SelectedItem = type.Items.OfType<ComboBoxItem>().Single(item => item.Tag as string == "audiobook");
+        await (Task)Invoke(page, "RefreshQueryScopeAsync")!;
+        Invoke(editor, "SetRule", "watched", "is", true);
+        Invoke(editor, "SetRule", "genre", "is", "Crime");
+        await LayoutAsync(page, 460, 800);
+        if (!Descendants<TextBlock>(panel).Any(text => text.Text == ProgressLabel("audiobook")))
+            throw new InvalidOperationException("Catalog progress ignored the selected audiobook type.");
+        var remove = ChipRemoveButtons(panel).Single(button => AutomationProperties.GetName(button) == "Remove Genre: Crime");
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(remove).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+        await LayoutAsync(page, 460, 800);
+        Invoke(page, "OpenFilters_Click", page, new RoutedEventArgs());
+        if (count.Text != "1" || !Field<QueryRulesEditor>(editor, "_advanced").Options["genre"].Contains("Drama"))
+            throw new InvalidOperationException("Removing a catalog badge discarded the selected scope's suggestions.");
+        Invoke(page, "ClearQueryFilters");
+        if (editor.Query.MediaScope != "audiobook" || Field<string>(editor, "_scope") != "audiobook")
+            throw new InvalidOperationException("Catalog Clear All changed media scope.");
+        Invoke(page, "CloseFilters_Click", page, new RoutedEventArgs());
+        library.SelectedIndex = 1;
+        await LayoutAsync(page, 460, 800);
+        if (count.Text != "1") throw new InvalidOperationException("Catalog did not count the selected library.");
+        var libraryRemove = ChipRemoveButtons(panel).Single();
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(libraryRemove).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+        await LayoutAsync(page, 460, 800);
+        if (library.SelectedIndex != 0 || panel.Children.Count != 0 || Field<int?>(editor, "_libraryId") != null)
+            throw new InvalidOperationException("Removing a library badge retained the library scope.");
+        library.SelectedIndex = 1;
+        Invoke(page, "ClearQueryFilters");
+        if (library.SelectedIndex != 0 || panel.Children.Count != 0) throw new InvalidOperationException("Clear All retained a selected library.");
+        Set(page, "_fixedLibraryId", 11);
+        Invoke(page, "ClearQueryFilters");
+        if (Field<int?>(editor, "_libraryId") != 11 || panel.Children.Count != 0) throw new InvalidOperationException("Clear All changed or counted a fixed library.");
+        Field<DispatcherTimer?>(page, "_debounce")?.Stop();
     }
 
     private static Button[] ChipRemoveButtons(Panel panel) => Descendants<Button>(panel)
@@ -323,8 +423,8 @@ internal static class BrowseParityNativeFixture
             if (Math.Abs(badge.ActualHeight - 21.333333) > 1)
                 throw new InvalidOperationException("Filter badge chrome must match the official 21.333px secondary badge, instead of a full-size action button.");
             var caption = Descendants<TextBlock>(badge).FirstOrDefault(text => text.Text.Contains(":", StringComparison.Ordinal));
-            if (caption == null || caption.FontSize != 12 || caption.LineHeight != 16 || caption.FontWeight.Weight != 500)
-                throw new InvalidOperationException("Filter badge caption must render at Outfit 12px/16px, weight 500.");
+            if (caption == null || !caption.FontFamily.Source.Contains("Plus Jakarta Sans", StringComparison.Ordinal) || caption.FontSize != 12 || caption.LineHeight != 16 || caption.FontWeight.Weight != 500)
+                throw new InvalidOperationException("Filter badge caption must render at Plus Jakarta Sans 12px/16px, weight 500.");
             var remove = ChipRemoveButtons(panel).Single(button => Descendants<Button>(badge).Contains(button) || ReferenceEquals(button, badge));
             if (remove.ActualWidth != 16 || remove.ActualHeight != 16)
                 throw new InvalidOperationException("Filter badge removal must have its own 16px hit target.");
@@ -413,6 +513,25 @@ internal static class BrowseParityNativeFixture
         if (page.ViewModel.MediaType != "series" || wire.SearchQueries.Count != 1 || !wire.SearchQueries[0].Contains("type=series"))
             throw new InvalidOperationException("Typed search must apply the whole-series route scope before its sole initial catalog query.");
         await LayoutAsync(page, 460, 800); await CaptureAsync(page, "browse-search-typed-series-narrow.png");
+        page.ViewModel.AdvancedQuery.Groups.Add(new() { Rules = [new() { Field = "year", Op = "gte", Value = 2000 }, new() { Field = "year", Op = "lte", Value = 2009 }] });
+        await page.ViewModel.SearchCommand.ExecuteAsync(null);
+        Invoke(page, "OpenResultFilters_Click", page, new RoutedEventArgs());
+        await LayoutAsync(page, 460, 800);
+        var editor = (QueryFilterEditor)page.FindName("SearchQueryFilters");
+        var numbers = Field<List<NumberBox>>(editor, "_guidedNumbers");
+        if (!numbers.Any(box => box.Value == 2000) || !wire.SearchQueries.Last().Contains("year"))
+            throw new InvalidOperationException("The Search fixture did not apply its year range.");
+        var beforeClear = wire.SearchQueries.Count;
+        Invoke(page, "ClearResultFilters_Click", page, new RoutedEventArgs());
+        await LayoutAsync(page, 460, 800);
+        if (!((SlideSheet)page.FindName("ResultFiltersSheet")).IsOpen || numbers.Count < 2 || numbers.Any(box => !double.IsNaN(box.Value)) ||
+            ((Panel)page.FindName("ActiveResultFiltersPanel")).Children.Count != 0 ||
+            new[] { "GuidedSearchFilters", "AdvancedSearchButton", "AdvancedSearchHost", "ResultFiltersButtonCountBadge" }
+                .Any(name => ((FrameworkElement)page.FindName(name)).Visibility != Visibility.Collapsed) ||
+            wire.SearchQueries.Count <= beforeClear || wire.SearchQueries.Last().Contains("year"))
+            throw new InvalidOperationException("Search Clear All did not reset the open editor, badges and request together.");
+        ((SlideSheet)page.FindName("ResultFiltersSheet")).IsOpen = false;
+        await Task.Delay(250);
         page.ViewModel.Query = ""; ((TextBox)page.FindName("SearchBox")).Text = ""; Field<DispatcherTimer?>(page, "_searchDebounce")?.Stop(); Invoke(page, "UpdateResultsState");
         await CaptureAsync(page, "browse-search-empty-narrow.png");
         Invoke(page, "OpenResultFilters_Click", page, new RoutedEventArgs()); await LayoutAsync(page, 460, 800); await Task.Delay(250);
