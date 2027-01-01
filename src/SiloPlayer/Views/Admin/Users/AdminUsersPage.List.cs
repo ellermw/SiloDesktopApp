@@ -271,9 +271,16 @@ public sealed partial class AdminUsersPage
     private Button WireLink(Button button, Action open, bool enabled = true)
     {
         button.IsEnabled = enabled;
+        // Re-reading the same directory changes the load generation. A change
+        // of authority, however, retires even a link in an open flyout.
+        var epoch = _dataEpoch;
+        bool Current() => _activePage && epoch != null && _dataEpoch == epoch &&
+            _location.Segment(0) == null && CanPublish(_generation);
         button.Click += (_, _) =>
         {
-            if (_activePage && !_actionBusy && _location.Segment(0) == null && CanPublish(_generation)) open();
+            if (!enabled || _actionBusy || !Current()) return;
+            try { open(); }
+            catch (Exception error) { if (Current()) ShowError(error); }
         };
         return button;
     }
