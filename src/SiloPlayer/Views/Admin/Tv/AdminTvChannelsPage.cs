@@ -305,7 +305,7 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
         {
             // On the list still: it starts over there. Gone from it: its page opens on them.
             if (_active && ReferenceEquals(from, _controller)) from.StartOver(AdminTvChannelState.Shared);
-            else AdminShellPage.TryOpenHref("/admin/tv/channels?show=shared");
+            else AdminShellPage.TryOpenHref("/admin/live/channels?show=shared");
             return Task.CompletedTask;
         };
         switch (toast.Kind)
@@ -438,7 +438,7 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
             var links = new LogsWrapPanel { Spacing = 16, RowSpacing = 4 };
             foreach (var source in failing)
             {
-                var href = "/admin/tv/sources/" + Uri.EscapeDataString(source.Id);
+                var href = "/admin/live/sources/" + Uri.EscapeDataString(source.Id);
                 var name = AdminTvChannelsUi.Text(source.Name, medium: true);
                 name.TextReadingOrder = TextReadingOrder.DetectFromContent;
                 links.Children.Add(AdminTvChannelsUi.Link(name, "TvChannelsFailing_" + source.Id, CanOpen(href) ? () => Open(href) : null));

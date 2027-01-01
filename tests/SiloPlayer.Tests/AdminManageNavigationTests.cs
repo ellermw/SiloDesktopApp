@@ -26,7 +26,7 @@ public sealed class AdminManageNavigationTests
             "issues:/admin/issues", "issues:/admin/settings/issues",
             "users:/admin/users", "users:/admin/access-groups", "users:/admin/devices", "users:/admin/history-import",
             "playback:/admin/history", "playback:/admin/marker-history", "playback:/admin/nodes", "playback:/admin/settings/playback",
-            "tv:/admin/tv/channels", "tv:/admin/tv/sources", "tv:/admin/tv/collections", "tv:/admin/settings/live-tv",
+            "tv:/admin/live/channels", "tv:/admin/live/sources", "tv:/admin/live/collections", "tv:/admin/settings/live-tv",
             "downloads:/admin/downloads", "downloads:/admin/settings/downloads",
         ], topics.SelectMany(topic => topic.Leaves.Select(leaf => $"{topic.Id}:{leaf.Href}")));
         Assert.Equal(["monitor", "manage", "configure"], AdminRouteCatalog.Sections.Select(section => section.Id));
@@ -107,11 +107,11 @@ public sealed class AdminManageNavigationTests
         { "/admin/settings/library", AdminRoute.LibrarySettings, [], null },
         { "/admin/settings/logging", AdminRoute.LoggingSettings, [], null },
         { "/admin/logs?tab=ffmpeg", AdminRoute.ServerLog, [], "ffmpeg" },
-        { "/admin/tv/channels", AdminRoute.TvChannels, [], null },
-        { "/admin/tv/channels/new", AdminRoute.TvChannelEditor, ["new"], null },
-        { "/admin/tv/channels/42", AdminRoute.TvChannelEditor, ["42"], null },
-        { "/admin/tv/collections/7", AdminRoute.TvCollections, ["7"], null },
-        { "/admin/tv/guide-sources/3", AdminRoute.TvGuideSource, ["3"], null },
+        { "/admin/live/channels", AdminRoute.TvChannels, [], null },
+        { "/admin/live/channels/new", AdminRoute.TvChannelEditor, ["new"], null },
+        { "/admin/live/channels/42", AdminRoute.TvChannelEditor, ["42"], null },
+        { "/admin/live/collections/7", AdminRoute.TvCollections, ["7"], null },
+        { "/admin/live/guide-sources/3", AdminRoute.TvGuideSource, ["3"], null },
         { "/admin/settings/live-tv", AdminRoute.LiveTvSettings, [], null },
     };
 
@@ -129,6 +129,10 @@ public sealed class AdminManageNavigationTests
     }
 
     [Theory]
+    [InlineData("/admin/tv/channels/new", AdminRoute.TvChannelEditor, "/admin/live/channels/new")]
+    [InlineData("/admin/tv/sources?tab=guides", AdminRoute.TvSources, "/admin/live/sources?tab=guides")]
+    [InlineData("/admin/tv/collections/7", AdminRoute.TvCollections, "/admin/live/collections/7")]
+    [InlineData("/admin/tv/guide-sources/3", AdminRoute.TvGuideSource, "/admin/live/guide-sources/3")]
     [InlineData("/admin/home-rows?page=5", AdminRoute.HomeSections, "/admin/sections?page=5")]
     [InlineData("/admin/stats", AdminRoute.Dashboard, "/admin")]
     [InlineData("/admin/requests?tab=settings&user=4", AdminRoute.RequestSettings, "/admin/settings/requests")]

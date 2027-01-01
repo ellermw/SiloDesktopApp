@@ -295,7 +295,7 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
             Background = AdminTvChannelsUi.Clear,
         };
         AdminTvChannelsUi.SetTip(chip, name);
-        var href = "/admin/tv/collections/" + Uri.EscapeDataString(id);
+        var href = "/admin/live/collections/" + Uri.EscapeDataString(id);
         if (!host.CanOpen(href)) return chip;
         var link = AdminTvChannelsUi.Bare(chip, "TvChannelCollection_" + id, name, () => host.Open(href));
         link.CornerRadius = chip.CornerRadius;
@@ -347,7 +347,7 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
                 var href = warning.Target switch
                 {
                     AdminTvStatusTarget.Settings => "/admin/settings/live-tv",
-                    AdminTvStatusTarget.Source when channel.Live != null => "/admin/tv/sources/" + Uri.EscapeDataString(channel.Live.Source.Id),
+                    AdminTvStatusTarget.Source when channel.Live != null => "/admin/live/sources/" + Uri.EscapeDataString(channel.Live.Source.Id),
                     AdminTvStatusTarget.Channel => ChannelHref(channel),
                     _ => null,
                 };
@@ -360,7 +360,7 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
     }
 
     internal static string ChannelHref(AdminTvListChannel channel) => ChannelHref(channel.Id);
-    internal static string ChannelHref(string id) => "/admin/tv/channels/" + Uri.EscapeDataString(id);
+    internal static string ChannelHref(string id) => "/admin/live/channels/" + Uri.EscapeDataString(id);
 
     private void UpdateActions(AdminTvRowState state)
     {

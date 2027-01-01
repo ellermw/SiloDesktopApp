@@ -18,10 +18,10 @@ public sealed class AdminTvSourcesControllerTests
         bench.Server.Guides = [AdminTvSourcesServer.Guide()];
         bench.Server.Streams = AdminTvSourcesServer.Watching(1);
         var page = await bench.OpenAsync();
-        Assert.True(page.Sources![0] is { Name: "Harbour list", Badge: "Playlist source", Address: "https://example.test", AddressHidden: not null, Enabled: true, Href: "/admin/tv/sources/s1" });
+        Assert.True(page.Sources![0] is { Name: "Harbour list", Badge: "Playlist source", Address: "https://example.test", AddressHidden: not null, Enabled: true, Href: "/admin/live/sources/s1" });
         Assert.Equal("6 channels \u00B7 2 enabled \u00B7 4 with guide \u00B7 2 concurrent streams", page.Sources[0].Facts);
         Assert.True(page.Sources[1] is { Badge: "Tuner", AddressHidden: null, Enabled: false });
-        Assert.True(page.Guides![0] is { Badge: null, Href: "/admin/tv/guide-sources/g1", SwitchLabel: "Enable Harbour guide" });
+        Assert.True(page.Guides![0] is { Badge: null, Href: "/admin/live/guide-sources/g1", SwitchLabel: "Enable Harbour guide" });
         await UntilAsync(() => page.CountOf(AdminTvSourcesTab.Watching) == 1, "the count of streams");
         Assert.Equal((2, 1, null), (page.CountOf(AdminTvSourcesTab.Channels), page.CountOf(AdminTvSourcesTab.Guides), page.CountOf(AdminTvSourcesTab.Playback)));
         Assert.Null(page.SetupSteps);
@@ -43,7 +43,7 @@ public sealed class AdminTvSourcesControllerTests
         bench.Server.Guides = [AdminTvSourcesServer.Guide("g1", ("status", "held"), ("status_code", "expired"), ("held", AdminTvSourcesServer.Parse("""{"channels":1,"programs":2,"since":"2026-11-14T10:00:00Z"}""")))];
         var page = await bench.OpenAsync();
         Assert.Equal("Live sources are disabled. [Enable them in settings] so viewers can watch.", Words(page.ListOffNotice));
-        Assert.Equal([("Harbour list", "/admin/tv/sources/s1"), ("Harbour guide", "/admin/tv/guide-sources/g1")], page.HeldSources.Select(held => (held.Name, held.Href)));
+        Assert.Equal([("Harbour list", "/admin/live/sources/s1"), ("Harbour guide", "/admin/live/guide-sources/g1")], page.HeldSources.Select(held => (held.Name, held.Href)));
         Assert.NotNull(page.SetupSteps);
         // Nobody can be watching: nothing is asked.
         await RestAsync();
@@ -85,7 +85,7 @@ public sealed class AdminTvSourcesControllerTests
         // The lists are in before another switch is taken.
         Assert.True(page.Sources![0].Enabled);
         await UntilAsync(() => bench.Toasts.Count == 1, "the warning");
-        Assert.True(bench.Toasts[0] is { Kind: AdminTvSourcesToastKind.Warning, DurationMs: 15_000, ActionLabel: "Show them", ActionHref: "/admin/tv/channels?show=shared" });
+        Assert.True(bench.Toasts[0] is { Kind: AdminTvSourcesToastKind.Warning, DurationMs: 15_000, ActionLabel: "Show them", ActionHref: "/admin/live/channels?show=shared" });
         Assert.StartsWith("2 channels now share a number", bench.Toasts[0].Message);
     });
 
@@ -514,7 +514,7 @@ public sealed class AdminTvSourcesControllerTests
         var panel = page.Playback!;
         await UntilAsync(() => panel.Rows != null, "the channels");
         var row = panel.Rows![0];
-        Assert.True(row is { Channel: "4.1 News One", Source: "Harbour list", Stalls: "2 stalls (5 s total) over 1.5 h watched", Delay: 12, ChannelHref: "/admin/tv/channels/ch-1" });
+        Assert.True(row is { Channel: "4.1 News One", Source: "Harbour list", Stalls: "2 stalls (5 s total) over 1.5 h watched", Delay: 12, ChannelHref: "/admin/live/channels/ch-1" });
         Assert.StartsWith("3.3 s", row.Gap);
         Assert.Equal([null, 6, 10, 12, 15, 20, 30], row.Delays.Select(delay => delay.Seconds));
         Assert.Equal(["Automatic (about 8 s)", "6 seconds"], row.Delays.Take(2).Select(delay => delay.Text));

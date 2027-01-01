@@ -135,9 +135,9 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
 
         // General.
         _enabledRow = Row(T("settings.enable", ("label", Label)), T("settings.enableDescription", ("label", Label)), Slot(_enabled), _enabled);
-        _enabledRow.AddStatus(Links("settings.manage", ("channels", "/admin/tv/channels"), ("collections", "/admin/tv/collections")));
+        _enabledRow.AddStatus(Links("settings.manage", ("channels", "/admin/live/channels"), ("collections", "/admin/live/collections")));
         _liveRow = Row(T("settings.live"), T("settings.liveDescription"), Slot(_live), _live);
-        _liveRow.AddStatus(Links("settings.sources", ("sources", "/admin/tv/sources")));
+        _liveRow.AddStatus(Links("settings.sources", ("sources", "/admin/live/sources")));
         _sourceGroupsRow = Row(T("settings.showGroups"), T("settings.showGroupsDescription"), Slot(_sourceGroups), _sourceGroups);
         _general.Add(_enabledRow);
         _general.Add(_liveRow);
@@ -416,7 +416,7 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         _unratedCount = count;
         _unratedText.Inlines.Clear();
         AddInlines(_unratedText, AdminLiveTvSettingsText.Rich("access.settings.unrated", ("count", count), ("count_text", AdminText.FormatNumber(count))),
-            [("link", "/admin/tv/channels")]);
+            [("link", "/admin/live/channels")]);
     }
 
     private void RenderPreview(AdminLiveTvSettingsState state, string rule)

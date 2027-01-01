@@ -174,7 +174,7 @@ internal static partial class AdminTvChannelPageNativeFixture
 
             async Task OpenAsync(string id, bool drawn = true)
             {
-                await ShellAsync("/admin/tv/channels/" + id);
+                await ShellAsync("/admin/live/channels/" + id);
                 await PageAsync(id, drawn);
             }
 
@@ -239,7 +239,7 @@ internal static partial class AdminTvChannelPageNativeFixture
             await Step("opened from the list, and back to it", () => WithAsync(listed, async () =>
             {
                 Task ListAsync(string what) => Until(() => Inner().Content is AdminTvChannelsPage { IsLoaded: true, IsDrawn: true } list && Find<Button>(list, "TvChannelOpen_live-1") != null, what);
-                await ShellAsync("/admin/tv/channels");
+                await ShellAsync("/admin/live/channels");
                 await ListAsync("the list");
                 var held = server.Held["GET channels/live-1"] = new();
                 await Click(Find<Button>(Inner(), "TvChannelOpen_live-1"));
@@ -267,7 +267,7 @@ internal static partial class AdminTvChannelPageNativeFixture
 
             await Step("the guide match follows the channel rather than its cached row", () => WithAsync(listed, async () =>
             {
-                await ShellAsync("/admin/tv/channels");
+                await ShellAsync("/admin/live/channels");
                 await Until(() => Inner().Content is AdminTvChannelsPage { IsDrawn: true } list && Find<Button>(list, "TvChannelOpen_live-1") != null, "the list");
                 var held = server.Held["GET channels/live-1"] = new();
                 await Click(Find<Button>(Inner(), "TvChannelOpen_live-1"));
@@ -852,7 +852,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                         using var again = authority.Capture();
                         await availability.ProbeAsync(again);
                     }
-                    Check(availability.Current == false && !AdminShellPage.CanOpenHref("/admin/tv/channels/7") && !AdminShellPage.CanOpenHref("/admin/tv/channels/new"), "an older server has no page of a channel");
+                    Check(availability.Current == false && !AdminShellPage.CanOpenHref("/admin/live/channels/7") && !AdminShellPage.CanOpenHref("/admin/live/channels/new"), "an older server has no page of a channel");
                 }
                 finally { server.HasTv = true; }
             }));
@@ -862,7 +862,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await SizeAsync(420);
                 foreach (var id in new[] { "live-1", "7", "8" })
                 {
-                    await ShellAsync("/admin/tv/channels");
+                    await ShellAsync("/admin/live/channels");
                     await Until(() => Inner().Content is AdminTvChannelsPage { IsLoaded: true, IsDrawn: true } list && Find<Button>(list, "TvChannelOpen_" + id) != null, "the list");
                     var held = server.Held["GET channels/" + id] = new();
                     await Click(Find<Button>(Inner(), "TvChannelOpen_" + id));

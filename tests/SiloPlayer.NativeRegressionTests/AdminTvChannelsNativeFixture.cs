@@ -180,14 +180,14 @@ internal static partial class AdminTvChannelsNativeFixture
                 server.HasTv = false;
                 using (var lease = authority.Capture()) await alone.GetRequiredService<AdminTvAvailability>().ProbeAsync(lease);
                 Check(alone.GetRequiredService<AdminTvAvailability>().Current == false, "a server that answers 404 has no Live topic");
-                Check(!AdminShellPage.CanOpenHref("/admin/tv/channels"), "its Channels page does not open");
+                Check(!AdminShellPage.CanOpenHref("/admin/live/channels"), "its Channels page does not open");
                 server.HasTv = true;
                 typeof(AdminTvAvailability).GetField("_epoch", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(alone.GetRequiredService<AdminTvAvailability>(), -1L);
             });
             await Step("the page before the other Live pages exist", async () =>
             {
                 field.SetValue(null, alone);
-                await OpenAsync("/admin/tv/channels");
+                await OpenAsync("/admin/live/channels");
                 await Until(() => Texts(shell).Contains("Live"), "the topic in the sidebar");
                 Check(IsShown(Find<Button>(page, "TvChannelsAdd")) && !IsShown(Find<Button>(page, "TvChannelsGuidePreview")), "Add channels works locally; Guide preview still needs its page");
                 Check(Find<Button>(page, "TvChannelOpen_ch-1") == null && Find<Button>(page, "TvChannelCollection_c2") == null, "a channel and a collection without a page have no link");
@@ -196,7 +196,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 try
                 {
                     server.Lineup = [];
-                    await OpenAsync("/admin/tv/channels");
+                    await OpenAsync("/admin/live/channels");
                     Check(IsShown(Find<Button>(page, "TvChannelsEmptyBuild")), "an empty lineup offers the built-in channel builder");
                     await Click(Find<Button>(page, "TvChannelsAdd"));
                     var setup = await DialogAsync(root, "TvChannelsSetupDialog");
@@ -221,7 +221,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 {
                     await SizeAsync(width);
                     server.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    await OpenAsync("/admin/tv/channels", drawn: false);
+                    await OpenAsync("/admin/live/channels", drawn: false);
                     // The other reads are in: only the list is waited for.
                     await Until(() => Controller().Sources != null && Controller().Settings != null, "the other reads");
                     await Task.Delay(250);
@@ -267,7 +267,7 @@ internal static partial class AdminTvChannelsNativeFixture
             await Step("every channel at 1440", async () =>
             {
                 await SizeAsync(1440);
-                await OpenAsync("/admin/tv/channels?show=all");
+                await OpenAsync("/admin/live/channels?show=all");
                 var texts = Texts(page);
                 Check(texts.Contains("Channels") && texts.Any(text => text.StartsWith("130 channels")), "the title and the size of the lineup");
                 Check(texts.Any(text => text.StartsWith("Last bulk enable (")) && texts.Contains("Showing 1-50 of 130") && texts.Contains("1 / 3"), "the last switch, what is shown, and the page of how many");
@@ -520,17 +520,17 @@ internal static partial class AdminTvChannelsNativeFixture
             await Step("notices, failure and an empty lineup", async () =>
             {
                 server.Failing = true;
-                await OpenAsync("/admin/tv/channels");
+                await OpenAsync("/admin/live/channels");
                 Check(Texts(page).Any(text => text.Contains("Harbour playlist")) && Find<Button>(page, "TvChannelsFailing_src-1") != null, "a source that keeps failing is named, with its page");
                 await CaptureAsync(root, "admin-tv-channels-failing-1440.png");
                 server.Failing = false;
                 server.LiveEnabled = false;
-                await OpenAsync("/admin/tv/channels");
+                await OpenAsync("/admin/live/channels");
                 Check(IsShown(Find<TextBlock>(page, "TvChannelsLiveOffNotice")), "live channels that are off are said to be");
                 await CaptureAsync(root, "admin-tv-channels-live-off-1440.png");
                 server.LiveEnabled = true;
                 server.Enabled = false;
-                await OpenAsync("/admin/tv/channels");
+                await OpenAsync("/admin/live/channels");
                 Check(IsShown(Find<TextBlock>(page, "TvChannelsOffNotice")) && !IsShown(Find<Button>(page, "TvChannelsGuidePreview")), "Live that is off is said to be, and has no preview");
                 await CaptureAsync(root, "admin-tv-channels-off-1440.png");
                 server.Lineup[7].Name = "Off-air edit";
@@ -540,7 +540,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 server.Enabled = true;
 
                 server.FailChannels = true;
-                await OpenAsync("/admin/tv/channels", drawn: false);
+                await OpenAsync("/admin/live/channels", drawn: false);
                 await Until(() => IsShown(Find<Button>(page, "TvChannelsRetry")), "a list that could not be read");
                 Check(IsShown(Find<TextBox>(page, "TvChannelsSearch")) && Texts(page).Contains("Could not load channels."), "the filters stay");
                 await CaptureAsync(root, "admin-tv-channels-failed-1440.png");
@@ -553,7 +553,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 foreach (var width in new[] { 1440, 420 })
                 {
                     await SizeAsync(width);
-                    await OpenAsync("/admin/tv/channels", drawn: false);
+                    await OpenAsync("/admin/live/channels", drawn: false);
                     await Until(() => IsShown(Find<TextBlock>(page, "TvChannelsEmpty")), "an empty lineup");
                     await Until(() => Find<Button>(page, "TvChannelsEmptyBuild") != null && Find<Button>(page, "TvChannelsEmptyImport") != null, "the two ways to start");
                     await Task.Delay(100);
@@ -563,7 +563,7 @@ internal static partial class AdminTvChannelsNativeFixture
 
                 await SizeAsync(1440);
                 server.HasLivePart = false;
-                await OpenAsync("/admin/tv/channels");
+                await OpenAsync("/admin/live/channels");
                 Check(Math.Abs(Bounds(Find<TextBox>(page, "TvChannelsSearch")!, page).X - Bounds((FrameworkElement)Field(page, "_tablePanel")!, page).X) < 1, "the search then starts where the list does");
                 Check(!IsShown(Find<ComboBox>(page, "TvChannelsSource")) && !IsShown(Find<Button>(page, "TvChannelsGroup")) && !IsShown(Find<Button>(page, "TvChannelsKindLive")), "a server without live channels has no source and no group to filter by");
                 await CaptureAsync(root, "admin-tv-channels-no-live-part-1440.png");
@@ -575,7 +575,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 await Step("narrow page at " + width, async () =>
                 {
                     await SizeAsync(width);
-                    await OpenAsync("/admin/tv/channels?show=all");
+                    await OpenAsync("/admin/live/channels?show=all");
                     ((ScrollViewer)Field(page, "_scroll")!).ChangeView(null, width == 420 ? 620 : 420, null, true);
                     await Task.Delay(300);
                     await CaptureAsync(root, $"admin-tv-channels-rows-{width}.png");
@@ -617,7 +617,7 @@ internal static partial class AdminTvChannelsNativeFixture
             await Step("leaving", async () =>
             {
                 await SizeAsync(1440);
-                await OpenAsync("/admin/tv/channels");
+                await OpenAsync("/admin/live/channels");
                 await Click(Find<Button>(page, "TvChannelOpen_ch-1"));
                 await Until(() => Inner().Content is not AdminTvChannelsPage, "the channel's page");
                 Check(page.Controller == null && realtime.Leases == 0, "the page left reads and follows nothing more");
@@ -627,7 +627,7 @@ internal static partial class AdminTvChannelsNativeFixture
             await Step("arranging and dragging", async () =>
             {
                 await SizeAsync(1440);
-                await OpenAsync("/admin/tv/channels?show=all");
+                await OpenAsync("/admin/live/channels?show=all");
                 await Click(Find<Button>(page, "TvChannelsArrange"));
                 await Until(() => Drawn() && IsShown(Find<FrameworkElement>(page, "TvChannelGrip_ch-1")), "the grips");
                 await CaptureAsync(root, "admin-tv-channels-arrange-1440.png");
@@ -662,7 +662,7 @@ internal static partial class AdminTvChannelsNativeFixture
                     await Until(() => OwnsForeground(), "the window in front");
                     // Hold the low-priority batches so a keyboard press sees only the initial 14 rows.
                     server.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    await OpenAsync("/admin/tv/channels?show=all", drawn: false);
+                    await OpenAsync("/admin/live/channels?show=all", drawn: false);
                     var queued = typeof(AdminTvChannelsPage).GetField("_rowsQueued", BindingFlags.NonPublic | BindingFlags.Instance)!;
                     queued.SetValue(page, true);
                     Controller().ToggleArranging();

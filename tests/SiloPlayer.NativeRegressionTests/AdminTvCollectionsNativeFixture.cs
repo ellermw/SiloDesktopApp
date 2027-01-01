@@ -33,7 +33,7 @@ using Windows.Storage.Streams;
 /// </summary>
 internal static partial class AdminTvCollectionsNativeFixture
 {
-    private const string ListPage = "/admin/tv/collections", Evening = ListPage + "/c2";
+    private const string ListPage = "/admin/live/collections", Evening = ListPage + "/c2";
     private static readonly List<string> Failures = [];
 
     private static void Check(bool value, string text)

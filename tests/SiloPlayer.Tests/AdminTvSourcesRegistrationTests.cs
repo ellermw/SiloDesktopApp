@@ -100,10 +100,10 @@ public sealed class AdminTvSourcesRegistrationTests
     }
 
     [Theory]
-    [InlineData("/admin/tv/sources?tab=guides", AdminRoute.TvSources, null, "tab", "guides")]
-    [InlineData("/admin/tv/sources?add=tuner", AdminRoute.TvSources, null, "add", "tuner")]
-    [InlineData("/admin/tv/sources/s1?added=1", AdminRoute.TvSources, "s1", "added", "1")]
-    [InlineData("/admin/tv/guide-sources/g1?added=1", AdminRoute.TvGuideSource, "g1", "added", "1")]
+    [InlineData("/admin/live/sources?tab=guides", AdminRoute.TvSources, null, "tab", "guides")]
+    [InlineData("/admin/live/sources?add=tuner", AdminRoute.TvSources, null, "add", "tuner")]
+    [InlineData("/admin/live/sources/s1?added=1", AdminRoute.TvSources, "s1", "added", "1")]
+    [InlineData("/admin/live/guide-sources/g1?added=1", AdminRoute.TvGuideSource, "g1", "added", "1")]
     public void TheAddressesOfThePagesKeepWhatTheySay(string href, AdminRoute route, string? id, string key, string value)
     {
         Assert.True(AdminRouteCatalog.TryResolve(href, out var resolution));

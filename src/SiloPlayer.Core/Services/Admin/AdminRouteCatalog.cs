@@ -503,6 +503,12 @@ public static class AdminRouteCatalog
 
         if (rest.Length == 0) return Resolved(new AdminRouteRequest(AdminRoute.Dashboard, query.Count > 0 ? query : null));
         // Legacy redirects (App.tsx, LegacyAdminHomeRowsRedirect).
+        // Saved Desktop links predate the WebUI move to /admin/live. The API remains under /admin/tv.
+        if (rest is ["tv", _, ..])
+        {
+            rest[0] = "live";
+            return Resolve(rest, query, requested) with { Redirected = true };
+        }
         if (rest is ["stats"]) return Dashboard();
         if (rest is ["home-rows"])
             return Resolved(new AdminRouteRequest(AdminRoute.HomeSections, query.Count > 0 ? query : null), forceRedirect: true);

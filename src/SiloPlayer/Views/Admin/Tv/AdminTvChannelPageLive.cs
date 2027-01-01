@@ -14,7 +14,7 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
 {
-    private const string GuidesHref = "/admin/tv/sources?tab=guides";
+    private const string GuidesHref = "/admin/live/sources?tab=guides";
 
     private readonly TextBlock _title;
     private readonly AdminTvChannelPageSwitch _enabled;
@@ -154,7 +154,7 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         _logo.Draw();
     }
 
-    private static string SourceHref(string id) => "/admin/tv/sources/" + Uri.EscapeDataString(id);
+    private static string SourceHref(string id) => "/admin/live/sources/" + Uri.EscapeDataString(id);
 
     // A button made for the cached row must follow the source returned by the channel read.
     private void OpenGuideSource()

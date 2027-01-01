@@ -160,14 +160,14 @@ internal static partial class AdminTvSourcesNativeFixture
                 field.SetValue(null, services = Build(others: false));
                 server.HasTv = false;
                 using (var lease = authority.Capture()) await services.GetRequiredService<AdminTvAvailability>().ProbeAsync(lease);
-                Check(!AdminShellPage.CanOpenHref("/admin/tv/sources") && !AdminShellPage.CanOpenHref("/admin/tv/guide-sources/g1"), "a server that answers 404 has no Sources page");
+                Check(!AdminShellPage.CanOpenHref("/admin/live/sources") && !AdminShellPage.CanOpenHref("/admin/live/guide-sources/g1"), "a server that answers 404 has no Sources page");
                 server.HasTv = true;
             });
             await Step("the page before the other Live pages exist", async () =>
             {
                 await SizeAsync(1440);
                 server.LiveEnabled = false;
-                await OpenAsync("/admin/tv/sources", fresh: true, others: false);
+                await OpenAsync("/admin/live/sources", fresh: true, others: false);
                 Check(Texts(page).Contains("Live sources are disabled. Enable them in settings so viewers can watch.") && Id<TextBlock>("TvSourcesOffNotice")!.Inlines.All(part => part is not Microsoft.UI.Xaml.Documents.Hyperlink),
                     "without the settings page the notice is words, not a link");
                 await CaptureAsync(root, "admin-tv-sources-alone-1440.png");
@@ -181,7 +181,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await SizeAsync(width);
                     server.Reset();
                     server.Hold("GET /sources");
-                    await OpenAsync("/admin/tv/sources", drawn: false, fresh: true);
+                    await OpenAsync("/admin/live/sources", drawn: false, fresh: true);
                     await Until(() => Store().Settings.Answered && Store().Guides.Answered, "the other reads");
                     await Task.Delay(250);
                     Check(!Drawn(), width + ": the placeholders stand while the list is read");
@@ -211,7 +211,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await SizeAsync(width);
                     server.Reset();
                     server.Trouble();
-                    await OpenAsync("/admin/tv/sources", fresh: true);
+                    await OpenAsync("/admin/live/sources", fresh: true);
                     var texts = Texts(page);
                     Check(texts.Any(text => text.StartsWith("Failing since ")) && texts.Contains("Source refused the request. Check the address and credentials.") && texts.Any(text => text.StartsWith("Last succeeded ")), "a failing source says since when, why, and when it last worked");
                     Check(Shown("TvSourcesHeldNotice") && texts.Any(text => text.StartsWith("Last refresh would mark 390 of 420")), "a held refresh is named above the lists");
@@ -219,7 +219,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await CaptureAsync(root, $"admin-tv-sources-attention-{width}.png");
                     await ScrollTo("TvSourcesRow_s1");
                     await CaptureAsync(root, $"admin-tv-sources-attention-rows-{width}.png");
-                    await OpenAsync("/admin/tv/sources?tab=guides");
+                    await OpenAsync("/admin/live/sources?tab=guides");
                     Check(Shown("TvSourcesAddGuide") && !Shown("TvSourcesAdd") && Texts(page).Any(text => text.StartsWith("46 channels")), "the guides have their own button, and one says what it lost");
                     await CaptureAsync(root, $"admin-tv-sources-guides-{width}.png");
                     var tabs = At("TvSourcesTabPlayback");
@@ -233,7 +233,7 @@ internal static partial class AdminTvSourcesNativeFixture
                 await SizeAsync(1440, 520);
                 server.Reset();
                 server.Trouble();
-                await OpenAsync("/admin/tv/sources", fresh: true);
+                await OpenAsync("/admin/live/sources", fresh: true);
                 var view = Id<FrameworkElement>("TvSourcesRow_s2");
                 Scroll().ChangeView(null, 220, null, true);
                 await Until(() => Math.Abs(Scroll().VerticalOffset - 220) < 1, "scrolled");
@@ -263,7 +263,7 @@ internal static partial class AdminTvSourcesNativeFixture
                 await SizeAsync(1440);
                 server.Reset();
                 server.Watch();
-                await OpenAsync("/admin/tv/sources", fresh: true);
+                await OpenAsync("/admin/live/sources", fresh: true);
                 server.Hold("GET /streams");
                 var toggle = Id<ToggleSwitch>("TvSourcesOn_s1")!;
                 var knob = Tree(toggle).OfType<FrameworkElement>().First(part => part.Name == "SwitchKnob");
@@ -320,14 +320,14 @@ internal static partial class AdminTvSourcesNativeFixture
                     await SizeAsync(width);
                     server.Reset();
                     (server.Sources, server.Guides, server.LiveEnabled) = ([], [], false);
-                    await OpenAsync("/admin/tv/sources", fresh: true);
+                    await OpenAsync("/admin/live/sources", fresh: true);
                     Check(Shown("TvSourcesSetup") && Shown("TvSourcesListEmpty") && !Shown("TvSourcesOffNotice"), "without a source the steps say what to do");
                     await CaptureAsync(root, $"admin-tv-sources-empty-{width}.png");
                     server.Sources = [Server.Source("s1", ("enabled", false), ("enabled_count", 0), ("present_enabled_count", 0), ("mapped_count", 0))];
-                    await OpenAsync("/admin/tv/sources", fresh: true);
+                    await OpenAsync("/admin/live/sources", fresh: true);
                     Check(Shown("TvSourcesSetupAddGuide") && Shown("TvSourcesSetupOpen2") && Shown("TvSourcesSetupOpen4"), "a step that is left leads to where it is done");
                     await CaptureAsync(root, $"admin-tv-sources-setup-{width}.png");
-                    if (width == 1440) await OpenAsync("/admin/tv/sources?tab=guides");
+                    if (width == 1440) await OpenAsync("/admin/live/sources?tab=guides");
                     if (width == 1440) await CaptureAsync(root, "admin-tv-sources-guides-empty-1440.png");
                 });
 
@@ -336,12 +336,12 @@ internal static partial class AdminTvSourcesNativeFixture
                 await SizeAsync(1440);
                 server.Reset();
                 server.NotInBuild = true;
-                await OpenAsync("/admin/tv/sources", fresh: true);
+                await OpenAsync("/admin/live/sources", fresh: true);
                 Check(Shown("TvSourcesNotInBuild") && !Shown("TvSourcesAdd") && !Shown("TvSourcesTabChannels"), "one notice stands in place of the page");
                 await CaptureAsync(root, "admin-tv-sources-not-in-build-1440.png");
                 server.NotInBuild = false;
                 server.Failing.Add("GET /sources");
-                await OpenAsync("/admin/tv/sources", fresh: true);
+                await OpenAsync("/admin/live/sources", fresh: true);
                 Check(Texts(page).Contains("Could not load sources."), "a list that never came says so");
                 await CaptureAsync(root, "admin-tv-sources-failed-1440.png");
             });
@@ -354,7 +354,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     server.Reset();
                     server.Watch();
                     server.Hold("GET /streams");
-                    await OpenAsync("/admin/tv/sources?tab=watching", drawn: false, fresh: true);
+                    await OpenAsync("/admin/live/sources?tab=watching", drawn: false, fresh: true);
                     await Until(() => Shown("TvStreams") && Store().Sources.Answered, "the card");
                     await Task.Delay(250);
                     var before = At("TvStreams");
@@ -386,7 +386,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await SizeAsync(width);
                     server.Reset();
                     server.Play();
-                    await OpenAsync("/admin/tv/sources?tab=playback", fresh: true);
+                    await OpenAsync("/admin/live/sources?tab=playback", fresh: true);
                     await Until(() => Shown("TvPlaybackDelay_ch-1"), "the rows");
                     var made = Tree(page).OfType<ComboBox>().Count(box => AutomationProperties.GetAutomationId(box).StartsWith("TvPlaybackDelay_") && box.IsLoaded);
                     Check(made is > 5 and < 45, $"{width}: only the rows near the window are made ({made} of 60)");
@@ -404,7 +404,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await Task.Delay(200);
                     await CaptureAsync(root, "admin-tv-sources-playback-end-1440.png");
                     server.Played = [];
-                    await OpenAsync("/admin/tv/sources?tab=playback");
+                    await OpenAsync("/admin/live/sources?tab=playback");
                     Check(Shown("TvPlaybackNone"), "nothing was watched");
                 });
 
@@ -415,7 +415,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await SizeAsync(width);
                     server.Reset();
                     server.Hold("POST /sources/tuner/discover");
-                    await OpenAsync("/admin/tv/sources?add=tuner", fresh: true);
+                    await OpenAsync("/admin/live/sources?add=tuner", fresh: true);
                     for (var wait = 0; wait < 120 && Dialog() == null; wait++) await Task.Delay(25);
                     Check(Dialog() != null, "an address opens the dialog on arrival");
                     if (Dialog() == null) await Press("TvSourcesAdd");
@@ -483,7 +483,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     server.Reset();
                     server.Restricted = false;
                     server.Hold("GET /sources/s1");
-                    await OpenAsync("/admin/tv/sources/s1", drawn: false, fresh: true);
+                    await OpenAsync("/admin/live/sources/s1", drawn: false, fresh: true);
                     await Until(() => Store().Settings.Answered && Store().Guides.Answered && Store().Sources.Answered, "the other reads");
                     await Task.Delay(250);
                     var cover = ((Panel)Field(View(), "_cover")!).Children.Cast<FrameworkElement>().Select(part => Bounds(part, (UIElement)Scroll().Content)).ToArray();
@@ -505,7 +505,7 @@ internal static partial class AdminTvSourcesNativeFixture
             {
                 await SizeAsync(1440);
                 server.Reset();
-                await OpenAsync("/admin/tv/sources/s1", fresh: true);
+                await OpenAsync("/admin/live/sources/s1", fresh: true);
                 await Until(() => Texts(page).Any(text => text.StartsWith("Selected groups, accounts, and profiles")), "who has access");
                 var (status, next) = (At("TvSourceStatus"), At("TvSourceSettings"));
                 await Press("TvSourceRefresh");
@@ -524,7 +524,7 @@ internal static partial class AdminTvSourcesNativeFixture
                 {
                     await SizeAsync(width);
                     server.Reset();
-                    await OpenAsync("/admin/tv/sources/s1", fresh: true);
+                    await OpenAsync("/admin/live/sources/s1", fresh: true);
                     await Until(() => Texts(page).Any(text => text.StartsWith("Selected groups, accounts, and profiles")), "who has access");
                     await Press("TvSourceReachToggle");
                     await Press("TvSourceSettingsToggle");
@@ -584,7 +584,7 @@ internal static partial class AdminTvSourcesNativeFixture
             {
                 await SizeAsync(1440);
                 server.Reset();
-                await OpenAsync("/admin/tv/sources/s1", fresh: true);
+                await OpenAsync("/admin/live/sources/s1", fresh: true);
                 await Press("TvSourceSettingsToggle");
                 await Until(() => Id<ComboBox>("TvSourceNumbers") is { IsLoaded: true }, "the settings");
                 Id<ComboBox>("TvSourceNumbers")!.SelectedIndex = 2;
@@ -646,12 +646,12 @@ internal static partial class AdminTvSourcesNativeFixture
                     server.Trouble();
                     server.Watch();
                     server.Streams["resting"]![0]!["source_id"] = "s3";
-                    await OpenAsync("/admin/tv/sources/s3", fresh: true);
+                    await OpenAsync("/admin/live/sources/s3", fresh: true);
                     Check(Texts(page).Contains("Next retry") && Texts(page).Contains("Last attempt"), "a failing source says when it is tried again");
                     await Until(() => Shown("TvSourceClipNotice"), "the clip that repeats");
                     await CaptureAsync(root, $"admin-tv-source-failing-{width}.png");
                     server.Enabled = false;
-                    await OpenAsync("/admin/tv/sources/s4", fresh: true);
+                    await OpenAsync("/admin/live/sources/s4", fresh: true);
                     server.Enabled = true;
                     Check(Shown("TvSourceHeld") && Shown("TvSourceOffNotice"), "a held refresh, and that Live is off");
                     await CaptureAsync(root, $"admin-tv-source-held-{width}.png");
@@ -672,11 +672,11 @@ internal static partial class AdminTvSourcesNativeFixture
             {
                 await SizeAsync(1440);
                 server.Reset();
-                await OpenAsync("/admin/tv/sources/none", fresh: true);
+                await OpenAsync("/admin/live/sources/none", fresh: true);
                 Check(Texts(page).Contains("Source not found"), "a source that is not there");
                 await CaptureAsync(root, "admin-tv-source-missing-1440.png");
                 server.Failing.Add("GET /sources/s1");
-                await OpenAsync("/admin/tv/sources/s1", fresh: true);
+                await OpenAsync("/admin/live/sources/s1", fresh: true);
                 Check(Texts(page).Contains("Could not load source"), "a source that did not load");
                 await CaptureAsync(root, "admin-tv-source-failed-1440.png");
                 server.Failing.Clear();
@@ -696,12 +696,12 @@ internal static partial class AdminTvSourcesNativeFixture
             {
                 await SizeAsync(1440);
                 server.Reset();
-                await OpenAsync("/admin/tv/sources/s2", fresh: true);
+                await OpenAsync("/admin/live/sources/s2", fresh: true);
                 await Press("TvSourceSettingsToggle");
                 Check(!Shown("TvSourceLimit") && Shown("TvSourceTunerLimit"), "a tuner's limit is told, not asked");
                 await CaptureAsync(root, "admin-tv-source-tuner-1440.png");
                 server.Watch();
-                await OpenAsync("/admin/tv/sources/s1", fresh: true);
+                await OpenAsync("/admin/live/sources/s1", fresh: true);
                 var toggle = Id<ToggleSwitch>("TvSourceEnabled")!;
                 Flip(toggle);
                 var dialog = await DialogAsync(root, "TvSourcesSwitchDialog");
@@ -719,7 +719,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     server.Reset();
                     server.Trouble();
                     server.Hold("GET /guide-sources/g1");
-                    await OpenAsync("/admin/tv/guide-sources/g1", drawn: false, fresh: true);
+                    await OpenAsync("/admin/live/guide-sources/g1", drawn: false, fresh: true);
                     await Until(() => Store().Settings.Answered && Store().Guides.Answered && Store().Sources.Answered, "the other reads");
                     await Task.Delay(250);
                     var cover = ((Panel)Field(View(), "_cover")!).Children.Cast<FrameworkElement>().Select(part => Bounds(part, (UIElement)Scroll().Content)).ToArray();
@@ -745,7 +745,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await Type(Id<TextBox>("TvGuideChannelsSearch"), "nothing like it");
                     await Until(() => Texts(page).Contains("No matching guide channels."), "none found");
                     if (width != 1440) return;
-                    await OpenAsync("/admin/tv/guide-sources/g3");
+                    await OpenAsync("/admin/live/guide-sources/g3");
                     Check(Shown("TvGuideChannelsEmpty"), "a guide that was never read has no channels to search");
                     await CaptureAsync(root, "admin-tv-guide-source-new-1440.png");
                 });
@@ -759,10 +759,10 @@ internal static partial class AdminTvSourcesNativeFixture
                     server.Trouble();
                     await OpenAsync("/admin", drawn: false, fresh: true);
                     var dashboard = (AdminDashboardPage)Inner().Content;
-                    await Until(() => dashboard.IsAttentionShown && Id<Button>("DashboardAttention_live-tv-/admin/tv/sources/s3") != null, "the notice");
-                    Check(Id<Button>("DashboardAttention_live-tv-/admin/tv/sources/s4") != null && Id<Button>("DashboardAttention_live-tv-/admin/tv/guide-sources/g2") != null, "each source that needs attention is an entry");
+                    await Until(() => dashboard.IsAttentionShown && Id<Button>("DashboardAttention_live-tv-/admin/live/sources/s3") != null, "the notice");
+                    Check(Id<Button>("DashboardAttention_live-tv-/admin/live/sources/s4") != null && Id<Button>("DashboardAttention_live-tv-/admin/live/guide-sources/g2") != null, "each source that needs attention is an entry");
                     await CaptureAsync(root, $"admin-tv-attention-{width}.png");
-                    await Press("DashboardAttention_live-tv-/admin/tv/sources/s4");
+                    await Press("DashboardAttention_live-tv-/admin/live/sources/s4");
                     await Until(() => Inner().Content is AdminTvSourcesPage { IsDrawn: true }, "the source it names");
                     page = (Page)Inner().Content;
                     Check(Texts(page).Contains("Island feeds"), "an entry opens its source");
@@ -772,7 +772,7 @@ internal static partial class AdminTvSourcesNativeFixture
             {
                 await SizeAsync(1440);
                 server.Reset();
-                await OpenAsync("/admin/tv/sources", fresh: true);
+                await OpenAsync("/admin/live/sources", fresh: true);
                 await Press("TvSourcesOpen_s1");
                 await Until(() => Inner().Content is AdminTvSourcesPage { IsDrawn: true } next && !ReferenceEquals(next, page), "the source");
                 Check(((AdminTvSourcesPage)page).Model == null, "the page left holds nothing more");

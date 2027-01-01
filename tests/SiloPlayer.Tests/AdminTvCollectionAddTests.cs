@@ -334,7 +334,7 @@ public sealed class AdminTvCollectionAddTests
         Assert.Equal(new AdminTvCollectionListRow("4", "Desk", false, null, false, "1 channel", "Granted profiles only", null, "By name"), rows[1]);
         Assert.Equal(("Group missing", true), (rows[2].Sync, rows[2].SyncIsMissing));
         Assert.Equal("2 synced groups", rows[3].Sync);
-        Assert.Equal("/admin/tv/collections/3", rows[0].Href);
+        Assert.Equal("/admin/live/collections/3", rows[0].Href);
         Assert.Same(rows, bench.List.Rows);
     });
 
