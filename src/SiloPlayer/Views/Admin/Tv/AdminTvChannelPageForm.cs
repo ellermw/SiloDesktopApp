@@ -79,7 +79,7 @@ internal interface IAdminTvChannelPageHost
 /// </summary>
 internal abstract class AdminTvChannelPageForm
 {
-    protected const string ListHref = "/admin/tv/channels";
+    protected const string ListHref = "/admin/live/channels";
 
     protected readonly IAdminTvChannelPageHost Host;
     protected readonly AdminTvChannelPageController Controller;
@@ -250,7 +250,7 @@ internal sealed class AdminTvChannelPageNotices
 /// <summary>Which channel collections list the channel (WebUI <c>ChannelCollectionsPanel.tsx</c>). Each has a row that stays for as long as it is offered.</summary>
 internal sealed class AdminTvChannelPageCollections
 {
-    private const string Href = "/admin/tv/collections";
+    private const string Href = "/admin/live/collections";
 
     private readonly AdminTvChannelPageController _controller;
     private readonly TextBlock _state = Kit.Polite(Kit.Named(Kit.Text("", muted: true), "TvChannelPageCollectionsState"));

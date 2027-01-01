@@ -80,15 +80,8 @@ public sealed partial class AdminUsersPage
         if (_workspace.NeedsReloadReview) { _notice.Text = "Review the pending change before creating a user."; return; }
         var review = await FreshReviewAsync(generation);
         var groupsSupported = Feature("access_groups");
-        if (groupsSupported)
-        {
-            if (!_rows.ContainsKey("groups")) await RowsAsync("groups", "/api/v2/admin/access-groups", generation);
-            RequireGeneration(generation);
-            if (!_rows.ContainsKey("groups")) throw new InvalidOperationException("Access-group choices failed to load. Reload before creating a user.");
-        }
-        if (!_rows.ContainsKey("library-choices")) await RowsAsync("library-choices", "/api/v2/libraries", generation, true);
+        await LoadChoicesAsync(generation, groupsSupported, true);
         RequireGeneration(generation);
-        if (!_rows.ContainsKey("library-choices")) throw new InvalidOperationException("Library choices failed to load. Reload before creating a user.");
         var policy = await ReadPasswordPolicyAsync(generation);
         RequireGeneration(generation);
         var liveStreams = await LiveStreamLimitsSupportedAsync(groupsSupported ? Rows("groups") : [], generation);

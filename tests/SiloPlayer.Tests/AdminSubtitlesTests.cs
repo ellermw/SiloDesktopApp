@@ -234,6 +234,26 @@ public sealed class AdminSubtitlesTests
     }
 
     [Fact]
+    public async Task UploaderPickerIncludesAccountsBeyondTheFifthPage()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var page = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var next = ++page;
+            Assert.Contains("limit=200", request.RequestUri!.Query);
+            if (next > 1) Assert.Contains("cursor=u" + (next - 1), request.RequestUri.Query);
+            return Task.FromResult(Users((next - 1) * 200 + 1, next == 6 ? 1 : 200, next == 6 ? null : "u" + next));
+        };
+        using var lease = authority.Capture();
+        var uploaders = await new AdminSubtitlesApi(kit.Client).ListUploadersAsync(lease);
+        Assert.True(uploaders.IsComplete);
+        Assert.Equal(1001, uploaders.Items.Count);
+        Assert.Equal("1001", uploaders.Items[^1].Id);
+    }
+
+    [Fact]
     public async Task UploaderPickerIsBoundedAndTruthfulWhenTruncated()
     {
         using var kit = AdminMonitorKit.Create();
@@ -248,8 +268,8 @@ public sealed class AdminSubtitlesTests
         };
         using var controller = new AdminSubtitlesController(new AdminSubtitlesApi(kit.Client), authority);
         await controller.OpenAsync(new());
-        Assert.Equal(5, userPages);
-        Assert.Equal(1000, controller.State.Uploaders.Count);
+        Assert.Equal(AdminSubtitlesApi.UploaderLimits.MaxPages, userPages);
+        Assert.Equal(AdminSubtitlesApi.UploaderLimits.MaxItems, controller.State.Uploaders.Count);
         Assert.True(controller.State.UploadersTruncated);
         Assert.Contains("1,000", AdminSubtitlesText.T("admin.native.subtitles.uploadersTruncated", ("count_text", 1000.ToString("N0", System.Globalization.CultureInfo.InvariantCulture))));
     }

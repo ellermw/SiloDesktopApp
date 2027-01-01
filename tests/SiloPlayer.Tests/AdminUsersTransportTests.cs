@@ -3,12 +3,71 @@ using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
 
 namespace SiloPlayer.Tests;
 
 public sealed class AdminUsersTransportTests
 {
+    [Fact]
+    public async Task DirectorySearchIncludesAccountsBeyondTenPagesAndOneThousandRows()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var calls = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var index = calls++;
+            Assert.Equal("?limit=200" + (index == 0 ? "" : $"&cursor=next%2B{index}"), request.RequestUri!.Query);
+            var items = new JsonArray();
+            for (var i = 0; i < 100; i++)
+            {
+                var id = index * 100 + i + 1;
+                items.Add(new JsonObject { ["id"] = id.ToString(), ["username"] = $"Reader {id}",
+                    ["email"] = id == 1100 ? "reader+books@example.test" : "reader@example.test",
+                    ["role"] = "user", ["access_group_id"] = id == 1100 ? "42" : null, ["effective_policy"] = new JsonObject() });
+            }
+            var page = new JsonObject { ["has_more"] = index < 10 };
+            if (index < 10) page["next_cursor"] = $"next+{index + 1}";
+            return Task.FromResult(AdminMonitorKit.Json(new JsonObject { ["items"] = items, ["page"] = page }.ToJsonString()));
+        };
+        var directory = await new AdminUsersApi(kit.Client).DirectoryAsync(lease, "/api/v2/admin/users");
+        Assert.Equal(11, calls);
+        Assert.Equal(1100, directory.Count);
+        Assert.False(directory[^1].ContainsKey("effective_policy"));
+        List<JsonObject> Filter(string query, string group = "") => AdminUsersPresentation.FilterAndSort(directory,
+            [new JsonObject { ["id"] = "42", ["name"] = "Books" }], query, group, "username", false);
+        Assert.Equal("1100", Assert.Single(Filter("  READER+books@example.test  ")).Text("id"));
+        Assert.Equal("1100", Assert.Single(Filter("reader", "42")).Text("id"));
+        Assert.Equal("1100", Assert.Single(Filter("books")).Text("id"));
+        Assert.Equal(1099, Filter("reader", "none").Count);
+        Assert.Equal("Reader 2", Filter("Reader")[1].Text("username"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DirectoryRejectsRepeatedIdentitiesOrCyclicCursors(bool duplicate)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var calls = 0;
+        kit.Http.Respond = (_, _) =>
+        {
+            calls++;
+            var id = duplicate ? "1" : calls.ToString();
+            var next = calls == 2 ? "b" : "a";
+            return Task.FromResult(AdminMonitorKit.Json($$$"""{"items":[{"id":"{{{id}}}"}],"page":{"has_more":true,"next_cursor":"{{{next}}}"}}"""));
+        };
+        var error = await Assert.ThrowsAsync<AdminListInconsistentException>(() =>
+            new AdminUsersApi(kit.Client).DirectoryAsync(lease, "/api/v2/admin/users"));
+        Assert.Equal(duplicate ? AdminListProblem.DuplicateIdentity : AdminListProblem.RepeatedContinuation, error.Problem);
+        Assert.Equal(duplicate ? 2 : 3, calls);
+    }
+
     private sealed class UnknownLengthContent(byte[] payload) : HttpContent
     {
         protected override bool TryComputeLength(out long length) { length = 0; return false; }

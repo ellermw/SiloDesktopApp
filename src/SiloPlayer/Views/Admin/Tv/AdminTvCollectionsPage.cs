@@ -14,7 +14,7 @@ using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
 namespace SiloPlayer.Views.Admin.Tv;
 
 /// <summary>
-/// Live › Channel collections, the list and the page of one, <c>/admin/tv/collections</c> and <c>/:id</c> (official WebUI
+/// Live › Channel collections, the list and the page of one, <c>/admin/live/collections</c> and <c>/:id</c> (official WebUI
 /// <c>pages/admin-tv/AdminTvCollections.tsx</c> and <c>AdminTvCollectionDetail.tsx</c> at cd3a4e46d89a192bf62cc5f32da2b9dc5d6ee565).
 /// <para>
 /// <see cref="AdminTvCollectionsController"/> and <see cref="AdminTvCollectionEditorController"/> hold what is read, chosen and saved. The page makes the

@@ -17,8 +17,7 @@ public sealed class AdminSubtitlesApi(SiloApiClient client)
     /// <summary>Most bytes a stored subtitle download may hold before it is refused (uploads are capped far below this).</summary>
     public const int MaxDownloadBytes = 16 * 1024 * 1024;
 
-    /// <summary>Uploader picker bounds: 200 accounts per page, at most 5 pages / 1,000 accounts retained.</summary>
-    public static readonly AdminWalkLimits UploaderLimits = new(pageSize: 200, maxPages: 5, maxItems: 1000);
+    public static AdminWalkLimits UploaderLimits => AdminWalkLimits.AccountDirectory;
 
     private static readonly AdminCollectionScope UploaderScope = new("admin-users");
 

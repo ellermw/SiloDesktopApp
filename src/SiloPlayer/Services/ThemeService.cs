@@ -560,7 +560,8 @@ public class ThemeService
         CopyBrushColor(resources, "SecondaryTextBrush",
             "ButtonForegroundPressed", "TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver",
             "TextControlPlaceholderForegroundFocused", "ComboBoxPlaceHolderForeground", "ComboBoxPlaceHolderForegroundPointerOver",
-            "ComboBoxPlaceHolderForegroundFocused");
+            "ComboBoxPlaceHolderForegroundFocused",
+            "ComboBoxDropDownGlyphForeground", "ComboBoxDropDownGlyphForegroundFocused", "ComboBoxDropDownGlyphForegroundFocusedPressed");
         CopyBrushColor(resources, "BorderBrush",
             "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed",
             "ComboBoxDropDownBorderBrush",
@@ -571,6 +572,7 @@ public class ThemeService
         // (bg-input), use the 3:1 input border instead of the hairline.
         CopyBrushColor(resources, "InputBorderBrush",
             "TextControlBorderBrush", "TextControlBorderBrushPointerOver", "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver",
+            "CheckBoxCheckBackgroundStrokeUnchecked", "CheckBoxCheckBackgroundStrokeUncheckedPointerOver", "CheckBoxCheckBackgroundStrokeUncheckedPressed",
             "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver");
         CopyBrushColor(resources, "AccentBrush",
             "AccentTint15Brush", "AccentTint20Brush", "AccentTint40Brush",

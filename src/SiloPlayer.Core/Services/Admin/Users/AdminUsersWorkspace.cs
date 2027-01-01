@@ -136,9 +136,22 @@ public sealed class AdminUsersWorkspace : IDisposable
     public Task<T> ReadAsync<T>(long generation, Func<MonitorAuthorityLease, CancellationToken, Task<T>> read) =>
         RunAsync(generation, read, exclusive: false);
 
-    // This public hint is not a write baseline. Keep its lifetime scoped to the page
-    // without making a reviewed write wait for the capability endpoint.
-    public async Task<bool> AppDevicesSignBackInAsync(long generation, AdminUsersApi api, CancellationToken ct)
+    public async Task<bool> SignupsEnabledAsync(long generation, AdminServerSettingsStore settings)
+    {
+        var snapshot = await HintAsync(generation, (lease, token) => settings.GetEffectiveAsync(lease, token)).ConfigureAwait(false);
+        return snapshot.Values.GetValueOrDefault("signup.enabled") == "true";
+    }
+
+    public Task<AdminUsersDocument> AppKeyCapabilityAsync(long generation, AdminUsersApi api) =>
+        HintAsync(generation, (lease, token) => api.ReadAsync(lease, "/api/v2/auth/keys/capability", token));
+
+    public Task<bool> AppDevicesSignBackInAsync(long generation, AdminUsersApi api, CancellationToken ct) =>
+        HintAsync(generation, api.AppDevicesSignBackInAsync, ct);
+
+    // Display hints have no role in write preconditions. Retire them with the page
+    // without making a reviewed write wait for a slow settings or capability request.
+    private async Task<T> HintAsync<T>(long generation, Func<MonitorAuthorityLease, CancellationToken, Task<T>> read,
+        CancellationToken ct = default)
     {
         CancellationToken location;
         lock (_gate)
@@ -149,10 +162,10 @@ public sealed class AdminUsersWorkspace : IDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(location, ct);
         using var lease = _lifetime.CaptureAction();
         linked.Token.ThrowIfCancellationRequested();
-        var available = await api.AppDevicesSignBackInAsync(lease, linked.Token).ConfigureAwait(false);
+        var result = await read(lease, linked.Token).ConfigureAwait(false);
         linked.Token.ThrowIfCancellationRequested();
         if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
-        return available;
+        return result;
     }
 
     private async Task<T> RunAsync<T>(long generation, Func<MonitorAuthorityLease, CancellationToken, Task<T>> action, bool exclusive)

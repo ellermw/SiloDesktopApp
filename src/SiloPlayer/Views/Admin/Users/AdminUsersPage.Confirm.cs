@@ -36,6 +36,10 @@ public sealed partial class AdminUsersPage
         RequireGeneration(generation);
         if (FormBlocked(write.Operation, accountId)) return null;
         var review = await FreshReviewAsync(generation, accountId);
+        if (write.Operation == AdminUsersOperation.DeleteAccount &&
+            (review.User.Flag("is_owner") || review.User.Text("id") == review.Viewer.Text("id") ||
+             !AdminUsersRules.CanManage(review.User, review.Viewer.Text("id"), review.Viewer.Flag("is_owner"))))
+            throw new AdminUsersReviewRequiredException();
         var text = describe(review.User);
         await CheckListCapabilityAsync(write.Operation, generation);
         write = await GuardedAsync(write, generation);
@@ -89,7 +93,8 @@ public sealed partial class AdminUsersPage
         if (completed == AdminUsersOperation.DeleteAccount)
         {
             EvictRead(_listData, "users");
-            Navigate(null, "users", force: true);
+            if (_location.Segment(0) == null) await LoadAsync(_location);
+            else Navigate(null, "users", force: true);
         }
         else
         {
@@ -169,9 +174,9 @@ public sealed partial class AdminUsersPage
     private Task<AdminUsersDocument?> ConfirmTransferAsync() => ConfirmFreshAsync(user => new(T("web.admin.users.page.transferTitle", ("username", user.Text("username"))),
         T("web.admin.users.page.transferDescription", ("username", user.Text("username"))), T("web.admin.users.page.transferConfirm")), new(AdminUsersOperation.Transfer));
 
-    private Task<AdminUsersDocument?> ConfirmDeleteAccountAsync()
+    private Task<AdminUsersDocument?> ConfirmDeleteAccountAsync(string? accountId = null)
     {
-        var profiles = _rows.ContainsKey("profiles") ? Rows("profiles").Count : (int?)null;
+        var profiles = accountId == null && _rows.ContainsKey("profiles") ? Rows("profiles").Count : (int?)null;
         // The name to type and the "Disable instead" offer follow the account as it is now, not as the page last drew it.
         return ConfirmFreshAsync(user =>
         {
@@ -183,6 +188,6 @@ public sealed partial class AdminUsersPage
                 Hint: enabled ? T("web.admin.users.deleteDialog.disableHint") : null,
                 SecondaryText: enabled ? T("web.admin.users.deleteDialog.disableInstead") : null,
                 SecondaryWrite: enabled ? new(AdminUsersOperation.UpdateAccount, new JsonObject { ["enabled"] = false }) : null);
-        }, new(AdminUsersOperation.DeleteAccount));
+        }, new(AdminUsersOperation.DeleteAccount), accountId: accountId);
     }
 }

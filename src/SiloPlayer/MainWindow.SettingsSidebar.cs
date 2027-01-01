@@ -99,7 +99,7 @@ public sealed partial class MainWindow
                 _settingsSidebarRows[entry.Section] = item = new NavigationViewItem
                 {
                     Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10,
-                        Children = { WebUiIcon.Navigation(SettingsSectionIcon(entry.Section), 18),
+                        Children = { WebUiIcon.Navigation(SettingsPage.SectionIcon(entry.Section), 18),
                             new TextBlock { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.Medium } } },
                     Tag = new SettingsSidebarTag(entry.Section),
                     CornerRadius = new CornerRadius(12),
@@ -186,15 +186,4 @@ public sealed partial class MainWindow
         if (_navigationService.CanGoBack) _navigationService.GoBack();
         else NavigateToHome();
     }
-
-    private static string SettingsSectionIcon(string section) => section switch
-    {
-        "Playback" => "play", "Subtitles" => "subtitles", "Devices" => "monitor-smartphone",
-        "Interface" => "panel-top", "TitlePages" => "clapperboard", "Accessibility" => "eye",
-        "HomeScreen" => "layout-dashboard", "Libraries" => "library", "Personalize" => "sparkles",
-        "Requests" => "send", "ConnectApps" => "plug", "WatchProviders" => "cloud",
-        "WebhookSync" => "server", "HistoryImport" => "clock", "Sessions" => "shield-check",
-        "Account" => "key-round", "Profiles" => "users", "NotificationsSettings" => "bell",
-        _ => "settings",
-    };
 }

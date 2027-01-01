@@ -62,7 +62,7 @@ public sealed class AdminTvAvailabilityTests
         Assert.DoesNotContain(AdminRouteCatalog.Leaves, leaf => leaf.Route is AdminRoute.TvChannelEditor or AdminRoute.TvGuideSource);
         // A record page always names its record, and nothing deeper is a page.
         Assert.False(AdminRouteCatalog.IsValid(new AdminRouteRequest(AdminRoute.TvChannelEditor)));
-        Assert.True(AdminRouteCatalog.TryResolve("/admin/tv/channels/4/5", out var deeper));
+        Assert.True(AdminRouteCatalog.TryResolve("/admin/live/channels/4/5", out var deeper));
         Assert.True(deeper.IsCatchAll);
         Assert.Equal("Live", AdminNavigation.HeaderTitle(AdminRoute.TvChannelEditor));
         Assert.Equal("Channels", AdminNavigation.TabTitle(AdminRoute.TvChannels));

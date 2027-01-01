@@ -1109,38 +1109,38 @@ _webhookPlexAuthCts?.Cancel();
         {
             (L("web.settings.nav.group.playback", "Playback"),
             [
-                ("Playback", L("web.settings.playback.title", "Playback"), L("web.settings.nav.playback.description", "Quality, skipping, and what plays next."), "\uE768", "video quality bitrate bandwidth auto skip intros credits recaps preview auto play seek rewind fast forward fast-forward skip interval audiobook controls"),
-                ("Subtitles", L("web.settings.subtitleAppearance.title", "Language & Subtitles"), L("web.settings.nav.subtitleAppearance.description", "Spoken and metadata languages, subtitles, and their appearance."), "\uED1E", "spoken audio track metadata language translation add exception subtitle behavior forced captions font size family color text opacity outline background style opacity position preview brightness hdr dolby vision save appearance discard changes"),
+                ("Playback", L("web.settings.playback.title", "Playback"), L("web.settings.nav.playback.description", "Quality, skipping, and what plays next."), "\uE768", "video quality bitrate bandwidth auto skip intros credits recaps preview auto play seek rewind fast forward fast-forward skip interval audiobook controls resolution intro recap next up"),
+                ("Subtitles", L("web.settings.subtitleAppearance.title", "Language & Subtitles"), L("web.settings.nav.subtitleAppearance.description", "Spoken and metadata languages, subtitles, and their appearance."), "\uED1E", "spoken audio track metadata language translation add exception subtitle behavior forced captions font size family color text opacity outline background style opacity position preview brightness hdr dolby vision save appearance discard changes subtitles timing delay"),
                 // The catalog description names "this browser"; the desktop wording stays an English fallback.
-                ("Devices", L("web.settings.device.title", "Your Devices"), "Per-device quality, HDR, sync, and the profile this app opens.", "\uE7F4", "devices tv phone tablet browser hdr dolby vision sound delay lip sync who's watching profile picker remember profile launch"),
+                ("Devices", L("web.settings.device.title", "Your Devices"), "Per-device quality, HDR, sync, and the profile this app opens.", "\uE7F4", "devices tv phone tablet browser hdr dolby vision sound delay lip sync who's watching profile picker remember profile launch this device forget override"),
             ]),
             (L("web.settings.nav.group.appearance", "Appearance"),
             [
-                ("Interface", L("web.settings.interface.title", "Navigation & Cards"), L("web.settings.nav.interface.description", "Poster size, shortcuts and badges on posters, and your menu."), "\uE7F8", "navigation menu poster size card title year artwork badges overlay accent color corner position quick actions favorite watched server defaults add link reset"),
-                ("TitlePages", L("web.settings.titlePages.title", "Title Pages"), L("web.settings.nav.titlePages.description", "Title art, theme music, spoilers, and age guidance."), "\uE8B2", "title art logo clearlogo theme music loop spoilers blur unwatched descriptions advisory age"),
-                ("Accessibility", L("web.settings.accessibility.title", "Accessibility"), L("web.settings.nav.accessibility.description", "Text size, weight, contrast, and date and time formats."), "\uE7F3", "contrast readability motion transparency text size weight date time clock"),
+                ("Interface", L("web.settings.interface.title", "Navigation & Cards"), L("web.settings.nav.interface.description", "Poster size, shortcuts and badges on posters, and your menu."), "\uE7F8", "navigation menu poster size card title year artwork badges overlay accent color corner position quick actions favorite watched server defaults add link reset pin library overlays"),
+                ("TitlePages", L("web.settings.titlePages.title", "Title Pages"), L("web.settings.nav.titlePages.description", "Title art, theme music, spoilers, and age guidance."), "\uE8B2", "title art logo clearlogo theme music loop spoilers blur unwatched descriptions advisory age detail page rating common sense media"),
+                ("Accessibility", L("web.settings.accessibility.title", "Accessibility"), L("web.settings.nav.accessibility.description", "Text size, weight, contrast, and date and time formats."), "\uE7F3", "contrast readability motion transparency text size weight date time clock format 24-hour 12-hour"),
             ]),
             (L("web.settings.nav.group.homeDiscovery", "Home & Discovery"),
             [
-                ("HomeScreen", L("web.settings.homeScreen.title", "Home Screen"), L("web.settings.nav.homeScreen.description", "Which rows appear on Home, and in what order."), "\uECA5", "sections rows continue watching next up episodes hide watched items recently added library pages export import layout reset home"),
-                ("Libraries", L("web.settings.library.title", "Libraries"), L("web.settings.nav.libraries.description", "Which libraries you see, their order, and per-library audio."), "\uE8F1", "library visibility access disabled order playback spoken subtitle"),
-                ("Personalize", L("web.settings.personalize.title", "Personalize"), L("web.settings.nav.personalize.description", "Re-tune the taste profile behind your recommendations."), "\uE735", "taste profile recommendations ratings likes dislikes"),
-                ("Requests", L("web.settings.requests.title", "Requests"), L("web.settings.nav.requests.description", "Choose whether watchlist additions also request titles."), "\uE710", "watchlist automatic request preference"),
+                ("HomeScreen", L("web.settings.homeScreen.title", "Home Screen"), L("web.settings.nav.homeScreen.description", "Which rows appear on Home, and in what order."), "\uECA5", "sections rows continue watching next up episodes hide watched items recently added library pages export import layout reset home hero banner"),
+                ("Libraries", L("web.settings.library.title", "Libraries"), L("web.settings.nav.libraries.description", "Which libraries you see, their order, and per-library audio."), "\uE8F1", "library visibility access disabled order playback spoken subtitle libraries preferences"),
+                ("Personalize", L("web.settings.personalize.title", "Personalize"), L("web.settings.nav.personalize.description", "Re-tune the taste profile behind your recommendations."), "\uE735", "taste profile recommendations ratings likes dislikes not interested hidden tour"),
+                ("Requests", L("web.settings.requests.title", "Requests"), L("web.settings.nav.requests.description", "Choose whether watchlist additions also request titles."), "\uE710", "watchlist automatic request preference discover auto"),
             ]),
             (L("web.settings.nav.group.connections", "Connections"),
             [
-                ("ConnectApps", L("web.settings.connectApps.title", "Connect Apps"), L("web.settings.nav.connectApps.description", "Sign-in details for Silo and Jellyfin-compatible apps."), "\uE839", "jellyfin infuse swiftfin jellycon findroid sign in login server username password pin"),
-                ("ApiKeys", L("web.settings.apiKeys.title", "API Keys"), L("web.settings.nav.apiKeys.description", "Keys for scripts and apps that work with your watch history and lists."), "", "api key token script automation export sync websocket create"),
-                ("WatchProviders", L("web.settings.watchProviders.title", "Watch Providers"), L("web.settings.nav.watchProviders.description", "Sync watch history, ratings, and watchlists with services like Simkl."), "\uE823", "simkl import export scrobble favorites watch history"),
-                ("WebhookSync", L("web.settings.webhooks.title", "Webhook Sync"), L("web.settings.nav.webhookSync.description", "Take progress from Plex, Emby, and Jellyfin webhooks."), "\uE968", "plex emby jellyfin webhook progress watched"),
-                ("HistoryImport", L("web.settings.historyImport.title", "History Import"), L("web.settings.nav.historyImport.description", "Bring an existing Emby watch history into Silo."), "\uE8B5", "emby watched history import mapping sync"),
+                ("ConnectApps", L("web.settings.connectApps.title", "Connect Apps"), L("web.settings.nav.connectApps.description", "Sign-in details for Silo and Jellyfin-compatible apps."), "\uE839", "jellyfin infuse swiftfin jellycon findroid sign in login server username password pin compatibility address"),
+                ("ApiKeys", L("web.settings.apiKeys.title", "API Keys"), L("web.settings.nav.apiKeys.description", "Keys for scripts and apps that work with your watch history and lists."), "", "api keys key token script automation export sync websocket revoke scopes" + (_apiKeysCanCreate ? " create" : "")),
+                ("WatchProviders", L("web.settings.watchProviders.title", "Watch Providers"), L("web.settings.nav.watchProviders.description", "Sync watch history, ratings, and watchlists with services like Simkl."), "\uE823", "simkl import export scrobble favorites watch history watchlist ratings"),
+                ("WebhookSync", L("web.settings.webhooks.title", "Webhook Sync"), L("web.settings.nav.webhookSync.description", "Take progress from Plex, Emby, and Jellyfin webhooks."), "\uE968", "plex emby jellyfin webhook progress watched live"),
+                ("HistoryImport", L("web.settings.historyImport.title", "History Import"), L("web.settings.nav.historyImport.description", "Bring an existing Emby watch history into Silo."), "\uE8B5", "emby watched history import mapping sync plex jellyfin migrate"),
             ]),
             (L("web.settings.nav.group.account", "Account"),
             [
                 ("NotificationsSettings", L("web.settings.notifications.title", "Notifications"), L("web.settings.notifications.subtitle", "New-episode alerts by email, Discord, push, or webhook."), "\uEA8F", "new episodes email discord browser push webhooks alerts digest url"),
-                ("Profiles", L("web.settings.profiles.title", "Profiles"), L("web.settings.nav.profiles.description", "Household profile names, PINs, and library access."), "\uE77B", "profile name pin access primary household library create delete"),
-                ("Account", L("web.settings.account.title", "Account"), L("web.settings.nav.account.description", "Manage the shared account password."), "\uE72E", "account password credential sign in security"),
-                ("YourData", L("web.settings.yourData.title", "Your Data"), L("web.settings.yourData.subtitle", "Export and import this profile's data."), "\uEBC3", "export import profile data backup transfer history ratings favorites"),
+                ("YourData", L("web.settings.yourData.title", "Your Data"), L("web.settings.yourData.subtitle", "Export and import this profile's data."), "\uEBC3", "export import profile data backup transfer history ratings favorites download move migrate json my"),
+                ("Profiles", L("web.settings.profiles.title", "Profiles"), L("web.settings.nav.profiles.description", "Household profile names, PINs, and library access."), "\uE77B", "profile name pin access primary household library create delete kids parental controls"),
+                ("Account", L("web.settings.account.title", "Account"), L("web.settings.nav.account.description", "Manage the shared account password."), "\uE72E", "account password credential sign in security sso"),
                 ("Sessions", L("web.settings.nav.sessions.label", "Signed-in sessions"), L("web.settings.nav.sessions.description", "See active sign-ins and sign out a browser or app."), "\uE7F4", "sessions active client device last seen sign out revoke security"),
             ]),
         };
@@ -1171,12 +1171,13 @@ _webhookPlexAuthCts?.Cancel();
                 _settingsOverviewCards.Add(new SettingsOverviewCard(
                     card,
                     section,
-                    SettingsSearchText(entry.Tag, entry.Label, entry.Description, entry.Search)));
+                    SidebarEntries.Single(item => item.Section == entry.Tag).SearchText));
             }
             if (cards.Children.Count > 0)
                 SettingsOverviewGroups.Children.Add(section);
         }
-        ReflowSettingsDirectory();
+        if (SettingsSearchBox.Text.Length > 0) SettingsSearchBox_TextChanged(SettingsSearchBox, null!);
+        else ReflowSettingsDirectory();
         TextSizeWatch.Rebuilt(SettingsOverviewGroups);
         TextSizeWatch.Rebuilt(SettingsCurrentProfileButton, profileContent);
     }
@@ -1252,7 +1253,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             Width = 40, Height = 40, CornerRadius = new CornerRadius(12), Background = (Brush)Application.Current.Resources["SurfaceBrush"],
             VerticalAlignment = VerticalAlignment.Center,
-            Child = tag == "Accessibility" ? WebUiIcon.Create("eye", 18) : WebUiIcon.Navigation(tag switch { "Playback" => "play", "Subtitles" => "subtitles", "Devices" or "Sessions" => "monitor-smartphone", "Interface" => "panel-top", "CardOverlays" => "layers", "TitlePages" => "clapperboard", "HomeScreen" => "layout-dashboard", "Personalize" => "sparkles", "Requests" => "bookmark", "Libraries" => "library", "ConnectApps" => "plug", "ApiKeys" => "key-round", "WatchProviders" => "cloud", "WebhookSync" => "server", "Import" => "clock", "Account" => "key-round", "Profiles" => "users-round", "Notifications" => "bell", _ => "settings" }, 18),
+            Child = WebUiIcon.Navigation(SectionIcon(tag), 18),
         });
         Grid.SetColumn(text, 1);
         content.Children.Add(text);
@@ -1390,7 +1391,7 @@ _webhookPlexAuthCts?.Cancel();
             (DevicesTab, "your devices device tv phone tablet browser this device forget hdr dolby vision frame rate fill screen audio subtitle sync offset profile launch remember ask who's watching"),
             (NotificationsSettingsTab, "notifications new episodes email discord browser push webhooks per episode alerts digest url"),
             (ConnectAppsTab, "connect apps silo jellyfin compatible infuse swiftfin jellycon findroid sign in login server address username password pin"),
-            (ApiKeysTab, "api keys key token script automation export sync websocket create revoke scopes"),
+            (ApiKeysTab, ""), // Use the capability-aware terms from SidebarEntries.
             (ProfilesTab, "profiles profile names pin access rules primary household library create delete"),
             (AccountPasswordTab, "account password credential sign in security"),
             (YourDataTab, "your data export import profile backup transfer history ratings favorites collections preferences"),
@@ -1408,7 +1409,9 @@ _webhookPlexAuthCts?.Cancel();
                 continue;
             }
             // The tab's displayed (localized) label joins its stable English terms.
-            var searchText = (entry.Button.Content is Panel { Children: var parts } ? string.Join(" ", parts.OfType<TextBlock>().Select(part => part.Text)) : "") + " " + entry.SearchText;
+            var tag = ReferenceEquals(entry.Button, ImportTab) ? "HistoryImport" : entry.Button.Tag as string;
+            var searchText = SidebarEntries.FirstOrDefault(item => item.Section == tag)?.SearchText + " " +
+                (entry.Button.Content is Panel { Children: var parts } ? string.Join(" ", parts.OfType<TextBlock>().Select(part => part.Text)) : "") + " " + entry.SearchText;
             var visible = tokens.Length == 0 || tokens.All(token =>
                 searchText.Contains(token, StringComparison.OrdinalIgnoreCase));
             entry.Button.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -1429,7 +1432,6 @@ _webhookPlexAuthCts?.Cancel();
             .Any(button => button.Visibility == Visibility.Visible)
             ? Visibility.Visible : Visibility.Collapsed;
 
-        var availableSettingsCount = _canManageProfiles ? entries.Length : entries.Length - 1;
         SettingsSearchStatus.Text = tokens.Length == 0
             ? "Press Ctrl+K to search"
             : matches == 0 ? AppStrings.Get("web.settings.search.noMatches") : SettingsMatchCount(matches);

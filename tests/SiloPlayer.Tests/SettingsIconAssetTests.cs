@@ -5,6 +5,16 @@ namespace SiloPlayer.Tests;
 public sealed class SettingsIconAssetTests
 {
     [Theory]
+    [InlineData("arrow-down-up")]
+    [InlineData("bookmark")]
+    [InlineData("clapperboard")]
+    [InlineData("eye")]
+    [InlineData("library")]
+    [InlineData("sparkles")]
+    [InlineData("clock")]
+    [InlineData("bell")]
+    [InlineData("users")]
+    [InlineData("shield-check")]
     [InlineData("play")]
     [InlineData("subtitles")]
     [InlineData("monitor-smartphone")]

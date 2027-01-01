@@ -777,8 +777,8 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                 Leave();
                 Reset();
                 await SizeAsync(1440);
-                Check(AdminShellPage.CanOpenHref("/admin/tv/sources?add=tuner"), "Sources supports adding a tuner");
-                Check(AdminShellPage.TryOpenHref("/admin/tv/sources") is { OpensRoute: true }, "Sources opens in Admin");
+                Check(AdminShellPage.CanOpenHref("/admin/live/sources?add=tuner"), "Sources supports adding a tuner");
+                Check(AdminShellPage.TryOpenHref("/admin/live/sources") is { OpensRoute: true }, "Sources opens in Admin");
                 await Until(() => outer.Content is AdminShellPage && IsShown(Find<Button>(outer, "TvSourcesOpen_s1")), "the source list");
                 var shell = (AdminShellPage)outer.Content;
                 async Task OpenSourceAsync()
@@ -809,7 +809,7 @@ internal static partial class AdminTvSourceChannelsNativeFixture
                     var writes = server.Writes.Count;
                     await Click(Find<Button>(dialog, "TvSourceChannelSave"), reveal: false);
                     await Until(() => server.Writes.Skip(writes).Any(write => write.Op == "PATCH /api/v2/admin/tv/channels/bulk"), "the pending edit");
-                    Check(AdminShellPage.TryOpenHref("/admin/tv/sources") is { OpensRoute: true }, "return to the list inside Admin");
+                    Check(AdminShellPage.TryOpenHref("/admin/live/sources") is { OpensRoute: true }, "return to the list inside Admin");
                     await Until(() => IsShown(Find<Button>(shell, "TvSourcesOpen_s1")), "back at the source list");
                     await PopupsGoneAsync("navigation closes the source's editor");
                     Check(realtime is { Active: 0, Handlers: 0 }, "navigation releases the subscription and handler");

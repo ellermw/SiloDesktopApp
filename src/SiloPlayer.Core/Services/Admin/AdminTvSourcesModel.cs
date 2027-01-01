@@ -7,14 +7,14 @@ namespace SiloPlayer.Core.Services.Admin;
 /// <summary>The addresses these pages link to. A link is drawn only when its page exists.</summary>
 public static class AdminTvSourcesLinks
 {
-    public const string Sources = "/admin/tv/sources";
+    public const string Sources = "/admin/live/sources";
     public const string Guides = Sources + "?tab=guides";
     public const string Settings = "/admin/settings/live-tv";
-    public const string Channels = "/admin/tv/channels";
+    public const string Channels = "/admin/live/channels";
     /// <summary>The channel list on the channels that share a number.</summary>
     public const string SharedChannels = Channels + "?show=shared";
     public static string Source(string id) => Sources + "/" + Uri.EscapeDataString(id);
-    public static string Guide(string id) => "/admin/tv/guide-sources/" + Uri.EscapeDataString(id);
+    public static string Guide(string id) => "/admin/live/guide-sources/" + Uri.EscapeDataString(id);
     public static string Channel(string id) => Channels + "/" + Uri.EscapeDataString(id);
     public static string ChannelsOf(string sourceId) => Channels + "?source=" + Uri.EscapeDataString(sourceId) + "&show=all";
 }

@@ -223,11 +223,35 @@ internal static class ApiKeysNativeFixture
             => Check(IsListed(page) == listed && Card() == listed && InSidebar() == listed && (tab.Visibility == Visibility.Visible) == listed,
                 $"{state}: the entry {(listed ? "is" : "is not")} in the directory card, the navigation list and the sidebar entries (state {IsListed(page)}, card {Card()}, sidebar {InSidebar()}, tab {tab.Visibility})");
 
+        const string createQuery = "create api key";
+        Button CardFor(string tag) => Descendants<Button>(overview).Single(button => Equals(button.Tag, tag));
+        async Task CheckCreationSearch(bool canCreate)
+        {
+            Invoke(page, "ShowSettingsOverview");
+            var index = page.SidebarEntries.Single(entry => entry.Section == "ApiKeys").SearchText;
+            Check(createQuery.Split(' ').All(term => index.Contains(term, StringComparison.OrdinalIgnoreCase)) == canCreate,
+                "sidebar creation search follows the current capability");
+            search.Text = createQuery;
+            await Until(() => CardFor("Playback").Visibility == Visibility.Collapsed);
+            Check((CardFor("ApiKeys").Visibility == Visibility.Visible) == canCreate, "overview creation search follows the current capability");
+            search.Text = "";
+            await Until(() => CardFor("Playback").Visibility == Visibility.Visible);
+            var playback = (Button)page.FindName("PlaybackTab");
+            Invoke(page, "ShowSettingsDetail", playback);
+            search.Text = createQuery;
+            await Until(() => playback.Visibility == Visibility.Collapsed);
+            Check((tab.Visibility == Visibility.Visible) == canCreate, "tab creation search follows the current capability");
+            search.Text = "";
+            await Until(() => playback.Visibility == Visibility.Visible);
+            Invoke(page, "ShowSettingsOverview");
+        }
+
         // Keys on: listed, and the key list is not even read.
         wire.Reset(enabled: true, keys: 0);
         await ReadEntry(page, false);
         Expect(true, "keys on");
         Check(wire.KeyListReads == 0, "keys on reads no key list");
+        await CheckCreationSearch(true);
         // The navigation list is captured first, with the page still at its top, so the Connections group is in view.
         Invoke(page, "ShowSettingsDetail", page.FindName("PlaybackTab"));
         await ScrollToTop(page);
@@ -236,16 +260,35 @@ internal static class ApiKeysNativeFixture
         await RevealConnections(page);
         await Capture((FrameworkElement)page, Shot("shown-overview"));
 
+        // Only creation changes while the search is active; the entry stays listed.
+        wire.Reset(enabled: false, keys: 1);
+        var delayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.HoldScopes = delayed;
+        var refresh = ReadEntry(page, true);
+        await Until(() => wire.ScopesWaiting);
+        search.Text = createQuery;
+        await Until(() => CardFor("Playback").Visibility == Visibility.Collapsed && CardFor("ApiKeys").Visibility == Visibility.Visible);
+        delayed.SetResult();
+        await refresh;
+        Check(search.Text == createQuery && CardFor("ApiKeys").Visibility == Visibility.Collapsed &&
+            ((StackPanel)page.FindName("SettingsOverviewGroups")).Children.All(group => group.Visibility == Visibility.Collapsed) &&
+            ((TextBlock)page.FindName("SettingsSearchStatus")).Text == SiloPlayer.Core.Localization.AppStrings.Get("web.settings.search.noMatches"),
+            "a late creation capability change refilters the cards, empty groups and match status");
+        search.Text = "";
+        await Until(() => CardFor("Playback").Visibility == Visibility.Visible);
+
         // Keys off but the profile still holds one: listed so it can be revoked.
         wire.Reset(enabled: false, keys: 1);
         await ReadEntry(page, false);
         Expect(true, "keys off and a key held");
         Check(wire.KeyListReads == 1, "keys off reads the key list once");
+        await CheckCreationSearch(false);
 
         // A server without the scopes route: a key holder keeps the entry, a profile with no keys loses it.
         wire.Reset(enabled: true, keys: 1); wire.NoScopesRoute = true;
         await ReadEntry(page, false);
         Expect(true, "scopes route missing and a key held");
+        await CheckCreationSearch(false);
         wire.Reset(enabled: true, keys: 0); wire.NoScopesRoute = true;
         await ReadEntry(page, true);
         Expect(false, "scopes route missing and no keys");

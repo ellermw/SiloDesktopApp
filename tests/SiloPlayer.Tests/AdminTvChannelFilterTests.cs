@@ -49,7 +49,7 @@ public sealed class AdminTvChannelFilterTests
     public void ThePageAddressKeepsEveryChoice()
     {
         var route = new AdminRouteRequest(AdminRoute.TvChannels);
-        Assert.Equal("/admin/tv/channels", new AdminTvChannelChoice().ToRoute(route, AdminTvChannelSort.Number).Href);
+        Assert.Equal("/admin/live/channels", new AdminTvChannelChoice().ToRoute(route, AdminTvChannelSort.Number).Href);
         foreach (var state in Enum.GetValues<AdminTvChannelState>())
             foreach (var sort in Enum.GetValues<AdminTvChannelSort>())
             {

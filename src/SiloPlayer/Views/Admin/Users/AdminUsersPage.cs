@@ -52,7 +52,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     /// <summary>WebUI <c>useLibrariesTableLayout</c>: tables from 1024 px (Tailwind lg), compact rows below; phone is below 640 px.</summary>
     private bool _wide;
     private bool _phone;
-    /// <summary>Table cells are tighter (<c>px-2</c>) while the page is narrower than 1200 px.</summary>
+    /// <summary>Table cells are tighter (<c>px-2</c>) while the page is narrower than 1400 px.</summary>
     private bool _tight;
     /// <summary>From 1280 px (official #5191, Tailwind <c>xl</c>) the Users list is a table; below it the compact rows, with the admin sidebar open.</summary>
     private bool _wideTable;
@@ -166,7 +166,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         RetirePageActions();
         RetireLiveCard();
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
-        _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
+        _signupsEnabled = null; _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = ""; _groupFilter = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
         _loadErrors.Clear(); _review = null; _body.Children.Clear(); _body.Children.Add(_notice);
     }
@@ -178,7 +178,6 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     }
     private void CancelPageActions()
     {
-        _lookup?.Cancel(); _lookup = null; _lookupText = ""; _lookupRows = [];
         // Detach first so a busy dialog can distinguish page retirement from a user dismissal.
         var dialog = _dialog;
         _dialog = null; _dialogDirty = false;
@@ -267,7 +266,11 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 _notice.Text = "";
                 QueueReadRender(generation);
             }
-            if (account == null) await ReadListAsync(generation);
+            if (account == null)
+            {
+                _ = ReadSignupStatusAsync(generation);
+                await ReadListAsync(generation);
+            }
             else await ReadDetailAsync(generation);
             if (!CanPublish(generation)) return;
             _notice.Text = ""; _loading = _loadingLocation = false; _pendingRender = 0;
@@ -357,7 +360,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         if (_location.Segment(0) is not { } account)
         {
-            if (_location.Get("tab") is not ("invitations" or "invite-codes")) AlignRead("users", new(UsersPath(), _pageSize));
+            if (_location.Get("tab") is not ("invitations" or "invite-codes")) AlignRead("users", new(UsersPath(), AdminUsersApi.DirectoryPageSize));
             return;
         }
         AlignRead("ips", new(AdminUsersApi.UserPath(account) + "/ips?days=" + _historyDays, 100));
@@ -393,6 +396,29 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         }
         catch (Exception error) when (CanPublish(generation)) { FailedRead(key, error); }
     }
+    private Task ReadGroupsAsync(long generation) => ReadDirectoryAsync("groups", "/api/v2/admin/access-groups", generation);
+
+    private async Task ReadDirectoryAsync(string key, string path, long generation)
+    {
+        if (!CanPublish(generation)) return;
+        var scope = new ReadScope(path, AdminUsersApi.DirectoryPageSize);
+        AlignRead(key, scope);
+        if (IsFresh(key)) return;
+        _loadErrors.Remove(key);
+        try
+        {
+            var items = await _workspace.ReadAsync(generation, (lease, token) => _api.DirectoryAsync(lease, path, token));
+            if (!CanPublish(generation)) return;
+            _rows[key] = new(path, scope.Limit, false, items.ToList(), null, new(StringComparer.Ordinal), true, []);
+            if (key == "groups" && _data == _listData) AlignGroupFilter(items);
+            _data.Fresh[key] = Environment.TickCount64;
+            _data.Scopes[key] = scope;
+            AcceptReloadReadback(generation, path, true);
+            QueueReadRender(generation);
+        }
+        catch (Exception error) when (CanPublish(generation)) { FailedRead(key, error); }
+    }
+
     private async Task RowsAsync(string key, string path, long generation, bool unpaged = false, int limit = 100,
         string? filter = null, CancellationToken ct = default)
     {
@@ -436,10 +462,17 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         RetirePageActions();
         RenderAt();
     }
-    private static bool EvictRead(UsersData data, string key)
+    private void AlignGroupFilter(IReadOnlyList<JsonObject> groups)
+    {
+        if (_groupFilter is "" or "none" || groups.Any(group => group.Text("id") == _groupFilter)) return;
+        _groupFilter = "";
+        _displayPage = 0;
+    }
+    private bool EvictRead(UsersData data, string key)
     {
         data.Fresh.Remove(key);
         data.Scopes.Remove(key);
+        if (key == "groups" && data == _listData) AlignGroupFilter([]);
         return data.Rows.Remove(key) | data.Documents.Remove(key);
     }
     private bool EvictUnavailableDependents(string key, JsonObject? capability) => key switch
@@ -461,6 +494,12 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             (resource == AdminUsersApi.UserPath(_review.Viewer.Text("id")) || resource == AdminUsersApi.UserPath(_review.User.Text("id"))))
         {
             InvalidateReview();
+        }
+        else if (_location.Segment(0) == null && error is ApiException { StatusCode: 404 } &&
+            resource.Split('/') is ["", "api", "v2", "admin", "users", var missing] && missing.Length > 0)
+        {
+            RemoveMissingUser(Uri.UnescapeDataString(missing));
+            RetirePageActions();
         }
         else
         {
@@ -591,7 +630,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         var width = XamlRoot?.Size.Width ?? ActualWidth;
         if (width <= 0) return false;
         var scale = _accessibility?.TextScaleFactor ?? 1;
-        var wide = width >= 1024 * scale; var phone = width < 640; var tight = width < 1200; var wideTable = width >= 1280 * scale;
+        var wide = width >= 1024 * scale; var phone = width < 640; var tight = width < 1400; var wideTable = width >= 1280 * scale;
         if (wide == _wide && phone == _phone && tight == _tight && wideTable == _wideTable) return false;
         _wide = wide; _phone = phone; _tight = tight; _wideTable = wideTable;
         return true;

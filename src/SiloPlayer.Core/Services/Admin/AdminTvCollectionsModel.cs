@@ -8,11 +8,11 @@ namespace SiloPlayer.Core.Services.Admin;
 /// <summary>The addresses these pages link to. A link is drawn only when its page exists.</summary>
 public static class AdminTvCollectionLinks
 {
-    public const string List = "/admin/tv/collections";
+    public const string List = "/admin/live/collections";
     /// <summary>Where the access mode is set.</summary>
     public const string AccessSettings = "/admin/settings/live-tv";
     public static string Collection(string id) => List + "/" + Uri.EscapeDataString(id);
-    public static string Source(string id) => "/admin/tv/sources/" + Uri.EscapeDataString(id);
+    public static string Source(string id) => "/admin/live/sources/" + Uri.EscapeDataString(id);
 }
 
 /// <summary>One read at a time: a newer one takes the place of the one on its way, whose answer is then dropped. Used from the page's thread.</summary>

@@ -17,7 +17,7 @@ using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelPageText;
 namespace SiloPlayer.Views.Admin.Tv;
 
 /// <summary>
-/// The page of one channel, <c>/admin/tv/channels/new</c> and <c>/:id</c> (official WebUI <c>pages/admin-tv/AdminTvChannelEditor.tsx</c> and
+/// The page of one channel, <c>/admin/live/channels/new</c> and <c>/:id</c> (official WebUI <c>pages/admin-tv/AdminTvChannelEditor.tsx</c> and
 /// <c>LiveChannelEditor.tsx</c> at cd3a4e46d89a192bf62cc5f32da2b9dc5d6ee565).
 /// <para>
 /// <see cref="AdminTvChannelPageController"/> holds what is read, typed and saved. The page has a form of a virtual or of a live channel, made once with
@@ -26,7 +26,7 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, IAdminNavigationGuard, IAdminPageSuspension, IAdminTvChannelPageHost
 {
-    private const string ListHref = "/admin/tv/channels", New = "new";
+    private const string ListHref = "/admin/live/channels", New = "new";
     /// <summary>What stands beside the channel is waited for this long after it, so that nothing of it moves the form.</summary>
     private static readonly TimeSpan RevealAfter = TimeSpan.FromMilliseconds(700);
 

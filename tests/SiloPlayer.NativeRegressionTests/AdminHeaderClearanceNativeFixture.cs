@@ -45,7 +45,7 @@ internal static class AdminHeaderClearanceNativeFixture
         AdminRoute.LoggingSettings, AdminRoute.LibrarySettings, AdminRoute.AutoscanSettings, AdminRoute.DownloadSettings, AdminRoute.GeneralSettings,
         AdminRoute.AppearanceSettings, AdminRoute.StorageSettings, AdminRoute.SearchSettings, AdminRoute.NetworkAccessSettings, AdminRoute.Backups,
         AdminRoute.SignInSettings, AdminRoute.SecuritySettings, AdminRoute.ProviderSettings, AdminRoute.EmailSettings, AdminRoute.NotificationSettings,
-        AdminRoute.IssueSettings,
+        AdminRoute.IssueSettings, AdminRoute.LiveTvSettings,
     ];
     private static readonly AdminRoute[] Integrations = [AdminRoute.AiSettings, AdminRoute.Recommendations, AdminRoute.CompatibilitySettings];
 
@@ -295,6 +295,10 @@ internal static class AdminHeaderClearanceNativeFixture
                     foreach (var header in headers)
                     {
                         var origin = header.TransformToVisual(shell).TransformPoint(default);
+                        // Live TV uses the same 1120 DIP settings column. At desktop width
+                        // check that constraint separately from the activity button clearance.
+                        if (route == AdminRoute.LiveTvSettings && width == 1920)
+                            Check(Math.Abs(header.ActualWidth - 1120) <= 1, "Live TV header fills its 1120 DIP settings column");
                         var end = origin.X + header.ActualWidth;
                         var clear = end <= shell.ActualWidth - 74 + 1;
                         var expected = Padding(route);

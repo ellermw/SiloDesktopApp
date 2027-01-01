@@ -92,6 +92,10 @@ internal static partial class AdminUsersNativeFixture
         internal int LivePositionReads;
         internal bool EmptyUsers;
         internal bool MoreUsers;
+        internal bool FailContinuation;
+        internal int DirectoryContinuations;
+        internal int RowDeletes, MissingRowReads;
+        internal bool RemovedRow, StaleDirectory;
         internal bool MoreGroups;
         internal string? InvitationRows;
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
@@ -125,6 +129,15 @@ internal static partial class AdminUsersNativeFixture
                     IdentityQueries.Enqueue(asked);
                     return Items(asked.Contains("zed.remote@example.test", StringComparison.Ordinal) ? User("8", "Zed Remote", "zed.remote@example.test", "user", false, true, null, "2026-06-01T10:00:00Z", null) : "");
                 }
+                if (MoreUsers && request.RequestUri.Query.Contains("cursor=c2", StringComparison.Ordinal))
+                {
+                    DirectoryContinuations++;
+                    if (RemovedRow && !StaleDirectory) return Items("");
+                    if (FailContinuation) throw new HttpRequestException("Synthetic continuation failure.");
+                    return Items(string.Join(",", Enumerable.Range(9, 20).Select(id =>
+                        User(id.ToString(), "Reader " + id, "reader" + id + "@example.test", "user", false, true, null, "2026-06-01T10:00:00Z", null))
+                        .Append(User("8", "Zed Remote", "zed.remote@example.test", "user", false, true, "books", "2026-06-01T10:00:00Z", null))));
+                }
                 var everyone = string.Join(",",
                 [
                     User("1", "Owner", "owner@example.test", "admin", true, true, null, "2026-01-08T10:00:00Z", Ago(TimeSpan.FromHours(1))),
@@ -137,6 +150,13 @@ internal static partial class AdminUsersNativeFixture
                 ]);
                 return MoreUsers ? Json("{\"items\":[" + everyone + "],\"page\":{\"has_more\":true,\"next_cursor\":\"c2\"}}") : Items(everyone);
             }
+            if (MoreUsers && path == "/api/v2/admin/users/8")
+            {
+                if (RemovedRow) { MissingRowReads++; return new(HttpStatusCode.NotFound); }
+                var account = RichTarget();
+                account["id"] = "8"; account["username"] = "Zed Remote"; account["email"] = "zed.remote@example.test"; account["access_group_id"] = "books";
+                return Json(account.ToJsonString(), "\"account-8\"");
+            }
             if (path == "/api/v2/admin/users/2") return Json(RichTarget().ToJsonString(), "\"account-" + Version + "\"");
             if (path == "/api/v2/admin/users/5") return Json("{\"id\":\"5\",\"username\":\"Carol Admin\",\"email\":\"carol@example.test\",\"role\":\"admin\",\"is_owner\":false,\"enabled\":true,\"password_login\":true,\"password_change_required\":false,\"break_glass\":false,\"access_group_id\":null,\"max_profiles\":null,\"created_at\":\"2026-02-11T19:45:00Z\",\"updated_at\":\"" + RichUpdated + "\",\"last_active_at\":\"" + RichActive + "\",\"effective_policy\":{\"max_profiles\":3,\"max_streams\":0,\"max_transcodes\":0,\"transcode_allowed\":true,\"audio_transcode_allowed\":true,\"max_playback_quality\":\"any\",\"max_remote_stream_bitrate_kbps\":0,\"max_local_stream_bitrate_kbps\":0,\"download_allowed\":true,\"download_transcode_allowed\":true,\"requests_allowed\":true,\"permissions\":[],\"library_ids\":null}}", "\"admin-5\"");
             if (path == "/api/v2/admin/request-users/5/limit") return Json("""{"user_id":"5","limit_mode":"custom","max_requests":2,"window_days":7,"approval_mode":"inherit"}""", "\"quota-5\"");
@@ -144,7 +164,7 @@ internal static partial class AdminUsersNativeFixture
             if (path == "/api/v2/libraries") return Items("{\"id\":\"l1\",\"name\":\"Movies\",\"type\":\"movie\",\"enabled\":true},{\"id\":\"l2\",\"name\":\"TV Shows\",\"type\":\"series\",\"enabled\":true},{\"id\":\"l3\",\"name\":\"Music\",\"type\":\"music\",\"enabled\":false}");
             if (MoreGroups && path == "/api/v2/admin/access-groups")
                 return request.RequestUri!.Query.Contains("cursor=groups2", StringComparison.Ordinal)
-                    ? Items("""{"id":"g1","name":"Family","is_default":true},{"id":"g2","name":"Guests"}""")
+                    ? Items("""{"id":"g1","name":"Family","is_default":true},{"id":"g2","name":"Guests"},{"id":"books","name":"Books"}""")
                     : Json("""{"items":[{"id":"g0","name":"Other"}],"page":{"has_more":true,"next_cursor":"groups2"}}""");
             if (path == "/api/v2/admin/access-groups") return Items(TimeoutLiveProbe ? "" : RichGroups());
             if (TimeoutLiveProbe && path == "/api/v2/admin/users/policy-defaults")
@@ -278,6 +298,7 @@ internal static partial class AdminUsersNativeFixture
                 if (FailGroupState) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                 return Json(GroupState());
             }
+            if (path == "/api/v2/admin/settings/effective") return Json("""{"signup.enabled":"true"}""", "\"signup-fixture\"");
             if (path == "/api/v2/admin/users/2/watch-summary" && HoldWatchSummary is { } summary)
                 await summary.Task.WaitAsync(token);
             if (path == "/api/v2/admin/access-groups" && HoldGroups is { } groups)
@@ -341,6 +362,13 @@ internal static partial class AdminUsersNativeFixture
                 PreferenceDeleteAttempts++;
                 PreferenceRemovedElsewhere = true;
                 return new(HttpStatusCode.NotFound);
+            }
+            if (request.Method == HttpMethod.Delete && path == "/api/v2/admin/users/8" && MoreUsers)
+            {
+                Check(request.Headers.IfMatch.Single().ToString() == "\"account-8\"", "row delete used the selected account validator");
+                RowDeletes++;
+                RemovedRow = true;
+                throw new HttpRequestException("Lost synthetic delete response.");
             }
             if (request.Method != HttpMethod.Get)
             {
@@ -517,6 +545,7 @@ internal static partial class AdminUsersNativeFixture
         var clock = new AdminLivePositionFixtureClock();
         var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers().AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")))
+            .AddSingleton(new AdminServerSettingsStore(new AdminServerSettingsApi(client), authority, ["signup.enabled"], []))
             .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton(http).AddSingleton(avatarImages).AddSingleton(new AuthApi(client)).AddSingleton<TimeProvider>(clock);
         await using var provider = services.BuildServiceProvider();
@@ -1451,30 +1480,142 @@ internal static partial class AdminUsersNativeFixture
                 }
             }
             finally { accessibility.Apply("default", "default", false, users); }
-            // One search box that also asks the server's exact filter for an account that is not in the loaded pages (debounced, one answer per search).
-            server.MoreUsers = true; await Show(null, "users");
+            // Both directories span wire pages. Searching and paging are entirely local once loaded.
+            server.MoreUsers = server.MoreGroups = true;
+            await Show(null, "users");
             Resize(window, 1440, 900); await SettledAsync(() => Math.Abs((window.Content.XamlRoot?.Size.Width ?? 0) - 1440) < 2); await Task.Delay(400);
+            bool ListText(string value) => Descendants(body).OfType<TextBlock>().Any(text => text.Text == value);
             bool Listed(string id) => Descendants(body).OfType<Button>().Any(button => AutomationProperties.GetAutomationId(button) == "UsersOpen_" + id);
-            var search = Descendants(body).OfType<TextBox>().First(box => box.ActualWidth > 0);
-            while (server.IdentityQueries.TryDequeue(out _)) { }
-            search.Text = "zed.remote@exam"; await Task.Delay(100); search.Text = "zed.remote@example.test";
+            TextBox Search() => (TextBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-search"];
+            var groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            Check(FindButton(users, "Public signups on") != null, "the signup status links to Sign-in settings");
+            Check(server.DirectoryContinuations == 1 && !Listed("8") && ListText("Showing 1-25 of 28"), "first display page counts the whole directory");
+            Check(FindButton(users, "Delete Owner") == null && FindButton(users, "Delete Alice Johnson") != null, "row delete respects owner protection");
+            await InvokeAsync(FindButton(users, "Next"));
             await SettledAsync(() => Listed("8"));
-            Check(server.IdentityQueries.Count == 1 && server.IdentityQueries.TryPeek(out var firstQuery) && firstQuery.Contains("identity=zed.remote@example.test", StringComparison.Ordinal),
-                "typing past the debounce asks the server once, for the full text only");
-            Check(Listed("8") && !Listed("3"), "the found account is listed and nothing else");
-            search.Text = "nobody@example.test";
-            await SettledAsync(() => !Listed("8"));
-            Check(!Listed("8"), "another search never shows the earlier search's result");
-            await SettledAsync(() => server.IdentityQueries.Count == 2);
-            await Task.Delay(300);
-            Check(!Listed("8") && Descendants(body).OfType<TextBlock>().Any(text => text.Text == AdminUsersText.T("web.admin.users.list.noMatches")), "a search with no answer shows the official empty text");
-            search.Text = "alice";
-            await Task.Delay(700);
-            Check(Listed("3") && server.IdentityQueries.Count == 2, "text that matches a loaded account asks the server nothing");
-            search.Text = "";
-            // The box reports its text on a later turn; a reload started before that would leave the search in place for every later check.
+            Check(ListText("Showing 26-28 of 28"), "next opens the last display page without manual loading");
+            Search().Text = "EXAMPLE.TEST";
+            await SettledAsync(() => (string)Field(users, "_search")! == "EXAMPLE.TEST");
+            groups.SelectedItem = groups.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == "Books");
+            await SettledAsync(() => Listed("8") && !Listed("3"));
+            Check(FindButton(users, "Zed Remote") != null, "a later group filters a search with matches on both server pages");
+            groups.SelectedIndex = 0;
+            Search().Text = "zed.remote@exam";
+            await SettledAsync(() => Listed("8") && !Listed("3"));
+            Search().Text = " ZED.REMOTE@example.test ";
+            await SettledAsync(() => (string)Field(users, "_search")! == " ZED.REMOTE@example.test ");
+            Check(Listed("8") && !Listed("3"), "partial and pasted addresses find an account on the next server page");
+            Search().Text = "nobody@example.test";
+            await SettledAsync(() => !Listed("8") && ListText(AdminUsersText.T("web.admin.users.list.noMatches")));
+            Search().Text = "alice";
+            await SettledAsync(() => Listed("3"));
+            await Task.Delay(500);
+            Check(server.IdentityQueries.IsEmpty && server.DirectoryContinuations == 1, "typing sends no identity probes or repeated list reads");
+            Search().Text = "";
             await SettledAsync(() => (string)Field(users, "_search")! == "");
-            server.MoreUsers = false;
+            Search().Text = "zed.remote";
+            await SettledAsync(() => Listed("8"));
+            await InvokeAsync(FindButton(users, "Delete Zed Remote"));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+            var rowConfirm = (ContentDialog)Field(users, "_dialog")!;
+            Check(rowConfirm.Title as string == "Delete Zed Remote?" && !rowConfirm.IsPrimaryButtonEnabled, "delete confirmation reads the selected account and requires its name");
+            await ConfirmCloseAsync(users, rowConfirm);
+            await InvokeAsync(FindButton(users, "Zed Remote"));
+            await SettledAsync(() => Ready(users) && ((AdminRouteRequest)Field(users, "_location")!).Segment(0) == "8");
+            Check(ListText("Zed Remote") && Descendants(body).OfType<TextBlock>().Any(text => text.Text.Contains("Books", StringComparison.Ordinal)), "later account opens with its own group");
+            await InvokeAsync(FindButton(users, "Users"));
+            await SettledAsync(() => Ready(users) && Listed("8"));
+            Check(Search().Text == "zed.remote", "returning to the list preserves the search");
+            Search().Text = "";
+            await SettledAsync(() => (string)Field(users, "_search")! == "");
+            server.FailContinuation = true;
+            await Show(null, "users");
+            Check(FindButton(users, AdminUsersText.T("admin.native.users.reload")) != null && ListText("Showing 1-25 of 28"),
+                "a failed continuation reports the failure and retains the previous whole directory");
+            server.FailContinuation = false;
+            await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            groups.SelectedItem = groups.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == "Books");
+            await SettledAsync(() => Listed("8") && !Listed("3"));
+            server.ReadFaultStatus = HttpStatusCode.Forbidden;
+            server.ReadFaultPath = "/api/v2/admin/access-groups";
+            await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            Check(groups.Items.Count == 2 && groups.SelectedIndex == 0 && Listed("3") && ListText("Showing 1-25 of 28"),
+                "a refused group read restores All and the unfiltered first page");
+            server.ReadFaultPath = null;
+            await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            groups.SelectedItem = groups.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == "Books");
+            await SettledAsync(() => Listed("8") && !Listed("3"));
+            server.MoreGroups = false;
+            await Show(null, "users");
+            groups = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+            Check(groups.SelectedIndex == 0 && Listed("3") && ListText("Showing 1-25 of 28"),
+                "removing the selected group restores All and the unfiltered first page");
+
+            async Task<ContentDialog> PrepareRowDelete()
+            {
+                await InvokeAsync(FindButton(users, "Delete Zed Remote"));
+                await SettledAsync(() => Field(users, "_dialog") is ContentDialog { IsLoaded: true });
+                var confirm = (ContentDialog)Field(users, "_dialog")!;
+                Descendants((DependencyObject)confirm.Content).OfType<TextBox>().Single(box => AutomationProperties.GetAutomationId(box) == "ConfirmTyped").Text = "Zed Remote";
+                await SettledAsync(() => confirm.IsPrimaryButtonEnabled);
+                return confirm;
+            }
+            Search().Text = "zed.remote";
+            await SettledAsync(() => Listed("8"));
+            var vanished = await PrepareRowDelete();
+            var confirmationClosed = false;
+            vanished.Closed += (_, _) => confirmationClosed = true;
+            server.ReadFaultStatus = HttpStatusCode.NotFound;
+            server.ReadFaultPath = "/api/v2/admin/users/8";
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => confirmationClosed && Field(users, "_dialog") == null && !Listed("8"));
+            Check(server.RowDeletes == 0 && Field(users, "_notice") is TextBlock { Visibility: Visibility.Visible, Text.Length: > 0 },
+                "a vanished target closes the confirmation with a visible notice and no delete");
+            server.ReadFaultPath = null;
+            Search().Text = "";
+            await SettledAsync(() => Listed("3") && ListText("Showing 1-25 of 27"));
+
+            // Lose the disable reply, then lose the account itself before the dialog's reload.
+            var directoryWorkspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
+            Search().Text = "target@example.test";
+            await SettledAsync(() => Listed("2"));
+            await InvokeAsync(FindButton(users, "Delete Target"));
+            await SettledAsync(() => DialogButton(window, "SecondaryButton") is { IsEnabled: true });
+            server.LoseNextWriteResponse = true;
+            await InvokeAsync(DialogButton(window, "SecondaryButton"));
+            await SettledAsync(() => directoryWorkspace.OutcomeUnknown);
+            server.ReadFaultPath = "/api/v2/admin/users/2";
+            await CloseDialogAsync(users, "Lost row disable response");
+            await SettledAsync(() => Ready(users) && !directoryWorkspace.NeedsReview);
+            Check(!Listed("2") && server.AccountBodies.TryDequeue(out var disableBody) && disableBody["enabled"]?.GetValue<bool>() == false && server.AccountBodies.IsEmpty,
+                "the missing account settles Disable instead without replaying it");
+            server.ReadFaultPath = null;
+            server.ReadFaultStatus = HttpStatusCode.Forbidden;
+            server.Target["enabled"] = true;
+
+            // A different account can be changed, whether or not the directory already reflects deletion.
+            Search().Text = "zed.remote";
+            foreach (var stale in new[] { false, true })
+            {
+                server.StaleDirectory = stale;
+                if (stale) { server.RemovedRow = false; await Show(null, "users"); }
+                await SettledAsync(() => Listed("8"));
+                var lostDelete = await PrepareRowDelete();
+                await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                await SettledAsync(() => directoryWorkspace.OutcomeUnknown && !lostDelete.IsPrimaryButtonEnabled);
+                await CloseDialogAsync(users, "Lost row delete response");
+                await SettledAsync(() => Ready(users) && !directoryWorkspace.NeedsReview);
+                var expected = stale ? 2 : 1;
+                Check(!Listed("8") && server.RowDeletes == expected && server.MissingRowReads == expected && FindButton(users, "Add User") is { IsEnabled: true },
+                    "list reload verifies the missing account without replaying delete or leaving writes blocked; stale directory: " + stale);
+            }
+            server.StaleDirectory = false;
+            Search().Text = "";
+            await SettledAsync(() => (string)Field(users, "_search")! == "");
+            server.RemovedRow = server.MoreUsers = server.MoreGroups = false;
             server.EmptyUsers = true; await Show(null, "users"); await Shot("users-list-empty", 1440, 900); server.EmptyUsers = false;
             server.FailUsers = true; await Show(null, "users"); await Shot("users-list-error", 1440, 900); server.FailUsers = false;
             await Show(null, "invitations"); await Shot("users-invitations", 1440, 900);
@@ -1487,10 +1628,8 @@ internal static partial class AdminUsersNativeFixture
             var moreGroups = AdminUsersText.T("admin.native.users.loadMoreGroups");
             server.MoreGroups = true;
             await Show(null, "invitations");
-            Check(!InvitationTextShown("Guests") && !InvitationTextShown(AdminUsersText.T("web.admin.users.list.unknownGroup")), "an unloaded group is not called unknown");
-            await InvokeAsync(FindButton(users, moreGroups));
-            await SettledAsync(() => Ready(users) && InvitationTextShown("Guests") && InvitationTextShown(defaultGroup));
-            Check(FindButton(users, moreGroups) == null, "the last group page resolves explicit and default memberships without paging invitations");
+            Check(InvitationTextShown("Guests") && InvitationTextShown(defaultGroup) && FindButton(users, moreGroups) == null,
+                "all group pages resolve explicit and default memberships without paging invitations");
 
             server.InvitationRows = """{"id":"inv5","email":"fresh@example.test","role":"user","status":"pending"},{"id":"inv6","email":"named@example.test","role":"user","status":"pending","access_group_id":"g2"}""";
             server.ReadFaultStatus = HttpStatusCode.ServiceUnavailable;
@@ -1501,9 +1640,8 @@ internal static partial class AdminUsersNativeFixture
             server.ReadFaultPath = null;
             server.ReadFaultStatus = HttpStatusCode.Forbidden;
             await InvokeAsync(FindButton(users, AdminUsersText.T("admin.native.users.reload")));
-            await SettledAsync(() => Ready(users) && FindButton(users, moreGroups) != null);
-            await InvokeAsync(FindButton(users, moreGroups));
             await SettledAsync(() => Ready(users) && InvitationTextShown("Guests") && InvitationTextShown(defaultGroup));
+            Check(FindButton(users, moreGroups) == null, "retry reloads all access groups");
             server.MoreGroups = false;
             server.InvitationRows = null;
             await Show(null, "invite-codes"); await Shot("users-invite-codes", 1440, 900); await Shot("users-invite-codes", 560, 900);

@@ -15,15 +15,16 @@ public static class AdminTvNavigation
 
     public static AdminNavTopic Topic { get; } = new(TopicId, TopicLabel, "tv",
     [
-        Leaf(AdminRoute.TvChannels, "/admin/tv/channels", "tv", "web.admin.tv.nav.channels", "web.admin.tv.setup.emptyHelp",
+        Leaf(AdminRoute.TvChannels, "/admin/live/channels", "tv", "web.admin.tv.nav.channels", "web.admin.tv.setup.emptyHelp",
             "web.admin.tv.channels.title", ["tv", "scheduled channels", "schedule rule", "lineup", "guide"]),
-        Leaf(AdminRoute.TvSources, "/admin/tv/sources", "antenna", "web.admin.tv.setup.sources", "web.admin.tv.live.sources.subtitle",
+        Leaf(AdminRoute.TvSources, "/admin/live/sources", "antenna", "web.admin.tv.setup.sources", "web.admin.tv.live.sources.subtitle",
             "web.admin.tv.setup.sources", ["tv", "live", "tuner", "antenna", "playlist", "guide", "streams", "watching"], AdminRouteDescendants.Entity),
-        Leaf(AdminRoute.TvCollections, "/admin/tv/collections", "list-video", "web.admin.tv.nav.collections", "web.admin.tv.collections.subtitle",
+        Leaf(AdminRoute.TvCollections, "/admin/live/collections", "list-video", "web.admin.tv.nav.collections", "web.admin.tv.collections.subtitle",
             "web.admin.tv.nav.collections", ["tv", "channel collections", "channel groups", "kids channels", "grants"], AdminRouteDescendants.Entity),
         new(AdminRoute.LiveTvSettings, "/admin/settings/live-tv", false, "tv", "web.admin.shell.nav.item.settings", "web.admin.tv.settings.description",
             "web.admin.common.title.header.settings", "web.admin.common.title.tab.settings",
-            ["settings", "configuration", "tv", "channels", "scheduled channels", "guide", "lineup", "iptv", "tuners", "playlists", "timeshift", "access", "permissions", "who can watch"],
+            ["settings", "configuration", "tv", "channels", "scheduled channels", "guide", "lineup", "iptv", "tuners", "playlists", "timeshift", "access", "permissions", "who can watch",
+            "show source groups in the guide", "default live tv buffer", "when a source is full"],
             [TopicLabel],
             ["web.admin.tv.streamLimits.general", "web.admin.tv.settings.live", "web.admin.tv.access.settings.group", "web.admin.tv.streamLimits.timeshift", "web.admin.tv.streamLimits.window"]),
     ]);
@@ -31,17 +32,17 @@ public static class AdminTvNavigation
     /// <summary>Pages of one record. They open by address and highlight their list in the sidebar; they are not listed or searched.</summary>
     public static IReadOnlyList<AdminNavLeaf> RecordPages { get; } =
     [
-        Leaf(AdminRoute.TvChannelEditor, "/admin/tv/channels", "tv", "web.admin.tv.nav.channels", "web.admin.tv.setup.emptyHelp",
+        Leaf(AdminRoute.TvChannelEditor, "/admin/live/channels", "tv", "web.admin.tv.nav.channels", "web.admin.tv.setup.emptyHelp",
             "web.admin.tv.channels.title", [], AdminRouteDescendants.Record),
-        Leaf(AdminRoute.TvGuideSource, "/admin/tv/guide-sources", "antenna", "web.admin.tv.setup.sources", "web.admin.tv.live.sources.subtitle",
+        Leaf(AdminRoute.TvGuideSource, "/admin/live/guide-sources", "antenna", "web.admin.tv.setup.sources", "web.admin.tv.live.sources.subtitle",
             "web.admin.tv.setup.sources", [], AdminRouteDescendants.Record),
     ];
 
     /// <summary>The record page an address below <c>/admin</c> names, or null.</summary>
     internal static (AdminRoute Route, string Id)? ResolveRecord(string[] rest) => rest switch
     {
-        ["tv", "channels", var id] => (AdminRoute.TvChannelEditor, id),
-        ["tv", "guide-sources", var id] => (AdminRoute.TvGuideSource, id),
+        ["live", "channels", var id] => (AdminRoute.TvChannelEditor, id),
+        ["live", "guide-sources", var id] => (AdminRoute.TvGuideSource, id),
         _ => null,
     };
 

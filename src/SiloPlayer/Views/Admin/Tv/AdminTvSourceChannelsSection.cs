@@ -127,7 +127,7 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
 
     // --- Going elsewhere ---------------------------------------------------------------------
 
-    private static string GuideHref(string id) => "/admin/tv/guide-sources/" + Uri.EscapeDataString(id);
+    private static string GuideHref(string id) => "/admin/live/guide-sources/" + Uri.EscapeDataString(id);
 
     /// <summary>The pages there are do not change while this one is shown: each address is looked up once.</summary>
     private bool CanOpen(string href)
@@ -138,7 +138,7 @@ internal sealed partial class AdminTvSourceChannelsSection : IAdminTvSourceChann
 
     private static void Say(AdminTvListToast toast)
     {
-        const string shared = "/admin/tv/channels?show=shared";
+        const string shared = "/admin/live/channels?show=shared";
         if (App.Services.GetService<ToastService>() is not { } toasts) return;
         var opens = toast is { ShowsShared: true, ActionLabel: not null } && AdminShellPage.CanOpenHref(shared);
         switch (toast.Kind)

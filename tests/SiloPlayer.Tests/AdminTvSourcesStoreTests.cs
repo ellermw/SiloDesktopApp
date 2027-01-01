@@ -165,10 +165,10 @@ public sealed class AdminTvSourcesStoreTests
         await UntilAsync(() => attention.Items.Count == 2 && Volatile.Read(ref changes) > 0, "what needs attention");
         Assert.True(attention.Current is { Kind: AdminNavBadgeKind.Attention, Count: 2, AccessibleLabel: "2 sources need attention" });
         var failing = attention.Items[0];
-        Assert.True(failing is { Label: "Harbour list", State: "warn", Href: "/admin/tv/sources/s1", ActionPage: null });
+        Assert.True(failing is { Label: "Harbour list", State: "warn", Href: "/admin/live/sources/s1", ActionPage: null });
         Assert.StartsWith("Failing since ", failing.StateText);
         Assert.Equal("Source refused the request. Check the address and credentials.", failing.Detail);
-        Assert.True(attention.Items[1] is { Href: "/admin/tv/guide-sources/g1", StateText: "Missing from guide" });
+        Assert.True(attention.Items[1] is { Href: "/admin/live/guide-sources/g1", StateText: "Missing from guide" });
 
         // Once a minute, and nothing is said while nothing moved.
         await RestAsync();

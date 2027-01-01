@@ -39,15 +39,18 @@ public sealed class ApiKeysEntryProbe(ApiKeysApi api)
     /// the key list. A key list that fails reads as "no keys". Cancelling <c>ct</c> throws; an identity change makes both reads fail,
     /// so the caller checks the identity before it uses the answer.
     /// </summary>
-    public async Task<bool> ReadListedAsync(ApiIdentityContext owner, CancellationToken ct = default)
+    public async Task<bool> ReadListedAsync(ApiIdentityContext owner, CancellationToken ct = default) =>
+        (await ReadEntryAsync(owner, ct).ConfigureAwait(false)).Listed;
+
+    public async Task<(bool Listed, bool CanCreate)> ReadEntryAsync(ApiIdentityContext owner, CancellationToken ct = default)
     {
         PersonalApiKeyScopes? scopes = null;
         try { scopes = await api.GetScopesAsync(owner, ct).ConfigureAwait(false); }
         catch (Exception) when (!ct.IsCancellationRequested) { }
-        if (!ApiKeysEntryPolicy.ShouldReadKeys(true, scopes)) return ApiKeysEntryPolicy.IsListed(true, scopes, null);
+        if (!ApiKeysEntryPolicy.ShouldReadKeys(true, scopes)) return (ApiKeysEntryPolicy.IsListed(true, scopes, null), ApiKeysEntryPolicy.UserKeysEnabled(scopes));
         bool? holdsKeys = null;
         try { holdsKeys = (await api.GetPageAsync(owner, null, ct).ConfigureAwait(false)).Items.Count > 0; }
         catch (Exception) when (!ct.IsCancellationRequested) { }
-        return ApiKeysEntryPolicy.IsListed(true, scopes, holdsKeys);
+        return (ApiKeysEntryPolicy.IsListed(true, scopes, holdsKeys), false);
     }
 }
