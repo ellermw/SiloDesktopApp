@@ -306,6 +306,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             await Until(() => Shown(dialog, "LiveTvEnabledAccounts"), "account review");
             var accounts = Find<ListView>(dialog, "LiveTvEnabledAccounts")!;
             Check(accounts.Items.Count == 11 && accounts.Items[0].ToString() == "viewer-1", "review shows the enabled accounts counted");
+            Check(accounts.ItemContainerTransitions is not { Count: > 0 }, "the reviewed accounts appear in place, with no item transitions");
             Invoke(DialogButton(dialog, "Cancel"));
             // The popup leaves before the page has its answer; a press in between would be dropped.
             await Until(() => Dialog(host) == null && Released(Page()), "cancelled");
