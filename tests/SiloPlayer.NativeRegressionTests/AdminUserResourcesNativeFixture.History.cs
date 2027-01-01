@@ -49,6 +49,36 @@ internal static partial class AdminUserResourcesNativeFixture
             c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(150);
         });
 
+        await ScenarioAsync(c, "history import: runs and polling do not wait for account names", async () =>
+        {
+            s.Reset(); s.AddDirectory(); s.Mappings.Clear(); s.Runs[0]!["user_id"] = "3001";
+            var held = s.HoldAnswer("GET", "/api/v2/admin/users", "cursor=100");
+            try
+            {
+                await c.OpenAsync(SourceRoute(), "History Import");
+                await Until(() => s.Calls.Any(x => x.Path == "/api/v2/admin/users" && x.Query.Contains("cursor=100")) &&
+                    Has(c.History, "ImportCancel_run1") && Find<Button>(c.History, "ImportCancel_run1").IsEnabled,
+                    "a late account page is held while the running import can be canceled");
+                Check(HasText(c.History, T("web.admin.historyImport.userFallback", ("id", "3001"))), "run shows the stable account ID");
+                await Until(() => s.Count("GET", ImportPath + "/runs/run1") > 0 && !Has(c.History, "ImportCancel_run1"),
+                    "the active run was polled to completion before names arrived");
+            }
+            finally { held.TrySetResult(); }
+            await Until(() => HasText(c.History, "viewer-3001"), "late directory completion refreshes the historical run label");
+        });
+
+        await ScenarioAsync(c, "history import: a dropped account page leaves run IDs without a page error", async () =>
+        {
+            s.Reset(); s.AddDirectory(); s.Mappings.Clear();
+            var drop = new AdminUserResourcesFakeServer.Script { Method = "GET", Path = "/api/v2/admin/users", Query = "cursor=100", Drop = true, Times = 10 };
+            s.Scripts.Add(drop);
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => drop.Times < 10 && Has(c.History, "ImportExpand_run1") && !Has(c.History, "ImportCancel_run1") &&
+                s.Count("GET", ImportPath + "/runs/run1") > 0, "polling continued after the account transport failure");
+            Check(c.History.Session.Error == null && HasText(c.History, T("web.admin.historyImport.userFallback", ("id", "7"))),
+                "no partial names or page error after a late page failed");
+        });
+
         await ScenarioAsync(c, "history import: add a Plex source, refusal keeps the dialog, secrets are cleared", async () =>
         {
             s.Reset();
@@ -169,7 +199,7 @@ internal static partial class AdminUserResourcesNativeFixture
                 Has(c.History, "ImportExpand_run1"), "guarded destination loaded");
             Check(HasText(c.History, "Destination account") && Find<TextBlock>(c.History, "ImportDestination_9").Text == "Alex" &&
                 !Has(c.History, "ImportEditMapping_9"), "guarded runs alone show the destination with no profile editor");
-            Check(HasText(c.History, "member-two"), "an unmapped account retains its name on an older run");
+            await Until(() => HasText(c.History, "member-two"), "an unmapped account retains its name on an older run");
             s.Mappings[0]!["silo_profile_name"] = "Renamed profile";
             s.TouchMapping("9");
             Click(Find<Button>(c.History, "ImportRun_9"));
@@ -195,7 +225,7 @@ internal static partial class AdminUserResourcesNativeFixture
             await c.OpenAsync(SourceRoute(), "History Import");
             await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportDiscoverEmpty") &&
                 Has(c.History, "ImportExpand_run0"), "runs shown without mappings");
-            Check(HasText(c.History, "member-one"), "historical run names survive deletion of all mappings");
+            await Until(() => HasText(c.History, "member-one"), "historical run names survive deletion of all mappings");
             for (var number = 1; number <= 51; number++)
             {
                 s.Mappings.Add(new JsonObject

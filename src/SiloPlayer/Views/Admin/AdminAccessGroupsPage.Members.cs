@@ -17,7 +17,7 @@ public sealed partial class AdminAccessGroupsPage
     private AdminGroupAccount[] _accounts = [], _groupMembers = [];
     private bool _accountsReady, _accountsFailed, _failedAdding;
     private bool _movePending;
-    private long _selectionRevision;
+    private long _selectionRevision, _memberLoadRevision;
     private readonly HashSet<string> _selected = new(StringComparer.Ordinal), _addRetry = new(StringComparer.Ordinal);
     private readonly List<string> _memberFailures = [];
     private readonly List<Button> _memberWrites = [];
@@ -27,8 +27,9 @@ public sealed partial class AdminAccessGroupsPage
 
     private async Task LoadMembersAsync(MonitorAuthorityLease? pageOwner)
     {
+        var revision = ++_memberLoadRevision;
         var accounts = await Session.ReadAsync("members", owner => _api.GroupAccountsAsync(owner));
-        if (!Session.IsCurrent(pageOwner) || _editor == null) return;
+        if (revision != _memberLoadRevision || !Session.IsCurrent(pageOwner) || _editor == null) return;
         _accounts = accounts ?? []; _accountsReady = accounts != null; _accountsFailed = accounts == null;
         RenderMembers();
     }
@@ -185,6 +186,26 @@ public sealed partial class AdminAccessGroupsPage
         finally { _movePending = false; UpdateActions(); }
     }
 
+    private async Task<AdminRequestServerDefaults> MoveDefaultsAsync(MonitorAuthorityLease lease)
+    {
+        var value = await _api.RequestDefaultsAsync(lease);
+        if (value.Member("requests_enabled")?.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            value.Member("global_auto_approval_enabled")?.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            value.Number("global_max_requests", -1) < 0 || value.Number("global_window_days") < 1)
+            throw new InvalidDataException("Invalid request defaults.");
+        return AdminRequestServerDefaults.From(value);
+    }
+
+    private async Task<AdminRequestLayer> MoveLayerAsync(MonitorAuthorityLease lease, string id)
+    {
+        var value = (await _api.GetGroupLimitAsync(lease, id)).Value;
+        if (value.Text("approval_mode") is not ("inherit" or "manual" or "auto" or "blocked") ||
+            value.Text("limit_mode") is not ("inherit" or "custom" or "unlimited" or "blocked") ||
+            value.Text("limit_mode") == "custom" && (value.Number("max_requests", -1) < 0 || value.Number("window_days") < 1))
+            throw new InvalidDataException("Invalid group request terms.");
+        return AdminRequestLayer.From(value);
+    }
+
     private async Task ReviewMoveAsync(IReadOnlyList<AdminGroupAccount> users, string targetId, bool isAdd)
     {
         var owner = Session.Owner; var selection = _selectionRevision;
@@ -204,14 +225,14 @@ public sealed partial class AdminAccessGroupsPage
         AdminRequestServerDefaults? server = null; var layers = new Dictionary<string, AdminRequestLayer>(StringComparer.Ordinal); var termsFailed = false;
         if (termsMatter)
         {
-            var defaults = await Session.ReadAsync("move-defaults", lease => _api.RequestDefaultsAsync(lease));
+            server = await Session.ReadAsync("move-defaults", MoveDefaultsAsync);
             if (!Current()) return;
-            if (defaults.ValueKind == JsonValueKind.Object) server = AdminRequestServerDefaults.From(defaults); else termsFailed = true;
+            termsFailed = server == null;
             foreach (var id in groupIds)
             {
-                var limit = await Session.ReadAsync("move-limit-" + id, lease => _api.GetGroupLimitAsync(lease, id));
+                var limit = await Session.ReadAsync("move-limit-" + id, lease => MoveLayerAsync(lease, id));
                 if (!Current()) return;
-                if (limit == null) termsFailed = true; else layers[id] = AdminRequestLayer.From(limit.Value);
+                if (limit == null) termsFailed = true; else layers[id] = limit;
             }
         }
         var names = _libraries.GroupBy(x => x.Text("id")).ToDictionary(x => x.Key, x => x.First().Text("name"), StringComparer.Ordinal);
@@ -237,7 +258,7 @@ public sealed partial class AdminAccessGroupsPage
         var accepted = await _host.DialogAsync(G("moveConfirm.title", ("count", users.Count), ("group", Safe(target.Text("name")))), SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = panel, MaxHeight = 520 }), G("moveConfirm.move"), () => !unresolved && !termsFailed, stillCurrent: Current);
         if (!accepted || !Current()) return;
         var reviewed = policies.Where(x => groupIds.Contains(x.Text("id"))).ToDictionary(x => x.Text("id"), AdminAccessGroupBody.Stored);
-        await ApplyMoveAsync(users, targetId, target.Text("name"), isAdd, reviewed);
+        await ApplyMoveAsync(users, targetId, target.Text("name"), isAdd, reviewed, server, layers);
     }
 
     private const string ReviewMoveAgain = "A group changed. Review the move again before continuing.";
@@ -247,12 +268,22 @@ public sealed partial class AdminAccessGroupsPage
     /// for that account and never repeated; an unknown outcome stops the rest, which are listed as not attempted.
     /// </summary>
     private async Task ApplyMoveAsync(IReadOnlyList<AdminGroupAccount> users, string targetId, string targetName, bool isAdd,
-        IReadOnlyDictionary<string, JsonObject> reviewed)
+        IReadOnlyDictionary<string, JsonObject> reviewed, AdminRequestServerDefaults? server,
+        IReadOnlyDictionary<string, AdminRequestLayer> layers)
     {
         var owner = Session.Owner; var failures = new List<string>(); var failedIds = new HashSet<string>(StringComparer.Ordinal); var moved = 0;
         var stop = false;
-        async Task CheckGroupAsync(MonitorAuthorityLease lease, string groupId)
+        static AdminRequestTerms Terms(AdminRequestServerDefaults defaults, AdminRequestLayer? layer) =>
+            AdminRequestAccess.Resolve(layer == null ? [] : [(new AdminRequestSource("group"), layer)], defaults);
+        async Task CheckGroupAsync(MonitorAuthorityLease lease, string groupId, AdminRequestServerDefaults? defaults)
         {
+            if (server != null && defaults != null)
+            {
+                var layer = groupId.Length == 0 ? null : await MoveLayerAsync(lease, groupId);
+                if (Terms(server, layers.GetValueOrDefault(groupId)) != Terms(defaults, layer))
+                    throw new InvalidOperationException(ReviewMoveAgain);
+            }
+            if (groupId.Length == 0) return;
             var group = await _api.GetGroupAsync(lease, groupId);
             if (!AdminAccessGroupBody.Same(reviewed[groupId], AdminAccessGroupBody.Stored(group.Value)))
                 throw new InvalidOperationException(ReviewMoveAgain);
@@ -268,9 +299,10 @@ public sealed partial class AdminAccessGroupsPage
                 // The PUT takes only the account validator. Recheck both policies after the account read, destination last.
                 try
                 {
-                    var sourceId = user.GroupId;
-                    if (sourceId.Length > 0) await CheckGroupAsync(lease, sourceId);
-                    await CheckGroupAsync(lease, targetId);
+                    var defaults = server == null ? null : await MoveDefaultsAsync(lease);
+                    if (defaults?.RequestsEnabled != server?.RequestsEnabled) throw new InvalidOperationException(ReviewMoveAgain);
+                    await CheckGroupAsync(lease, user.GroupId, defaults);
+                    await CheckGroupAsync(lease, targetId, defaults);
                 }
                 catch { stop = true; throw; }
                 await _api.MoveMemberAsync(lease, user, fresh, targetId);
@@ -290,9 +322,8 @@ public sealed partial class AdminAccessGroupsPage
         if (!Session.NeedsReview)
         {
             await ReloadGroupsAsync(owner); if (!Session.IsCurrent(owner)) return;
-            var accounts = await Session.ReadAsync("members", lease => _api.GroupAccountsAsync(lease));
-            if (!Session.IsCurrent(owner)) return;
-            _accounts = accounts ?? []; _accountsReady = accounts != null; _accountsFailed = accounts == null;
+            await LoadMembersAsync(owner);
+            return;
         }
         RenderMembers(); UpdateActions();
     }

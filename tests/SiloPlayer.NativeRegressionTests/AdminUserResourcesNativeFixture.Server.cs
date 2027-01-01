@@ -24,6 +24,7 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         internal bool Drop { get; init; }
         /// <summary>The answer is taken when the request arrives and kept back until this completes, so it can arrive stale.</summary>
         internal TaskCompletionSource? Hold { get; init; }
+        internal bool IgnoreCancellation { get; init; }
         internal int Times { get; set; } = 1;
     }
 
@@ -172,7 +173,12 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
             script.Times--;
             if (script.Drop) throw new HttpRequestException("synthetic transport failure");
             if (script.ApplyThenDrop) { Route(call); throw new HttpRequestException("synthetic lost answer"); }
-            if (script.Hold != null) { var held = Route(call); await script.Hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false); return held; }
+            if (script.Hold != null)
+            {
+                var held = Route(call);
+                await script.Hold.Task.WaitAsync(script.IgnoreCancellation ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+                return held;
+            }
             return script.Status == 422 || script.Status == 400 ? Json(JsonNode.Parse(script.Body), (HttpStatusCode)script.Status) : Json(JsonNode.Parse(script.Body), (HttpStatusCode)script.Status);
         }
         return Route(call);

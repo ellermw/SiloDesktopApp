@@ -145,9 +145,6 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
             {
                 await RefreshMappingsAsync(source, pageOwner, revision);
                 if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
-                // Historical runs can outlive a mapping. Their account may be absent from every current row.
-                if (_mappingsReady) await LoadAccountNamesAsync(pageOwner, revision);
-                if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
             }
             var page = await Session.ReadAsync("runs", owner => _api.ListImportRunsAsync(owner, id));
             if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
@@ -156,6 +153,8 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
             if (_source != source || Session.Owner is not { IsCurrent: true }) return;
             if (!GuardedRuns) RenderMappings();
             RenderRuns();
+            // Historical runs can outlive their mappings. Never hold up controls or polling for display names.
+            if (_mappingsReady) _ = LoadAccountNamesAsync(pageOwner, revision);
         }
         finally { if (revision == _sourceDataVersion) _loadingSourceData = false; }
     }
@@ -187,9 +186,20 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
     private async Task LoadAccountNamesAsync(MonitorAuthorityLease? pageOwner, long revision)
     {
         if (_accountNames != null) return;
-        var accounts = await Session.ReadAsync("account-names", async owner => { try { return await _api.ImportAccountsAsync(owner); } catch (Exception error) when (error is ApiException or InvalidDataException or AdminResourceTooManyException or AdminListInconsistentException) { return null; } });
-        if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
-        if (accounts != null) _accountNames ??= accounts.ToDictionary(x => x.Id, x => x.Username, StringComparer.Ordinal);
+        var accounts = await Session.ReadAsync("account-names", async owner =>
+        {
+            try { return await _api.ImportAccountsAsync(owner); }
+            catch (Exception error) when (error is ApiException or InvalidDataException or AdminResourceTooManyException or
+                AdminListInconsistentException or System.Net.Http.HttpRequestException or IOException or JsonException or TimeoutException ||
+                error is OperationCanceledException && owner.IsCurrent)
+            {
+                return null;
+            }
+        });
+        if (accounts == null || !Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
+        _accountNames ??= accounts.ToDictionary(x => x.Id, x => x.Username, StringComparer.Ordinal);
+        if (!GuardedRuns) RenderMappings();
+        RenderRuns();
     }
     private string AccountName(string id)
     {

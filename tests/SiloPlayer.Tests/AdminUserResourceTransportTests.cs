@@ -45,6 +45,27 @@ public sealed class AdminUserResourceTransportTests
     }
 
     [Theory]
+    [InlineData("access_group_id", "3")]
+    [InlineData("access_group_id", "\"03\"")]
+    [InlineData("access_group_id", "\"\"")]
+    [InlineData("requests_allowed", "\"true\"")]
+    [InlineData("requests_allowed", "0")]
+    public async Task MalformedMemberPolicyRejectsDirectoryAndPreventsMove(string field, string value)
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var lease = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        var row = $$"""{"id":"9","role":"user","{{field}}":{{value}}}""";
+        kit.Http.Respond = (_, _) => Task.FromResult(Reply($$$"""{"items":[{{{row}}}],"page":{"has_more":false}}"""));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GroupAccountsAsync(lease));
+
+        kit.Http.Respond = (_, _) => Task.FromResult(Reply(row));
+        var fresh = await api.GetMemberAsync(lease, "9");
+        var confirmed = new AdminGroupAccount("9", "guest", "", "", null);
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.MoveMemberAsync(lease, confirmed, fresh, "2"));
+        Assert.Equal(2, kit.Http.Requests.Count);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task AccountPickersRejectDuplicateIdentitiesOrRepeatedCursors(bool repeatIdentity)

@@ -71,14 +71,14 @@ public sealed partial class AdminUserResourcesApi(SiloApiClient client)
         return result.Items;
     }
 
-    private static string AccountId(JsonElement row)
+    private static string DirectoryId(JsonElement row, string key = "id")
     {
-        try { return NumericId(Id(row)); }
-        catch (ArgumentException error) { throw new InvalidDataException("Invalid account identity.", error); }
+        try { return NumericId(row.Text(key)); }
+        catch (ArgumentException error) { throw new InvalidDataException($"Invalid account {key}.", error); }
     }
 
     public Task<IReadOnlyList<AdminImportAccount>> ImportAccountsAsync(MonitorAuthorityLease owner, CancellationToken ct = default) =>
-        DirectoryAsync(owner, row => new AdminImportAccount(AccountId(row), row.Text("username")), x => x.Id, ct);
+        DirectoryAsync(owner, row => new AdminImportAccount(DirectoryId(row), row.Text("username")), x => x.Id, ct);
 
     public async Task<AdminGroupAccount[]> GroupAccountsAsync(MonitorAuthorityLease owner, CancellationToken ct = default)
     {
@@ -92,9 +92,15 @@ public sealed partial class AdminUserResourcesApi(SiloApiClient client)
         return accounts;
     }
 
-    private static AdminGroupAccount GroupAccount(JsonElement row) =>
-        new(AccountId(row), row.Text("username"), row.Text("email"), row.Text("access_group_id"),
-            row.Member("requests_allowed")?.GetRawText());
+    private static AdminGroupAccount GroupAccount(JsonElement row)
+    {
+        var group = row.Member("access_group_id")?.ValueKind is null or JsonValueKind.Null
+            ? "" : DirectoryId(row, "access_group_id");
+        var requests = row.Member("requests_allowed");
+        if (requests?.ValueKind is not (null or JsonValueKind.Null or JsonValueKind.True or JsonValueKind.False))
+            throw new InvalidDataException("Invalid account request policy.");
+        return new(DirectoryId(row), row.Text("username"), row.Text("email"), group, requests?.GetRawText());
+    }
 
     public Task<AdminResourcePage> ListProfilesAsync(MonitorAuthorityLease owner, string account, string? cursor = null, CancellationToken ct = default) => PageAsync(owner, Users + "/" + NumericId(account) + "/profiles", cursor, Id, ct);
     public Task<AdminResourceDocument> GetMemberAsync(MonitorAuthorityLease owner, string id, CancellationToken ct = default) => DocumentAsync(owner, Users + "/" + NumericId(id), id, ct);
@@ -104,8 +110,8 @@ public sealed partial class AdminUserResourcesApi(SiloApiClient client)
     public async Task MoveMemberAsync(MonitorAuthorityLease owner, AdminGroupAccount confirmed, AdminResourceDocument fresh, string groupId, CancellationToken ct = default)
     {
         var path = Users + "/" + NumericId(confirmed.Id); fresh.RequireOwner(owner, path);
-        if (fresh.Value.Text("role") != "user" || fresh.Value.Text("access_group_id") != confirmed.GroupId ||
-            fresh.Value.Member("requests_allowed")?.GetRawText() != confirmed.Requests)
+        var current = GroupAccount(fresh.Value);
+        if (fresh.Value.Text("role") != "user" || current.GroupId != confirmed.GroupId || current.Requests != confirmed.Requests)
             throw new InvalidOperationException("The account policy changed. Review the move again.");
         await SendAsync(owner, HttpMethod.Put, path, new { access_group_id = NumericId(groupId) }, fresh.ETag, ct).ConfigureAwait(false);
     }

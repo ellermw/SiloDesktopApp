@@ -229,7 +229,31 @@ internal static partial class AdminUserResourcesNativeFixture
             Check(s.Count("PUT", "/admin/users/") == 1 && s.Count("PUT", "/admin/users/10") == 1, "the confirmed move was applied once");
         });
 
-        await ScenarioAsync(c, "groups: destination changes during a later member read", async () =>
+        await ScenarioAsync(c, "groups: a late retry cannot erase the newer directory", async () =>
+        {
+            s.Reset();
+            s.Scripts.Add(new() { Method = "GET", Path = "/api/v2/admin/users", Query = "limit=200", Status = 400 });
+            await c.OpenAsync(AdminRouteRequest.AccessGroup("3"), "Group editor");
+            await Until(() => Has(c.Groups, "GroupRetryMembers"), "failed directory offers retry");
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var first = new AdminUserResourcesFakeServer.Script { Method = "GET", Path = "/api/v2/admin/users", Query = "limit=200", Hold = held, IgnoreCancellation = true };
+            s.Scripts.Add(first);
+            try
+            {
+                Click(Find<Button>(c.Groups, "GroupRetryMembers"));
+                await Until(() => first.Times == 0, "first retry held");
+                s.User("11")["access_group_id"] = "3";
+                Click(Find<Button>(c.Groups, "GroupRetryMembers"));
+                await Until(() => Has(c.Groups, "GroupMember_11"), "second retry shows the new member");
+            }
+            finally { held.TrySetResult(); }
+            await Task.Delay(250);
+            Check(Has(c.Groups, "GroupMember_11") && !Has(c.Groups, "GroupRetryMembers") && Find<Button>(c.Groups, "GroupAddMembers").IsEnabled,
+                "the superseded result did not replace the successful retry");
+        });
+
+        foreach (var change in new[] { "destination", "request approval", "inherited quota" })
+        await ScenarioAsync(c, $"groups: {change} changes during a later member read", async () =>
         {
             s.Reset(); s.User("11")["access_group_id"] = "3";
             s.Group("2")[AdminAccessGroupBody.LiveStreams] = -1; s.Group("3")[AdminAccessGroupBody.LiveStreams] = 1;
@@ -241,7 +265,11 @@ internal static partial class AdminUserResourcesNativeFixture
             var held = s.HoldAnswer("GET", "/api/v2/admin/users/10");
             Click(Primary(Dialog(c.Frame)!));
             await Until(() => s.Count("GET", "/admin/users/10") == 1, "second account read held");
-            s.Group("2")[AdminAccessGroupBody.LiveStreams] = 0; s.TouchGroup("2"); held.SetResult();
+            if (change == "destination") { s.Group("2")[AdminAccessGroupBody.LiveStreams] = 0; s.TouchGroup("2"); }
+            else if (change == "request approval") s.Limit("2")["approval_mode"] = "auto";
+            else s.Scripts.Add(new() { Method = "GET", Path = "/api/v2/admin/request-settings", Status = 200,
+                Body = """{"requests_enabled":true,"global_max_requests":20,"global_window_days":7,"global_auto_approval_enabled":false}""" });
+            held.SetResult();
             await Until(() => HasText(c.Groups, "Review the move again") && HasText(c.Groups, "not attempted"), "a changed policy stops the batch");
             Check(s.Count("PUT", "/admin/users/9") == 1 && s.Count("PUT", "/admin/users/") == 1 && s.Count("GET", "/admin/users/11") == 0, "the first move stands and neither remaining account was moved");
         });
