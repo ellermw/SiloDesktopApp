@@ -1,294 +1,358 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
+using SiloPlayer.Services;
+using SiloPlayer.Views;
+using Membership = SiloPlayer.Core.Api.CollectionsApi.Membership;
 
 namespace SiloPlayer.Controls;
 
-/// <summary>
-/// Current WebUI add-to-collection picker. It includes the user's manual
-/// collections available to the active profile.
-/// </summary>
 public sealed partial class AddToCollectionDialog : ContentDialog
 {
+    private const string Prefix = "web.collections.addToCollection.";
     private readonly string _mediaItemId;
-    private readonly CollectionsApi _collectionsApi;
-    private readonly CancellationTokenSource _lifetimeCts = new();
-    private CollectionPick? _selected;
-    private Button? _selectedButton;
-    private readonly SiloApiClient _client;
+    private readonly string? _itemTitle;
+    private readonly SiloApiClient _client = App.Services.GetRequiredService<SiloApiClient>();
+    private readonly CollectionsApi _api = App.Services.GetRequiredService<CollectionsApi>();
     private readonly ApiIdentityContext _owner;
-    private ApiRequestContext _choicesContext;
-    private bool _saving;
-    private Func<string>? _status;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly List<Choice> _choices = [];
+    private List<Choice> _shown = [];
+    private bool _ready, _creating, _retired;
+    private Choice? _partial;
+    private Func<string>? _problem;
+    private readonly DispatcherTimer _flashTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private Choice? _flash;
+    private sealed class Choice(Membership data, ApiRequestContext context)
+    {
+        internal readonly Membership Item = data;
+        internal ApiRequestContext Context = context;
+        internal bool Saving;
+        internal CheckBox? Box;
+    }
 
-    public event Action? ItemAdded;
+    public event Action? MembershipChanged;
 
     public AddToCollectionDialog(string mediaItemId, string? itemTitle)
     {
         _mediaItemId = mediaItemId;
-        _collectionsApi = App.Services.GetRequiredService<CollectionsApi>();
-
-        _client = App.Services.GetRequiredService<SiloApiClient>();
+        _itemTitle = itemTitle;
         _owner = _client.CaptureIdentityContext();
         InitializeComponent();
-        SiloPlayer.Helpers.ScrollbarGutter.Reserve(CollectionsScroller); // checkboxes and badges keep clear of the scrollbar while they scroll
-        DescriptionText.Text = string.IsNullOrWhiteSpace(itemTitle)
-            ? "Pick a manual collection."
-            : $"Pick a manual collection to add \u201c{itemTitle}\u201d to.";
-        IsPrimaryButtonEnabled = false;
-        // The popup can move its template while the status block is collapsed.
-        // Keep the pending message attached for the whole open dialog lifetime.
-        SiloPlayer.Services.AppLocalization.Register(this, RefreshStatus);
-        Opened += OnOpened;
-        Closed += (_, _) => _lifetimeCts.Cancel();
-        PrimaryButtonClick += OnPrimaryButtonClick;
+        ScrollbarGutter.Reserve(CollectionsScroller);
+        CollectionSearch.TextChanging += (_, _) => Filter();
+        NewName.TextChanging += (_, _) => RefreshActions();
+        _flashTimer.Tick += (_, _) => Flash(null);
+        Opened += async (_, _) => await LoadAsync();
+        Closing += (_, e) => e.Cancel = !_retired && (_creating || _choices.Any(c => c.Saving));
+        Closed += (_, _) => { _flashTimer.Stop(); _lifetime.Cancel(); };
+        AppLocalization.Register(this, RefreshText);
+        RefreshText();
     }
 
-    private void RefreshStatus()
-    {
-        if (_status == null) return;
-        StatusText.Text = _status();
-        StatusText.Visibility = Visibility.Visible;
-        IsPrimaryButtonEnabled = !_saving && _selected != null;
-    }
+    private string ItemTitle => string.IsNullOrWhiteSpace(_itemTitle) ? AppStrings.Get(Prefix + "thisTitle") : _itemTitle;
+    private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
 
-    private bool EnsureCurrentOwner()
+    private bool Current()
     {
-        if (_lifetimeCts.IsCancellationRequested) return false;
-        if (_client.IsCurrentIdentityContext(_owner)) return true;
-
-        // Leave only a dismissible notice, never the previous viewer's choices.
-        _saving = false;
-        ClearPicks();
-        DescriptionText.Visibility = Visibility.Collapsed;
+        if (_lifetime.IsCancellationRequested || _retired) return false;
+        if (!string.IsNullOrWhiteSpace(_owner.ProfileId) && _client.IsCurrentIdentityContext(_owner)) return true;
+        _retired = true;
+        _ready = false;
+        _flashTimer.Stop();
+        _partial = null;
+        _choices.Clear();
+        _shown = [];
+        GroupsPanel.ItemsSource = null;
         LoadingRing.IsActive = false;
-        LoadingPanel.Visibility = Visibility.Collapsed;
-        EmptyText.Visibility = Visibility.Collapsed;
-        _status = () => AppStrings.Get("error.precondition_failed");
-        RefreshStatus();
+        LoadingPanel.Visibility = ItemChip.Visibility = SearchRow.Visibility = LoadError.Visibility =
+            Choices.Visibility = Footnote.Visibility = InCollections.Visibility = SmartLink.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetHelpText(this, "");
+        _problem = () => AppStrings.Get("error.precondition_failed");
+        RefreshActions();
         return false;
     }
 
-    private async Task<bool> LoadPicksAsync()
-    {
-        var context = _client.CaptureContext();
-        if (!EnsureCurrentOwner()) return false;
-        var userCollections = await _collectionsApi.GetCollectionsAsync(_lifetimeCts.Token);
-        if (!EnsureCurrentOwner()) return false;
-        var picks = userCollections.Collections
-            .Where(collection => string.Equals(collection.CollectionType, "manual", StringComparison.OrdinalIgnoreCase)
-                && PersonalCollectionOwnership.IsOwn(collection, _owner.ProfileId)
-                && !string.IsNullOrWhiteSpace(collection.Name))
-            .Select(collection => new CollectionPick(collection.Id, collection.Name, "My Collections"))
-            .ToList();
-        RenderPicks(picks);
-        _choicesContext = context;
-        return true;
-    }
+    private async void Reload_Click(object sender, RoutedEventArgs e) => await LoadAsync();
 
-    private async void OnOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
+    private async Task LoadAsync()
     {
+        if (!Current()) return;
+        LoadError.Visibility = EmptyText.Visibility = Visibility.Collapsed;
+        LoadingRing.IsActive = true;
+        LoadingPanel.Visibility = Visibility.Visible;
         try
         {
-            await LoadPicksAsync();
+            var context = _client.CaptureContext();
+            var items = await _api.GetMembershipsAsync(context, _mediaItemId, _lifetime.Token);
+            if (!Current()) return;
+            _choices.AddRange(items.Select(item => new Choice(item, context)));
+            _ready = true;
+            Choices.Visibility = Visibility.Visible;
+            Filter();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            if (!EnsureCurrentOwner()) return;
-            LoadingRing.IsActive = false;
-            LoadingPanel.Visibility = Visibility.Collapsed;
-            _status = () => ex is ApiException problem ? ApiProblemText.Display(problem) : ex.Message;
-            RefreshStatus();
-            MediaItemCardActions.Localize(EmptyText, text: "web.collections.addToCollection.loadFailed");
-            EmptyText.Visibility = Visibility.Visible;
-        }
-    }
-
-    private void ClearPicks()
-    {
-        CollectionSearch.TextChanging -= OnSearchTextChanging;
-        CollectionSearch.Visibility = Visibility.Collapsed;
-        CollectionsScroller.Visibility = Visibility.Collapsed;
-        GroupsPanel.Children.Clear();
-        _selected = null;
-        _selectedButton = null;
-        IsPrimaryButtonEnabled = false;
-    }
-
-    private void RenderPicks(IReadOnlyList<CollectionPick> picks)
-    {
-        LoadingRing.IsActive = false;
-        LoadingRing.Visibility = Visibility.Collapsed;
-        LoadingPanel.Visibility = Visibility.Collapsed;
-        var selectedId = _selected?.Id;
-        ClearPicks();
-
-        var groups = picks
-            .GroupBy(pick => pick.Group)
-            .Select(group => new { Name = group.Key, Picks = group.OrderBy(pick => pick.Title, StringComparer.CurrentCultureIgnoreCase).ToList() })
-            .ToList();
-        if (groups.Count == 0)
-        {
-            EmptyText.Visibility = Visibility.Visible;
-            return;
-        }
-
-        foreach (var group in groups)
-        {
-            GroupsPanel.Children.Add(new Border
-            {
-                Padding = new Thickness(12, 6, 12, 6),
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF)),
-                Child = new TextBlock
-                {
-                    Text = group.Name.ToUpperInvariant(),
-                    FontSize = 11,
-                    FontWeight = FontWeights.SemiBold,
-                    CharacterSpacing = 120,
-                    Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
-                },
-            });
-
-            foreach (var pick in group.Picks)
-            {
-                var title = new TextBlock
-                {
-                    Text = pick.Title,
-                    FontSize = 13,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                var row = new Grid { ColumnSpacing = 10 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var icon = new FontIcon { Glyph = "\uE8F7", FontSize = 16, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] };
-                Grid.SetColumn(icon, 0);
-                Grid.SetColumn(title, 1);
-                row.Children.Add(icon);
-                row.Children.Add(title);
-                var button = new Button
-                {
-                    Content = row,
-                    Tag = pick,
-                    IsEnabled = !_saving,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Padding = new Thickness(12, 10, 12, 10),
-                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                    BorderThickness = new Thickness(0),
-                    CornerRadius = new CornerRadius(0),
-                };
-                button.Click += (_, _) =>
-                {
-                    // A queued click can arrive after the search has hidden its row.
-                    if (_saving || button.Parent != GroupsPanel || button.Visibility != Visibility.Visible ||
-                        !pick.Matches(CollectionSearch.Text.Trim())) return;
-                    if (_selectedButton != null)
-                        _selectedButton.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                    SelectPick(pick, button);
-                };
-                MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, AppStrings.Get("web.item.card.select", new Dictionary<string, object?> { ["title"] = pick.Title })));
-                GroupsPanel.Children.Add(button);
-                if (pick.Id == selectedId) SelectPick(pick, button);
-            }
-        }
-
-        FilterChoices(CollectionSearch.Text);
-        CollectionSearch.Visibility = Visibility.Visible;
-        CollectionSearch.TextChanging += OnSearchTextChanging;
-    }
-
-    private void SelectPick(CollectionPick pick, Button button)
-    {
-        _selected = pick;
-        _selectedButton = button;
-        button.Background = (Brush)Application.Current.Resources["SurfaceHoverBrush"];
-        IsPrimaryButtonEnabled = !_saving;
-    }
-
-    private void OnSearchTextChanging(TextBox sender, TextBoxTextChangingEventArgs args) => FilterChoices(sender.Text);
-
-    private void FilterChoices(string filter)
-    {
-        var query = filter.Trim();
-        var found = false;
-        foreach (var button in GroupsPanel.Children.OfType<Button>())
-        {
-            var match = button.Tag is CollectionPick pick && pick.Matches(query);
-            button.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
-            found |= match;
-            if (!match && _selected != null && Equals(button.Tag, _selected))
-            {
-                button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                _selectedButton = null;
-                _selected = null;
-                IsPrimaryButtonEnabled = false;
-            }
-        }
-        CollectionsScroller.Visibility = found ? Visibility.Visible : Visibility.Collapsed;
-        EmptyText.Visibility = found ? Visibility.Collapsed : Visibility.Visible;
-        if (!found) MediaItemCardActions.BindText(EmptyText, "Text", element =>
-            element.Text = AppStrings.Get("web.collections.addToCollection.noMatches",
-                new Dictionary<string, object?> { ["query"] = query }));
-    }
-
-    private async void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
-    {
-        args.Cancel = true;
-        if (_saving || !EnsureCurrentOwner() || _selected == null) return;
-
-        var deferral = args.GetDeferral();
-        _saving = true;
-        CollectionSearch.IsEnabled = false;
-        foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = false;
-        _status = () => AppStrings.Get("web.collections.manual.saving");
-        StatusText.Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"];
-        RefreshStatus();
-        try
-        {
-            // A reconnect retires the list, not its owner. Recheck writability before the PUT.
-            if (!_client.IsCurrentContext(_choicesContext) && !await LoadPicksAsync()) return;
-            if (_selected == null)
-            {
-                RestoreEditing(() => AppStrings.Get("web.catalog.page.collectionUnavailable"));
-                return;
-            }
-            await _collectionsApi.AddCollectionItemAsync(_choicesContext, _selected.Id, _mediaItemId, _lifetimeCts.Token);
-            if (!EnsureCurrentOwner()) return;
-            ItemAdded?.Invoke();
-            args.Cancel = false;
-        }
-        catch (Exception ex)
-        {
-            if (!EnsureCurrentOwner()) return;
-            if (ex is OperationCanceledException && !_client.IsCurrentContext(_choicesContext))
-                RestoreEditing(() => AppStrings.Get("error.precondition_failed"));
-            else
-                RestoreEditing(() => MediaItemCardActions.Problem(ex));
+            if (!Current()) return;
+            MediaItemCardActions.Localize(EmptyText, text: Prefix + "loadFailed");
+            LoadError.Visibility = EmptyText.Visibility = Visibility.Visible;
         }
         finally
         {
-            deferral.Complete();
+            LoadingRing.IsActive = false;
+            LoadingPanel.Visibility = Visibility.Collapsed;
+            RefreshText();
         }
     }
 
-    private void RestoreEditing(Func<string> status)
+    private void Filter()
     {
-        _saving = false;
-        CollectionSearch.IsEnabled = true;
-        foreach (var choice in GroupsPanel.Children.OfType<Button>()) choice.IsEnabled = true;
-        _status = status;
-        StatusText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFC, 0xA5, 0xA5));
-        RefreshStatus();
+        if (!_ready || !Current()) return;
+        var query = CollectionSearch.Text.Trim();
+        _shown = _choices.Where(c => c.Item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        GroupsPanel.ItemsSource = _shown;
+        CollectionsScroller.ChangeView(null, 0, null, true);
+        CollectionsScroller.Visibility = Show(_shown.Count != 0);
+        NoMatches.Visibility = Show(_choices.Count != 0 && _shown.Count == 0);
+        var any = _choices.Count != 0;
+        SearchRow.Visibility = Footnote.Visibility = Plus.Visibility = NewLabel.Visibility = InCollections.Visibility = Show(any);
+        FirstCollection.Visibility = SmartLink.Visibility = Show(!any);
+        CreateRow.BorderThickness = new Thickness(0, any ? 1 : 0, 0, 0);
+        RefreshText();
     }
 
-    private sealed record CollectionPick(string Id, string Title, string Group)
+    private void RefreshText()
     {
-        public bool Matches(string query) => Title?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+        if (!Current()) return;
+        DescriptionText.Text = ItemTitle;
+        var args = new Dictionary<string, object?> { ["title"] = ItemTitle };
+        AutomationProperties.SetHelpText(this, AppStrings.Get(Prefix + "description", args));
+        FirstHelp.Text = AppStrings.Get(Prefix + "firstHelp", args);
+        NoMatches.Text = AppStrings.Get(Prefix + "noMatches", new Dictionary<string, object?> { ["query"] = CollectionSearch.Text.Trim() });
+        if (_ready && _choices.Count == 0) RenderSmartLink();
+        foreach (var choice in _shown) if (choice.Box != null) Render(choice);
+        RefreshActions();
+    }
+
+    private void RenderSmartLink()
+    {
+        SmartLink.Inlines.Clear();
+        if (!AppStrings.TryGetTagged(Prefix + "wantSmart", null, out var text, out var spans) || text == null) return;
+        foreach (var span in spans.Where(s => s.Name == "link"))
+        {
+            SmartLink.Inlines.Add(new Run { Text = text[..span.Start] });
+            var link = new Hyperlink();
+            link.Inlines.Add(new Run { Text = text.Substring(span.Start, span.Length) });
+            link.Click += (_, _) => Navigate(new CollectionEditorNavigationArgs("smart"));
+            SmartLink.Inlines.Add(link);
+            SmartLink.Inlines.Add(new Run { Text = text[(span.Start + span.Length)..] });
+            break;
+        }
+    }
+
+    private void RefreshActions()
+    {
+        var busy = _creating || _choices.Any(c => c.Saving);
+        CloseButtonText = AppStrings.Get(_ready && _choices.Count > 0 ? "common.done" : "common.cancel");
+        CreateButton.IsEnabled = _ready && !_creating && _partial == null && !string.IsNullOrWhiteSpace(NewName.Text);
+        NewName.IsEnabled = !_creating && _partial == null;
+        Recovery.Visibility = Show(_partial != null);
+        RetryAdd.IsEnabled = _partial is { Saving: false };
+        OpenIt.IsEnabled = !busy;
+        var count = _choices.Count(c => c.Item.Contains);
+        InCollections.Text = AppStrings.Get("web.collections.copy.inCollections",
+            new Dictionary<string, object?> { ["count"] = count, ["count_text"] = count });
+        StatusText.Visibility = Show(_problem != null || _partial != null || _creating);
+        StatusText.Text = _partial != null
+            ? AppStrings.Get("web.collections.copy.madeButNotAdded", new Dictionary<string, object?>
+                { ["collection"] = _partial.Item.Name, ["title"] = ItemTitle })
+            : _problem?.Invoke() ?? (_creating ? AppStrings.Get("web.collections.manual.saving") : "");
+    }
+
+    private void Form_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var wrap = e.NewSize.Width < 320;
+        Grid.SetRow(CreateButton, wrap ? 1 : 0);
+        Grid.SetColumn(CreateButton, wrap ? 0 : 1);
+    }
+
+    private static T Part<T>(CheckBox box, string name) where T : FrameworkElement =>
+        (T)((Grid)box.Content).FindName(name);
+
+    private async void PrepareRow(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        var choice = _shown[args.Index];
+        var box = (CheckBox)args.Element;
+        box.Tag = choice;
+        choice.Box = box;
+        Part<TextBlock>(box, "RowTitle").Text = choice.Item.Name;
+        AutomationProperties.SetName(box, choice.Item.Name);
+        Part<TextBlock>(box, "Shared").Visibility = Show(choice.Item.IsShared);
+        Render(choice);
+        box.Checked += Toggled;
+        box.Unchecked += Toggled;
+        var blur = Part<Image>(box, "Blur");
+        blur.Source = null;
+        Part<Image>(box, "Cover").Source = choice.Item.PosterUrl is { Length: > 0 } url
+            ? new Converters.UrlToImageSourceConverter().Convert(url, typeof(ImageSource), 36d, "") as ImageSource : null;
+        if (choice.Item.PosterThumbhash is { Length: > 0 } hash)
+        {
+            var image = await ThumbhashBitmaps.GetAsync(hash, false);
+            if (ReferenceEquals(box.Tag, choice) && Current()) blur.Source = image;
+        }
+    }
+
+    private void ClearRow(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)
+    {
+        var box = (CheckBox)args.Element;
+        box.Checked -= Toggled;
+        box.Unchecked -= Toggled;
+        if (box.Tag is Choice choice && choice.Box == box) choice.Box = null;
+        box.Tag = null;
+    }
+
+    private void Render(Choice choice)
+    {
+        if (choice.Box is not { } box) return;
+        var item = choice.Item;
+        box.IsChecked = item.Contains;
+        box.Background = item.Contains ? (Brush)Application.Current.Resources["MutedBrush"] : null;
+        var meta = AppStrings.Get("web.collections.copy.manualTitleCount", new Dictionary<string, object?>
+            { ["count"] = item.ItemCount, ["count_text"] = item.ItemCount.ToString("N0", AppStrings.FormatCulture) });
+        Part<TextBlock>(box, "Meta").Text = meta;
+        Part<ProgressRing>(box, "Saving").IsActive = choice.Saving;
+        Part<TextBlock>(box, "Flash").Text = !choice.Saving && _flash == choice
+            ? AppStrings.Get(Prefix + (item.Contains ? "added" : "removed")) : "";
+        AutomationProperties.SetHelpText(box, choice.Saving ? AppStrings.Get("web.collections.manual.saving") : meta);
+    }
+
+    private void Flash(Choice? choice)
+    {
+        _flashTimer.Stop();
+        var old = _flash;
+        _flash = choice;
+        if (old != null) Render(old);
+        if (choice != null) { Render(choice); _flashTimer.Start(); }
+    }
+
+    private async void Toggled(object sender, RoutedEventArgs e)
+    {
+        var box = (CheckBox)sender;
+        if (box.Tag is not Choice choice || box.IsChecked == choice.Item.Contains) return;
+        if (choice.Saving || !_shown.Contains(choice)) { Render(choice); return; }
+        await SaveAsync(choice, box.IsChecked == true);
+    }
+
+    private async Task SaveAsync(Choice choice, bool next)
+    {
+        if (choice.Saving || !Current()) return;
+        choice.Saving = true;
+        var item = choice.Item;
+        var before = item.Contains;
+        item.Contains = next;
+        _problem = null;
+        if (_flash == choice) Flash(null);
+        Render(choice);
+        RefreshActions();
+        try
+        {
+            // A reconnect can revoke writability without changing the profile.
+            // Only the original owner and a fresh manual row can authorize a retry.
+            if (!_client.IsCurrentContext(choice.Context))
+            {
+                var context = _client.CaptureContext();
+                var rows = await _api.GetMembershipsAsync(context, _mediaItemId, _lifetime.Token);
+                if (!Current()) return;
+                var fresh = rows.SingleOrDefault(c => c.Id == item.Id);
+                if (fresh == null)
+                {
+                    item.Contains = before;
+                    _problem = () => AppStrings.Get("web.catalog.page.collectionUnavailable");
+                    return;
+                }
+                choice.Context = context;
+                before = fresh.Contains;
+                item.ItemCount = fresh.ItemCount;
+            }
+            if (before != next)
+            {
+                await _api.SetMembershipAsync(choice.Context, item.Id, _mediaItemId, next, _lifetime.Token);
+                if (!Current()) return;
+                item.ItemCount = Math.Max(0, item.ItemCount + (next ? 1 : -1));
+            }
+            if (_partial == choice) _partial = null;
+            Flash(choice);
+            MembershipChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            item.Contains = before;
+            _problem = () => ex is OperationCanceledException ? AppStrings.Get("error.precondition_failed") : MediaItemCardActions.Problem(ex);
+        }
+        finally
+        {
+            choice.Saving = false;
+            if (Current()) { Render(choice); RefreshActions(); }
+        }
+    }
+
+    private void Name_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        e.Handled = true;
+        Create_Click(sender, e);
+    }
+
+    private async void Create_Click(object sender, RoutedEventArgs e)
+    {
+        var name = NewName.Text.Trim();
+        if (!_ready || _creating || _partial != null || name.Length == 0 || !Current()) return;
+        _creating = true;
+        _problem = null;
+        RefreshActions();
+        try
+        {
+            var context = _client.CaptureContext();
+            var id = await _api.CreatePersonalManualAsync(context, name, _lifetime.Token);
+            if (!Current()) return;
+            var created = new Choice(new Membership { Id = id, Name = name, CollectionType = "manual" }, context);
+            _choices.Add(created);
+            NewName.Text = CollectionSearch.Text = "";
+            Filter();
+            await SaveAsync(created, true);
+            if (Current() && !created.Item.Contains) _partial = created;
+        }
+        catch (Exception ex)
+        {
+            if (Current()) _problem = () => ex is ApiException problem ? ApiProblemText.Display(problem) : AppStrings.Get(Prefix + "createFailed");
+        }
+        finally
+        {
+            _creating = false;
+            if (Current()) RefreshActions();
+        }
+    }
+
+    private async void RetryAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (_partial is { Saving: false } choice) await SaveAsync(choice, true);
+    }
+
+    private void OpenIt_Click(object sender, RoutedEventArgs e)
+    {
+        if (_partial != null) Navigate(new CollectionEditorNavigationArgs { CollectionId = _partial.Item.Id });
+    }
+
+    private void Navigate(CollectionEditorNavigationArgs target)
+    {
+        if (_creating || _choices.Any(c => c.Saving) || !Current()) return;
+        Hide();
+        App.Services.GetRequiredService<NavigationService>().Navigate<CollectionEditorPage>(target);
     }
 }

@@ -40,6 +40,61 @@ public class CollectionsApi(SiloApiClient client)
             return _collectionAccessWrites.GetValueOrDefault((context.BaseUrl, "/api/v2/collections/" + Uri.EscapeDataString(id)));
     }
 
+    // A contains_item projection is specific to one title. Never cache it as
+    // an editor's general collection or ordering baseline.
+    public sealed class Membership
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string CollectionType { get; set; } = "";
+        public string CreatorProfileId { get; set; } = "";
+        public bool Contains { get; set; }
+        public int ItemCount { get; set; }
+        public bool IsShared { get; set; }
+        public string? PosterUrl { get; set; }
+        public string? PosterThumbhash { get; set; }
+    }
+    private sealed class MembershipList { public List<Membership> Items { get; set; } = []; }
+
+    public async Task<IReadOnlyList<Membership>> GetMembershipsAsync(ApiRequestContext context, string itemId, CancellationToken ct)
+    {
+        EnsureWriteCurrent(context, ct);
+        var profile = client.CaptureIdentityContext().ProfileId;
+        if (string.IsNullOrWhiteSpace(profile)) throw new OperationCanceledException(ct);
+        var result = await client.SendRequestAsync<MembershipList>(context, HttpMethod.Get,
+            "/api/v2/collections?contains_item=" + Uri.EscapeDataString(itemId), null, ct);
+        EnsureWriteCurrent(context, ct);
+        return result.Items.Where(c => c.CollectionType == "manual" && c.CreatorProfileId == profile &&
+            !string.IsNullOrWhiteSpace(c.Id) && !string.IsNullOrWhiteSpace(c.Name)).DistinctBy(c => c.Id).ToList();
+    }
+
+    public async Task<string> CreatePersonalManualAsync(ApiRequestContext context, string name, CancellationToken ct)
+    {
+        EnsureWriteCurrent(context, ct);
+        var created = await RecordServerCollectionsWriteAsync(client.SendRequestAsync<Collection>(context,
+            HttpMethod.Post, "/api/v2/collections", new { name, collection_type = "manual", is_shared = false,
+                include_in_server_collections = false }, ct));
+        if (string.IsNullOrWhiteSpace(created.Id)) throw new InvalidDataException("Missing collection ID.");
+        return created.Id;
+    }
+
+    public async Task SetMembershipAsync(ApiRequestContext context, string collectionId, string itemId, bool member, CancellationToken ct)
+    {
+        EnsureWriteCurrent(context, ct);
+        var path = $"/api/v2/collections/{Uri.EscapeDataString(collectionId)}/items";
+        await client.SendNoContentRequestAsync(context, member ? HttpMethod.Put : HttpMethod.Delete,
+            path + "/" + Uri.EscapeDataString(itemId), member ? new { position = 0 } : null, ct);
+        client.RecordServerCollectionsWrite();
+        // Keep an editor's original fingerprint for conflict detection, but retire its cached revision.
+        lock (_baselineLock)
+        {
+            var order = path + "/order";
+            _pathWrites[order] = ++_writeGeneration;
+            if (_revisions.TryGetValue(order, out var saved) && saved.Context == context)
+                _revisions.TryRemove(order, out _);
+        }
+    }
+
     public async Task<CollectionsResponse> GetCollectionsAsync(CancellationToken ct = default)
     {
         var context = client.CaptureContext();

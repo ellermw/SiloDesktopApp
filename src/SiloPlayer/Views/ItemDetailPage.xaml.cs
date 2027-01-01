@@ -3872,12 +3872,11 @@ public sealed partial class ItemDetailPage : Page
     {
         var item = ViewModel.Item;
         if (item == null) return;
-        var toast = App.Services.GetRequiredService<Services.ToastService>();
         var dialog = new Controls.AddToCollectionDialog(item.ContentId, DisplayTitle(item))
         {
             XamlRoot = XamlRoot,
         };
-        dialog.ItemAdded += () => { toast.Success("Added to collection"); _ = ViewModel.RefreshItemCollectionsAsync(); };
+        dialog.MembershipChanged += () => { if (ReferenceEquals(item, ViewModel.Item)) _ = ViewModel.RefreshItemCollectionsAsync(); };
         await dialog.ShowAsync();
     }
 
