@@ -125,6 +125,7 @@ public sealed class AccessibilityMotionParityTests
         Assert.Contains("<Color x:Key=\"InputBorderColor\">#6A6A74</Color>", theme);
         Assert.Contains("<SolidColorBrush x:Key=\"InputBorderBrush\" Color=\"{StaticResource InputBorderColor}\" />", theme);
         string[] fields = ["TextControlBorderBrush", "TextControlBorderBrushPointerOver",
+            "CheckBoxCheckBackgroundStrokeUnchecked", "CheckBoxCheckBackgroundStrokeUncheckedPointerOver", "CheckBoxCheckBackgroundStrokeUncheckedPressed",
             "ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver", "ToggleSwitchFillOff", "ToggleSwitchFillOffPointerOver"];
         foreach (var key in fields)
             Assert.Contains($"<SolidColorBrush x:Key=\"{key}\" Color=\"{{StaticResource InputBorderColor}}\" />", theme);
@@ -150,6 +151,12 @@ public sealed class AccessibilityMotionParityTests
         var derived = MethodBody(service, "private static void RefreshDerivedControlResources(");
         var inputCopy = Regex.Match(derived, "CopyBrushColor\\(resources, \"InputBorderBrush\",[^;]*;").Value;
         foreach (var key in fields) Assert.Contains($"\"{key}\"", inputCopy);
+        var glyphCopy = Regex.Match(derived, "CopyBrushColor\\(resources, \"SecondaryTextBrush\",[^;]*;").Value;
+        foreach (var key in new[] { "ComboBoxDropDownGlyphForeground", "ComboBoxDropDownGlyphForegroundFocused", "ComboBoxDropDownGlyphForegroundFocusedPressed" })
+        {
+            Assert.Contains($"<SolidColorBrush x:Key=\"{key}\" Color=\"{{StaticResource SecondaryTextColor}}\" />", theme);
+            Assert.Contains($"\"{key}\"", glyphCopy);
+        }
         // Dividers, buttons and popups keep the hairline border.
         var borderCopy = Regex.Match(derived, "CopyBrushColor\\(resources, \"BorderBrush\",[^;]*;").Value;
         Assert.Contains("\"ButtonBorderBrush\"", borderCopy);
