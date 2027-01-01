@@ -106,12 +106,18 @@ internal static class Oct24ShellNativeFixture
             {
                 Check(navigation.Navigate<SettingsPage>(), "The Settings route was rejected.");
                 await Task.Delay(500);
-                Check(!nav.IsPaneOpen && !presentation.BrowsingOpen && nav.IsPaneToggleButtonVisible &&
-                    frame.Content is SettingsPage settings &&
-                    settings.FindName("SettingsOverviewPanel") is FrameworkElement { Visibility: Visibility.Visible, ActualWidth: > 0 },
-                    "Compact mode should leave the Settings overview on the page.");
+                Check(frame.Content is SettingsPage && !nav.IsPaneOpen && !presentation.BrowsingOpen && nav.IsPaneToggleButtonVisible,
+                    $"Compact Settings lost the toggle or changed the rail. Page={frame.Content?.GetType().Name}, open={nav.IsPaneOpen}, saved={presentation.BrowsingOpen}, toggle={nav.IsPaneToggleButtonVisible}.");
                 var directory = (SettingsPage)frame.Content;
-                directory.SelectSettingsSection("Playback");
+                // A measured desktop goes straight to Playback. Before measurement
+                // the responsive page can still be on the overview.
+                if (directory.FindName("SettingsOverviewPanel") is FrameworkElement { Visibility: Visibility.Visible } overview)
+                {
+                    Check(overview.ActualWidth > 0, "The Settings overview had no usable width.");
+                    directory.SelectSettingsSection("Playback");
+                }
+                Check(directory.FindName("SettingsLayoutGrid") is FrameworkElement { Visibility: Visibility.Visible },
+                    "The Settings section was not displayed.");
                 await Task.Delay(160);
                 Check(directory.FindName("SettingsNavigationScroller") is FrameworkElement { Visibility: Visibility.Visible, ActualWidth: > 0 },
                     "Compact Settings section lost its directory.");
