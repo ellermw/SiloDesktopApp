@@ -69,6 +69,7 @@ internal static partial class SettingsLocalizationNativeFixture
                 await ReviewCollectionPending13(parent, wire, client);
                 await ReviewCollectionOwner13(parent, wire, client);
                 await ReviewCollectionCreate(parent, wire);
+                await ReviewCollectionScrolling(parent, wire);
                 return;
             }
             var only = Environment.GetEnvironmentVariable("SILO_SETTINGS_LOCALIZATION_CASE");
@@ -509,7 +510,7 @@ internal static partial class SettingsLocalizationNativeFixture
         public string ImageCase { get; set; } = "cards";
         public int ImageReads, ImageWrites, CollectionWrites, HistoryReads;
         public Action? OnMembershipRead;
-        public bool CollectionEmpty, RejectList, AlreadyMember;
+        public bool CollectionEmpty, RejectList, AlreadyMember, ManyCollections;
         public int Creates, CreatedAdds, Deletes;
         public bool HistoryFails;
         public TaskCompletionSource<HttpResponseMessage>? ImageWrite, CollectionWrite, HistoryReply;
@@ -549,6 +550,11 @@ internal static partial class SettingsLocalizationNativeFixture
                     Check(request.RequestUri.Query == "?contains_item=review-title", "Picker did not request the title's membership.");
                     OnMembershipRead?.Invoke();
                     if (RejectList) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+                    if (ManyCollections) return Json(new { items = Enumerable.Range(1, 90).Select(index => new
+                    {
+                        id = $"row-{index}", name = $"Weekend {index}", collection_type = "manual",
+                        creator_profile_id = "primary", contains = index == 90, item_count = index
+                    }) });
                     if (CollectionEmpty) return Json(new { items = Array.Empty<object>() });
                     return Json(new { items = new object[] {
                         new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual", creator_profile_id = "primary", contains = AlreadyMember, item_count = 4, is_shared = true },

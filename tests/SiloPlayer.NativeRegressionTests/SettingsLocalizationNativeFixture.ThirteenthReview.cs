@@ -201,6 +201,29 @@ internal static partial class SettingsLocalizationNativeFixture
         Program.Log("PASS: profile switch before, during successful and during failed membership saves.");
     }
 
+    private static async Task ReviewCollectionScrolling(StackPanel parent, Wire wire)
+    {
+        wire.ManyCollections = true;
+        var dialog = new AddToCollectionDialog("review-title", "Raw item") { XamlRoot = parent.XamlRoot };
+        var writes = wire.CollectionWrites;
+        await OpenReviewDialog(dialog, async () =>
+        {
+            var rows = (ItemsRepeater)dialog.FindName("GroupsPanel");
+            var scroller = (ScrollViewer)dialog.FindName("CollectionsScroller");
+            var search = (TextBox)dialog.FindName("CollectionSearch");
+            await Until(() => scroller.ScrollableHeight > 0 && rows.TryGetElement(0) is CheckBox { IsChecked: false });
+            Check(rows.TryGetElement(89) == null, "The picker realized the whole list before scrolling.");
+            scroller.ChangeView(null, scroller.ScrollableHeight, null, true);
+            await Until(() => rows.TryGetElement(89) is CheckBox { IsChecked: true });
+            search.Text = "Weekend 90";
+            await Until(() => rows.ItemsSourceView.Count == 1 && rows.TryGetElement(0) is CheckBox { IsChecked: true });
+            search.Text = "Weekend 11";
+            await Until(() => rows.TryGetElement(0) is CheckBox { IsChecked: false });
+            Check(wire.CollectionWrites == writes && wire.Deletes == 1, "Recycled rows wrote a membership while filtering.");
+        });
+        Program.Log("PASS: a virtualized list of 90 collections scrolls and filters without changing membership.");
+    }
+
     private static async Task ReviewCollectionCreate(StackPanel parent, Wire wire)
     {
         wire.AlreadyMember = true;
