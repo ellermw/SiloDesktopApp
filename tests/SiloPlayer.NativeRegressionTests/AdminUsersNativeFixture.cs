@@ -1589,7 +1589,11 @@ internal static partial class AdminUsersNativeFixture
                 await InvokeAsync(FindButton(users, "Next"));
                 await SettledAsync(() => Listed("8") && ListText("Showing 26-28 of 28"));
             });
-            Check(Listed("8") && ListText("Showing 26-28 of 28"), "the page chosen during the read stays when the answer arrives");
+            Check((int)Field(users, "_displayPage")! == 1, "the page chosen during the read stays when the answer arrives");
+            // The final render replaces the results host. Its template children
+            // join the visual tree on the next layout pass, after Ready is true.
+            await SettledAsync(() => Listed("8") && ListText("Showing 26-28 of 28"));
+            Check((int)Field(users, "_displayPage")! == 1, "the refreshed table still displays the chosen page");
             await InvokeAsync(FindButton(users, "Previous"));
             await SettledAsync(() => ListText("Showing 1-25 of 28"));
             server.FailContinuation = true;
