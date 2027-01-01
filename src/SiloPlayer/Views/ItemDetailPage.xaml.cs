@@ -6535,8 +6535,33 @@ public sealed partial class ItemDetailPage : Page
                 await api.DeleteSubtitlePrefsAsync(owner, preferenceId, token);
 
             if (!Current() || _watchDetail is not { } detail) return false;
-            detail.EffectiveSubtitleLanguage = signature?.Language;
-            detail.EffectiveSubtitleMode = mode;
+            if (!trackIndex.HasValue)
+            {
+                // DELETE clears every series override. Only the server knows which
+                // profile and library languages now apply to this particular item.
+                WatchDetailResponse? inherited = null;
+                try
+                {
+                    inherited = await api.GetWatchDetailAsync(detail.ContentId, detail.PreparedLibraryId,
+                        detail.PreparedFileId, token, expectedContext: owner);
+                }
+                catch (Exception ex) when (ex is ApiException or System.Net.Http.HttpRequestException or
+                    OperationCanceledException or TimeoutException or System.Text.Json.JsonException)
+                {
+                    // The reset already succeeded. Never restore the deleted track
+                    // or its fallback just because the follow-up read failed.
+                }
+                if (!Current() || !ReferenceEquals(_watchDetail, detail)) return false;
+                detail.EffectiveSubtitleLanguage = inherited?.EffectiveSubtitleLanguage;
+                detail.EffectiveSubtitleFallbackLanguage = inherited?.EffectiveSubtitleFallbackLanguage;
+                detail.EffectiveSubtitleMode = inherited?.EffectiveSubtitleMode ?? mode;
+                detail.EffectiveShowForcedSubtitles = inherited?.EffectiveShowForcedSubtitles;
+            }
+            else
+            {
+                detail.EffectiveSubtitleLanguage = signature?.Language;
+                detail.EffectiveSubtitleMode = mode;
+            }
             detail.EffectiveSubtitleTrackSignature = signature;
             detail.SavedSubtitleTrackIndex = trackIndex is >= 0 ? trackIndex : null;
             _prePlaySubtitleRollback = revision == _prePlaySubtitleWriteRevision ? null : choice;

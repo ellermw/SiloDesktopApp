@@ -29,6 +29,14 @@ internal static class Oct24SubtitleAdoptionNativeFixture
         Set(service, "_mpv", mpv); Set(service, "_playbackManager", manager);
         Property(service, "State", PlayerState.Expanded); Property(service, "ContentId", "episode");
         Property(service, "Versions", manager.WatchDetail!.Versions);
+        var fallbackWatch = new WatchDetailResponse
+        {
+            EffectiveSubtitleLanguage = "de", EffectiveSubtitleFallbackLanguage = "es-MX", EffectiveSubtitleMode = "auto",
+        };
+        Call(service, "ResolveInitialSubtitleSelection", fallbackWatch, manager.WatchDetail.Versions[0], manager.CurrentSession, null, null, null);
+        Require((int?)Get(service, "_pendingInitialServerSubtitleIndex") == 1 && manager.IsSubtitleSelectionAutomatic,
+            "Startup Auto did not select the Spanish fallback from the granted inventory.");
+        Program.Log("PASS: startup Auto chooses the full Spanish fallback for English audio without pinning it.");
         manager.WatchDetail.EffectiveSubtitleLanguage = "en";
         manager.WatchDetail.EffectiveSubtitleMode = "auto";
         manager.WatchDetail.EffectiveShowForcedSubtitles = false;

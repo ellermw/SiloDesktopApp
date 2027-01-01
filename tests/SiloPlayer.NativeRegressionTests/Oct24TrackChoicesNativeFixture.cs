@@ -397,8 +397,15 @@ internal static class Oct24TrackChoicesNativeFixture
             await Until(() => Choices().Length == 4 && Choices()[3].IsLoaded);
             Require(Choices().Count(Checked) == 1 && Checked(Choices()[3]) && fresh.SavedSubtitleTrackIndex == 27,
                 "A fresh watch detail restored the first anonymous track instead of the saved second one.");
+            fresh.EffectiveSubtitleFallbackLanguage = "de";
+            fresh.PreparedLibraryId = 7;
+            fresh.PreparedFileId = 42;
             Invoke(Choices()[0]);
             await Until(() => invalidations.Count == 2 && fresh.EffectiveSubtitleTrackSignature == null && fresh.SavedSubtitleTrackIndex == null);
+            Require(fresh.EffectiveSubtitleLanguage == "nl" && fresh.EffectiveSubtitleFallbackLanguage == "es" &&
+                fresh.EffectiveShowForcedSubtitles == false && wire.ResetQuery == "?library_id=7&file_id=42",
+                "Reset kept the deleted series languages or lost the original watch scope.");
+            Program.Log("PASS: Auto refreshes both inherited languages and forced visibility for the same library and file.");
             Require(invalidations.SequenceEqual(new[] { "series", "series" }), "Saving and resetting must retire the series prefetch.");
             await VerifyDelayedSubtitleWritesAsync(page, file, fresh, rows, wire);
             Set(page, "_watchDetail", detail);
@@ -715,6 +722,8 @@ internal static class Oct24TrackChoicesNativeFixture
         public List<(HttpMethod Method, JsonElement? Body)> Audio = [];
         public List<JsonElement> Subtitles = [];
         public TaskCompletionSource? HeldSubtitleWrite;
+        private bool _reset;
+        public string? ResetQuery;
         public bool FailNext, GlobalForced = true;
         public bool HasDownloadedSubtitle;
         public int InventoryReads;
@@ -741,6 +750,14 @@ internal static class Oct24TrackChoicesNativeFixture
                 Audio.Add((request.Method, body));
                 if (FailNext) { FailNext = false; return new(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":{\"code\":\"fixture_refused\",\"message\":\"Fixture refused\"}}") }; }
             }
+            if (path == "/api/v2/watch/episode" && request.Method == HttpMethod.Get && _reset)
+            {
+                ResetQuery = request.RequestUri.Query;
+                return new(HttpStatusCode.OK) { Content = new StringContent("""
+                    {"content_id":"episode","series_id":"series","effective_subtitle_mode":"auto",
+                     "effective_subtitle_language":"nl","effective_subtitle_fallback_language":"es","effective_show_forced_subtitles":false}
+                    """) };
+            }
             if (path == "/api/v2/watch/episode" && request.Method == HttpMethod.Get)
                 return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
                 {
@@ -754,6 +771,7 @@ internal static class Oct24TrackChoicesNativeFixture
             {
                 if (HeldSubtitleWrite is { } held) { HeldSubtitleWrite = null; await held.Task.WaitAsync(ct); }
                 else if (FailNext) { FailNext = false; return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") }; }
+                _reset = request.Method == HttpMethod.Delete;
                 if (!body.HasValue) return new(HttpStatusCode.NoContent);
                 Subtitles.Add(body.Value);
                 if (body.Value.TryGetProperty("show_forced_subtitles", out var forced)) _forcedOverride = forced.GetBoolean();
