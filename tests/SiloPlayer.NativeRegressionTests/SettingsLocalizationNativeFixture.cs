@@ -511,7 +511,11 @@ internal static partial class SettingsLocalizationNativeFixture
         public int ImageReads, ImageWrites, CollectionWrites, HistoryReads;
         public Action? OnMembershipRead;
         public bool CollectionEmpty, RejectList, AlreadyMember, ManyCollections;
-        public int Creates, CreatedAdds, Deletes;
+        public int MembershipReads, Creates, CreatedAdds, Deletes;
+        public TaskCompletionSource? MembershipReadGate, CreateGate, CreatedAddGate;
+        public TaskCompletionSource<HttpResponseMessage>? SecondWrite;
+        public string CollectionName = "Raw collection 日本語";
+        public bool CollectionShared = true;
         public bool HistoryFails;
         public TaskCompletionSource<HttpResponseMessage>? ImageWrite, CollectionWrite, HistoryReply;
         public bool RequirePin { get; set; }
@@ -545,9 +549,10 @@ internal static partial class SettingsLocalizationNativeFixture
                     if (request.Method == HttpMethod.Post)
                     {
                         Creates++;
-                        return Json(new { id = "new-collection" });
+                        return HoldAsync(CreateGate, Json(new { id = "new-collection" }), ct);
                     }
                     Check(request.RequestUri.Query == "?contains_item=review-title", "Picker did not request the title's membership.");
+                    MembershipReads++;
                     OnMembershipRead?.Invoke();
                     if (RejectList) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
                     if (ManyCollections) return Json(new { items = Enumerable.Range(1, 90).Select(index => new
@@ -556,20 +561,25 @@ internal static partial class SettingsLocalizationNativeFixture
                         creator_profile_id = "primary", contains = index == 90, item_count = index
                     }) });
                     if (CollectionEmpty) return Json(new { items = Array.Empty<object>() });
-                    return Json(new { items = new object[] {
-                        new { id = "review-collection", name = "Raw collection 日本語", collection_type = "manual", creator_profile_id = "primary", contains = AlreadyMember, item_count = 4, is_shared = true },
+                    return HoldAsync(MembershipReadGate, Json(new { items = new object[] {
+                        new { id = "review-collection", name = CollectionName, collection_type = "manual", creator_profile_id = "primary", contains = AlreadyMember, item_count = 4, is_shared = CollectionShared },
                         new { id = "unnamed", name = (string)null!, collection_type = "manual", creator_profile_id = "primary" },
                         new { id = "shared", name = "Read only", collection_type = "manual", creator_profile_id = "other" },
-                        new { id = "smart", name = "Automatic", collection_type = "smart", creator_profile_id = "primary" } } });
+                        new { id = "smart", name = "Automatic", collection_type = "smart", creator_profile_id = "primary" } } }), ct);
                 }
                 if (path == "/api/v2/collections/new-collection/items/review-title" && request.Method == HttpMethod.Put)
-                    return Task.FromResult(new HttpResponseMessage(++CreatedAdds == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.NoContent));
+                    return HoldAsync(CreatedAddGate, Task.FromResult(new HttpResponseMessage(++CreatedAdds == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.NoContent)), ct);
                 if (path == "/api/v2/collections/review-collection/items/review-title" && request.Method == HttpMethod.Delete)
                 {
                     Deletes++;
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
                 }
-                if (path.EndsWith("/items/review-title") && request.Method == HttpMethod.Put) { CollectionWrites++; return CollectionWrite!.Task.WaitAsync(ct); }
+                if (path.EndsWith("/items/review-title") && request.Method == HttpMethod.Put)
+                {
+                    var reply = path == "/api/v2/collections/row-2/items/review-title" ? SecondWrite : CollectionWrite;
+                    Interlocked.Increment(ref CollectionWrites);
+                    return reply!.Task.WaitAsync(ct);
+                }
                 if (path == "/api/v2/admin/playback-history")
                 {
                     HistoryReads++;
@@ -605,6 +615,11 @@ internal static partial class SettingsLocalizationNativeFixture
                 "/api/v2/admin/catalog/capabilities" => new { item_metadata_reset = true },
                 _ => (object)new { items = Array.Empty<object>(), state = "unavailable", sections = Array.Empty<object>(), devices = Array.Empty<object>(), providers = Array.Empty<object>() },
             });
+        }
+        private static async Task<HttpResponseMessage> HoldAsync(TaskCompletionSource? gate, Task<HttpResponseMessage> reply, CancellationToken ct)
+        {
+            if (gate != null) await gate.Task.WaitAsync(ct);
+            return await reply;
         }
         private static Task<HttpResponseMessage> Json(object body, HttpStatusCode status = HttpStatusCode.OK)
             => Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") });

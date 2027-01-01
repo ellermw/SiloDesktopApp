@@ -42,6 +42,10 @@ public sealed class UserDialogParitySourceTests
         Assert.Contains("_api.CreatePersonalManualAsync", source);
         Assert.Contains("MembershipChanged?.Invoke()", source);
         Assert.Contains("RetryAdd_Click", markup);
+        Assert.Contains("_nameIme = ImeCompositionGuard.Attach(NewName)", source);
+        var enter = Slice(source, "private void Name_KeyDown", "private async void Create_Click");
+        Assert.Contains("if (_nameIme.ShouldIgnore(e) || e.Key != Windows.System.VirtualKey.Enter) return;", enter);
+        Assert.True(enter.IndexOf("Create_Click(sender, e)", StringComparison.Ordinal) > enter.IndexOf("ShouldIgnore(e)", StringComparison.Ordinal));
         Assert.Contains("item.Contains = before", source);
         Assert.Contains("_client.IsCurrentIdentityContext(_owner)", source);
         Assert.DoesNotContain("AdminApi", source);

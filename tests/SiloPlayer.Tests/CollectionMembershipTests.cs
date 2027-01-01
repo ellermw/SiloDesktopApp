@@ -39,6 +39,17 @@ public sealed class CollectionMembershipTests
         Assert.Equal(new[] { "POST", "PUT", "DELETE" }, wire.Writes);
     }
 
+    [Fact]
+    public async Task AdvertisedBatchAppendDoesNotReadMembers()
+    {
+        using var wire = new Wire(true, true, batch: true);
+        using var http = new HttpClient(wire);
+        var client = Client(http);
+        await new CollectionsApi(client).SetMembershipAsync(client.CaptureContext(), "own", "a&b", true, default);
+        Assert.Equal(new[] { "PATCH" }, wire.Writes);
+        Assert.Equal(0, wire.MemberReads);
+    }
+
     private static SiloApiClient Client(HttpClient http)
     {
         var client = new SiloApiClient(http);
@@ -47,7 +58,7 @@ public sealed class CollectionMembershipTests
         return client;
     }
 
-    private sealed class Wire(bool advertised, bool marked) : HttpMessageHandler
+    private sealed class Wire(bool advertised, bool marked, bool batch = false) : HttpMessageHandler
     {
         internal int MemberReads;
         internal readonly List<string> Writes = [];
@@ -58,7 +69,9 @@ public sealed class CollectionMembershipTests
             if (request.Method == HttpMethod.Get)
             {
                 if (uri.AbsolutePath == "/api/v2/collections/capabilities")
-                    return advertised ? Json(new { contains_item = true }) : new(HttpStatusCode.NotFound);
+                    return advertised ? Json(new { contains_item = true, items_batch = batch }) : new(HttpStatusCode.NotFound);
+                if (uri.AbsolutePath == "/api/v2/collections/created/items")
+                    return Json(new { items = Array.Empty<object>() });
                 if (uri.AbsolutePath == "/api/v2/collections")
                 {
                     Assert.Equal(advertised ? "?contains_item=a%26b" : "", uri.Query);
@@ -73,6 +86,13 @@ public sealed class CollectionMembershipTests
                 return Json(new { items = new[] { new { media_item_id = "a&b" } }, total = 1 });
             }
             Writes.Add(request.Method.Method);
+            if (request.Method == HttpMethod.Patch)
+            {
+                Assert.Equal("/api/v2/collections/own/items", uri.AbsolutePath);
+                var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+                Assert.Equal("a&b", body.GetProperty("add").EnumerateArray().Single().GetString());
+                return new(HttpStatusCode.NoContent);
+            }
             if (request.Method == HttpMethod.Post)
             {
                 Assert.Equal("/api/v2/collections", uri.AbsolutePath);

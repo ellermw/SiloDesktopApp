@@ -101,6 +101,20 @@ internal static partial class SettingsLocalizationNativeFixture
         }
     }
 
+    private static async Task CheckPickerDismissalBlocked(AddToCollectionDialog dialog, string stage)
+    {
+        bool? canceled = null;
+        void Observe(ContentDialog sender, ContentDialogClosingEventArgs args) => canceled = args.Cancel;
+        dialog.Closing += Observe;
+        try
+        {
+            dialog.Hide();
+            await Until(() => canceled.HasValue);
+            Check(canceled == true && dialog.IsLoaded, $"Picker allowed dismissal during {stage}.");
+        }
+        finally { dialog.Closing -= Observe; }
+    }
+
     private static async Task ReviewCollectionPending13(StackPanel parent, Wire wire, SiloApiClient client)
     {
         var dialog = new AddToCollectionDialog("review-title", "Raw item 日本語") { XamlRoot = parent.XamlRoot };
@@ -118,10 +132,15 @@ internal static partial class SettingsLocalizationNativeFixture
             await Until(() => rows.TryGetElement(0) is CheckBox);
             var choice = (CheckBox)rows.TryGetElement(0);
             Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "Could not simulate a reconnect.");
+            var reads = wire.MembershipReads;
+            wire.MembershipReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
                 choice.IsChecked = true;
+                await Until(() => wire.MembershipReads == reads + 1);
+                await CheckPickerDismissalBlocked(dialog, "membership revalidation");
+                wire.MembershipReadGate.TrySetResult();
                 await Until(() => wire.CollectionWrites == 1);
                 choice.IsChecked = false;
                 Check(choice.IsChecked == true && wire.CollectionWrites == 1, "Double toggle during a write.");
@@ -134,10 +153,15 @@ internal static partial class SettingsLocalizationNativeFixture
                 }
                 search.Text = "missing";
                 await Until(() => rows.ItemsSourceView.Count == 0);
+                await CheckPickerDismissalBlocked(dialog, "a filtered-out membership save");
             }
-            finally { wire.CollectionWrite.TrySetResult(new(HttpStatusCode.ServiceUnavailable)); }
+            finally
+            {
+                wire.MembershipReadGate.TrySetResult();
+                wire.CollectionWrite.TrySetResult(new(HttpStatusCode.ServiceUnavailable));
+            }
             var status = (TextBlock)dialog.FindName("StatusText");
-            await Until(() => status.Visibility == Visibility.Visible);
+            await Until(() => status.Visibility == Visibility.Visible && status.Text.Contains(wire.CollectionName));
             search.Text = "  RAW coll  ";
             await Until(() => rows.TryGetElement(0) is CheckBox { IsChecked: false });
             choice = (CheckBox)rows.TryGetElement(0);
@@ -159,6 +183,87 @@ internal static partial class SettingsLocalizationNativeFixture
             Check(choice.IsChecked == true && dialog.IsLoaded, "Successful add should keep the dialog and tick.");
         });
         Program.Log("PASS: immediate save, duplicate press, hidden failure, localization and reconnect before retry.");
+        await ReviewCollectionChanges(parent, wire, client);
+        await ReviewConcurrentFailures(parent, wire);
+    }
+
+    private static async Task ReviewCollectionChanges(StackPanel parent, Wire wire, SiloApiClient client)
+    {
+        var dialog = new AddToCollectionDialog("review-title", "Raw item") { XamlRoot = parent.XamlRoot };
+        var writes = wire.CollectionWrites;
+        var original = wire.CollectionName;
+        wire.CollectionShared = false;
+        try
+        {
+            await OpenReviewDialog(dialog, async () =>
+            {
+                var rows = (ItemsRepeater)dialog.FindName("GroupsPanel");
+                var status = (TextBlock)dialog.FindName("StatusText");
+                await Until(() => rows.TryGetElement(0) is CheckBox);
+                wire.CollectionShared = true;
+                client.InvalidateAccessContext();
+                ((CheckBox)rows.TryGetElement(0)).IsChecked = true;
+                await Until(() => status.Text.Contains(original) && rows.TryGetElement(0) is CheckBox { IsChecked: false } box &&
+                    ((Border)((Grid)box.Content).FindName("Shared")).Visibility == Visibility.Visible);
+                wire.CollectionName = "Renamed";
+                client.InvalidateAccessContext();
+                ((CheckBox)rows.TryGetElement(0)).IsChecked = true;
+                await Until(() => rows.TryGetElement(0) is CheckBox { IsChecked: false } box && AutomationProperties.GetName(box) == wire.CollectionName);
+                Check(wire.CollectionWrites == writes, "A sharing or name change did not require confirmation.");
+                wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.CollectionWrite.SetResult(new(HttpStatusCode.NoContent));
+                ((CheckBox)rows.TryGetElement(0)).IsChecked = true;
+                await Until(() => wire.CollectionWrites == writes + 1 && dialog.CloseButtonText == AppStrings.Get("common.done"));
+                wire.CollectionEmpty = true;
+                client.InvalidateAccessContext();
+                ((CheckBox)rows.TryGetElement(0)).IsChecked = false;
+                await Until(() => rows.ItemsSourceView.Count == 0 && status.Text.Contains(wire.CollectionName));
+                Check(wire.Deletes == 0 && ((TextBlock)dialog.FindName("InCollections")).Text ==
+                    AppStrings.Get("web.collections.copy.inCollections", new Dictionary<string, object?> { ["count"] = 0, ["count_text"] = 0 }),
+                    "Unavailable collection was written or retained in the membership count.");
+            });
+        }
+        finally { wire.CollectionName = original; wire.CollectionShared = true; wire.CollectionEmpty = false; }
+    }
+
+    private static async Task ReviewConcurrentFailures(StackPanel parent, Wire wire)
+    {
+        var dialog = new AddToCollectionDialog("review-title", "Raw item") { XamlRoot = parent.XamlRoot };
+        var writes = wire.CollectionWrites;
+        wire.ManyCollections = true;
+        await OpenReviewDialog(dialog, async () =>
+        {
+            var rows = (ItemsRepeater)dialog.FindName("GroupsPanel");
+            var search = (TextBox)dialog.FindName("CollectionSearch");
+            var status = (TextBlock)dialog.FindName("StatusText");
+            wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.SecondWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                await Until(() => rows.TryGetElement(1) is CheckBox);
+                ((CheckBox)rows.TryGetElement(0)).IsChecked = true;
+                ((CheckBox)rows.TryGetElement(1)).IsChecked = true;
+                await Until(() => wire.CollectionWrites == writes + 2);
+                search.Text = "missing";
+                await Until(() => rows.ItemsSourceView.Count == 0);
+                wire.SecondWrite.SetResult(new(HttpStatusCode.ServiceUnavailable));
+                await Until(() => status.Text.Contains("Weekend 2"));
+                wire.CollectionWrite.SetResult(new(HttpStatusCode.ServiceUnavailable));
+                await Until(() => status.Text.Contains("Weekend 1") && status.Text.Contains("Weekend 2"));
+                search.Text = "";
+                await Until(() => rows.TryGetElement(0) is CheckBox { IsChecked: false });
+                wire.CollectionWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                ((CheckBox)rows.TryGetElement(0)).IsChecked = true;
+                await Until(() => wire.CollectionWrites == writes + 3);
+                Check(!status.Text.Contains("Weekend 1") && status.Text.Contains("Weekend 2"), "Retry cleared the wrong error.");
+            }
+            finally
+            {
+                wire.ManyCollections = false;
+                wire.CollectionWrite.TrySetResult(new(HttpStatusCode.NoContent));
+                wire.SecondWrite.TrySetCanceled();
+            }
+        });
     }
 
     private static async Task ReviewCollectionOwner13(StackPanel parent, Wire wire, SiloApiClient client)
@@ -181,9 +286,12 @@ internal static partial class SettingsLocalizationNativeFixture
                     choice.IsChecked = true;
                     if (reply.HasValue)
                     {
-                        await Until(() => wire.CollectionWrites == writes + 1);
-                        client.SetProfile("secondary");
-                        wire.CollectionWrite.TrySetResult(new(reply.Value));
+                        try
+                        {
+                            await Until(() => wire.CollectionWrites == writes + 1);
+                            client.SetProfile("secondary");
+                        }
+                        finally { wire.CollectionWrite.TrySetResult(new(reply.Value)); }
                     }
                     var status = (TextBlock)dialog.FindName("StatusText");
                     await Until(() => rows.ItemsSource == null && status.Visibility == Visibility.Visible);
@@ -232,8 +340,10 @@ internal static partial class SettingsLocalizationNativeFixture
         {
             var rows = (ItemsRepeater)existing.FindName("GroupsPanel");
             await Until(() => rows.TryGetElement(0) is CheckBox { IsChecked: true });
-            ((CheckBox)rows.TryGetElement(0)).IsChecked = false;
-            await Until(() => wire.Deletes == 1 && ((TextBlock)existing.FindName("InCollections")).Text ==
+            var choice = (CheckBox)rows.TryGetElement(0);
+            choice.IsChecked = false;
+            await Until(() => wire.Deletes == 1 && AutomationProperties.GetHelpText(choice) != AppStrings.Get("web.collections.manual.saving") &&
+                ((TextBlock)existing.FindName("InCollections")).Text ==
                 AppStrings.Get("web.collections.copy.inCollections", new Dictionary<string, object?> { ["count"] = 0, ["count_text"] = 0 }));
         });
         wire.RejectList = wire.CollectionEmpty = true;
@@ -253,7 +363,27 @@ internal static partial class SettingsLocalizationNativeFixture
             input.Text = " Weekend ";
             await Until(() => create.IsEnabled);
             await MediaParityNativeFixture.CaptureAsync((Grid)dialog.Content, "membership-empty.png");
-            Click(create);
+            var ime = SiloPlayer.Helpers.ImeCompositionGuard.For(input) ?? throw new InvalidOperationException("Missing name IME guard.");
+            ime.Start();
+            ime.End();
+            Check(ime.ShouldIgnoreKey((int)Windows.System.VirtualKey.Enter) && !ime.ShouldIgnoreKey((int)Windows.System.VirtualKey.Enter) &&
+                wire.Creates == 0, "Conversion Enter was not reserved for the IME exactly once.");
+            wire.CreateGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.CreatedAddGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                Click(create);
+                await Until(() => wire.Creates == 1);
+                await CheckPickerDismissalBlocked(dialog, "collection creation");
+                wire.CreateGate.TrySetResult();
+                await Until(() => wire.CreatedAdds == 1);
+                await CheckPickerDismissalBlocked(dialog, "the first add to a new collection");
+            }
+            finally
+            {
+                wire.CreateGate.TrySetResult();
+                wire.CreatedAddGate.TrySetResult();
+            }
             await Until(() => ((StackPanel)dialog.FindName("Recovery")).Visibility == Visibility.Visible);
             Check(wire.Creates == 1 && wire.CreatedAdds == 1 && changes == 0 && !create.IsEnabled, "Create failure recovery was not isolated to the item.");
             Click((Button)dialog.FindName("RetryAdd"));

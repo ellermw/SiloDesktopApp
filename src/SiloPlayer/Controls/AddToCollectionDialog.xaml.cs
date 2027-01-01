@@ -15,6 +15,8 @@ namespace SiloPlayer.Controls;
 public sealed partial class AddToCollectionDialog : ContentDialog
 {
     private const string Prefix = "web.collections.addToCollection.";
+    private static readonly TimeSpan SaveTimeout = TimeSpan.FromSeconds(30);
+    private readonly ImeCompositionState _nameIme;
     private readonly string _mediaItemId;
     private readonly string? _itemTitle;
     private readonly SiloApiClient _client = App.Services.GetRequiredService<SiloApiClient>();
@@ -23,7 +25,8 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     private readonly CancellationTokenSource _lifetime = new();
     private readonly List<Choice> _choices = [];
     private List<Choice> _shown = [];
-    private bool _ready, _creating, _retired, _closed;
+    private bool _ready, _creating, _revalidating, _retired, _closed;
+    private readonly Dictionary<string, Func<string>> _failures = [];
     private XamlRoot? _root;
     private Choice? _partial;
     private Func<string>? _problem;
@@ -31,7 +34,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     private Choice? _flash;
     private sealed class Choice(Membership data, ApiRequestContext context)
     {
-        internal readonly Membership Item = data;
+        internal Membership Item = data;
         internal ApiRequestContext Context = context;
         internal bool Saving;
         internal CheckBox? Box;
@@ -45,6 +48,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         _itemTitle = itemTitle;
         _owner = _client.CaptureIdentityContext();
         InitializeComponent();
+        _nameIme = ImeCompositionGuard.Attach(NewName);
         ScrollbarGutter.Reserve(CollectionsScroller);
         CollectionSearch.TextChanging += (_, _) => Filter();
         NewName.TextChanging += (_, _) => RefreshActions();
@@ -55,6 +59,11 @@ public sealed partial class AddToCollectionDialog : ContentDialog
             _root.Changed += Resized;
             FitWidth();
             await LoadAsync();
+        };
+        Closing += (_, args) =>
+        {
+            // Done, Escape and Hide must all leave rollback and retry visible.
+            if (HasPendingChanges && Current()) args.Cancel = true;
         };
         Closed += (_, _) =>
         {
@@ -82,6 +91,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         _ready = false;
         _flashTimer.Stop();
         _partial = null;
+        _failures.Clear();
         _choices.Clear();
         _shown = [];
         GroupsPanel.ItemsSource = null;
@@ -171,15 +181,19 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         }
     }
 
+    private bool HasPendingChanges => _creating || _choices.Any(c => c.Saving);
+    private bool CanEdit => _ready && !_creating && !_revalidating;
+
     private void RefreshActions()
     {
-        var busy = _creating || _choices.Any(c => c.Saving);
-        CloseButtonText = AppStrings.Get(_ready && _choices.Count > 0 ? "common.done" : "common.cancel");
-        CreateButton.IsEnabled = _ready && !_creating && !string.IsNullOrWhiteSpace(NewName.Text);
+        var busy = HasPendingChanges && !_retired;
+        CloseButtonText = AppStrings.Get(busy ? "web.collections.manual.saving" : _ready && _choices.Count > 0 ? "common.done" : "common.cancel");
+        CreateButton.IsEnabled = CanEdit && !string.IsNullOrWhiteSpace(NewName.Text);
+        foreach (var choice in _shown) if (choice.Box != null) choice.Box.IsEnabled = CanEdit;
         CreateSpinner.Visibility = Show(_creating);
         CreateSpinner.IsActive = _creating;
         Recovery.Visibility = Show(_partial != null);
-        RetryAdd.IsEnabled = _partial is { Saving: false };
+        RetryAdd.IsEnabled = CanEdit && _partial is { Saving: false };
         OpenIt.IsEnabled = !busy;
         var count = _choices.Count(c => c.Item.Contains == true);
         InCollections.Text = AppStrings.Get("web.collections.copy.inCollections",
@@ -189,8 +203,10 @@ public sealed partial class AddToCollectionDialog : ContentDialog
             ? AppStrings.Get("web.collections.copy.madeButNotAdded", new Dictionary<string, object?>
                 { ["collection"] = _partial.Item.Name, ["title"] = ItemTitle })
             : "";
-        StatusText.Visibility = Show(_problem != null);
-        StatusText.Text = _problem?.Invoke() ?? "";
+        var messages = _failures.Values.Select(message => message());
+        if (_problem != null) messages = messages.Prepend(_problem());
+        StatusText.Text = string.Join(Environment.NewLine, messages);
+        StatusText.Visibility = Show(StatusText.Text.Length > 0);
     }
 
     private void Form_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -209,9 +225,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         var box = (CheckBox)args.Element;
         box.Tag = choice;
         choice.Box = box;
-        Part<TextBlock>(box, "RowTitle").Text = choice.Item.Name;
-        AutomationProperties.SetName(box, choice.Item.Name);
-        Part<Border>(box, "Shared").Visibility = Show(choice.Item.IsShared);
+        box.IsEnabled = CanEdit;
         Render(choice);
         box.Checked += Toggled;
         box.Unchecked += Toggled;
@@ -239,6 +253,9 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     {
         if (choice.Box is not { } box) return;
         var item = choice.Item;
+        Part<TextBlock>(box, "RowTitle").Text = item.Name;
+        AutomationProperties.SetName(box, item.Name);
+        Part<Border>(box, "Shared").Visibility = Show(item.IsShared);
         box.IsChecked = item.Contains;
         var meta = AppStrings.Get("web.collections.copy.manualTitleCount", new Dictionary<string, object?>
             { ["count"] = item.ItemCount, ["count_text"] = item.ItemCount.ToString("N0", AppStrings.FormatCulture) });
@@ -262,18 +279,75 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     {
         var box = (CheckBox)sender;
         if (box.Tag is not Choice choice || box.IsChecked == choice.Item.Contains) return;
-        if (choice.Saving || !_shown.Contains(choice)) { Render(choice); return; }
+        if (!CanEdit || choice.Saving || !_shown.Contains(choice)) { Render(choice); return; }
         await SaveAsync(choice, box.IsChecked == true);
     }
 
-    private async Task SaveAsync(Choice choice, bool next)
+    private async Task<bool> RevalidateAsync(Choice target, CancellationToken ct)
+    {
+        // Freeze new edits during the projection read. Never overwrite a concurrent save
+        // with a snapshot taken before it settled.
+        _revalidating = true;
+        RefreshActions();
+        try
+        {
+            var pending = _choices.Where(c => c != target && c.Saving).ToHashSet();
+            var context = _client.CaptureContext();
+            var rows = await _api.GetMembershipsAsync(context, _mediaItemId, ct);
+            if (!Current()) return false;
+            if (!_client.IsCurrentContext(context)) throw new OperationCanceledException(ct);
+            var remaining = rows.ToDictionary(row => row.Id);
+            var refilter = false;
+            var confirmed = false;
+            foreach (var choice in _choices.ToArray())
+            {
+                var old = choice.Item;
+                remaining.Remove(old.Id, out var fresh);
+                if (pending.Contains(choice)) continue;
+                if (fresh == null)
+                {
+                    if (choice == target || _failures.ContainsKey(old.Id))
+                        _failures[old.Id] = () => old.Name + ": " + AppStrings.Get("web.catalog.page.collectionUnavailable");
+                    if (choice == _partial) _partial = null;
+                    _choices.Remove(choice);
+                    refilter = true;
+                    continue;
+                }
+                var changed = old.Name != fresh.Name || old.IsShared != fresh.IsShared;
+                refilter |= changed || old.PosterUrl != fresh.PosterUrl || old.PosterThumbhash != fresh.PosterThumbhash;
+                choice.Item = fresh;
+                choice.Context = context;
+                if (old.Contains != fresh.Contains) _failures.Remove(old.Id);
+                if (choice == _partial && fresh.Contains == true) _partial = null;
+                if (choice != target) continue;
+                confirmed = !changed;
+                if (changed)
+                    _failures[old.Id] = () => choice.Item.Name + (choice.Item.IsShared ? " (" + AppStrings.Get("web.collections.tags.shared") + ")" : "")
+                        + ": " + AppStrings.Get("error.precondition_failed");
+            }
+            _choices.AddRange(remaining.Values.Select(row => new Choice(row, context)));
+            if (refilter || remaining.Count > 0) Filter();
+            else RefreshText();
+            return confirmed;
+        }
+        finally
+        {
+            _revalidating = false;
+            if (Current()) RefreshActions();
+        }
+    }
+
+    private async Task SaveAsync(Choice choice, bool next, CancellationToken ct = default)
     {
         if (choice.Saving || !Current()) return;
+        // One deadline covers the entire fallback scan, append-position reads and mutation.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(SaveTimeout);
         choice.Saving = true;
         var item = choice.Item;
         var before = item.Contains == true;
         item.Contains = next;
-        _problem = null;
+        _failures.Remove(item.Id);
         if (_flash == choice) Flash(null);
         Render(choice);
         RefreshActions();
@@ -283,25 +357,16 @@ public sealed partial class AddToCollectionDialog : ContentDialog
             // Only the original owner and a fresh manual row can authorize a retry.
             if (!_client.IsCurrentContext(choice.Context))
             {
-                var context = _client.CaptureContext();
-                var rows = await _api.GetMembershipsAsync(context, _mediaItemId, _lifetime.Token);
-                if (!Current()) return;
-                var fresh = rows.SingleOrDefault(c => c.Id == item.Id);
-                if (fresh == null)
-                {
-                    item.Contains = before;
-                    if (_partial == choice) _partial = null;
-                    _problem = () => AppStrings.Get("web.catalog.page.collectionUnavailable");
-                    return;
-                }
-                choice.Context = context;
-                before = fresh.Contains == true;
-                item.ItemCount = fresh.ItemCount;
+                if (!await RevalidateAsync(choice, deadline.Token)) return;
+                item = choice.Item;
+                before = item.Contains == true;
+                item.Contains = next;
+                Render(choice);
+                RefreshActions();
             }
             if (before != next)
             {
-                // Done cancels list reads. A dispatched change still settles under its original identity.
-                await _api.SetMembershipAsync(choice.Context, item.Id, _mediaItemId, next, CancellationToken.None);
+                await _api.SetMembershipAsync(choice.Context, item.Id, _mediaItemId, next, deadline.Token);
                 if (!_client.IsCurrentIdentityContext(_owner)) { Current(); return; }
                 item.ItemCount = Math.Max(0, item.ItemCount + (next ? 1 : -1));
             }
@@ -313,7 +378,9 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         {
             if (!Current()) return;
             item.Contains = before;
-            _problem = () => ex is OperationCanceledException && !_client.IsCurrentContext(choice.Context) ? AppStrings.Get("error.precondition_failed") : MediaItemCardActions.Problem(ex);
+            var contextChanged = ex is OperationCanceledException && !deadline.IsCancellationRequested && !_client.IsCurrentContext(choice.Context);
+            _failures[item.Id] = () => choice.Item.Name + ": " + (contextChanged
+                ? AppStrings.Get("error.precondition_failed") : MediaItemCardActions.Problem(ex));
         }
         finally
         {
@@ -324,7 +391,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
 
     private void Name_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
-        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        if (_nameIme.ShouldIgnore(e) || e.Key != Windows.System.VirtualKey.Enter) return;
         e.Handled = true;
         Create_Click(sender, e);
     }
@@ -332,32 +399,27 @@ public sealed partial class AddToCollectionDialog : ContentDialog
     private async void Create_Click(object sender, RoutedEventArgs e)
     {
         var name = NewName.Text.Trim();
-        if (!_ready || _creating || name.Length == 0 || !Current()) return;
+        if (!CanEdit || name.Length == 0 || !Current()) return;
+        using var deadline = new CancellationTokenSource(SaveTimeout);
         _creating = true;
         _problem = null;
         RefreshActions();
         try
         {
             var context = _client.CaptureContext();
-            var id = await _api.CreatePersonalManualAsync(context, name, CancellationToken.None);
-            if (!_client.IsCurrentIdentityContext(_owner)) { Current(); return; }
-            if (_closed)
-            {
-                await _api.SetMembershipAsync(context, id, _mediaItemId, true, CancellationToken.None);
-                if (_client.IsCurrentIdentityContext(_owner)) MembershipChanged?.Invoke();
-                return;
-            }
+            var id = await _api.CreatePersonalManualAsync(context, name, deadline.Token);
+            if (!Current()) return;
             var created = new Choice(new Membership { Id = id, Name = name, CollectionType = "manual", Contains = false }, context);
             _choices.Insert(0, created);
             if (NewName.Text.Trim() == name) NewName.Text = "";
             CollectionSearch.Text = "";
             Filter();
-            await SaveAsync(created, true);
-            if (Current() && created.Item.Contains != true) _partial = created;
+            await SaveAsync(created, true, deadline.Token);
+            if (Current() && _choices.Contains(created) && created.Item.Contains != true) _partial = created;
         }
         catch (Exception ex)
         {
-            if (Current()) _problem = () => ex is ApiException problem ? ApiProblemText.Display(problem) : AppStrings.Get(Prefix + "createFailed");
+            if (Current()) _problem = () => name + ": " + (ex is ApiException problem ? ApiProblemText.Display(problem) : AppStrings.Get(Prefix + "createFailed"));
         }
         finally
         {
@@ -368,7 +430,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
 
     private async void RetryAdd_Click(object sender, RoutedEventArgs e)
     {
-        if (_partial is { Saving: false } choice) await SaveAsync(choice, true);
+        if (CanEdit && _partial is { Saving: false } choice) await SaveAsync(choice, true);
     }
 
     private void OpenIt_Click(object sender, RoutedEventArgs e)
@@ -378,7 +440,7 @@ public sealed partial class AddToCollectionDialog : ContentDialog
 
     private void Navigate(CollectionEditorNavigationArgs target)
     {
-        if (_creating || _choices.Any(c => c.Saving) || !Current()) return;
+        if (HasPendingChanges || !Current()) return;
         Hide();
         App.Services.GetRequiredService<NavigationService>().Navigate<CollectionEditorPage>(target);
     }

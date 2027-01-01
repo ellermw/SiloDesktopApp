@@ -329,6 +329,17 @@ internal static partial class SettingsLocalizationNativeFixture
         dialog.Opened += (_, _) => opened.TrySetResult();
         var showing = dialog.ShowAsync();
         try { await opened.Task.WaitAsync(TimeSpan.FromSeconds(8)); await verify(); }
-        finally { dialog.Hide(); await showing; }
+        finally
+        {
+            if (dialog is AddToCollectionDialog)
+            {
+                // Released fixture gates resume asynchronously, even on assertion failure.
+                await Until(() => dialog.CloseButtonText != AppStrings.Get("web.collections.manual.saving"));
+                dialog.Hide();
+                await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
+            }
+            else dialog.Hide();
+            await showing;
+        }
     }
 }

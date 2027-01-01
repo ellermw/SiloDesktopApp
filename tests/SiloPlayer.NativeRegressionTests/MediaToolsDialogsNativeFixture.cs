@@ -298,7 +298,7 @@ internal static class MediaToolsDialogsNativeFixture
             var add = new AddToCollectionDialog("fixture", "Fixture movie"); showing = await Open(add);
             var collections = (ScrollViewer)add.FindName("CollectionsScroller");
             await Until(() => collections.Visibility == Visibility.Visible); await Task.Delay(200);
-            ScrollbarGutterSurfaces.Fits(collections, 0, "Add to collection, two collections");
+            ScrollbarGutterSurfaces.Fits(collections, 6, "Add to collection, two collections");
             await Close(add, showing);
             wire.Collections = 24;
             add = new AddToCollectionDialog("fixture", "Fixture movie"); showing = await Open(add);
