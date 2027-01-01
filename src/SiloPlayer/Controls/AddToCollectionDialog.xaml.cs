@@ -33,7 +33,6 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         _client = App.Services.GetRequiredService<SiloApiClient>();
         _owner = _client.CaptureContext();
         InitializeComponent();
-        CollectionSearch.TextChanged += (_, _) => FilterChoices();
         SiloPlayer.Helpers.ScrollbarGutter.Reserve(CollectionsScroller); // checkboxes and badges keep clear of the scrollbar while they scroll
         DescriptionText.Text = string.IsNullOrWhiteSpace(itemTitle)
             ? "Pick a manual collection."
@@ -164,12 +163,13 @@ public sealed partial class AddToCollectionDialog : ContentDialog
         }
 
         CollectionSearch.Visibility = Visibility.Visible;
-        FilterChoices();
+        CollectionSearch.TextChanging += (sender, _) => FilterChoices(sender.Text);
+        FilterChoices(CollectionSearch.Text);
     }
 
-    private void FilterChoices()
+    private void FilterChoices(string filter)
     {
-        var query = CollectionSearch.Text.Trim();
+        var query = filter.Trim();
         var found = false;
         foreach (var button in GroupsPanel.Children.OfType<Button>())
         {

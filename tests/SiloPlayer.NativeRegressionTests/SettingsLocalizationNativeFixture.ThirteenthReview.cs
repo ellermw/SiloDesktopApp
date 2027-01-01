@@ -106,6 +106,7 @@ internal static partial class SettingsLocalizationNativeFixture
         {
             var groups = (StackPanel)dialog.FindName("GroupsPanel"); await Until(() => groups.Children.OfType<Button>().Any());
             var search = (TextBox)dialog.FindName("CollectionSearch");
+            await Until(() => search.IsLoaded && search.Visibility == Visibility.Visible);
             var choice = groups.Children.OfType<Button>().Single();
             Click(choice);
             await Until(() => dialog.IsPrimaryButtonEnabled);
