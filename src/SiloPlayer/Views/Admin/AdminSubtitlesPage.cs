@@ -50,6 +50,8 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
     private int _paginationColumns;
     private readonly TextBox _search;
     private readonly ComboBox _language;
+    private readonly AdminAccountOptions _accounts = new();
+    private readonly TextBlock _uploaderNote = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox _uploader;
     private readonly ComboBox _pageSize;
     private readonly LogsWrapPanel _providers = new() { Spacing = 6 };
@@ -102,11 +104,11 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
         _language.PlaceholderText = S("web.admin.common.subtitles.filters.languagePlaceholder");
         _language.SelectionChanged += (_, _) => { if (!_syncing) UpdateFilter(_query with { Language = Selected(_language) }); };
 
-        _uploader = Select("SubtitlesUploader", [(AdminSubtitleIds.FilterAll, S("web.admin.common.subtitles.filters.allUploaders"))], 200);
+        _uploader = Select("SubtitlesUploader", [], 200);
         _uploader.MinWidth = 200; _uploader.MaxWidth = 320; _uploader.Width = 220;
         AutomationProperties.SetName(_uploader, S("web.admin.common.subtitles.filters.uploaderLabel"));
         _uploader.PlaceholderText = S("web.admin.common.subtitles.filters.uploaderPlaceholder");
-        _uploader.SelectionChanged += (_, _) => { if (!_syncing) UpdateFilter(_query with { UserId = Selected(_uploader) }); };
+        _uploader.SelectionChanged += (_, _) => { if (!_syncing) UpdateFilter(_query with { UserId = _accounts.Selected(_uploader) }); };
 
         _pageSize = Select("SubtitlesPageSize", AdminSubtitleListQuery.PageSizes.Select(size => (size.ToString(System.Globalization.CultureInfo.InvariantCulture), AdminSubtitlesText.PageSizeOption(size))), 110);
         AutomationProperties.SetName(_pageSize, AdminSubtitlesText.PageSizeOption(_query.PageSize));
@@ -144,6 +146,7 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
         var statsPanel = Panel(_stats, 16, 16); statsPanel.Background = Tint("MutedBrush", 0.25); statsPanel.BorderThickness = new(0);
         _content.Children.Add(statsPanel);
         _content.Children.Add(filters);
+        _content.Children.Add(_uploaderNote);
         _content.Children.Add(_alerts);
         _content.Children.Add(_table);
         _content.Children.Add(_pagination);
@@ -335,15 +338,13 @@ public sealed partial class AdminSubtitlesPage : Page, IAdminNavigationGuard, IA
 
     private void RebuildUploaderOptions(AdminSubtitlesSnapshot? state, string? selected)
     {
-        _uploader.Items.Clear();
-        _uploader.Items.Add(new ComboBoxItem { Content = S("web.admin.common.subtitles.filters.allUploaders"), Tag = AdminSubtitleIds.FilterAll });
-        foreach (var user in state?.Uploaders ?? []) _uploader.Items.Add(new ComboBoxItem { Content = user.Username, Tag = user.Id });
-        if (state?.UploadersTruncated == true)
-            _uploader.Items.Add(new ComboBoxItem { Content = S("admin.native.subtitles.uploadersTruncated", ("count_text", (state.Uploaders.Count).ToString("N0", Core.Localization.AppStrings.FormatCulture))), IsEnabled = false, Tag = "" });
-        if (state?.UploadersError is { } error) _uploader.Items.Add(new ComboBoxItem { Content = error, IsEnabled = false, Tag = "" });
-        if (selected != null && !(state?.Uploaders ?? []).Any(user => user.Id == selected))
-            _uploader.Items.Add(new ComboBoxItem { Content = S("admin.native.subtitles.uploaderId", ("id", selected)), Tag = selected });
-        SetSelected(_uploader, selected ?? AdminSubtitleIds.FilterAll);
+        _accounts.Set(_uploader, S("web.admin.common.subtitles.filters.allUploaders"),
+            state?.Uploaders.Select(user => (user.Id, user.Username)), selected,
+            selected == null ? null : S("admin.native.subtitles.uploaderId", ("id", selected)));
+        _uploaderNote.Text = state?.UploadersTruncated == true
+            ? S("admin.native.subtitles.uploadersTruncated", ("count_text", state.Uploaders.Count.ToString("N0", Core.Localization.AppStrings.FormatCulture)))
+            : state?.UploadersError ?? "";
+        _uploaderNote.Visibility = _uploaderNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ── Render ────────────────────────────────────────────────────────────

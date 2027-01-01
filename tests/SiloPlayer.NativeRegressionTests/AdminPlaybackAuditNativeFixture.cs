@@ -338,7 +338,8 @@ internal static class AdminPlaybackAuditNativeFixture
 
             var user = Find<ComboBox>(history, "AdminHistoryUser")!;
             Check(await Until(() => user.Items.Count == 3), "account picker lists accounts");
-            SelectTag(user, "7");
+            Check(user.IsEnabled && user.IsLoaded && user.Items.Contains("synthetic-viewer"), "account picker offers the viewer by name");
+            user.SelectedItem = "synthetic-viewer";
             Check(await Until(() => shell.CurrentRequest.Get("user_id") == "7" && profile.IsEnabled && profile.Items.Count == 3),
                 "choosing an account loads and enables profiles");
             Check(await FilterSettled("user_id", "7", row => row.UserId == "7"), "account filters History");

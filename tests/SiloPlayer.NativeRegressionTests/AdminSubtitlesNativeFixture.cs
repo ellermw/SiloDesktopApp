@@ -247,6 +247,15 @@ internal static class AdminSubtitlesNativeFixture
             render.Invoke(page, [beforeDownload]);
             Check(Find<Button>(shell, "SubtitlesDownload_996") is { IsEnabled: true }, "download completion enables the same download button");
 
+            var uploader = Find<ComboBox>(shell, "SubtitlesUploader")!;
+            await Until(() => uploader.IsLoaded && uploader.IsEnabled && uploader.Items.Contains("uploader"));
+            uploader.SelectedItem = "uploader";
+            await Until(() => page.Controller.State is { Loading: false, Query.UserId: "2" });
+            Check(shell.CurrentRequest.Get("user_id") == "2", "Uploader choice filters by account ID");
+            uploader.SelectedIndex = 0;
+            await Until(() => page.Controller.State is { Loading: false, Query.UserId: null });
+            Check(shell.CurrentRequest.Get("user_id") == null, "All uploaders clears the account filter");
+
             // Provider filter: in-place URL replacement, first page, no history.
             await InvokeAsync(Find<Button>(shell, "SubtitlesProvider_subdl"));
             await Until(() => shell.CurrentRequest.Get("provider") == "subdl" && page!.Controller!.State is { Loading: false, Query.Provider: "subdl" } && Find<Button>(shell, "SubtitlesNext") is { IsEnabled: true });

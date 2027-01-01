@@ -452,6 +452,7 @@
     "src/SiloPlayer/Controls/AdminShrinkPanel.cs",
     "src/SiloPlayer/Helpers/AdminPosterArtwork.cs",
     "src/SiloPlayer/MainWindow.AdminMonitor.cs",
+    "src/SiloPlayer/Views/Admin/AdminAccountOptions.cs",
     "src/SiloPlayer/Views/Admin/AdminActivityPage.Cards.cs",
     "src/SiloPlayer/Views/Admin/AdminActivityPage.Rows.cs",
     "src/SiloPlayer/Views/Admin/AdminActivityPage.Details.cs",

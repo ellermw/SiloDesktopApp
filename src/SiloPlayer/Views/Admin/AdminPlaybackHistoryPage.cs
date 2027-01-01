@@ -32,6 +32,7 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly ToggleButton _burnIn;
     private readonly ToggleButton _siloDirect;
+    private readonly AdminAccountOptions _accounts = new();
     private readonly ComboBox _user;
     private readonly ComboBox _profile;
     private readonly ComboBox _completion, _library, _method, _network;
@@ -267,7 +268,7 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
         picker.FontSize = 12;
         picker.SelectionChanged += (_, _) =>
         {
-            if (!_syncing && _active && U.Selected(picker) is { Length: > 0 } value)
+            if (!_syncing && _active && (key == "user_id" ? _accounts.Selected(picker) : U.Selected(picker)) is { Length: > 0 } value)
                 ChangeQuery(key, value == "all" ? null : value);
         };
         return picker;
@@ -476,7 +477,7 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
             _user.IsEnabled = _completion.IsEnabled = state.IsOpen;
             _search.IsEnabled = _library.IsEnabled = _method.IsEnabled = _network.IsEnabled = _burnIn.IsEnabled = richFilters;
             _profile.IsEnabled = state.IsOpen && state.ProfilePickerEnabled;
-            RenderOptions(_user, "web.admin.history.filter.allUsers", state.Users?.Items.Select(user => (user.Id, user.Username)),
+            _accounts.Set(_user, U.T("web.admin.history.filter.allUsers"), state.Users?.Items.Select(user => (user.Id, user.Username)),
                 filter.UserId, filter.UserId == null ? null : U.T("web.admin.activity.userFallback", ("id", filter.UserId)));
             RenderOptions(_profile, filter.HasUser ? "web.admin.history.filter.allProfiles" : "web.admin.history.filter.chooseUserFirst",
                 state.Profiles?.Items.Select(profile => (profile.Id, profile.Name.Length > 0 ? profile.Name : profile.Id)),

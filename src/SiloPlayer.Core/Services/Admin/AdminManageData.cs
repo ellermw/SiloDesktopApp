@@ -69,6 +69,10 @@ public sealed class AdminListInconsistentException(AdminListProblem problem)
 /// <summary>Explicit walk bounds: page size sent, most pages requested, most rows retained.</summary>
 public sealed record AdminWalkLimits
 {
+    // listAdminUsers follows every cursor. Keep a common safety ceiling for
+    // account directories and read-only pickers, including short server pages.
+    public static AdminWalkLimits AccountDirectory { get; } = new(200, 500, 100_000);
+
     public AdminWalkLimits(int pageSize, int maxPages, int maxItems)
     {
         if (pageSize < 1 || maxPages < 1 || maxItems < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));

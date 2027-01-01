@@ -27,13 +27,13 @@ public sealed class AdminPlaybackHistoryApi(SiloApiClient client)
     public const int PageLimit = 100;
 
     /// <summary>Accounts per picker page (WebUI <c>listAdminUsers</c> asks for 200).</summary>
-    public const int UserPageSize = 200;
+    public static int UserPageSize => AdminWalkLimits.AccountDirectory.PageSize;
 
     /// <summary>Most picker pages read. WebUI walks every account; the native picker stops and says so.</summary>
-    public const int UserMaxPages = 5;
+    public static int UserMaxPages => AdminWalkLimits.AccountDirectory.MaxPages;
 
     /// <summary>Most accounts retained for the picker.</summary>
-    public const int UserMaxItems = 1000;
+    public static int UserMaxItems => AdminWalkLimits.AccountDirectory.MaxItems;
 
     /// <summary>Most profiles retained for one account's picker.</summary>
     public const int ProfileMaxItems = 100;
@@ -273,7 +273,7 @@ public sealed class AdminPlaybackHistoryApi(SiloApiClient client)
     public async Task<AdminHistoryUserList> ListUsersAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
     {
         var read = await AdminCollectionWalk.ReadAsync(lease, new AdminCollectionScope("admin-users", "playback-history-picker"),
-            new AdminWalkLimits(UserPageSize, UserMaxPages, UserMaxItems),
+            AdminWalkLimits.AccountDirectory,
             (cursor, limit, token) => client.SendRequestAsync<ApiCollectionPage<AdminHistoryUserWire>?>(
                 lease.Context, HttpMethod.Get, AdminPaging.WithPage("/api/v2/admin/users", limit, cursor), null, token),
             user => user?.Id, ct).ConfigureAwait(false);

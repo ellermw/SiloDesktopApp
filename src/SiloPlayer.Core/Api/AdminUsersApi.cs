@@ -138,7 +138,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         else if (!unpaged) throw new InvalidDataException("Missing page state.");
         return new(items.Cast<JsonObject>().Select(item => item.Copy()).ToArray(), next, body);
     }
-    public const int DirectoryPageSize = 200;
+    public static int DirectoryPageSize => AdminWalkLimits.AccountDirectory.PageSize;
 
     // Search, sorting and group selection all need the same complete directory.
     // Keep the read under one authority. Never publish a prefix as the whole list.
@@ -146,7 +146,7 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
     {
         var groups = path == "/api/v2/admin/access-groups";
         var result = await AdminCollectionWalk.ReadAsync<JsonObject>(lease, new(path),
-            new(DirectoryPageSize, maxPages: 500, maxItems: 100_000), async (cursor, limit, token) =>
+            AdminWalkLimits.AccountDirectory, async (cursor, limit, token) =>
             {
                 var page = await PageAsync(lease, path, limit, cursor, ct: token).ConfigureAwait(false);
                 return new ApiCollectionPage<JsonObject>
