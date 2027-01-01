@@ -370,6 +370,8 @@ internal static class ShellLocalizationNativeFixture
             Check((string)((NavigationViewItem)root.FindName("HomeNavItem")).Content == AppStrings.Get("web.shell.sidebar.home"), "shell navigation did not switch: " + ((NavigationViewItem)root.FindName("HomeNavItem")).Content + " loaded=" + ((NavigationViewItem)root.FindName("HomeNavItem")).IsLoaded);
             Apply("ar"); await Settle(root);
             Check(nav.FlowDirection == FlowDirection.RightToLeft, "shell navigation RTL missing");
+            Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(nav) == AppStrings.Get("web.shell.sidebar.mainNavigation"),
+                "Main navigation accessibility name did not follow the active language.");
             Check((string)((NavigationViewItem)root.FindName("HomeNavItem")).Content == AppStrings.Get("web.shell.sidebar.home"), "shell navigation did not switch to Arabic: " + ((NavigationViewItem)root.FindName("HomeNavItem")).Content);
             using (var video = new MpvVideoWindow())
             {

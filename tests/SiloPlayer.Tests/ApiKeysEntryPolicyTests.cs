@@ -103,6 +103,16 @@ public sealed class ApiKeysEntryPolicyTests
     private const string Unavailable = "{\"available\":false,\"user_keys_enabled\":false,\"max_user_keys\":0,\"scopes\":[]}";
     private const string Missing = "";
 
+    [Theory]
+    [InlineData(On, true)]
+    [InlineData(Off, false)]
+    [InlineData(Missing, false)]
+    public async Task AKeyHolderCanSearchForCreateOnlyWhenEnabled(string scopes, bool create)
+    {
+        var (client, _, probe) = Setup(scopes, keys: 1);
+        Assert.Equal((true, create), await probe.ReadEntryAsync(client.CaptureIdentityContext()));
+    }
+
     [Fact]
     public async Task KeysOnListsTheEntryWithoutReadingTheKeyList()
     {

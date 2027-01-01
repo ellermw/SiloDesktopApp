@@ -3196,6 +3196,7 @@ public sealed partial class MainWindow : Window
             Localized.SetText(ProfileDropdownName, null);
             ProfileNameText.Text = ProfileDropdownName.Text = name;
         }
+        RefreshProfileMenuName();
         ProfileInitialText.Text = AvatarInitials.One(name);
         MobileProfileInitialText.Text = ProfileInitialText.Text;
         ProfileDropdownInitial.Text = ProfileInitialText.Text;

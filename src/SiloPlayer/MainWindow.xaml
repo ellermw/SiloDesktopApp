@@ -51,6 +51,7 @@
         </Grid.KeyboardAccelerators>
         <NavigationView
             x:Name="NavView"
+            loc:Localized.Name="web.shell.sidebar.mainNavigation"
             IsBackButtonVisible="Collapsed"
             IsPaneToggleButtonVisible="True"
             IsSettingsVisible="False"
@@ -339,7 +340,7 @@
                         Padding="12"
                         Margin="12,0"
                         CornerRadius="12"
-                        AutomationProperties.Name="Admin">
+                        AutomationProperties.Name="Admin" loc:Localized.Name="web.shell.sidebar.admin">
                         <StackPanel x:Name="AdminFooterContent" Orientation="Horizontal" Spacing="10">
                             <Viewbox x:Name="AdminFooterIconSlot" Width="18" Height="18">
                                 <Canvas Width="24" Height="24">
@@ -350,7 +351,7 @@
                             </Viewbox>
                             <TextBlock
                                 x:Name="AdminFooterLabel"
-                                Text="Admin"
+                                Text="Admin" loc:Localized.Text="web.shell.sidebar.admin"
                                 Foreground="{StaticResource SecondaryTextBrush}"
                                 VerticalAlignment="Center"
                                 FontSize="13"

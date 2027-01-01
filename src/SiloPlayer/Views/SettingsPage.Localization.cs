@@ -37,7 +37,7 @@ public sealed partial class SettingsPage
         => AppStrings.Get("web.settings.search.matchCount", new Dictionary<string, object?> { ["count"] = matches, ["count_text"] = Count(matches) },
             $"{matches} {(matches == 1 ? "match" : "matches")}");
 
-    private static string SettingsSearchText(string tag, string label, string description, string englishTerms)
+    private string SettingsSearchText(string tag, string label, string description, string englishTerms)
     {
         var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { label, description, tag, englishTerms };
         foreach (var key in SearchLabels(tag))

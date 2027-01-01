@@ -29,11 +29,12 @@ public sealed partial class AdminUsersPage
         bool? enabled = null;
         try
         {
-            var snapshot = await _workspace.ReadAsync(generation, (lease, token) => settings.GetEffectiveAsync(lease, token));
-            enabled = snapshot.Values.GetValueOrDefault("signup.enabled") == "true";
+            enabled = await _workspace.SignupsEnabledAsync(generation, settings);
         }
         catch (Exception) { /* The optional link is hidden when server settings are unavailable. */ }
-        if (CanPublish(generation)) _signupsEnabled = enabled;
+        if (!CanPublish(generation) || enabled == _signupsEnabled) return;
+        _signupsEnabled = enabled;
+        if (!_loading && _dialog == null) RenderAt();
     }
 
     private async Task ReadListAsync(long generation)
@@ -56,11 +57,34 @@ public sealed partial class AdminUsersPage
                 if (!AdminUsersRules.Available(_review?.Capabilities)) return;
                 await Task.WhenAll(ReadDirectoryAsync("users", UsersPath(), generation),
                     Feature("access_groups") ? ReadGroupsAsync(generation) : Task.CompletedTask);
+                if (CanPublish(generation) && _reconcileGeneration == generation && !_loadErrors.ContainsKey("users") &&
+                    _workspace.Reconciliation is { AccountId: { } id, Operation: AdminUsersOperation.DeleteAccount or AdminUsersOperation.UpdateAccount } pending)
+                    await VerifyRowChangeAsync(generation, id, pending.Operation);
                 break;
         }
     }
 
     // ── The list page: header, tab strip, one tab ─────────────────────────────────────────────────────
+
+    // When a row action loses its reply, the account may no longer be in the directory.
+    // Only an authoritative read of that account can settle it. Never repeat the write.
+    private async Task VerifyRowChangeAsync(long generation, string id, AdminUsersOperation operation)
+    {
+        try
+        {
+            var review = await _workspace.ReadAsync(generation, (lease, token) => _api.ReviewAsync(lease, id, token));
+            if (!CanPublish(generation)) return;
+            if (!AdminUsersRules.Available(review.Capabilities)) { InvalidateGeneralCapability(); return; }
+        }
+        catch (ApiException error) when (operation == AdminUsersOperation.DeleteAccount && error.StatusCode == 404 &&
+            AdminUsersApi.RefusedReadPath(error) == AdminUsersApi.UserPath(id)) { }
+        catch (Exception error) when (CanPublish(generation))
+        {
+            HandlePreflightRefusal(generation, error);
+            return;
+        }
+        if (CanPublish(generation)) _workspace.AcceptReloadReadback(generation, id, null);
+    }
 
     private void RenderList()
     {
@@ -69,20 +93,35 @@ public sealed partial class AdminUsersPage
         if (_signupsEnabled is bool enabled)
         {
             var label = T(enabled ? "web.admin.users.list.signupsOn" : "web.admin.users.list.signupsOff");
-            var badge = enabled ? ActiveBadge(label) : AdminLibrariesUi.Badge(label);
+            var badge = enabled ? TintedBadge(label, AdminMonitorUi.ToneColor(ActivityTone.Success)) : AdminLibrariesUi.Badge(label);
+            var caption = badge.Child;
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            badge.Child = line;
+            line.Children.Add(caption);
+            line.Children.Add(AdminMonitorUi.Icon("arrow-right", 12, enabled
+                ? AdminMonitorUi.Solid(AdminMonitorUi.ToneColor(ActivityTone.Success)) : Brush("PrimaryTextBrush")));
             actions.Children.Add(Wire(AdminMonitorUi.Plain(badge, label, new Thickness(0, 4, 0, 4)),
                 () => { AdminShellPage.Open(new(AdminRoute.SignInSettings)); return Task.CompletedTask; }));
         }
-        actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.accessGroupsLink"), "settings-2"), () => { AdminShellPage.Open(new(AdminRoute.AccessGroups)); return Task.CompletedTask; }));
-        actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.addUser"), "plus", "AccentButtonStyle"), CreateUserAsync, available && !_workspace.NeedsReloadReview));
-        _body.Children.Add(LogsNativeUi.Header(T("web.admin.users.list.title"), T("web.admin.users.list.subtitle"), actions));
+        actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.accessGroupsLink"), "settings-2", height: _wide ? 32 : 44),
+            () => { AdminShellPage.Open(new(AdminRoute.AccessGroups)); return Task.CompletedTask; }));
+        var add = Wire(ActionButton(T("web.admin.users.list.addUser"), "plus", "AccentButtonStyle", _wide ? 32 : 44),
+            CreateUserAsync, available && !_workspace.NeedsReloadReview);
+        if (_wide) actions.Children.Add(add);
+        _body.Children.Add(new LogsPageHeader(T("web.admin.users.list.title"), T("web.admin.users.list.subtitle"), _wide ? actions : null));
+        if (!_wide)
+        {
+            add.HorizontalAlignment = HorizontalAlignment.Stretch;
+            _body.Children.Add(new StackPanel { Spacing = 8, Children = { actions, add } });
+        }
         AddLoadFailures();
         if (!available) _body.Children.Add(Text(T("web.admin.users.list.unavailable"), 14));
         var tab = _location.Get("tab") is "invitations" or "invite-codes" ? _location.Get("tab")! : "users";
         if (_workspace.Reconciliation is { } pending)
         {
             var path = tab switch { "invitations" => "/api/v2/admin/invitations", "invite-codes" => "/api/v2/admin/invite-codes", _ => "/api/v2/admin/users" };
-            var affected = pending.AccountId == null && pending.Path == path;
+            var affected = pending.AccountId == null && pending.Path == path ||
+                tab == "users" && pending.Operation is AdminUsersOperation.DeleteAccount or AdminUsersOperation.UpdateAccount;
             _body.Children.Add(ReconciliationAlert(pending, affected, offerReload: affected));
         }
         var stack = new StackPanel { Spacing = 16 };
@@ -233,7 +272,9 @@ public sealed partial class AdminUsersPage
         var grid = new Grid();
         (GridLength Width, double Min)[] columns =
         [
-            (new(1.0, GridUnitType.Star), 76 + 2 * CellPad), (new(1.2, GridUnitType.Star), 76 + 2 * CellPad), (GridLength.Auto, 0), (new(0.9, GridUnitType.Star), 96 + 2 * CellPad), (GridLength.Auto, 0), (new(1.8, GridUnitType.Star), 80 + 2 * CellPad), (new(0.9, GridUnitType.Star), 90 + 2 * CellPad), (GridLength.Auto, 0),
+            (new(1.05, GridUnitType.Star), 94 + 2 * CellPad), (new(1.5, GridUnitType.Star), 76 + 2 * CellPad),
+            (GridLength.Auto, 0), (new(0.9, GridUnitType.Star), 96 + 2 * CellPad), (GridLength.Auto, 0),
+            (new(1.45, GridUnitType.Star), 80 + 2 * CellPad), (new(0.95, GridUnitType.Star), 90 + 2 * CellPad), (GridLength.Auto, 0),
         ];
         foreach (var (width, min) in columns) grid.ColumnDefinitions.Add(new() { Width = width, MinWidth = min });
         var row = 0;

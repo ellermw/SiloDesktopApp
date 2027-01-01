@@ -52,7 +52,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     /// <summary>WebUI <c>useLibrariesTableLayout</c>: tables from 1024 px (Tailwind lg), compact rows below; phone is below 640 px.</summary>
     private bool _wide;
     private bool _phone;
-    /// <summary>Table cells are tighter (<c>px-2</c>) while the page is narrower than 1200 px.</summary>
+    /// <summary>Table cells are tighter (<c>px-2</c>) while the page is narrower than 1400 px.</summary>
     private bool _tight;
     /// <summary>From 1280 px (official #5191, Tailwind <c>xl</c>) the Users list is a table; below it the compact rows, with the admin sidebar open.</summary>
     private bool _wideTable;
@@ -266,7 +266,11 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
                 _notice.Text = "";
                 QueueReadRender(generation);
             }
-            if (account == null) await Task.WhenAll(ReadListAsync(generation), ReadSignupStatusAsync(generation));
+            if (account == null)
+            {
+                _ = ReadSignupStatusAsync(generation);
+                await ReadListAsync(generation);
+            }
             else await ReadDetailAsync(generation);
             if (!CanPublish(generation)) return;
             _notice.Text = ""; _loading = _loadingLocation = false; _pendingRender = 0;
@@ -485,6 +489,15 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         }
         else
         {
+            // A single account can disappear between rendering the list and opening a row action.
+            if (_location.Segment(0) == null && error is ApiException { StatusCode: 404 } &&
+                resource.Split('/') is ["", "api", "v2", "admin", "users", var missing] &&
+                _rows.TryGetValue("users", out var directory) && directory.Items.RemoveAll(row => row.Text("id") == missing) > 0)
+            {
+                _data.Fresh.Remove("users");
+                RenderAt(); ShowError(error);
+                return true;
+            }
             var key = resource switch
             {
                 "/api/v2/admin/invite-codes/capabilities" => "codes-capabilities",
@@ -612,7 +625,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         var width = XamlRoot?.Size.Width ?? ActualWidth;
         if (width <= 0) return false;
         var scale = _accessibility?.TextScaleFactor ?? 1;
-        var wide = width >= 1024 * scale; var phone = width < 640; var tight = width < 1200; var wideTable = width >= 1280 * scale;
+        var wide = width >= 1024 * scale; var phone = width < 640; var tight = width < 1400; var wideTable = width >= 1280 * scale;
         if (wide == _wide && phone == _phone && tight == _tight && wideTable == _wideTable) return false;
         _wide = wide; _phone = phone; _tight = tight; _wideTable = wideTable;
         return true;

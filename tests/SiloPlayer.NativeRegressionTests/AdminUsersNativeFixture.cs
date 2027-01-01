@@ -94,6 +94,8 @@ internal static partial class AdminUsersNativeFixture
         internal bool MoreUsers;
         internal bool FailContinuation;
         internal int DirectoryContinuations;
+        internal int RowDeletes, MissingRowReads;
+        internal bool RemovedRow;
         internal bool MoreGroups;
         internal string? InvitationRows;
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
@@ -130,6 +132,7 @@ internal static partial class AdminUsersNativeFixture
                 if (MoreUsers && request.RequestUri.Query.Contains("cursor=c2", StringComparison.Ordinal))
                 {
                     DirectoryContinuations++;
+                    if (RemovedRow) return Items("");
                     if (FailContinuation) throw new HttpRequestException("Synthetic continuation failure.");
                     return Items(string.Join(",", Enumerable.Range(9, 20).Select(id =>
                         User(id.ToString(), "Reader " + id, "reader" + id + "@example.test", "user", false, true, null, "2026-06-01T10:00:00Z", null))
@@ -149,6 +152,7 @@ internal static partial class AdminUsersNativeFixture
             }
             if (MoreUsers && path == "/api/v2/admin/users/8")
             {
+                if (RemovedRow) { MissingRowReads++; return new(HttpStatusCode.NotFound); }
                 var account = RichTarget();
                 account["id"] = "8"; account["username"] = "Zed Remote"; account["email"] = "zed.remote@example.test"; account["access_group_id"] = "books";
                 return Json(account.ToJsonString(), "\"account-8\"");
@@ -358,6 +362,13 @@ internal static partial class AdminUsersNativeFixture
                 PreferenceDeleteAttempts++;
                 PreferenceRemovedElsewhere = true;
                 return new(HttpStatusCode.NotFound);
+            }
+            if (request.Method == HttpMethod.Delete && path == "/api/v2/admin/users/8" && MoreUsers)
+            {
+                Check(request.Headers.IfMatch.Single().ToString() == "\"account-8\"", "row delete used the selected account validator");
+                RowDeletes++;
+                RemovedRow = true;
+                throw new HttpRequestException("Lost synthetic delete response.");
             }
             if (request.Method != HttpMethod.Get)
             {
@@ -1521,7 +1532,25 @@ internal static partial class AdminUsersNativeFixture
             await Show(null, "users");
             Check(FindButton(users, AdminUsersText.T("admin.native.users.reload")) != null && ListText("Showing 1-25 of 28"),
                 "a failed continuation reports the failure and retains the previous whole directory");
-            server.FailContinuation = server.MoreUsers = server.MoreGroups = false;
+            server.FailContinuation = false;
+            await Show(null, "users");
+            Search().Text = "zed.remote";
+            await SettledAsync(() => Listed("8"));
+            await InvokeAsync(FindButton(users, "Delete Zed Remote"));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
+            var lostDelete = (ContentDialog)Field(users, "_dialog")!;
+            Descendants((DependencyObject)lostDelete.Content).OfType<TextBox>().Single(box => AutomationProperties.GetAutomationId(box) == "ConfirmTyped").Text = "Zed Remote";
+            await SettledAsync(() => lostDelete.IsPrimaryButtonEnabled);
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            var directoryWorkspace = (AdminUsersWorkspace)Field(users, "_workspace")!;
+            await SettledAsync(() => directoryWorkspace.OutcomeUnknown && !lostDelete.IsPrimaryButtonEnabled);
+            await CloseDialogAsync(users, "Lost row delete response");
+            await SettledAsync(() => Ready(users) && !directoryWorkspace.NeedsReview);
+            Check(!Listed("8") && server.RowDeletes == 1 && server.MissingRowReads == 1 && FindButton(users, "Add User") is { IsEnabled: true },
+                "list reload verifies the missing account without replaying delete or leaving writes blocked");
+            Search().Text = "";
+            await SettledAsync(() => (string)Field(users, "_search")! == "");
+            server.RemovedRow = server.MoreUsers = server.MoreGroups = false;
             server.EmptyUsers = true; await Show(null, "users"); await Shot("users-list-empty", 1440, 900); server.EmptyUsers = false;
             server.FailUsers = true; await Show(null, "users"); await Shot("users-list-error", 1440, 900); server.FailUsers = false;
             await Show(null, "invitations"); await Shot("users-invitations", 1440, 900);

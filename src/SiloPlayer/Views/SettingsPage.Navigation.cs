@@ -30,7 +30,7 @@ public sealed partial class SettingsPage
     };
 
     // Browser-only playback controls are absent on Desktop.
-    private static string[] SearchLabels(string tag) => tag switch
+    private string[] SearchLabels(string tag) => tag switch
     {
         "Playback" =>
         [
@@ -147,6 +147,10 @@ public sealed partial class SettingsPage
             "web.settings.connectApps.field.server", "web.settings.connectApps.field.username",
             "web.settings.connectApps.field.password", "web.settings.connectApps.profilePicker.title",
             "web.settings.connectApps.troubleshooting.title", "web.settings.connectApps.glance.title",
+        ],
+        "ApiKeys" when _apiKeysCanCreate =>
+        [
+            "web.settings.apiKeys.title", "web.settings.nav.apiKeys.description", "web.settings.apiKeys.createKey"
         ],
         "ApiKeys" =>
         [
