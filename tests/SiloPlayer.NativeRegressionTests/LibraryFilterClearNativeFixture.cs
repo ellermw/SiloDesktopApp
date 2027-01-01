@@ -153,9 +153,60 @@ internal static class LibraryFilterClearNativeFixture
                 if (restoredBadges.Children.Count != 0) failures.Add(label + $": reopening restored {restoredBadges.Children.Count} cleared filters.");
                 if (wire.OtherSearch != "?tab=collections") failures.Add(label + ": another library's remembered state changed.");
                 Program.Log($"Filter clear {label}: saved writes={wire.Writes - writesBefore}, reopened filters={restoredBadges.Children.Count}.");
+                if (scenario == "grouped" && clearAll)
+                {
+                    async Task CheckGenreLinkAsync(string genre)
+                    {
+                        var cachedFrame = frame!;
+                        cachedFrame.Navigate(typeof(Page));
+                        await Until(() => !reopened.IsLoaded);
+                        wire.LastCatalogQuery = null;
+                        cachedFrame.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(reopened.ViewModel.Library!, InitialGenre: genre));
+                        if (!ReferenceEquals(cachedFrame.Content, reopened)) throw new InvalidOperationException("Genre navigation did not reuse the cached library.");
+                        await Until(() => reopened.IsLoaded && wire.LastCatalogQuery != null && !reopened.ViewModel.IsLoading);
+                        await Until(() => wire.SavedSearch.Contains(genre));
+                        reopened.UpdateLayout();
+                        var caption = SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.filters.badgeGenre", new Dictionary<string, object?> { ["genre"] = genre });
+                        if (!Uri.UnescapeDataString(wire.LastCatalogQuery!).Contains(genre) || restoredBadges.Children.Count != 1 ||
+                            !Descendants<TextBlock>(restoredBadges).Any(text => text.Text == caption))
+                            failures.Add($"Cached library did not apply the {genre} link to the request and badge.");
+                    }
+
+                    var sheet = (SiloPlayer.Controls.SlideSheet)reopened.FindName("FiltersSheet");
+                    Invoke((Button)reopened.FindName("OpenFiltersButton"));
+                    await Until(() => sheet.IsOpen && reopened.ViewModel.UseAdvancedRules);
+                    sheet.IsOpen = false;
+                    await CheckGenreLinkAsync("Drama");
+                    await CheckGenreLinkAsync("Comedy"); // Replace the only grouped rule.
+                    SetRule(reopened, "hdr", true);
+                    reopened.UpdateLayout();
+                    Invoke((Button)reopened.FindName("ClearAllFiltersButton"));
+                    await Until(() => restoredBadges.Children.Count == 0 && !reopened.ViewModel.IsLoading);
+                    await CheckGenreLinkAsync("Drama");
+                }
                 frame!.Navigate(typeof(Page)); await Task.Delay(700); root.Children.Remove(frame); frame = null;
             }
             wire.LibraryType = "mixed";
+            wire.SavedSearch = "?tab=library&genre=Drama&sort=year&order=asc";
+            catalog.InvalidateLibraryCache();
+            settings.NotifyLocalizedSettingChanged("ui.library_page_state");
+            var sorted = await Mount();
+            var sortedBadges = (Panel)sorted.FindName("FilterBadgesPanel");
+            var order = (ComboBox)sorted.FindName("OrderComboBox");
+            foreach (var clear in new[] { false, true })
+            {
+                ((ComboBox)sorted.FindName("BrowseTypeComboBox")).SelectedValue = "movie";
+                await Until(() => sortedBadges.Children.Count == 2 && !sorted.ViewModel.IsLoading);
+                order.SelectedIndex = 1;
+                await Until(() => sorted.ViewModel.SelectedOrder == "asc" && !sorted.ViewModel.IsLoading);
+                sorted.UpdateLayout();
+                if (clear) Invoke((Button)sorted.FindName("ClearAllFiltersButton"));
+                else Invoke(Descendants<Button>(sortedBadges.Children[0]).Single());
+                await Until(() => sorted.ViewModel.SelectedType == null && !sorted.ViewModel.IsLoading);
+                if (sorted.ViewModel.SelectedSort != "year" || sorted.ViewModel.SelectedOrder != "asc" || order.SelectedIndex != 1)
+                    failures.Add($"Clearing Type (Clear All={clear}) changed Year ascending.");
+            }
+            frame!.Navigate(typeof(Page)); await Task.Delay(700); root.Children.Remove(frame); frame = null;
             wire.SavedSearch = "?tab=library&genre=Drama";
             catalog.InvalidateLibraryCache();
             settings.NotifyLocalizedSettingChanged("ui.library_page_state");

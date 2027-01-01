@@ -575,7 +575,7 @@ public sealed partial class LibraryPage : Page,
                 state.Genres = [requestedGenre];
                 foreach (var group in state.QueryGroups) group.Rules.RemoveAll(rule => rule.Field == "genre");
                 state.QueryGroups.RemoveAll(group => group.Rules.Count == 0);
-                if (state.QueryGroups.Count > 0 || temporaryGenreView)
+                if (state.UseAdvancedRules || state.QueryGroups.Count > 0 || temporaryGenreView)
                     state.QueryGroups.Add(new() { Rules = [new() { Field = "genre", Op = "is", Value = requestedGenre }] });
             }
 
@@ -1887,7 +1887,7 @@ public sealed partial class LibraryPage : Page,
             if (ViewModel.Library is { } library)
             {
                 UpdateSortOptions(library.Type, ViewModel.SelectedSort, type);
-                if (SortComboBox.SelectedItem is SortOption sort)
+                if (SortComboBox.SelectedItem is SortOption sort && sort.Value != ViewModel.SelectedSort)
                 {
                     ViewModel.SelectedSort = sort.Value;
                     ViewModel.SelectedOrder = sort.DefaultOrder;
