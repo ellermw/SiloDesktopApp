@@ -1,5 +1,7 @@
 using CommunityToolkit.Mvvm.Messaging;
 using SiloPlayer.Messaging;
+using SiloPlayer.Services;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Automation;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -37,6 +39,15 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     {
         KeyHeading("web.markers.editTitle", "web.markers.dialog.description", "common.save");
         ConfigureVersionPicker(versions, variants, defaultFileId);
+        // A ContentDialog's template can be detached from the popup tree.
+        // Size the realized content directly, including single-file editors.
+        Body.Loaded += (_, _) =>
+        {
+            if (App.Services.GetService<AccessibilityService>() is not { } typography) return;
+            typography.ApplySaved(Body);
+            if (Title is FrameworkElement heading) typography.ApplySaved(heading);
+        };
+        Opened += (_, _) => App.Services.GetService<AccessibilityService>()?.ApplySaved(this);
         Body.Children.Add(_editTitleMarkers);
         _editTitleMarkers.Click += async (_, _) =>
         {
@@ -115,7 +126,9 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         {
             var scope = _displayedFileId is long resolved ? ResolvedVersionLabel(resolved) :
                 AppStrings.Get("desktop.markers.itemScope", fallback: "You’re editing the title’s marker settings, not the selected version’s.");
-            Body.Children.Insert(Body.Children.IndexOf(Status), Text(scope, muted: true));
+            var scopeText = Text(scope, muted: true);
+            Body.Children.Insert(Body.Children.IndexOf(Status), scopeText);
+            App.Services.GetService<AccessibilityService>()?.ApplySavedToNew(scopeText);
             if (AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync(_displayedFileId, revision);
         }
         _original = markers;
@@ -136,6 +149,8 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     private async Task LoadHistoryAsync(long? fileId, long revision)
     {
         _history.Children.Clear(); _history.Children.Add(Text(AppStrings.Get("web.item.menu.loading", fallback: "Loading…"), 13, true));
+        var typography = App.Services.GetService<AccessibilityService>();
+        typography?.ApplySavedToNew(_history);
         try
         {
             var response = fileId is long file
@@ -163,6 +178,10 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         }
         catch (OperationCanceledException) { }
         catch { if (revision == LoadRevision && CanAct) { _history.Children.Clear(); _history.Children.Add(Text("Could not load recent changes.", 13, true)); } }
+        finally
+        {
+            if (revision == LoadRevision && CanAct) typography?.ApplySavedToNew(_history);
+        }
     }
     private async Task<long?> SaveTargetAsync()
     {

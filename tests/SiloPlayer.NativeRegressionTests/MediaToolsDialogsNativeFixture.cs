@@ -63,7 +63,9 @@ internal static class MediaToolsDialogsNativeFixture
                 }
                 finally { dialog.Hide(); await showing; }
             }
-            var revoked = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; var revokedShowing = revoked.ShowAsync(); await Task.Delay(120); var count = wire.Writes.Count; var noticesBeforeRevocation = wire.Notices.Count; auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
+            var revoked = new MarkerEditorDialog("fixture") { XamlRoot = owner.XamlRoot }; var revokedShowing = revoked.ShowAsync();
+            await Until(() => revoked.IsPrimaryButtonEnabled && Descendants<Button>(revoked).Any(button => button.Name == "PrimaryButton" && button.IsLoaded && button.IsEnabled));
+            var count = wire.Writes.Count; var noticesBeforeRevocation = wire.Notices.Count; auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
             Invoke(Descendants<Button>(revoked).Single(button => button.Name == "PrimaryButton")); await Task.Delay(100); Check(wire.Writes.Count == count && wire.Notices.Count == noticesBeforeRevocation, "Revoked marker permission wrote or invalidated remotely"); revoked.Hide(); await revokedShowing;
             Program.Log("PASS: actual media tools load current contracts, gate pending commands, preview before split, invalidate stale plans, and retain visible narrow footers without live API writes.");
         }

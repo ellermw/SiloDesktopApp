@@ -93,7 +93,6 @@ public sealed partial class MarkerEditorDialog
             SetFileName(file);
             await LoadSafelyAsync();
         };
-        Opened += (_, _) => App.Services.GetService<AccessibilityService>()?.ApplySaved(this);
         picker.DropDownOpened += (_, _) =>
         {
             foreach (var item in picker.Items.OfType<ComboBoxItem>()) item.FontSize = picker.FontSize;
