@@ -470,7 +470,9 @@ public sealed class AdminLibrarySettingsControllerTests
         await h.Controller.ReloadAsync(preserveDraft: true);
         Assert.False(h.Controller.State.Conflict);
         Assert.Equal("10", h.Controller.State.PersistedValues[R.MatcherWorkers]);
-        Assert.Equal("12", h.Controller.State.Values[R.MatcherWorkers]);
+        Assert.Equal("10", h.Controller.State.Values[R.MatcherWorkers]);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        h.Controller.Set(R.MatcherWorkers, "12");
         h.Write = _ => Task.FromException<HttpResponseMessage>(new HttpRequestException());
         await h.Controller.SaveAsync(); await h.Controller.SaveAsync();
         Assert.True(h.Controller.State.OutcomeUnknown);

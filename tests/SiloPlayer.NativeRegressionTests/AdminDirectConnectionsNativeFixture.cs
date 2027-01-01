@@ -661,7 +661,7 @@ internal static class AdminDirectConnectionsNativeFixture
             server.Put = "conflict";
             Invoke(Button(page, "NetworkAccessSave"));
             await Until(() => Controller().State.Conflict, "conflict"); await Task.Delay(250);
-            Check(Text(page, "NetworkAccessDirectSaveError").Text == "Settings changed on the server. Reload and review your changes.", "a stale validator reports a conflict");
+            Check(Text(page, "NetworkAccessDirectSaveError").Text == SiloPlayer.Core.Services.Admin.AdminSettingsForm.ConflictMessage, "a stale validator reports a conflict");
             server.Put = "ok";
             Invoke(Button(page, "NetworkAccessDiscard"));
             await Until(() => Controller().State.DirtyKeys.Count == 0, "discard after conflict"); await Task.Delay(250);

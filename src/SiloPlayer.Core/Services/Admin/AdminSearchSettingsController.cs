@@ -112,7 +112,7 @@ public sealed class AdminSearchSettingsController : IDisposable
     private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
     {
         var effective = _store.GetEffectiveAsync(owner);
-        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft);
+        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict);
         var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null;
         LoggingRestartKeys restartKeys = new();
@@ -125,7 +125,7 @@ public sealed class AdminSearchSettingsController : IDisposable
             // Fail closed even if the effective settings read also fails.
             Update(owner, () =>
             {
-                if (!preserveDraft) _form?.Reset(ApiKey);
+                if (!preserveDraft || !_state.Conflict) _form?.Reset(ApiKey);
                 _revision++;
                 _state = _state with { SensitiveStatusError = true, ConnectionResult = null };
             });
@@ -138,7 +138,7 @@ public sealed class AdminSearchSettingsController : IDisposable
             var snapshot = await effective.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status, _state.Conflict);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 // The form needs the saved-key presence to tell an emptied key with nothing saved (nothing staged) from a clear.
                 _form.ApplyConfigured(status?.Configured);

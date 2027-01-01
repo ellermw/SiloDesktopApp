@@ -67,7 +67,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
     }
     private async Task Load(MonitorAuthorityLease owner, bool preserveDraft)
     {
-        var effective = _store.GetEffectiveAsync(owner); var restart = _store.GetRestartKeysAsync(owner); var status = _store.ReadPageStatusAsync(owner, effective, preserveDraft);
+        var effective = _store.GetEffectiveAsync(owner); var restart = _store.GetRestartKeysAsync(owner); var status = _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict);
         LoggingRestartKeys restartKeys = new(); AdminSettingsSensitiveStatus? sensitive = null;
         try { restartKeys = await restart.ConfigureAwait(false); } catch { }
         try { sensitive = await status.ConfigureAwait(false); } catch { }
@@ -88,7 +88,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                     subtitleConflict = draft != latest && (subtitleConflict || _state.SubtitleConflict);
                 }
                 if (_form == null) _form = new(Keys, [], snapshot.Values, snapshot.ETag);
-                else if (!_form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, sensitive))
+                else if (!_form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, sensitive, _state.Conflict, draft != null ? key : null))
                 {
                     draft = null;
                     subtitleConflict = false;

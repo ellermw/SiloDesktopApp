@@ -82,7 +82,7 @@ public sealed class AdminIntegrationSettingsController : IDisposable
 
     private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft, AdminChatGptSettingsTransition? transition = null)
     {
-        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft); var restart = _store.GetRestartKeysAsync(owner);
+        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict); var restart = _store.GetRestartKeysAsync(owner);
         try
         {
             var snapshot = await effective.ConfigureAwait(false);
@@ -105,7 +105,7 @@ public sealed class AdminIntegrationSettingsController : IDisposable
                 }
                 if (reload && _form != null && transition != null)
                     _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
-                else if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
+                else if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status, _state.Conflict);
                 else _form = new(_keys, [], snapshot.Values, snapshot.ETag);
                 _form.ApplyConfigured(status?.Configured);
                 if (_form.DirtyKeys.Count == 0) _webOffRidesWithApi = false;

@@ -32,7 +32,7 @@ public sealed class AdminSettingsFormReloadTests
         if (reason == "credential") form.StageRedisUrl("redis://example.invalid");
         var status = new AdminSettingsSensitiveStatus(reason == "secret-status" ? [] : ["redis.url"],
             reason == "environment" ? ["host"] : []);
-        Assert.False(form.ReloadPage(incoming, "\"2\"", true, status));
+        Assert.False(form.ReloadPage(incoming, "\"2\"", true, status, afterConflict: true));
         Assert.Empty(form.DirtyKeys);
         Assert.Equal("", form.Get("redis.url"));
         Assert.Equal("", form.Get("name"));
@@ -44,12 +44,12 @@ public sealed class AdminSettingsFormReloadTests
     public void FailedReadPreservesGuardAndUnrelatedChangeKeepsDraft()
     {
         var form = Loaded();
-        Assert.Throws<InvalidDataException>(() => form.ReloadPage(Values(), "\"2\"", true, null));
+        Assert.Throws<InvalidDataException>(() => form.ReloadPage(Values(), "\"2\"", true, null, afterConflict: true));
         Assert.Equal("\"1\"", form.ETag);
         Assert.Equal("draft", form.Get("name"));
         var incoming = Values();
         incoming["other.page"] = "changed";
-        Assert.True(form.ReloadPage(incoming, "\"3\"", true, new(["redis.url"], [])));
+        Assert.True(form.ReloadPage(incoming, "\"3\"", true, new(["redis.url"], []), afterConflict: true));
         Assert.Equal("draft", form.Get("name"));
         Assert.Equal("\"3\"", form.ETag);
         Assert.Equal(new[] { "name" }, form.DirtyKeys);

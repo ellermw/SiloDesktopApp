@@ -29,7 +29,7 @@ public sealed class AdminSettingsSaveIntent
 /// </summary>
 public sealed class AdminSettingsForm
 {
-    public const string ConflictMessage = "Settings changed on the server. Reload to see the current values. If something on this page changed, or you edited a saved password or key, all your edits are undone. Otherwise they’re kept.";
+    public const string ConflictMessage = "Settings changed elsewhere. Reload to see the current values. If something on this page changed, or you edited a saved password or key, all your edits are undone. Otherwise they’re kept.";
 
     private readonly HashSet<string> _keys;
     private readonly HashSet<string> _secrets;
@@ -216,16 +216,16 @@ public sealed class AdminSettingsForm
     }
 
     /// <summary>
-    /// Reconcile a server reload before adopting its validator. A page is one draft:
+    /// Reconcile an explicit reload after a conditional write failed before adopting its validator. A page is one draft:
     /// an old credential must never be combined with a newly read endpoint. Losing
     /// either read leaves the original draft and its conditional write guard intact.
     /// </summary>
     public bool ReloadPage(IReadOnlyDictionary<string, string> values, string etag, bool preserveDraft,
-        AdminSettingsSensitiveStatus? status)
+        AdminSettingsSensitiveStatus? status, bool afterConflict, string? mergedKey = null)
     {
         RequireStrongETag(etag);
         var undo = false;
-        if (preserveDraft && _dirty.Count != 0)
+        if (afterConflict && preserveDraft && _dirty.Count != 0)
         {
             if (status == null) throw new InvalidDataException("Couldn’t reload settings. Try again.");
             var configured = status.Configured;
@@ -233,11 +233,11 @@ public sealed class AdminSettingsForm
             undo = _keys.Any(key =>
                 _environment.IsManaged(key) != environment.IsManaged(key) ||
                 _environment.Names.GetValueOrDefault(key) != environment.Names.GetValueOrDefault(key) ||
-                (!_secrets.Contains(key) && _baseline.GetValueOrDefault(key) != values.GetValueOrDefault(key)) ||
+                (key != mergedKey && !_secrets.Contains(key) && _baseline.GetValueOrDefault(key) != values.GetValueOrDefault(key)) ||
                 (_secrets.Contains(key) && _configured != null && _configured.Contains(key) != configured.Contains(key)));
-            if (etag != _etag)
-                undo |= _configured == null || _dirty.Overlaps(_secrets) ||
-                    (_dirty.Contains("redis.db") && configured.Contains("redis.url"));
+            undo |= _configured == null ||
+                _dirty.Any(key => _secrets.Contains(key) && (configured.Contains(key) || _configured.Contains(key))) ||
+                (_dirty.Contains("redis.db") && configured.Contains("redis.url"));
         }
         Reload(values, etag, preserveDraft && !undo);
         return !undo;

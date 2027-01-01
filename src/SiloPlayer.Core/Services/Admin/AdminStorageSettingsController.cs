@@ -206,7 +206,7 @@ public sealed class AdminStorageSettingsController : IDisposable
     private async Task LoadSettingsAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
     {
         var effective = _store.GetEffectiveAsync(owner);
-        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft);
+        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict);
         var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null;
         LoggingRestartKeys restartKeys = new();
@@ -222,7 +222,7 @@ public sealed class AdminStorageSettingsController : IDisposable
             var snapshot = await effective.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status, _state.Conflict);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 // The form needs which credentials are saved to tell an emptied credential with nothing saved (nothing staged) from a clear.
                 _form.ApplyConfigured(status?.Configured);

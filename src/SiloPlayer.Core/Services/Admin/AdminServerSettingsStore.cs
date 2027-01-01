@@ -26,12 +26,14 @@ public sealed class AdminServerSettingsStore : IDisposable
 
     public Task<AdminSettingsSnapshot> GetEffectiveAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
         Read(_effective, lease, TimeSpan.FromSeconds(30), (owner, token) => _api.GetEffectiveAsync(owner, _keys, _secrets, token), ct);
-    // A preserving reload must observe status after the effective settings.
+    // A conflict reload must observe status after the effective settings.
     // Initial loads can still issue the two independent reads concurrently.
     public async Task<AdminSettingsSensitiveStatus> ReadPageStatusAsync(MonitorAuthorityLease lease,
-        Task<AdminSettingsSnapshot> settings, bool preserveDraft)
+        Task<AdminSettingsSnapshot> settings, bool afterConflict)
     {
-        if (preserveDraft) await settings.ConfigureAwait(false);
+        // The controller handles snapshot errors. A successful status read can
+        // still lock a newly managed field even when the snapshot failed.
+        if (afterConflict) await ((Task)settings).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         return await GetSensitiveStatusAsync(lease).ConfigureAwait(false);
     }
 

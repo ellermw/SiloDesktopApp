@@ -419,7 +419,7 @@ public sealed class AdminBackupsController : IDisposable
         lock (_gate) generation = _generation;
         AdminSettingsSensitiveStatus? status = null;
         var effective = _store.GetEffectiveAsync(owner);
-        try { status = await _store.ReadPageStatusAsync(owner, effective, preserveDraft).ConfigureAwait(false); }
+        try { status = await _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!owner.IsCurrent) { return false; }
         catch { }
         var loaded = false;
@@ -429,7 +429,7 @@ public sealed class AdminBackupsController : IDisposable
             if (requireSensitiveStatus && status == null) throw new InvalidDataException("Sensitive settings status is unavailable.");
             Update(owner, generation, () =>
             {
-                if (preserveDraft && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, true, status);
+                if (preserveDraft && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, true, status, _state.Conflict);
                 else _form = new(Present.SettingKeys, [], snapshot.Values, snapshot.ETag);
                 _form.ApplyConfigured(status?.Configured);
                 _snapshot = snapshot;
@@ -448,7 +448,8 @@ public sealed class AdminBackupsController : IDisposable
             });
         }
         catch (OperationCanceledException) when (!owner.IsCurrent) { }
-        catch (Exception) { Update(owner, generation, () => _state = _state with { SettingsLoading = false, SettingsLoadFailed = !_state.SettingsLoaded }); }
+        catch (Exception) { Update(owner, generation, () => _state = _state with { SettingsLoading = false, SettingsLoadFailed = !_state.SettingsLoaded,
+            SettingsError = _state.Conflict ? AdminText.T("configure.native.backups.s3.reloadFailed") : _state.SettingsError }); }
         return loaded;
     }
 
