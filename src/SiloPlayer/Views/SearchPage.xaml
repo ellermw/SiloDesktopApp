@@ -362,14 +362,20 @@
                             </Button>
                         </StackPanel>
                         <TextBlock x:Name="PeopleSearchingText" Text="Searching people..." FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" Visibility="Collapsed" loc:Localized.Text="web.catalog.page.searchingPeople" />
-                        <ItemsRepeater x:Name="PeopleRepeater" ElementPrepared="PersonCard_Prepared">
-                            <ItemsRepeater.Layout>
-                                <StackLayout Orientation="Horizontal" Spacing="16" />
-                            </ItemsRepeater.Layout>
-                            <ItemsRepeater.ItemTemplate>
-                                <DataTemplate><ContentControl /></DataTemplate>
-                            </ItemsRepeater.ItemTemplate>
-                        </ItemsRepeater>
+                        <!-- Up to 20 people: the page puts this scroller in a CarouselRail, so those past the edge can be reached. -->
+                        <Grid x:Name="PeopleRailHost">
+                            <ScrollViewer x:Name="PeopleScroller" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+                                <ItemsRepeater x:Name="PeopleRepeater" ElementPrepared="PersonCard_Prepared">
+                                    <ItemsRepeater.Layout>
+                                        <StackLayout Orientation="Horizontal" Spacing="12" />
+                                    </ItemsRepeater.Layout>
+                                    <ItemsRepeater.ItemTemplate>
+                                        <DataTemplate><ContentControl /></DataTemplate>
+                                    </ItemsRepeater.ItemTemplate>
+                                </ItemsRepeater>
+                            </ScrollViewer>
+                        </Grid>
                     </StackPanel>
 
                     <!-- More results (relevance): up to three more rows, then Show all results. -->
@@ -531,14 +537,14 @@
                 <TextBox
                     x:Name="SearchBox"
                     PlaceholderText="Search movies, series..."
-                    TextChanged="SearchBox_TextChanged"
                     KeyDown="SearchBox_KeyDown"
+                    helpers:OwnClearButton.ReplacesBuiltIn="True"
                     Height="56"
                     MinHeight="0"
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Stretch"
                     FontSize="16"
-                    Padding="48,16,12,16"
+                    Padding="48,16,48,16"
                     VerticalContentAlignment="Center"
                     TextWrapping="NoWrap"
                     AcceptsReturn="False"
@@ -546,6 +552,20 @@
                     BorderThickness="0"
                     CornerRadius="22"
                     Foreground="{StaticResource PrimaryTextBrush}"  loc:Localized.Placeholder="web.search.placeholderProminent"/>
+                <Button
+                    x:Name="ClearQueryButton"
+                    Style="{StaticResource GhostButtonStyle}"
+                    Background="{StaticResource SurfaceBrush}"
+                    Foreground="{StaticResource SecondaryTextBrush}"
+                    Width="36"
+                    Height="36"
+                    Padding="0"
+                    CornerRadius="18"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Visibility="Collapsed"
+                    Click="ClearQuery_Click"
+                    AutomationProperties.Name="Clear search" loc:Localized.Name="web.search.clear" />
             </Grid>
         </Border>
 

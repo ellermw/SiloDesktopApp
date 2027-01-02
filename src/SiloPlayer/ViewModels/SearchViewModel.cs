@@ -49,12 +49,16 @@ public partial class SearchViewModel : ObservableObject
             await _pendingProgressSaves.WaitAsync(ct);
         if (_detailPrefetchCache != null) await _detailPrefetchCache.WaitForProgressSettlementAsync(ct);
     }
+    private long _outsideStatusRevision;
     public RequestDiscoveryOwner? OutsideDiscoveryOwner { get; private set; }
     public bool OutsideDiscoveryAllowed => _requestsApi.DiscoveryAllowed;
     public Task RefreshRetainedOutsideAsync()
     {
         if (!OutsideDiscoveryAllowed) { RetireOutsideDiscovery(); return Task.CompletedTask; }
-        if (OutsideDiscoveryOwner is { } owner && _requestsApi.IsCurrentDiscoveryOwner(owner)) return Task.CompletedTask;
+        // Discovery can still be current when leaving cancelled a page change. Failures wait for Retry.
+        if (OutsideDiscoveryOwner is { } owner && _requestsApi.IsCurrentDiscoveryOwner(owner)
+            && (IsOutsideLoading || OutsideError != null ||
+                (OutsideRequestedPage == OutsidePage && _outsideStatusRevision == _requestsApi.StatusRevision))) return Task.CompletedTask;
         return SetOutsidePageAsync(OutsideRequestedPage);
     }
     public void RetireOutsideDiscovery()
@@ -83,6 +87,7 @@ public partial class SearchViewModel : ObservableObject
     private bool _hasMore;
     private CancellationTokenSource? _outsideCts;
     private long _queryGeneration;
+    internal long QueryGeneration => _queryGeneration;
     [ObservableProperty] private int _outsidePage = 1;
     public int OutsideRequestedPage { get; private set; } = 1;
     [ObservableProperty] private int _outsideTotalPages;
@@ -99,7 +104,8 @@ public partial class SearchViewModel : ObservableObject
     /// <summary>Discovery has not answered yet: a linked request view stays put and "nothing found" is not said.</summary>
     public bool RequestsDeciding => RequestSearchRuns && !OutsideSettled && OutsideError == null;
     /// <summary>Whether there is anything to request: titles on the first page, or later pages.</summary>
-    public bool HasRequestResults => RequestsEnabled && SearchResultsPresentation.HasRequestResults(OutsideFirstPageCount, OutsideTotalPages);
+    public bool HasRequestResults => RequestsEnabled && (SearchResultsPresentation.HasRequestResults(OutsideFirstPageCount, OutsideTotalPages)
+        || (OutsideRequestedPage > 1 && OutsideError != null));
     /// <summary>
     /// The search itself failed, so there are no library titles to show. A failed load-more or reread only sets
     /// <see cref="ErrorMessage"/> and keeps the titles already on screen.
@@ -109,6 +115,7 @@ public partial class SearchViewModel : ObservableObject
     public bool LibraryResultsKnown => !IsLoading && !SearchFailed && _lastAppliedSearchKey != null
         && string.Equals(_lastAppliedSearchKey, BuildSearchKey(Query.Trim()), StringComparison.Ordinal);
     public bool LibraryHasMore => _hasMore;
+    public int LibraryRowsRead => _continuation.RowsRead;
     /// <summary>The first read of people has not finished, so it may still turn up the answer.</summary>
     public bool IsPeopleSearching => _peopleSearchPending || IsPeopleLoading;
     partial void OnSortFieldChanged(string value) => OnPropertyChanged(nameof(SortsByRelevance));
@@ -194,7 +201,14 @@ public partial class SearchViewModel : ObservableObject
     public BoxSetSearchState BoxSets { get; }
     private bool _boxSetSearchActive;
     [ObservableProperty] private int? _libraryId;
-    partial void OnQueryChanged(string value) => BoxSets.Retire();
+    partial void OnQueryChanged(string value)
+    {
+        BoxSets.Retire();
+        if (string.IsNullOrWhiteSpace(value)) _lastAppliedSearchKey = null;
+        // Navigation can interrupt the typing delay before SearchAsync clears the previous error.
+        if (ErrorMessage != null) SetLocalizedMessage(nameof(ErrorMessage), () => null, message => ErrorMessage = message);
+        SearchFailed = false;
+    }
     partial void OnLibraryIdChanged(int? value) => BoxSets.Retire();
     partial void OnMediaTypeChanged(string? value) => BoxSets.Retire();
 
@@ -303,6 +317,9 @@ public partial class SearchViewModel : ObservableObject
         }
     }
 
+    // The scope the viewer chose for searches; a search opened for one kind of title narrows only itself.
+    private string _preferredScope = "video";
+
     public async Task LoadMediaScopeAsync()
     {
         try
@@ -312,7 +329,31 @@ public partial class SearchViewModel : ObservableObject
             MediaType = MediaScope == "all" ? null : MediaScope;
         }
         catch { MediaScope = "video"; MediaType = "video"; }
+        _preferredScope = MediaScope;
     }
+
+    public SearchFilterState CaptureFilters() => new(MediaScope, MediaType, SortField, SortOrder, RelevanceChosen,
+        Genre, ContentRating, Resolution, Country, QueryEditing.Clone(new QueryDefinition
+        {
+            Match = AdvancedQuery.Match, MediaScope = AdvancedQuery.MediaScope,
+            // Omit unfinished editor values before cloning turns them into stored JSON values.
+            Groups = QueryEditing.PopulatedGroups(AdvancedQuery)
+        }));
+
+    /// <summary>Puts a search's own filters back. It never searches: the caller owns the query.</summary>
+    public void ApplyFilters(SearchFilterState filters)
+    {
+        MediaScope = filters.MediaScope; MediaType = filters.MediaType;
+        SortField = filters.SortField; SortOrder = filters.SortOrder; RelevanceChosen = filters.RelevanceChosen;
+        Genre = filters.Genre; ContentRating = filters.ContentRating; Resolution = filters.Resolution; Country = filters.Country;
+        var query = QueryEditing.Clone(filters.Query);
+        AdvancedQuery.Groups.Clear(); AdvancedQuery.Groups.AddRange(query.Groups);
+        AdvancedQuery.Match = query.Match; AdvancedQuery.MediaScope = query.MediaScope;
+    }
+
+    /// <summary>A new search starts from the viewer's own scope, best match first, with no filters (official bare search address).</summary>
+    public void ResetFilters() => ApplyFilters(new(_preferredScope, _preferredScope == "all" ? null : _preferredScope,
+        SearchResultsPresentation.RelevanceSort, "desc", false, null, null, null, null, new QueryDefinition()));
 
     public async Task SetMediaScopeAsync(string scope)
     {
@@ -323,7 +364,8 @@ public partial class SearchViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(Query)) await SearchAsync();
     }
 
-    public async Task SetMediaTypeAsync(string? type)
+    /// <param name="remember">False when a link opened the search for one kind of title: that is not the viewer's own choice of scope.</param>
+    public async Task SetMediaTypeAsync(string? type, bool remember = true)
     {
         var normalized = type is "video" or "movie" or "series" or "episode" or "audiobook" or "ebook" or "manga"
             ? type
@@ -339,12 +381,13 @@ public partial class SearchViewModel : ObservableObject
             "ebook" or "manga" => "all",
             _ => "all"
         };
-        _ = SaveMediaScopePreferenceAsync(MediaScope);
+        if (remember) _ = SaveMediaScopePreferenceAsync(MediaScope);
         if (!string.IsNullOrWhiteSpace(Query)) await SearchAsync();
     }
 
     private async Task SaveMediaScopePreferenceAsync(string mediaScope)
     {
+        _preferredScope = mediaScope;
         try { await _settingsApi.PutSettingAsync("search.media_scope", mediaScope); } catch { }
     }
 
@@ -387,6 +430,7 @@ public partial class SearchViewModel : ObservableObject
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         SearchFailed = false;
         var shouldResetVisibleResults = !string.Equals(_lastAppliedSearchKey, searchKey, StringComparison.Ordinal);
+        _lastAppliedSearchKey = null;
         if (shouldResetVisibleResults)
         {
             Results.Clear();
@@ -559,14 +603,17 @@ public partial class SearchViewModel : ObservableObject
         _ = SetOutsidePageAsync(1);
     }
 
-    public void CancelPendingSearch()
+    public void CancelPendingSearch(bool retainingResults = false)
     {
         _boxSetSearchActive = false;
         BoxSets.Suspend();
         var previousActions = _externalActionsCts; _externalActionsCts = new(); previousActions.Cancel(); previousActions.Dispose(); _externalPending.Clear();
-        OutsideWatchlistTitlesSupported = false;
+        if (!retainingResults || OutsideDiscoveryOwner is not { } current || !_requestsApi.IsCurrentDiscoveryOwner(current))
+            OutsideWatchlistTitlesSupported = false;
+        if (retainingResults && IsPeopleLoading) _peopleSearchPending = true;
         Interlocked.Exchange(ref _peopleRetryCts, null)?.Cancel();
-        IsPeopleLoading = false; SetLocalizedMessage(nameof(PeopleError), () => null, value => PeopleError = value);
+        IsPeopleLoading = false;
+        if (!retainingResults) SetLocalizedMessage(nameof(PeopleError), () => null, value => PeopleError = value);
         _queryGeneration++;
         Interlocked.Exchange(ref _outsideCts, null)?.Cancel();
         IsOutsideLoading = false;
@@ -592,7 +639,7 @@ public partial class SearchViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(Query)) return Task.CompletedTask;
         if (NeedsLocalizedSearchRefresh) return RefreshCatalogMetadataAsync();
         // The library never answered: the whole search runs again. A search that failed keeps its error and Retry.
-        if (!IsLoading && !LibraryResultsKnown) return ErrorMessage == null ? SearchAsync() : Task.CompletedTask;
+        if (!IsLoading && !LibraryResultsKnown && ErrorMessage == null) return SearchAsync();
         ResumeCancelledCompanionReads();
         return Task.CompletedTask;
     }
@@ -777,11 +824,16 @@ public partial class SearchViewModel : ObservableObject
         if (type == null || string.IsNullOrWhiteSpace(Query)) return;
         // A query shorter than two characters never searches TMDB (official useRequestSearch).
         if (Query.Trim().Length < 2) { OutsideSettled = true; return; }
+        // A restored page owns discovery even when the typing delay has not expired.
+        _outsideSearchStarted = true;
         var owner = new CancellationTokenSource();
         Interlocked.Exchange(ref _outsideCts, owner)?.Cancel();
         var query = Query.Trim(); var key = BuildSearchKey(query); var generation = _queryGeneration;
         var discoveryOwner = _requestsApi.CaptureDiscoveryOwner();
+        var statusRevision = _requestsApi.StatusRevision;
         var selectedPage = Math.Clamp(page, 1, OutsideTotalPages > 0 ? OutsideTotalPages : 500);
+        var refreshingPage = OutsideSettled && OutsideError == null && selectedPage == OutsidePage
+            && OutsideDiscoveryOwner == discoveryOwner && _outsideStatusRevision != statusRevision;
         OutsideRequestedPage = selectedPage;
         IsOutsideLoading = true; SetLocalizedMessage(nameof(OutsideError), () => null, value => OutsideError = value);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
@@ -794,6 +846,7 @@ public partial class SearchViewModel : ObservableObject
             if (_outsideCts != owner || owner.IsCancellationRequested || generation != _queryGeneration || key != BuildSearchKey(Query.Trim())) return;
             if (_requestsApi.CaptureDiscoveryOwner() != discoveryOwner) return;
             OutsideDiscoveryOwner = discoveryOwner;
+            _outsideStatusRevision = statusRevision;
             OutsideWatchlistTitlesSupported = _requestsApi.DiscoveryAllowed && status.WatchlistTitlesSupported;
             var outside = SearchResultsPresentation.RequestSuggestions(response.Results, SearchResultsPresentation.RequestPageLimit);
             OutsidePage = selectedPage; OutsideTotalPages = SearchResultsPresentation.TmdbPageCount(response.TotalPages); OutsideTotalResults = response.TotalResults;
@@ -808,6 +861,8 @@ public partial class SearchViewModel : ObservableObject
         {
             if (_outsideCts == owner && generation == _queryGeneration)
             {
+                // A failed freshness check keeps the published page and its old revision for the next Back.
+                if (refreshingPage && _requestsApi.IsCurrentDiscoveryOwner(discoveryOwner)) return;
                 // Official: a failed first read hides the section; a failed later page keeps it with Retry and Back to page 1.
                 SetLocalizedMessage(nameof(OutsideError), () => AppStrings.Get("web.requests.toAdd.pageFailed", new Dictionary<string, object?> { ["page"] = selectedPage }, fallback: $"Couldn’t load page {selectedPage}."), value => OutsideError = value);
                 OutsideSettled = true;

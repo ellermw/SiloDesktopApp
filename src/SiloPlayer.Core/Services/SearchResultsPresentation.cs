@@ -104,6 +104,23 @@ public static class SearchResultsPresentation
             ? AppStrings.Get(state.PositionKey, new Dictionary<string, object?> { ["page"] = state.Page, ["total"] = state.TotalPages }, fallback: $"Page {state.Page} of {state.TotalPages}")
             : AppStrings.Get(state.PositionKey, new Dictionary<string, object?> { ["page"] = state.Page }, fallback: $"Page {state.Page}");
 
+    /// <summary>How far the results must scroll before scrolling itself reads the next titles.</summary>
+    public const double ScrollStart = 24;
+
+    /// <summary>
+    /// The full library list reads on as it scrolls. A page tall enough to show every loaded title has nothing to
+    /// scroll, so it reads on by itself until it does (or the server has no more).
+    /// </summary>
+    public static bool LibraryPageNeedsMore(SearchResultsView shown, bool hasMore, bool loading, bool failed, int titles, double viewportHeight, double scrollableHeight)
+        => shown == SearchResultsView.Library && hasMore && !loading && !failed && titles > 0 && viewportHeight > 0 && scrollableHeight <= ScrollStart;
+
+    /// <summary>
+    /// Ctrl+K says its results could not load when the titles failed, whatever else answered: people and box sets
+    /// alone would read as the whole answer. A failed people search only matters when nothing else is shown.
+    /// </summary>
+    public static bool PreviewFailed(bool titlesFailed, bool peopleFailed, int libraryResults)
+        => titlesFailed || (peopleFailed && libraryResults == 0);
+
     /// <summary>
     /// Nothing in the library and, once discovery has answered, nothing to request, no box set and no person either.
     /// </summary>

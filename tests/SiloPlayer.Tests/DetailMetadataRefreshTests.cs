@@ -1072,7 +1072,7 @@ public sealed class DetailMetadataRefreshTests
         Assert.Contains("visit != _navigationGeneration || !_catalogApi.IsCurrentContext(context)", search);
         Assert.Contains("_ = RefreshCatalogMetadataAsync();", search);
         var refresh = search[search.IndexOf("private async Task RefreshCatalogMetadataAsync()", StringComparison.Ordinal)..];
-        refresh = refresh[..refresh.IndexOf("private async Task OpenQueryAsync", StringComparison.Ordinal)];
+        refresh = refresh[..refresh.IndexOf("private async Task<long?> OpenQueryAsync", StringComparison.Ordinal)];
         Assert.Contains("if (await ViewModel.RefreshCatalogMetadataAsync() && _isNavigated && visit == _navigationGeneration", refresh);
         Assert.Contains("_metadataRevision = revision;", refresh);
         var receiver = search[search.IndexOf("Register<MediaSurfaceChanged>", StringComparison.Ordinal)..];

@@ -55,6 +55,8 @@ public sealed partial class GlobalSearchDialog : ContentDialog
     private readonly SearchSelectionState _selection = new();
     private readonly ImeCompositionState _imeComposition;
     private string _renderedQuery = "";
+    private string _announcedQuery = "";
+    private FrameworkElement? _selectedRow;
     private bool _searchFailed;
     private bool _peopleFirst;
     private bool _peoplePending;
@@ -217,6 +219,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         _boxSets.Retire();
         _selectedByPointer = false;
         _selection.ClearSelection();
+        _announcedQuery = "";
         SyncSelectionHighlight();
         ScheduleSearch();
     }
@@ -289,7 +292,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             _searchFailed = false;
             Render();
         }
-        catch (OperationCanceledException) { /* superseded by a newer query */ }
+        catch (OperationCanceledException) when (!IsCurrentSearchOwner(cts, query)) { /* superseded by a newer query */ }
         catch
         {
             if (!IsCurrentSearchOwner(cts, query)) return;
@@ -448,7 +451,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         ResultsPanel.Children.Clear();
 
         EmptyText.Visibility = Visibility.Collapsed;
-        if ((_searchFailed || _peopleSearchFailed) && _results.Count + _peopleResults.Count + _boxSets.Items.Count == 0)
+        if (SearchResultsPresentation.PreviewFailed(_searchFailed, _peopleSearchFailed, _results.Count + _peopleResults.Count + _boxSets.Items.Count))
         {
             SiloPlayer.Controls.MediaItemCardActions.BindText(EmptyText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.search.loadFailed", fallback: "Could not load results. Press Enter to open the search page."));
             EmptyText.Foreground = (Brush)Application.Current.Resources["ErrorBrush"];
@@ -477,7 +480,8 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         void AddGroupDivider() => ResultsPanel.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 4, 0, 4), Background = new SolidColorBrush(Colors.White) { Opacity = .05 } });
         if (_boxSets.Items.Count > 0)
         {
-            AddGroupHeading(SiloPlayer.Core.Localization.AppStrings.Get("web.search.boxSets"));
+            // One kind of result needs no heading: each row already says Box set.
+            if (_results.Count + _peopleResults.Count > 0) AddGroupHeading(SiloPlayer.Core.Localization.AppStrings.Get("web.search.boxSets"));
             for (var i = 0; i < _boxSets.Items.Count; i++) ResultsPanel.Children.Add(BuildBoxSetRow(_boxSets.Items[i], i));
             if (_results.Count + _peopleResults.Count > 0) AddGroupDivider();
         }
@@ -549,6 +553,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             ResultsPanel.Children.Add(suggestions);
         }
         SyncSelectionHighlight();
+        AnnounceResults(query);
     }
 
     private Button BuildBoxSetRow(BoxSetSummary set, int index)
@@ -560,8 +565,14 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         if (!string.IsNullOrWhiteSpace(set.PosterUrl)) face.Children.Add(new Image { FlowDirection = FlowDirection.LeftToRight, Source = RemoteImageConverter.Convert(set.PosterUrl, typeof(ImageSource), null!, "") as ImageSource, Stretch = Stretch.UniformToFill });
         thumb.Children.Add(face);
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Text = set.Title, FontSize = 14, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
-        text.Children.Add(new TextBlock { Text = SiloPlayer.Core.Localization.AppStrings.Get("web.search.boxSets") + " · " + SiloPlayer.Core.Localization.AppStrings.Get("web.detail.boxSet.filmCount", new Dictionary<string, object?> { ["count"] = set.MovieCount }) + (set.Years.Length > 0 ? " · " + set.Years : ""), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
+        // Aligned to the start, the star column is only as wide as the title; a long title gives way to the label.
+        var heading = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Left };
+        heading.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); heading.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        heading.Children.Add(new TextBlock { Text = set.Title, FontSize = 14, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
+        var kind = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = (Brush)Application.Current.Resources["BorderBrush"], Padding = new Thickness(6, 1, 6, 1), VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = AppStrings.Uppercase(AppStrings.Get("web.detail.boxSet.label")), FontSize = 9, FontWeight = FontWeights.SemiBold, CharacterSpacing = 120, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] } };
+        Grid.SetColumn(kind, 1); heading.Children.Add(kind); text.Children.Add(heading);
+        text.Children.Add(new TextBlock { Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.boxSet.filmCount", new Dictionary<string, object?> { ["count"] = set.MovieCount }) + (set.Years.Length > 0 ? " · " + set.Years : ""), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         grid.Children.Add(thumb); Grid.SetColumn(text, 1); grid.Children.Add(text);
@@ -640,7 +651,9 @@ public sealed partial class GlobalSearchDialog : ContentDialog
         subtitle.Add(TypeLabel(item.Type));
         textStack.Children.Add(new TextBlock
         {
-            Text = string.Join(" \u00B7 ", subtitle),
+            Text = item.Year > 0
+                ? AppStrings.Get("web.search.yearAndType", new Dictionary<string, object?> { ["year"] = item.Year.ToString(), ["type"] = TypeLabel(item.Type) }, fallback: string.Join(" \u00B7 ", subtitle))
+                : TypeLabel(item.Type),
             FontSize = 12,
             LineHeight = 16, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
@@ -666,7 +679,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             Content = surface,
         };
         AutomationProperties.SetName(row,
-            $"Open {shown}, {string.Join(", ", subtitle)}");
+            $"{AppStrings.Get("web.collections.editorHeader.open")} {shown}, {string.Join(", ", subtitle)}");
         var callbackOwner = _searchCts; var callbackQuery = _renderedQuery;
         row.Click += (_, _) => { if (callbackOwner != null && IsCurrentSearchOwner(callbackOwner, callbackQuery)) PickResultByKey((item.Type == "person" ? "person:" : "catalog:") + item.ContentId); };
         row.PointerMoved += (_, _) => SelectResultByPointer((item.Type == "person" ? "person:" : "catalog:") + item.ContentId);
@@ -761,7 +774,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             Tag = index,
         };
         AutomationProperties.SetName(row,
-            $"Open request details for {item.Title}, {string.Join(", ", metadata)}");
+            $"{AppStrings.Get("web.collections.editorHeader.open")} {item.Title}, {string.Join(", ", metadata)}");
         var callbackOwner = _searchCts; var callbackQuery = _renderedQuery;
         row.Click += (_, _) => { if (callbackOwner != null && IsCurrentSearchOwner(callbackOwner, callbackQuery)) PickResultByKey($"request:{item.MediaType}:{item.TmdbId}"); };
         row.PointerMoved += (_, _) => SelectResultByPointer($"request:{item.MediaType}:{item.TmdbId}");
@@ -771,7 +784,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
     // Kinds go through the shared itemTypeLabel mapping (official 5b953b3c6 added podcast); people and a missing type stay as before.
     private static string TypeLabel(string? type) => type?.ToLowerInvariant() switch
     {
-        "person" => "Person",
+        "person" => AppStrings.Get("web.search.person", fallback: "Person"),
         { } kind when SiloPlayer.Core.Localization.ItemTypeLabels.KeyFor(kind) != null => SiloPlayer.Core.Localization.ItemTypeLabels.Label(kind),
         _ => type ?? "",
     };
@@ -815,6 +828,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             }
         }
 
+        _selectedRow = selectedElement;
         // Scroll selected into view.
         if (selectedElement is not null && !_selectedByPointer)
         {
@@ -824,6 +838,32 @@ public sealed partial class GlobalSearchDialog : ContentDialog
                 AnimationDesired = false,
             });
         }
+    }
+
+    // Keyboard focus stays in the search box while the arrows move, so a screen reader hears the row from here
+    // (the official dialog points aria-activedescendant at it).
+    private void AnnounceSelection()
+    {
+        if (_selectedRow is { } row) Announce(AutomationProperties.GetName(row), "search-selection");
+    }
+
+    /// <summary>Says once per search how many results it found (the official dialog's status line).</summary>
+    private void AnnounceResults(string query)
+    {
+        if (query == _announcedQuery || _catalogPending || _peoplePending || _requestsPending || _boxSets.IsLoading) return;
+        _announcedQuery = query;
+        if (EmptyText.Visibility == Visibility.Visible) { Announce(EmptyText.Text, "search-results"); return; }
+        var count = _results.Count + _peopleResults.Count + _boxSets.Items.Count;
+        Announce(_requestResults.Count > 0
+            ? AppStrings.Get("web.search.statusResultsAndRequests", new Dictionary<string, object?> { ["count"] = count, ["requests"] = _requestResults.Count })
+            : AppStrings.Get("web.search.statusResults", new Dictionary<string, object?> { ["count"] = count }), "search-results");
+    }
+
+    private void Announce(string text, string activity)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var peer = FrameworkElementAutomationPeer.FromElement(SearchBox) ?? FrameworkElementAutomationPeer.CreatePeerForElement(SearchBox);
+        peer?.RaiseNotificationEvent(AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent, text, activity);
     }
 
     private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -843,6 +883,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
                     _selectedByPointer = false;
                     _selection.Move(1);
                     SyncSelectionHighlight();
+                    AnnounceSelection();
                     e.Handled = true;
                 }
                 break;
@@ -852,6 +893,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
                     _selectedByPointer = false;
                     _selection.Move(-1);
                     SyncSelectionHighlight();
+                    AnnounceSelection();
                     e.Handled = true;
                 }
                 break;
@@ -865,7 +907,8 @@ public sealed partial class GlobalSearchDialog : ContentDialog
                     // No selection: navigate to full search page with query.
                     this.Hide();
                     var nav = App.Services.GetRequiredService<NavigationService>();
-                    nav.Navigate(typeof(SearchPage), SearchBox.Text.Trim());
+                    var query = SearchBox.Text.Trim();
+                    nav.Navigate(typeof(SearchPage), new SearchVisit(query, query) { FromQuickSearch = true });
                 }
                 e.Handled = true;
                 break;

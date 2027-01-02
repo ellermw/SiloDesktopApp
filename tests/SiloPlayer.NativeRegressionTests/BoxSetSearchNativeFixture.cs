@@ -81,7 +81,11 @@ internal static class BoxSetSearchNativeFixture
         Check(Descendants<DefaultArtwork>(aggregate).Any() && !Descendants<Button>(aggregate).Any(), "full missing art has native fallback and no title menu or play button");
         var titleLayout = (UniformGridLayout)page.FindName("ResultsGridLayout");
         Check(Math.Abs(aggregate.ActualWidth - titleLayout.MinItemWidth) < 1, "full aggregate shares ordinary title column width");
-        Check(section.TransformToVisual(page).TransformPoint(new()).Y < ((FrameworkElement)page.FindName("ResultsRepeater")).TransformToVisual(page).TransformPoint(new()).Y, "full section precedes title grid");
+        // The full-search overview now renders its titles in BestRepeater.
+        // ResultsRepeater is the separate, initially collapsed Library view.
+        var titles = (ItemsRepeater)page.FindName("BestRepeater");
+        Check(titles.ActualHeight > 0 && section.TransformToVisual(page).TransformPoint(new()).Y <
+            titles.TransformToVisual(page).TransformPoint(new()).Y, "full section precedes the visible title grid");
         await MediaParityNativeFixture.CaptureAsync(section, "boxset-search-full-wide.png");
         frame.Width = 460; page.UpdateLayout(); await Task.Delay(120);
         aggregate = Descendants<BoxSetCard>(section).Single();
@@ -166,7 +170,7 @@ internal static class BoxSetSearchNativeFixture
         await Task.Delay(150); page.UpdateLayout();
         Check(ReferenceEquals(frame.Content, page) && section.Visibility == Visibility.Visible && !emptied,
             "actual Frame.GoBack retains the cached box-set section during held policy revalidation");
-        Check(Math.Abs(scroll.VerticalOffset - offset) < 1, "Back preserves the title-grid reading position while policy is pending");
+        Check(Math.Abs(scroll.VerticalOffset - offset) < 1, $"Back preserves the title-grid reading position while policy is pending (before={offset}, after={scroll.VerticalOffset}, max={scroll.ScrollableHeight})");
         Check(model.BoxSets.CanOpen(retained, model.BoxSets.Generation), "returning visit rebinds retained aggregate actions before policy completes");
         wire.FailPolicy = true; wire.UnholdPolicy();
         await Until(() => !model.BoxSets.IsLoading); await Task.Delay(100); page.UpdateLayout();
@@ -233,6 +237,7 @@ internal static class BoxSetSearchNativeFixture
             wire.Unhold(); await Until(() => State(delayed).Items.Count == 1); await Task.Delay(80);
             Check(selection.Index == 1 && AutomationProperties.GetName(Rows(delayed)[0]).Contains("Box set"), "late quick box-set group leads while title selection follows identity");
             Check(Descendants<DefaultArtwork>(Rows(delayed)[0]).Any(), "quick missing art uses native fallback");
+            CheckBoxSetLabel(Rows(delayed)[0], "wide");
             var dispatcher = delayed.DispatcherQueue; var publicationsOnUi = true;
             State(delayed).Items.CollectionChanged += (_, _) => publicationsOnUi &= dispatcher.HasThreadAccess;
             State(delayed).PropertyChanged += (_, _) => publicationsOnUi &= dispatcher.HasThreadAccess;
@@ -270,6 +275,7 @@ internal static class BoxSetSearchNativeFixture
             var (compact, compactClosed) = await Open("Film");
             var boxRow = Rows(compact)[0];
             Check(((FrameworkElement)compact.FindName("SearchSurface")).ActualWidth <= 428 && Descendants<Border>(boxRow).Any(x => x.Tag as string == "QuickSelectedEnter" && x.Visibility == Visibility.Collapsed), "compact quick row fits and hides keyboard hint");
+            CheckBoxSetLabel(boxRow, "compact");
             await MediaParityNativeFixture.CaptureAsync(compact, "boxset-search-quick-compact.png");
             var count = routes.Count; wire.HoldNext(); ((TextBox)compact.FindName("SearchBox")).Text = "Pending"; Invoke(boxRow); await Task.Delay(40);
             Check(routes.Count == count && !Rows(compact).Any(), "quick query edit removes retired rows and rejects old aggregate callback during debounce");
@@ -287,6 +293,14 @@ internal static class BoxSetSearchNativeFixture
         finally { active?.Hide(); wire.Unhold(); await Task.Delay(100); window.Close(); }
     }
 
+    // A long title gives way to the Box set label, which stays whole inside the row; the line under it holds films and years.
+    private static void CheckBoxSetLabel(Button row, string width)
+    {
+        var label = Descendants<TextBlock>(row).Single(text => text.Text == "BOX SET");
+        var end = label.TransformToVisual(row).TransformPoint(new(label.ActualWidth, 0)).X;
+        Check(label.ActualWidth > 0 && end <= row.ActualWidth, $"{width} quick box-set row keeps its Box set label inside the row");
+        Check(Descendants<TextBlock>(row).Any(text => text.Text.Contains("2001") && !text.Text.StartsWith("Box set")), $"{width} quick box-set row describes its films and years");
+    }
     private static Button[] Rows(GlobalSearchDialog dialog) => Descendants<Button>(dialog).Where(x => x.Tag is int).ToArray();
     private static BoxSetSearchState State(GlobalSearchDialog dialog) => Field<BoxSetSearchState>(dialog, "_boxSets");
     private static T Field<T>(object value, string field) => (T)value.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(value)!;

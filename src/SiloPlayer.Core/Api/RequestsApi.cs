@@ -173,6 +173,7 @@ public class RequestsApi(SiloApiClient client, SiloPlayer.Core.Services.AuthServ
 
     /// <summary>Retires freshness while retaining the last known permissions until the next read.</summary>
     public void InvalidateStatus() => client.InvalidateRequestStatus();
+    public long StatusRevision => client.RequestStatusRevision;
 
     private bool StatusKeyIsCurrent(StatusKey key) => HasDiscoveryAuthority(key.Owner) &&
         client.IsCurrentContext(key.Request) && client.RequestStatusRevision == key.Revision;

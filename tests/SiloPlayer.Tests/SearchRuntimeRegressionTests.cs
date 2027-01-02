@@ -69,7 +69,8 @@ public sealed class SearchRuntimeRegressionTests
 
         Assert.True(xaml.Split("Height=\"56\"").Length - 1 >= 3);
         Assert.True(xaml.Split("VerticalContentAlignment=\"Center\"").Length - 1 >= 1);
-        Assert.Contains("Padding=\"48,16,12,16\"", xaml);
+        // The end padding leaves room for the clear button (official pe-10 / pe-12).
+        Assert.Contains("Padding=\"48,16,48,16\"", xaml);
         Assert.DoesNotContain("Padding=\"48,0,12,0\"", xaml);
         Assert.True(xaml.Split("TextWrapping=\"NoWrap\"").Length - 1 >= 1);
         Assert.Contains("AutomationProperties.Name=\"Search scope\"", xaml);
@@ -240,13 +241,52 @@ public sealed class SearchRuntimeRegressionTests
         Assert.Contains("SearchBox.Focus(FocusState.Programmatic)", source);
         Assert.Contains("_resultsScrollUserScrolled", source);
         Assert.Contains("ResultsScroll.ChangeView(null, 0, null, disableAnimation: true)", source);
-        Assert.Contains("ResultsScroll.VerticalOffset > 24", source);
+        Assert.Contains("ResultsScroll.VerticalOffset > Presentation.ScrollStart", source);
         Assert.Contains("Avoid firing an automatic \"load more\" while the initial result grid", source);
         Assert.Contains("!_resultsScrollUserScrolled ||", source);
         // Only the full library list windows through the pages; the overview reads the first page.
         Assert.Contains("_shownView != SearchView.Library ||", source);
         // A load-more that failed waits for Retry or a new search; scrolling near the bottom does not send it again.
         Assert.Contains("ViewModel.ErrorMessage != null ||", Slice(source, "private async void ResultsScroll_ViewChanged", "private void SearchScrollToTop_Click"));
+    }
+
+    [Fact]
+    public void TextThePageSetsItselfIsNotSearchedAgainAsTyping()
+    {
+        var source = ReadRepoFile("src", "SiloPlayer", "Views", "SearchPage.xaml.cs");
+        Assert.Contains("SearchBox.RegisterPropertyChangedCallback(TextBox.TextProperty", source);
+        Assert.Contains("if (_isNavigated) SearchBox_TextChanged(SearchBox);", source);
+        var handler = Slice(source, "private void SearchBox_TextChanged", "private async void RunTypingSearch");
+        var compared = handler.IndexOf("var edited = textBox.Text != ViewModel.Query;", StringComparison.Ordinal);
+        var assigned = handler.IndexOf("ViewModel.Query = textBox.Text;", StringComparison.Ordinal);
+        var skipped = handler.IndexOf("if (!edited) return;", StringComparison.Ordinal);
+        var debounced = handler.IndexOf("_searchDebounce.Start();", StringComparison.Ordinal);
+        Assert.True(compared >= 0 && compared < assigned && assigned < skipped && skipped < debounced);
+        Assert.Contains("_visit.Query = textBox.Text;", handler);
+    }
+
+    [Fact]
+    public void EachSearchHistoryEntryCarriesItsOwnVisit()
+    {
+        var navigation = ReadRepoFile("src", "SiloPlayer", "Helpers", "NavigationService.cs");
+        Assert.Contains("if (pageType == typeof(SearchPage) && parameter is not SearchVisit)", navigation);
+        Assert.Contains("if (pageType == typeof(SearchPage)) return SearchPage.VisitFor(left).Shows(SearchPage.VisitFor(right));", navigation);
+        var page = ReadRepoFile("src", "SiloPlayer", "Views", "SearchPage.xaml.cs");
+        Assert.Contains("_visit.Filters = ViewModel.CaptureFilters();", Slice(page, "protected override void OnNavigatedFrom", "private void UICustomization_Changed"));
+        // A search opened for one kind of title does not become the viewer's saved scope.
+        Assert.Contains("SetMediaTypeAsync(requestedScope, remember: false)", page);
+        // The placeholder stays the localized one from the markup.
+        Assert.DoesNotContain("SearchBox.PlaceholderText =", page);
+    }
+
+    [Fact]
+    public void PeopleResultsScrollSidewaysInTheSharedCarousel()
+    {
+        var xaml = ReadRepoFile("src", "SiloPlayer", "Views", "SearchPage.xaml");
+        var scroller = Slice(xaml, "x:Name=\"PeopleScroller\"", "</ScrollViewer>");
+        Assert.Contains("x:Name=\"PeopleRepeater\"", scroller);
+        Assert.Contains("HorizontalScrollMode=\"Enabled\"", scroller);
+        Assert.Contains("new CarouselRail(PeopleScroller, webUiEdges: true)", ReadRepoFile("src", "SiloPlayer", "Views", "SearchPage.xaml.cs"));
     }
 
     [Fact]

@@ -15,6 +15,7 @@ using SiloPlayer.Services;
 using System.Collections.ObjectModel;
 using Presentation = SiloPlayer.Core.Services.SearchResultsPresentation;
 using SearchView = SiloPlayer.Core.Services.SearchResultsView;
+using SearchVisit = SiloPlayer.Core.Services.SearchVisit;
 
 namespace SiloPlayer.Views;
 
@@ -30,6 +31,7 @@ public sealed partial class SearchPage : Page
     private Task? _initializationTask;
     private double _catalogCardWidth = 178;
     private bool _resultsScrollUserScrolled;
+    private double _retainedOffset;
     private Task? _searchFiltersTask;
     private string? _searchFiltersTaskKey;
     private long _navigationGeneration;
@@ -39,8 +41,11 @@ public sealed partial class SearchPage : Page
     private readonly SiloPlayer.Core.Services.LocalizedMediaReads _localizedReads;
     private readonly CatalogSortChoices.Choice[] _resultSortChoices;
     private IReadOnlySet<string> _shownRatingSources = new HashSet<string>();
+    private bool _ratingSourcesKnown;
+    // The history entry on screen: its live query, view and filters.
+    private SearchVisit _visit = new(null, null);
     // Official #4450: the view the viewer asked for, and the one that shows once discovery has answered.
-    private SearchView _view = SearchView.Overview;
+    private SearchView _view { get => _visit.View; set => _visit.View = value; }
     private SearchView _shownView = SearchView.Overview;
     private int _gridColumns = 6;
     private double _pageWidth = 1000;
@@ -51,6 +56,15 @@ public sealed partial class SearchPage : Page
     private readonly ObservableCollection<MediaItem> _moreResults = [];
     private TextBlock _firstShowAllLabel = null!, _moreShowAllLabel = null!, _showAllPillLabel = null!, _showAllPillCount = null!;
     private const int SkeletonCount = 12;
+    private const double PersonCardWidth = 110;
+
+    /// <summary>The search a navigation parameter asks for.</summary>
+    internal static SearchVisit VisitFor(object? parameter) => parameter switch
+    {
+        SearchVisit visit => visit,
+        SearchNavigation route => new(route, route.Query, route.MediaScope, route.LibraryId),
+        _ => new(parameter, parameter as string),
+    };
 
     public SearchPage()
     {
@@ -58,6 +72,17 @@ public sealed partial class SearchPage : Page
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         this.InitializeComponent();
         ImeCompositionGuard.Attach(SearchBox);
+        // A TextChanged notification can be lost when WinUI reattaches the cached editor.
+        // Observe the actual value and finish layout after the native edit, once per dispatcher turn.
+        SearchBox.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) =>
+        {
+            if (!_isNavigated || _textUpdateQueued) return;
+            _textUpdateQueued = DispatcherQueue.TryEnqueue(() =>
+            {
+                _textUpdateQueued = false;
+                if (_isNavigated) SearchBox_TextChanged(SearchBox);
+            });
+        });
         SiloPlayer.Services.AppLocalization.Register(this, () => { RefreshInlineChoices(); ViewModel.RefreshLocalization(); _railKey = null; UpdateResultsState(); UpdateActiveResultFilters(); });
         CatalogToolbarChoices.Apply(ResultTypeCombo, ResultSortCombo, ResultOrderCombo);
         _catalogApi = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>();
@@ -69,6 +94,8 @@ public sealed partial class SearchPage : Page
         SearchLoadingRepeater.ItemsSource = Enumerable.Range(0, SkeletonCount).ToArray();
         SearchQueryFilters.ShowSort = false; // the toolbar owns a search's sort (official showAdvancedSort)
         BuildResultChrome();
+        PeopleRailHost.Children.Remove(PeopleScroller);
+        PeopleRailHost.Children.Add(new CarouselRail(PeopleScroller, webUiEdges: true) { PageStep = PersonCardWidth + 12 });
 
         ResultsRepeater.ItemsSource = ViewModel.Results;
         BestRepeater.ItemsSource = _bestResults;
@@ -81,13 +108,16 @@ public sealed partial class SearchPage : Page
 
         ViewModel.Results.CollectionChanged += (_, _) =>
         {
+            if (ViewModel.Results.Count == 0) _lastAutoFillCount = -1;
             DispatcherQueue.TryEnqueue(UpdateResultsState);
         };
 
-        ViewModel.PeopleResults.CollectionChanged += (_, _) =>
+        ViewModel.PeopleResults.CollectionChanged += (_, change) =>
         {
             // The new list's cards start a source of their own; a cancelled one would cancel every later photo.
             CancelPeoplePhotos();
+            if (change.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+                PeopleScroller.ChangeView(0, null, null, disableAnimation: true);
             DispatcherQueue.TryEnqueue(UpdateResultsState);
         };
         ViewModel.OutsideLibraryResults.CollectionChanged += (_, _) =>
@@ -99,6 +129,12 @@ public sealed partial class SearchPage : Page
 
         ViewModel.PropertyChanged += (_, args) =>
         {
+            // A first page or metadata reread can publish the same cards without changing the layout.
+            if (args.PropertyName == nameof(ViewModel.IsLoading) && !ViewModel.IsLoading && ViewModel.LibraryResultsKnown)
+            {
+                _lastAutoFillCount = -1;
+                QueueLibraryFill();
+            }
             // Scope setters also prune incompatible rules before returning to the dispatcher.
             if (args.PropertyName is nameof(ViewModel.MediaType) or nameof(ViewModel.MediaScope))
                 DispatcherQueue.TryEnqueue(UpdateActiveResultFilters);
@@ -111,6 +147,8 @@ public sealed partial class SearchPage : Page
             }
         };
         SizeChanged += SearchPage_SizeChanged;
+        ResultsScroll.SizeChanged += (_, _) => QueueLibraryFill();
+        ResultsContent.SizeChanged += (_, _) => QueueLibraryFill();
         Loaded += (_, _) => PositionSearchSurface();
         WeakReferenceMessenger.Default.Register<MediaSurfaceChanged>(this, (_, change) =>
         {
@@ -143,6 +181,7 @@ public sealed partial class SearchPage : Page
         base.OnNavigatedTo(e);
         var generation = ++_navigationGeneration;
         _isNavigated = true;
+        _ratingSourcesKnown = false;
         var requestApi = App.Services.GetRequiredService<SiloPlayer.Core.Api.RequestsApi>();
         _requestIdentity = requestApi.CaptureIdentityContext(); _requestProfileAllowed = requestApi.ProfileRequestsAllowed;
         App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>().ProfileChanged += RequestAuthorityChanged;
@@ -154,7 +193,12 @@ public sealed partial class SearchPage : Page
         _localizedReads.Invalidated += MetadataLanguageChanged;
         _uiCustomizationService.Changed += UICustomization_Changed;
 
-        if (e.NavigationMode == NavigationMode.Back && !string.IsNullOrWhiteSpace(ViewModel.Query))
+        // The page is kept, so it may still hold this entry's search. Another entry, or a page built again, opens it.
+        var returning = e.NavigationMode is NavigationMode.Back or NavigationMode.Forward;
+        var visit = e.Parameter as SearchVisit ?? (returning && Equals(_visit.Route, e.Parameter) ? _visit : VisitFor(e.Parameter));
+        var retained = returning && ReferenceEquals(visit, _visit) && !string.IsNullOrWhiteSpace(ViewModel.Query);
+        _visit = visit;
+        if (retained)
         {
             SearchBox.Text = ViewModel.Query;
             PositionSearchSurface();
@@ -162,14 +206,22 @@ public sealed partial class SearchPage : Page
             UpdateResultsState();
             _ = ViewModel.RefreshBoxSetSearchAsync();
             if (metadataChanged && metadataRevision != 0) _ = RefreshCatalogMetadataAsync();
-            var replaysQuery = e.Parameter is string routeQuery && !string.IsNullOrWhiteSpace(routeQuery) ||
-                e.Parameter is SearchNavigation scopedQuery && !string.IsNullOrWhiteSpace(scopedQuery.Query);
-            if (!replaysQuery)
-            {
-                _ = ViewModel.RefreshRetainedOutsideAsync();
-                // Leaving cancelled the reads still in flight; one that had not answered is read again.
-                _ = ViewModel.ResumeRetainedSearchAsync();
-            }
+            _ = ViewModel.RefreshRetainedOutsideAsync();
+            // Leaving cancelled the reads still in flight; one that had not answered is read again.
+            _ = ViewModel.ResumeRetainedSearchAsync();
+            _lastAutoFillCount = -1;
+            QueueLibraryFill();
+            // WinUI can bring the first focusable result into view when the cached
+            // page is attached again. Restore only the visit we actually retained.
+            var offset = _retainedOffset;
+            if (offset > 0)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (!_isNavigated || generation != _navigationGeneration || !ReferenceEquals(_visit, visit)) return;
+                    ResultsScroll.UpdateLayout();
+                    if (ResultsScroll.VerticalOffset == 0 && ResultsScroll.ScrollableHeight > 0)
+                        ResultsScroll.ChangeView(null, offset, null, disableAnimation: true);
+                });
         }
         else
         {
@@ -178,15 +230,19 @@ public sealed partial class SearchPage : Page
             _metadataRevision = metadataRevision;
             ViewModel.CancelPendingSearch();
             ViewModel.BeginSearchVisit();
-            ViewModel.LibraryId = e.Parameter is SearchNavigation scoped ? scoped.LibraryId : null;
+            ViewModel.LibraryId = visit.LibraryId;
             ViewModel.Query = "";
             ViewModel.Results.Clear();
             ViewModel.PeopleResults.Clear();
             ViewModel.OutsideLibraryResults.Clear();
-            _view = SearchView.Overview;
+            // The last search's filters are not this one's.
+            ResultFiltersSheet.IsOpen = false;
+            ViewModel.ResetFilters();
+            ShowFilterState();
+            _resultsScrollUserScrolled = false;
+            ResultsScroll.ChangeView(null, 0, null, disableAnimation: true);
             SearchBox.Text = "";
             PositionSearchSurface();
-            UpdateScopeButtons();
             EmptyState.Visibility = Visibility.Visible;
             ResultsState.Visibility = Visibility.Collapsed;
             SearchBox.Focus(FocusState.Programmatic);
@@ -199,8 +255,7 @@ public sealed partial class SearchPage : Page
         _shownRatingSources = _catalogApi.CachedShownRatingSources;
         UpdateResultSortChoices();
         _ = RefreshRatingSortChoicesAsync(generation);
-        if (e.Parameter is string query && !string.IsNullOrWhiteSpace(query)) _ = OpenQueryAsync(query, generation);
-        else if (e.Parameter is SearchNavigation route && !string.IsNullOrWhiteSpace(route.Query)) _ = OpenQueryAsync(route.Query, generation, route.MediaScope);
+        if (!retained && !string.IsNullOrWhiteSpace(visit.Query)) _ = OpenVisitAsync(visit, generation);
     }
 
     private async Task RefreshCatalogMetadataAsync()
@@ -217,18 +272,18 @@ public sealed partial class SearchPage : Page
         }
     }
 
-    private async Task OpenQueryAsync(string query, long generation, string? requestedScope = null)
+    private async Task<long?> OpenQueryAsync(string query, long generation, string? requestedScope = null)
     {
         await EnsureInitializedAsync();
-        if (!_isNavigated || generation != _navigationGeneration) return;
+        if (!_isNavigated || generation != _navigationGeneration) return null;
         if (requestedScope != null)
         {
             // Apply route scope after saved preference loading but before the
             // initial query. Clearing a cached query avoids an intermediate
             // request at the new scope with the previous page's search term.
             ViewModel.CancelPendingSearch(); ViewModel.Query = "";
-            await ViewModel.SetMediaTypeAsync(requestedScope);
-            if (!_isNavigated || generation != _navigationGeneration) return;
+            await ViewModel.SetMediaTypeAsync(requestedScope, remember: false);
+            if (!_isNavigated || generation != _navigationGeneration) return null;
             _filterInitializing = true;
             SelectComboTag(ResultTypeCombo, ViewModel.MediaType ?? "all");
             _filterInitializing = false;
@@ -236,18 +291,73 @@ public sealed partial class SearchPage : Page
         }
         SearchBox.Text = query.Trim(); ViewModel.Query = query.Trim();
         _searchDebounce?.Stop(); ShowResultsShellForCurrentQuery();
-        await ViewModel.SearchCommand.ExecuteAsync(null);
+        var search = ViewModel.SearchCommand.ExecuteAsync(null);
+        var queryGeneration = ViewModel.QueryGeneration;
+        await search;
+        return queryGeneration;
     }
 
+    private async Task OpenVisitAsync(SearchVisit visit, long generation)
+    {
+        await EnsureInitializedAsync();
+        if (!_isNavigated || generation != _navigationGeneration) return;
+        if (visit.Filters is { } filters)
+        {
+            ViewModel.ApplyFilters(filters);
+            ShowFilterState();
+        }
+        // Read now: the viewer may have typed while the saved scope loaded.
+        if (!string.IsNullOrWhiteSpace(visit.Query))
+        {
+            var query = visit.Query;
+            var queryGeneration = await OpenQueryAsync(query, generation, visit.Filters == null ? visit.MediaScope : null);
+            if (_isNavigated && generation == _navigationGeneration && queryGeneration == ViewModel.QueryGeneration && visit.RequestPage > 1 &&
+                query.Trim() == ViewModel.Query.Trim() && ViewModel.RequestsEnabled &&
+                (visit.View == SearchView.Requests || (visit.View == SearchView.Overview &&
+                    (ViewModel.SearchFailed || (ViewModel.LibraryResultsKnown && ViewModel.Results.Count == 0)))))
+            {
+                // Restoring the grid supersedes the initial discovery read. Keep the tab count and
+                // the page range for Retry unless page one has already published fresher values.
+                if (!ViewModel.OutsideSettled || ViewModel.OutsideError != null)
+                {
+                    ViewModel.OutsideFirstPageCount = visit.RequestFirstPageCount;
+                    ViewModel.OutsideTotalPages = visit.RequestTotalPages;
+                }
+                await ViewModel.SetOutsidePageAsync(visit.RequestPage);
+            }
+        }
+    }
+
+    /// <summary>Shows filters that were set by the search itself rather than picked in the toolbar.</summary>
+    private void ShowFilterState()
+    {
+        UpdateScopeButtons();
+        var previous = _filterInitializing;
+        _filterInitializing = true;
+        try
+        {
+            SelectComboTag(ResultOrderCombo, ViewModel.SortOrder);
+            foreach (var (combo, value) in new[] { (ResultGenreCombo, ViewModel.Genre), (ResultRatingCombo, ViewModel.ContentRating), (ResultResolutionCombo, ViewModel.Resolution), (ResultCountryCombo, ViewModel.Country) })
+            {
+                if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+                if (!string.IsNullOrWhiteSpace(value)) SelectComboTag(combo, value);
+            }
+        }
+        finally { _filterInitializing = previous; }
+        UpdateActiveResultFilters();
+    }
+
+    // Leaving the page before the first load finished left it half done; the next visit loads again.
     private Task EnsureInitializedAsync() => _initialized
         ? Task.CompletedTask
-        : _initializationTask ??= InitializeAsync();
+        : _initializationTask is { IsCompleted: false } running ? running : (_initializationTask = InitializeAsync());
 
     private async Task InitializeAsync()
     {
         // The empty WebUI search surface does not enumerate every catalog
         // facet. Load only the lightweight saved scope here; query-scoped
         // filters are requested on demand when the filter sheet opens.
+        var typedScope = (ViewModel.MediaScope, ViewModel.MediaType);
         await ViewModel.LoadMediaScopeAsync();
         var context = _catalogApi.CaptureContext();
         var shown = await CatalogSortChoices.LoadShownSourcesAsync(_catalogApi);
@@ -257,6 +367,9 @@ public sealed partial class SearchPage : Page
         _filterInitializing = false;
         _initialized = true;
         UpdateScopeButtons();
+        // Typing never waits for the saved scope, so a search sent before it arrived is sent again within it.
+        if (typedScope != (ViewModel.MediaScope, ViewModel.MediaType) && !string.IsNullOrWhiteSpace(ViewModel.Query) && _searchDebounce is not { IsEnabled: true })
+            _ = ViewModel.SearchCommand.ExecuteAsync(null);
     }
 
     private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
@@ -335,7 +448,7 @@ public sealed partial class SearchPage : Page
         PeopleErrorPanel.Visibility = Show(ViewModel.PeopleError != null);
         PeopleErrorText.Text = ViewModel.PeopleError ?? "";
         PeopleSearchingText.Visibility = Show(peopleSearching);
-        PeopleRepeater.Visibility = Show(ViewModel.PeopleError == null && people > 0);
+        PeopleRailHost.Visibility = Show(ViewModel.PeopleError == null && people > 0);
 
         UpdateViewTabs(libraryKnown, countLabel, requestsEnabled, hasRequestResults);
         UpdateRequestRegion(overview, requestsView, deciding, libraryKnown, libraryEmpty, failed, nothingFound, requestsEnabled);
@@ -380,7 +493,8 @@ public sealed partial class SearchPage : Page
     {
         var items = ViewModel.OutsideLibraryResults.Count;
         var pageError = ViewModel.OutsideError != null;
-        var page = Math.Max(1, ViewModel.OutsideRequestedPage);
+        // While paging, the visible cards still belong to the last published page.
+        var page = pageError ? ViewModel.OutsideRequestedPage : ViewModel.OutsidePage;
         var totalPages = pageError ? 0 : ViewModel.OutsideTotalPages;
         var loading = ViewModel.IsOutsideLoading;
 
@@ -454,6 +568,47 @@ public sealed partial class SearchPage : Page
         if (ViewModel.OutsideRequestedPage != 1 && ViewModel.RequestsEnabled) _ = ViewModel.SetOutsidePageAsync(1);
         UpdateResultsState();
         ResultsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        QueueLibraryFill();
+    }
+
+    private bool _fillQueued;
+    private int _lastAutoFillCount = -1;
+    private int _lastAutoFillRows;
+    private bool _retriedDuplicateWindow;
+
+    private void QueueLibraryFill()
+    {
+        if (!_fillQueued && _shownView == SearchView.Library && ViewModel.LibraryHasMore)
+            _fillQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FillLibraryView);
+    }
+
+    // Scrolling reads the next titles, so a window tall enough to show all of the loaded ones would never get any more.
+    private async void FillLibraryView()
+    {
+        _fillQueued = false;
+        if (!_isNavigated || ResultsState.Visibility != Visibility.Visible) return;
+        // The list may not have taken its new size yet; an old, shorter one would read on for nothing.
+        ResultsScroll.UpdateLayout();
+        if (Presentation.LibraryPageNeedsMore(_shownView, ViewModel.LibraryHasMore, ViewModel.IsLoading || ViewModel.IsLoadingMore, ViewModel.ErrorMessage != null,
+                ViewModel.Results.Count, ResultsScroll.ViewportHeight, ResultsScroll.ScrollableHeight))
+        {
+            var shown = ViewModel.Results.Count;
+            // A duplicate window still advances the catalog cursor. Try the next position once,
+            // but don't let layout changes loop forever if the server keeps repeating titles.
+            var duplicate = shown == _lastAutoFillCount;
+            if (duplicate && (_retriedDuplicateWindow || ViewModel.LibraryRowsRead <= _lastAutoFillRows)) return;
+            _retriedDuplicateWindow = duplicate;
+            _lastAutoFillCount = shown;
+            _lastAutoFillRows = ViewModel.LibraryRowsRead;
+            await ViewModel.LoadMoreAsync();
+            if (!_isNavigated || ViewModel.ErrorMessage != null || !ViewModel.LibraryResultsKnown)
+            {
+                // A failed or retired read is not a duplicate window. Wait for Retry or a fresh search.
+                _lastAutoFillCount = -1;
+                return;
+            }
+            QueueLibraryFill();
+        }
     }
 
     private void ResultView_Click(object sender, RoutedEventArgs e)
@@ -582,8 +737,6 @@ public sealed partial class SearchPage : Page
                     active ? "AccentButtonStyle" : "OutlineButtonStyle"];
             }
         }
-        var placeholder = ViewModel.MediaScope == "audiobook" ? "Search audiobooks..." : ViewModel.MediaScope == "all" ? "Search all media..." : "Search movies, series...";
-        SearchBox.PlaceholderText = placeholder;
         _filterInitializing = true;
         var typeSelection = ViewModel.MediaType
             ?? (ViewModel.MediaScope is "video" or "audiobook" ? ViewModel.MediaScope : "all");
@@ -660,7 +813,7 @@ public sealed partial class SearchPage : Page
 
     private Button BuildPersonCard(Person person)
     {
-        var photo = new Border { Width = 110, Height = 165, CornerRadius = new CornerRadius(8), Background = (Brush)Application.Current.Resources["CardBackgroundBrush"], Margin = new Thickness(0, 0, 0, 10) };
+        var photo = new Border { Width = PersonCardWidth, Height = 165, CornerRadius = new CornerRadius(8), Background = (Brush)Application.Current.Resources["CardBackgroundBrush"], Margin = new Thickness(0, 0, 0, 10) };
         if (!string.IsNullOrEmpty(person.PhotoUrl))
             _ = LoadPersonPhotoAsync(photo, person);
         else
@@ -669,7 +822,7 @@ public sealed partial class SearchPage : Page
             photo.Child = new TextBlock { Text = initials.Length > 0 ? initials : "?", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"], HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         }
-        var card = new StackPanel { Width = 110 };
+        var card = new StackPanel { Width = PersonCardWidth };
         card.Children.Add(photo);
         card.Children.Add(new TextBlock { Text = person.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.Medium, MaxLines = 1, TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 0, 2, 0), Foreground = (Brush)Application.Current.Resources["PrimaryTextBrush"] });
@@ -722,6 +875,7 @@ public sealed partial class SearchPage : Page
         _showAllPillCount = new TextBlock { FontSize = 14, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] };
         pill.Children.Add(_showAllPillLabel); pill.Children.Add(_showAllPillCount);
         ShowAllResultsButton.Content = pill;
+        ClearQueryButton.Content = SiloPlayer.Controls.WebUiIcon.Create("x", 16);
         RequestRetryIcon.Content = SiloPlayer.Controls.WebUiIcon.Create("refresh-cw", 16);
         RetryPeopleIcon.Content = SiloPlayer.Controls.WebUiIcon.Create("refresh-cw", 16);
         RetrySearchIcon.Content = SiloPlayer.Controls.WebUiIcon.Create("refresh-cw", 16);
@@ -736,12 +890,17 @@ public sealed partial class SearchPage : Page
 
     private DispatcherTimer? _searchDebounce;
 
-    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (sender is not TextBox textBox)
-            return;
+    private bool _textUpdateQueued;
 
+    private void SearchBox_TextChanged(TextBox textBox)
+    {
+        // The page also sets the text itself, for a search it has already started.
+        var edited = textBox.Text != ViewModel.Query;
         ViewModel.Query = textBox.Text;
+        ClearQueryButton.Visibility = Show(textBox.Text.Length > 0);
+        if (!edited) return;
+        _visit.Query = textBox.Text;
+        _view = SearchView.Overview;
 
         if (string.IsNullOrWhiteSpace(ViewModel.Query))
         {
@@ -754,7 +913,6 @@ public sealed partial class SearchPage : Page
             ResultsState.Visibility = Visibility.Collapsed;
             PositionSearchSurface();
             _resultsScrollUserScrolled = false;
-            _view = SearchView.Overview;
             RestoreSearchFocus(textBox.FocusState);
             return;
         }
@@ -774,6 +932,14 @@ public sealed partial class SearchPage : Page
             _searchDebounce.Tick += RunTypingSearch;
         }
         _searchDebounce.Start();
+    }
+
+    private void ClearQuery_Click(object sender, RoutedEventArgs e)
+    {
+        // Focus first: the button goes away with the text.
+        SearchBox.Focus(FocusState.Programmatic);
+        SearchBox.Text = "";
+        SearchBox_TextChanged(SearchBox);
     }
 
     private async void RunTypingSearch(object? sender, object e)
@@ -816,7 +982,7 @@ public sealed partial class SearchPage : Page
 
     private void RestoreSearchFocus(FocusState previousFocusState)
     {
-        if (previousFocusState == FocusState.Unfocused)
+        if (previousFocusState == FocusState.Unfocused || SearchBox.FocusState != FocusState.Unfocused)
             return;
 
         SearchBox.Focus(previousFocusState == FocusState.Keyboard
@@ -858,7 +1024,7 @@ public sealed partial class SearchPage : Page
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        if (ResultsScroll.VerticalOffset > 24)
+        if (ResultsScroll.VerticalOffset > Presentation.ScrollStart)
             _resultsScrollUserScrolled = true;
 
         // Avoid firing an automatic "load more" while the initial result grid
@@ -942,6 +1108,7 @@ public sealed partial class SearchPage : Page
             SearchBox.CharacterSpacing = -40;
             SearchBox.Padding = new Thickness(width >= 640 ? 48 : 40, 12, 48, 12);
             SearchBox.CornerRadius = new CornerRadius(0);
+            ClearQueryButton.Margin = new Thickness(0);
             return;
         }
         SearchSurface.Background = (Brush)Application.Current.Resources["SurfaceBrush"];
@@ -956,8 +1123,9 @@ public sealed partial class SearchPage : Page
         SearchBox.FontSize = 16;
         SearchBox.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         SearchBox.CharacterSpacing = 0;
-        SearchBox.Padding = new Thickness(48, 16, 12, 16);
+        SearchBox.Padding = new Thickness(48, 16, 48, 16);
         SearchBox.CornerRadius = new CornerRadius(22);
+        ClearQueryButton.Margin = new Thickness(0, 0, 10, 0);
     }
 
     private void UpdateCatalogGridLayout(double viewportWidth, double gutter)
@@ -1021,17 +1189,28 @@ public sealed partial class SearchPage : Page
             title.Width = _catalogCardWidth * 0.74;
     }
 
+    protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
+    {
+        if (_textUpdateQueued && _isNavigated) SearchBox_TextChanged(SearchBox);
+        _retainedOffset = ResultsScroll.VerticalOffset;
+        base.OnNavigatingFrom(e);
+    }
+
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         _navigationGeneration++;
         _isNavigated = false;
+        if (_initialized) _visit.Filters = ViewModel.CaptureFilters();
+        _visit.RequestPage = ViewModel.OutsideRequestedPage;
+        _visit.RequestFirstPageCount = ViewModel.OutsideFirstPageCount;
+        _visit.RequestTotalPages = ViewModel.OutsideTotalPages;
         App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>().ProfileChanged -= RequestAuthorityChanged;
         _uiCustomizationService.Changed -= UICustomization_Changed;
         _catalogApi.LibraryCacheInvalidated -= RefreshBoxSetSearch;
         _localizedReads.Invalidated -= MetadataLanguageChanged;
         _searchDebounce?.Stop();
         CancelPeoplePhotos();
-        ViewModel.CancelPendingSearch();
+        ViewModel.CancelPendingSearch(retainingResults: true);
         base.OnNavigatedFrom(e);
     }
 
@@ -1152,7 +1331,7 @@ public sealed partial class SearchPage : Page
         try
         {
             ViewModel.SortField = CatalogSortChoices.Apply(ResultSortCombo, _resultSortChoices,
-                _shownRatingSources, null, ViewModel.SortField);
+                _shownRatingSources, null, ViewModel.SortField, keepSavedEditorSort: !_ratingSourcesKnown);
             // Relevance has no ascending or descending of its own.
             ResultOrderCombo.Visibility = ViewModel.SortsByRelevance ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -1162,10 +1341,16 @@ public sealed partial class SearchPage : Page
     private async Task RefreshRatingSortChoicesAsync(long navigationGeneration)
     {
         var context = _catalogApi.CaptureContext();
-        var shown = await CatalogSortChoices.LoadShownSourcesAsync(_catalogApi);
+        IReadOnlySet<string> shown;
+        try { shown = await _catalogApi.GetShownRatingSourcesAsync(); }
+        catch { return; } // An unavailable capability read cannot rule out a saved sort.
         if (!_isNavigated || navigationGeneration != _navigationGeneration || context != _catalogApi.CaptureContext()) return;
         _shownRatingSources = shown;
+        _ratingSourcesKnown = true;
+        var previous = ViewModel.SortField;
         UpdateResultSortChoices();
+        if (previous != ViewModel.SortField && !string.IsNullOrWhiteSpace(ViewModel.Query))
+            await ViewModel.SearchCommand.ExecuteAsync(null);
     }
 
     private async void ResultSort_Changed(object sender, SelectionChangedEventArgs e)
