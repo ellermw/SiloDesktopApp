@@ -725,6 +725,10 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await Click(Find<Button>(dialog, "TvCollectionAddDone"), reveal: false);
                     await Until(() => OpenDialog(root) == null && Settled(), "the dialog closed");
                     await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), Property(Field(page, "_contents")!, "Heading")), "the keyboard is on the panel's title");
+                    // The title is brought into view by itself, which may take a scroll: that has to have happened before the page is scrolled from here.
+                    var title = (FrameworkElement)Property(Field(page, "_contents")!, "Heading")!;
+                    await Until(() => Bounds(title, Scroll()) is var place && place.Y >= 0 && place.Bottom <= Scroll().ActualHeight, "that title in sight");
+                    await Task.Delay(200);
                     await ScrollToAsync(Card("_contents"), width >= 1024 ? 160 : 24);
                     await CaptureAsync(root, $"admin-tv-collections-added-{width}.png");
                     if (width != 1440) return;
