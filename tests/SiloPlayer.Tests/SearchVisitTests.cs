@@ -13,6 +13,7 @@ public sealed class SearchVisitTests
     {
         var visit = new SearchVisit("heat", "heat");
         Assert.True(visit.Shows(new("heat", " heat ")));
+        Assert.False(visit.Shows(new("heat", "heat") { FromQuickSearch = true }));
         visit.Query = "bar ";
         Assert.False(visit.Shows(new("heat", "heat")));
         Assert.True(visit.Shows(new("bar", "bar")));

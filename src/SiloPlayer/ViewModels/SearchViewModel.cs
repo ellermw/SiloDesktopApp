@@ -583,12 +583,13 @@ public partial class SearchViewModel : ObservableObject
         _ = SetOutsidePageAsync(1);
     }
 
-    public void CancelPendingSearch()
+    public void CancelPendingSearch(bool retainingResults = false)
     {
         _boxSetSearchActive = false;
         BoxSets.Suspend();
         var previousActions = _externalActionsCts; _externalActionsCts = new(); previousActions.Cancel(); previousActions.Dispose(); _externalPending.Clear();
-        OutsideWatchlistTitlesSupported = false;
+        if (!retainingResults || OutsideDiscoveryOwner is not { } current || !_requestsApi.IsCurrentDiscoveryOwner(current))
+            OutsideWatchlistTitlesSupported = false;
         Interlocked.Exchange(ref _peopleRetryCts, null)?.Cancel();
         IsPeopleLoading = false; SetLocalizedMessage(nameof(PeopleError), () => null, value => PeopleError = value);
         _queryGeneration++;
@@ -801,6 +802,8 @@ public partial class SearchViewModel : ObservableObject
         if (type == null || string.IsNullOrWhiteSpace(Query)) return;
         // A query shorter than two characters never searches TMDB (official useRequestSearch).
         if (Query.Trim().Length < 2) { OutsideSettled = true; return; }
+        // A restored page owns discovery even when the typing delay has not expired.
+        _outsideSearchStarted = true;
         var owner = new CancellationTokenSource();
         Interlocked.Exchange(ref _outsideCts, owner)?.Cancel();
         var query = Query.Trim(); var key = BuildSearchKey(query); var generation = _queryGeneration;

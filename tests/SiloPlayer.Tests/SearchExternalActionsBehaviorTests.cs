@@ -29,6 +29,9 @@ public sealed class SearchExternalActionsBehaviorTests
         Assert.False(vm.OutsideWatchlistTitlesSupported);
         await vm.SetOutsidePageAsync(1);
         Assert.True(vm.OutsideWatchlistTitlesSupported);
+        vm.CancelPendingSearch(retainingResults: true);
+        await vm.RefreshRetainedOutsideAsync();
+        Assert.True(vm.OutsideWatchlistTitlesSupported);
         var title = Assert.Single(vm.OutsideLibraryResults);
         await vm.ToggleOutsideWatchlistAsync(title);
         Assert.Equal("DELETE /api/v2/watchlist/titles/series/7", Assert.Single(wire.BookmarkWrites));

@@ -102,7 +102,8 @@ internal static class BrowseQuickInteractionsNativeFixture
                 var (enterDialog, enterClosed) = await Open("Alpha");
                 ((TextBox)enterDialog.FindName("SearchBox")).Focus(FocusState.Programmatic);
                 SendKey(0x0D); await enterClosed;
-                if (routes.Count != 1 || routes[0].Type != typeof(SearchPage) || routes[0].Parameter as string != "Alpha")
+                if (routes.Count != 1 || routes[0].Type != typeof(SearchPage) ||
+                    routes[0].Parameter is not SiloPlayer.Core.Services.SearchVisit { Query: "Alpha", FromQuickSearch: true })
                     throw new InvalidOperationException("Unselected owned Enter must open the full search with the original query.");
                 var (escapeDialog, escapeClosed) = await Open("Alpha");
                 ((TextBox)escapeDialog.FindName("SearchBox")).Focus(FocusState.Programmatic);

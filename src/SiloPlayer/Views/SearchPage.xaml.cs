@@ -95,6 +95,7 @@ public sealed partial class SearchPage : Page
 
         ViewModel.Results.CollectionChanged += (_, _) =>
         {
+            if (ViewModel.Results.Count == 0) _lastAutoFillCount = -1;
             DispatcherQueue.TryEnqueue(UpdateResultsState);
         };
 
@@ -271,7 +272,13 @@ public sealed partial class SearchPage : Page
         }
         // Read now: the viewer may have typed while the saved scope loaded.
         if (!string.IsNullOrWhiteSpace(visit.Query))
-            await OpenQueryAsync(visit.Query, generation, visit.Filters == null ? visit.MediaScope : null);
+        {
+            var query = visit.Query;
+            await OpenQueryAsync(query, generation, visit.Filters == null ? visit.MediaScope : null);
+            if (_isNavigated && generation == _navigationGeneration && visit.View == SearchView.Requests &&
+                visit.RequestPage > 1 && query.Trim() == ViewModel.Query.Trim())
+                await ViewModel.SetOutsidePageAsync(visit.RequestPage);
+        }
     }
 
     /// <summary>Shows filters that were set by the search itself rather than picked in the toolbar.</summary>
@@ -516,15 +523,19 @@ public sealed partial class SearchPage : Page
         QueueLibraryFill();
     }
 
+    private bool _fillQueued;
+    private int _lastAutoFillCount = -1;
+
     private void QueueLibraryFill()
     {
-        if (_shownView == SearchView.Library && ViewModel.LibraryHasMore)
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FillLibraryView);
+        if (!_fillQueued && _shownView == SearchView.Library && ViewModel.LibraryHasMore)
+            _fillQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FillLibraryView);
     }
 
     // Scrolling reads the next titles, so a window tall enough to show all of the loaded ones would never get any more.
     private async void FillLibraryView()
     {
+        _fillQueued = false;
         if (!_isNavigated || ResultsState.Visibility != Visibility.Visible) return;
         // The list may not have taken its new size yet; an old, shorter one would read on for nothing.
         ResultsScroll.UpdateLayout();
@@ -532,6 +543,10 @@ public sealed partial class SearchPage : Page
                 ViewModel.Results.Count, ResultsScroll.ViewportHeight, ResultsScroll.ScrollableHeight))
         {
             var shown = ViewModel.Results.Count;
+            // The progress ring itself changes the content height. A duplicate page
+            // must not start another automatic read at the very same row count.
+            if (shown == _lastAutoFillCount) return;
+            _lastAutoFillCount = shown;
             await ViewModel.LoadMoreAsync();
             // Titles the page already has add nothing to scroll; do not keep asking for them.
             if (ViewModel.Results.Count > shown) QueueLibraryFill();
@@ -1124,13 +1139,14 @@ public sealed partial class SearchPage : Page
         _navigationGeneration++;
         _isNavigated = false;
         if (_initialized) _visit.Filters = ViewModel.CaptureFilters();
+        _visit.RequestPage = ViewModel.OutsideRequestedPage;
         App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>().ProfileChanged -= RequestAuthorityChanged;
         _uiCustomizationService.Changed -= UICustomization_Changed;
         _catalogApi.LibraryCacheInvalidated -= RefreshBoxSetSearch;
         _localizedReads.Invalidated -= MetadataLanguageChanged;
         _searchDebounce?.Stop();
         CancelPeoplePhotos();
-        ViewModel.CancelPendingSearch();
+        ViewModel.CancelPendingSearch(retainingResults: true);
         base.OnNavigatedFrom(e);
     }
 

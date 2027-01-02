@@ -21,11 +21,13 @@ public sealed class SearchVisit(object? route, string? query, string? mediaScope
     /// <summary>The text in the search box now.</summary>
     public string Query { get; set; } = query?.Trim() ?? "";
     public SearchResultsView View { get; set; }
+    public int RequestPage { get; set; } = 1;
+    public bool FromQuickSearch { get; init; }
     /// <summary>Recorded when the page is left; null for a search that has not been left yet.</summary>
     public SearchFilterState? Filters { get; set; }
 
     /// <summary>Whether a request for this search is already on screen. Opening Search with no query asks for the empty page.</summary>
     public bool Shows(SearchVisit requested) =>
-        string.Equals(Query.Trim(), requested.Query.Trim(), StringComparison.Ordinal)
+        !requested.FromQuickSearch && string.Equals(Query.Trim(), requested.Query.Trim(), StringComparison.Ordinal)
         && MediaScope == requested.MediaScope && LibraryId == requested.LibraryId;
 }

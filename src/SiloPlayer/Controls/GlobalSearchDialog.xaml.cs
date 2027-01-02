@@ -679,7 +679,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             Content = surface,
         };
         AutomationProperties.SetName(row,
-            $"Open {shown}, {string.Join(", ", subtitle)}");
+            $"{AppStrings.Get("web.collections.editorHeader.open")} {shown}, {string.Join(", ", subtitle)}");
         var callbackOwner = _searchCts; var callbackQuery = _renderedQuery;
         row.Click += (_, _) => { if (callbackOwner != null && IsCurrentSearchOwner(callbackOwner, callbackQuery)) PickResultByKey((item.Type == "person" ? "person:" : "catalog:") + item.ContentId); };
         row.PointerMoved += (_, _) => SelectResultByPointer((item.Type == "person" ? "person:" : "catalog:") + item.ContentId);
@@ -774,7 +774,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             Tag = index,
         };
         AutomationProperties.SetName(row,
-            $"Open request details for {item.Title}, {string.Join(", ", metadata)}");
+            $"{AppStrings.Get("web.collections.editorHeader.open")} {item.Title}, {string.Join(", ", metadata)}");
         var callbackOwner = _searchCts; var callbackQuery = _renderedQuery;
         row.Click += (_, _) => { if (callbackOwner != null && IsCurrentSearchOwner(callbackOwner, callbackQuery)) PickResultByKey($"request:{item.MediaType}:{item.TmdbId}"); };
         row.PointerMoved += (_, _) => SelectResultByPointer($"request:{item.MediaType}:{item.TmdbId}");
@@ -907,7 +907,8 @@ public sealed partial class GlobalSearchDialog : ContentDialog
                     // No selection: navigate to full search page with query.
                     this.Hide();
                     var nav = App.Services.GetRequiredService<NavigationService>();
-                    nav.Navigate(typeof(SearchPage), SearchBox.Text.Trim());
+                    var query = SearchBox.Text.Trim();
+                    nav.Navigate(typeof(SearchPage), new SearchVisit(query, query) { FromQuickSearch = true });
                 }
                 e.Handled = true;
                 break;
