@@ -172,17 +172,29 @@ public sealed partial class AdminIntegrationsPage
             if (controller.State.Error != null) return;
         }
     }
-    private (IReadOnlyDictionary<string, string> Values, string? Account)? _textCheck;
+    private sealed record ModelCheck(IReadOnlyDictionary<string, string> Values, bool UsesTextAccount, string? Account);
+
+    private ModelCheck? _modelCheck;
+
+    private bool IsCurrent(ModelCheck check) =>
+        (!check.UsesTextAccount || check.Account == TextAccountId) &&
+        check.Values.All(pair => Value(pair.Key) == pair.Value);
+
     private string? TextAccountId => Value("ai.auth_mode") == "chatgpt" ? _connection?.ActiveClientId : null;
     private async Task CheckModelAsync(string kind, IReadOnlyList<string> keys) => await RunCommandAsync(async lease =>
     {
         var state = _controller!.State;
         var values = keys.ToDictionary(key => key, key => Value(key));
-        var account = TextAccountId;
+        var check = kind switch
+        {
+            "ai_chat" => new ModelCheck(values, UsesTextAccount: true, TextAccountId),
+            "ai_transcription" => new ModelCheck(values, UsesTextAccount: false, Account: null),
+            _ => null,
+        };
         var result = await _api.CheckModelAsync(lease, kind, values, state.DirtyKeys.Where(keys.Contains).ToArray());
-        if (!_active || !lease.IsCurrent) return;
+        if (!_active || !lease.IsCurrent || (check != null && !IsCurrent(check))) return;
         UpdateDomainStatus((result.Success ? "Connection succeeded. " : "Connection failed. ") + result.Message);
-        if (kind == "ai_chat") _textCheck = (values, account);
+        _modelCheck = check;
     });
 
     private bool FeatureReady(string key) => key switch
