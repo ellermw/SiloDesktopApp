@@ -21,7 +21,16 @@ public sealed partial class PersonDetailPage
     private static double MissingCaptionHeight => Math.Ceiling(76 * (App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1));
 
     private PersonMissingTitlesSession? _missing;
-    private RequestFeatureStatus _missingFeatures = new();
+    private readonly RequestsApi? _missingRequests = App.Services.GetService<RequestsApi>();
+    private RequestDiscoveryOwner _missingOwner;
+    private CancellationTokenSource? _missingReads;
+    private bool _discoveryRevoked;
+    private RequestFeatureStatus? _missingFeatures;
+    private bool _missingStatusFailed;
+    private bool _maskMissingTitles;
+    private bool _missingFootQueued;
+    private int _featureRead;
+    private readonly HashSet<(RequestDiscoveryOwner Owner, string Type, int Id, bool Bookmark)> _pendingMissingWrites = [];
     private bool _showsMissing;
     private bool _missingOnScreen;
     // The latest answer for this visit; null until one is known. Anything but true hides the switch.
@@ -32,6 +41,72 @@ public sealed partial class PersonDetailPage
 
     private bool PersonLinked => !string.IsNullOrWhiteSpace(ViewModel.Person?.TmdbId);
     private bool ShowsMissingList => _showsMissing && _canListMissing == true && PersonLinked;
+    private bool HasMissingDiscovery => _missingRequests?.IsCurrentDiscoveryOwner(_missingOwner) != false;
+
+    private void ObserveMissingAuthority()
+    {
+        _missingReads = new();
+        _discoveryRevoked = false;
+        if (_missingRequests == null) return;
+        _missingOwner = _missingRequests.CaptureDiscoveryOwner();
+        _missingRequests.StatusChanged += MissingAuthorityChanged;
+        App.Services.GetRequiredService<AuthService>().ProfileChanged += MissingAuthorityChanged;
+    }
+
+    private void StopObservingMissingAuthority()
+    {
+        if (_missingRequests != null)
+        {
+            _missingRequests.StatusChanged -= MissingAuthorityChanged;
+            App.Services.GetRequiredService<AuthService>().ProfileChanged -= MissingAuthorityChanged;
+        }
+        CancelMissingReads();
+    }
+
+    private void CancelMissingReads()
+    {
+        _missingReads?.Cancel();
+        _missingReads?.Dispose();
+        _missingReads = null;
+    }
+
+    private void MissingAuthorityChanged()
+    {
+        var visit = _visit;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isActive || visit != _visit || _missingRequests == null) return;
+            if (!HasMissingDiscovery) ApplyFilmographyView();
+            if (!_missingRequests.DiscoveryAllowed) return;
+            if (_discoveryRevoked)
+            {
+                // An access change may restore this profile, but never transfer a kept view to another viewer.
+                var owner = _missingRequests.CaptureDiscoveryOwner();
+                if (owner.Identity != _missingOwner.Identity) return;
+                _missingOwner = owner;
+                _discoveryRevoked = false;
+                _ = ReadMissingCapabilityAsync(visit);
+            }
+            else if (ShowsMissingList) _ = ReadMissingFeaturesAsync(_missingRequests, retained: true);
+        });
+    }
+
+    private void RetireMissingTitles()
+    {
+        // Rotate the page's generation too: an invalidated shared capability flight can still answer its callers.
+        CancelMissingReads();
+        _missingReads = new();
+        _canListMissing = _showsMissing = false;
+        if (_entry is { } entry) entry.ShowsMissing = false;
+        _missingFeatures = null;
+        _missingStatusFailed = _maskMissingTitles = false;
+        if (_missing?.Key != null) _missing.Reset();
+        if (App.Services.GetService<PeopleApi>() is { } people)
+        {
+            people.MissingTitles.Clear();
+            if (_discoveryRevoked) people.InvalidateMissingTitlesCapability();
+        }
+    }
 
     // A new entry starts on the library; the same history entry mounted again (an access reread) keeps its view.
     private void StartMissingTitles(int visit)
@@ -46,20 +121,28 @@ public sealed partial class PersonDetailPage
 
     private async Task ReadMissingCapabilityAsync(int visit)
     {
-        if (App.Services.GetService<PeopleApi>() is not { } people) return;
+        if (_missingReads == null || App.Services.GetService<PeopleApi>() is not { } people) return;
+        if (_discoveryRevoked)
+        {
+            // A previously disabled status may itself have expired while away.
+            if (_missingRequests is { ProfileRequestsAllowed: true, DiscoveryAllowed: false })
+                await ReadMissingFeaturesAsync(_missingRequests);
+            return;
+        }
+        var ct = _missingReads.Token;
+        var owner = people.CaptureMissingTitlesOwner();
         bool can;
-        try { can = await people.CanListMissingTitlesAsync(); }
+        try { can = await people.CanListMissingTitlesAsync(ct); }
         catch (OperationCanceledException) { return; }
-        if (!_isActive || visit != _visit) return;
+        if (!_isActive || visit != _visit || ct.IsCancellationRequested || !people.IsCurrentMissingTitlesOwner(owner)) return;
         _canListMissing = can;
-        // Requests turned off send the viewer back to the library, and turning them on again does not reopen the list.
-        if (!can && _showsMissing) SetFilmographyView(missing: false);
-        else ApplyFilmographyView();
+        if (!can) RetireMissingTitles();
+        ApplyFilmographyView();
     }
 
     private void FilmographyView_Click(object sender, RoutedEventArgs e)
     {
-        if (_isActive) SetFilmographyView(ReferenceEquals(sender, MissingViewButton));
+        if (_isActive && _canListMissing == true) SetFilmographyView(ReferenceEquals(sender, MissingViewButton));
     }
 
     private void SetFilmographyView(bool missing)
@@ -72,6 +155,11 @@ public sealed partial class PersonDetailPage
     // Swaps the shown list in place, and reads the shown one when it became visible or its person or filter changed.
     private void ApplyFilmographyView()
     {
+        if (!_discoveryRevoked && !HasMissingDiscovery)
+        {
+            _discoveryRevoked = true;
+            RetireMissingTitles();
+        }
         UpdateViewSwitch();
         var missing = ShowsMissingList;
         // A history entry left on the other list and mounted again waits for the answer rather than showing the library first.
@@ -122,7 +210,7 @@ public sealed partial class PersonDetailPage
     private async Task ShowMissingTitlesAsync(PersonMissingKey key)
     {
         if (App.Services.GetService<PeopleApi>() is not { } people) return;
-        var requests = App.Services.GetService<RequestsApi>();
+        var requests = _missingRequests;
         if (_missing == null)
         {
             var session = _missing = new PersonMissingTitlesSession(people, () => requests?.StatusRevision ?? 0);
@@ -130,21 +218,53 @@ public sealed partial class PersonDetailPage
             session.Refused += MissingTitles_Refused;
             MissingRepeater.ItemsSource = session.Slots;
         }
-        var features = requests == null ? Task.CompletedTask : ReadMissingFeaturesAsync(requests);
+        var retained = _missing.Key == key || people.MissingTitles.Find(people.CaptureMissingTitlesOwner(), key) != null;
+        var features = requests == null ? Task.CompletedTask : ReadMissingFeaturesAsync(requests, retained);
+        if (!ShowsMissingList || !HasMissingDiscovery) return;
         await Task.WhenAll(_missing.ShowAsync(key), features);
+        QueueMissingFootCheck();
     }
 
     // What the cards may offer: the watchlist bookmark, and whether requests are open to this viewer.
-    private async Task ReadMissingFeaturesAsync(RequestsApi requests)
+    private async Task ReadMissingFeaturesAsync(RequestsApi requests, bool retained = false)
     {
-        var visit = _visit;
-        RequestFeatureStatus features;
-        try { features = await requests.GetStatusAsync(); }
-        catch (Exception) { return; }
-        if (!_isActive || visit != _visit) return;
-        var changed = features.WatchlistTitlesSupported != _missingFeatures.WatchlistTitlesSupported;
+        if (_missingReads == null) return;
+        var ct = _missingReads.Token;
+        var read = ++_featureRead;
+        var status = requests.GetStatusAsync(ct);
+        if (!status.IsCompleted)
+        {
+            // Withhold cached cards, not their rows: collapsing the list clamps the scroll offset on Back.
+            _maskMissingTitles = retained;
+            _missingFeatures = null;
+            _missingStatusFailed = false;
+            UpdateMissingNotice();
+            RebuildMissingCards();
+        }
+        RequestFeatureStatus? features;
+        try { features = await status; }
+        catch (Exception) { features = null; }
+        if (ct.IsCancellationRequested || read != _featureRead) return;
+        if (!HasMissingDiscovery) { ApplyFilmographyView(); return; }
+        var changed = _maskMissingTitles || features?.RequestsEnabled != _missingFeatures?.RequestsEnabled
+            || features?.Allowed != _missingFeatures?.Allowed
+            || features?.WatchlistTitlesSupported != _missingFeatures?.WatchlistTitlesSupported;
+        _maskMissingTitles = false;
+        _missingStatusFailed = features == null;
         _missingFeatures = features;
+        UpdateMissingNotice();
         if (changed) RebuildMissingCards();
+        QueueMissingFootCheck();
+    }
+
+    private void UpdateMissingNotice()
+    {
+        var show = (_missingStatusFailed || _missingFeatures?.Allowed == false)
+            && _missing?.Slots.OfType<PersonMissingTitle>().Any() == true;
+        MissingStatusText.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show) MediaItemCardActions.BindText(MissingStatusText, "Text", element => element.Text = _missingStatusFailed
+            ? AppStrings.Get("web.person.missingRequestStatusFailed", fallback: "Can't check whether requests are on, so these titles can't be requested right now.")
+            : AppStrings.Get("web.person.missingRequestsOff"));
     }
 
     private void MissingTitles_Changed()
@@ -158,18 +278,27 @@ public sealed partial class PersonDetailPage
                 ? AppStrings.Get("web.person.missingEmpty", fallback: "No titles to show outside the library.")
                 : AppStrings.Get("web.person.missingUnlinked", fallback: "This person isn't linked to TMDB, so titles outside the library can't be listed."));
         MissingEmptyText.Visibility = session.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+        UpdateMissingNotice();
+        QueueMissingFootCheck();
+    }
+
+    private void QueueMissingFootCheck()
+    {
         // A grid that does not reach past the fold has its foot in view: the next page follows once it is laid out.
-        if (session.HasMore && !session.IsLoadingMore && !session.IsRefreshing && session.MoreError == null)
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                if (!_isActive || !ShowsMissingList || !ContentScroll.IsLoaded) return;
-                ContentScroll.UpdateLayout();
-                ReadMissingFootInReach();
-            });
+        if (_missingFootQueued || !_isActive || !ShowsMissingList || _maskMissingTitles
+            || _missing is not { HasMore: true, IsLoadingMore: false, IsRefreshing: false, MoreError: null }) return;
+        _missingFootQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _missingFootQueued = false;
+            if (!_isActive || !ShowsMissingList || !ContentScroll.IsLoaded) return;
+            ContentScroll.UpdateLayout();
+            ReadMissingFootInReach();
+        });
     }
 
     private void ReadMissingFootInReach()
     {
+        if (_maskMissingTitles || !HasMissingDiscovery) return;
         if (_missing is not { HasMore: true, MoreError: null } session || ContentScroll.ViewportHeight <= 0) return;
         if (ContentScroll.ExtentHeight - (ContentScroll.VerticalOffset + ContentScroll.ViewportHeight) < 600)
             _ = session.LoadMoreAsync();
@@ -178,12 +307,13 @@ public sealed partial class PersonDetailPage
     // Requests went off while the list was open: back to the library, with no error, and read what is allowed again.
     private void MissingTitles_Refused()
     {
-        if (App.Services.GetService<RequestsApi>() is { } requests)
+        RetireMissingTitles();
+        ApplyFilmographyView();
+        if (_missingRequests is { } requests)
         {
             requests.InvalidateStatus();
             _ = ReadMissingFeaturesAsync(requests);
         }
-        SetFilmographyView(missing: false);
         _ = ReadMissingCapabilityAsync(_visit);
     }
 
@@ -203,27 +333,34 @@ public sealed partial class PersonDetailPage
         if (args.Element is ContentControl host) host.Content = null;
     }
 
-    private void RebuildMissingCards()
+    private void RebuildMissingCards(PersonMissingTitle? changed = null)
     {
         if (_missing is not { } session) return;
         for (var index = 0; index < session.Slots.Count; index++)
+        {
+            if (changed != null && (session.Slots[index] is not PersonMissingTitle item
+                || item.MediaType != changed.MediaType || item.TmdbId != changed.TmdbId)) continue;
             if (MissingRepeater.TryGetElement(index) is ContentControl host) SetMissingCard(host, session.Slots[index]);
+        }
     }
 
     private void SetMissingCard(ContentControl host, object slot)
     {
         var width = Math.Floor(_filmographyCardWidth);
-        host.Content = slot is PersonMissingTitle title ? BuildMissingCard(title, width) : BuildMissingPlaceholder(width);
+        host.Content = !_maskMissingTitles && slot is PersonMissingTitle title ? BuildMissingCard(title, width) : BuildMissingPlaceholder(width);
     }
 
     private FrameworkElement BuildMissingCard(PersonMissingTitle title, double width)
     {
-        var requests = App.Services.GetService<RequestsApi>();
+        bool Pending(bool bookmark) => _pendingMissingWrites.Contains((_missingOwner, title.MediaType, title.TmdbId, bookmark));
         return ExternalTitleCard.Build(title, width,
-            request: requests == null ? null : () => RequestMissingTitleAsync(requests, title),
-            watchlist: requests != null && _missingFeatures.WatchlistTitlesSupported ? () => ToggleMissingWatchlistAsync(requests, title) : null,
+            request: CanSubmitMissing && !Pending(false) ? () => WriteMissingTitleAsync(title, bookmark: false) : null,
+            watchlist: _missingFeatures?.WatchlistTitlesSupported == true && !Pending(true) ? () => WriteMissingTitleAsync(title, bookmark: true) : null,
             detailLine: title.RolesText);
     }
+
+    private bool CanSubmitMissing => _missingFeatures is { RequestsEnabled: true, Allowed: not false }
+        && _missingRequests?.SubmissionAllowed == true;
 
     // A card's own size and places: its poster, then a bar on the title line and one on the type line.
     private static FrameworkElement BuildMissingPlaceholder(double width)
@@ -236,26 +373,54 @@ public sealed partial class PersonDetailPage
         return card;
     }
 
-    private async Task RequestMissingTitleAsync(RequestsApi requests, PersonMissingTitle title)
+    private async Task WriteMissingTitleAsync(PersonMissingTitle title, bool bookmark)
     {
         static string? Given(string value) => string.IsNullOrEmpty(value) ? null : value;
-        await requests.CreateAsync(new CreateMediaRequestInput
+        if (!_isActive || !ShowsMissingList || !HasMissingDiscovery || _missingRequests is not { } requests
+            || _missing?.Slots.Contains(title) != true || (bookmark ? _missingFeatures?.WatchlistTitlesSupported != true
+                : !CanSubmitMissing || !title.Request.Requestable)) return;
+        var owner = _missingOwner;
+        var write = (owner, title.MediaType, title.TmdbId, bookmark);
+        if (!_pendingMissingWrites.Add(write)) return;
+        try
         {
-            MediaType = title.MediaType, TmdbId = title.TmdbId, Title = title.Title, Year = title.Year is > 0 ? title.Year : null,
-            Overview = Given(title.Overview), PosterPath = Given(title.PosterPath), BackdropPath = Given(title.BackdropPath),
-        });
-        App.Services.GetService<ToastService>()?.Success(AppStrings.Get("web.common.requests.toast.submitted", fallback: "Request submitted"));
-        // The card stays "Sending" until the reread list shows its status.
-        if (_missing is { } session && _isActive) await session.RefreshAsync();
-    }
+            if (bookmark)
+            {
+                var target = title.InWatchlist != true;
+                if (target) await requests.AddWatchlistTitleAsync(title.MediaType, title.TmdbId);
+                else await requests.RemoveWatchlistTitleAsync(title.MediaType, title.TmdbId);
+                if (!requests.IsCurrentDiscoveryOwner(owner)) return;
+                ApplyConfirmed(item => item.InWatchlist = target);
+                App.Services.GetService<WatchlistViewModel>()?.InvalidateExternalTitles();
+            }
+            else
+            {
+                var result = await requests.CreateAsync(new CreateMediaRequestInput
+                {
+                    MediaType = title.MediaType, TmdbId = title.TmdbId, Title = title.Title, Year = title.Year is > 0 ? title.Year : null,
+                    Overview = Given(title.Overview), PosterPath = Given(title.PosterPath), BackdropPath = Given(title.BackdropPath),
+                });
+                if (!requests.IsCurrentDiscoveryOwner(owner)) return;
+                ApplyConfirmed(item => item.Request = new RequestState
+                {
+                    RequestId = result.Id, Status = result.Status, State = result.State, RequestedByViewer = true, Requestable = false,
+                });
+                App.Services.GetService<ToastService>()?.Success(AppStrings.Get("web.common.requests.toast.submitted", fallback: "Request submitted"));
+            }
+        }
+        finally
+        {
+            _pendingMissingWrites.Remove(write);
+            if (_missingOwner == owner && HasMissingDiscovery) RebuildMissingCards(title);
+        }
+        if (_isActive && _missingOwner == owner && _missing is { } session) await session.RefreshAsync();
 
-    private async Task ToggleMissingWatchlistAsync(RequestsApi requests, PersonMissingTitle title)
-    {
-        if (title.InWatchlist == true) await requests.RemoveWatchlistTitleAsync(title.MediaType, title.TmdbId);
-        else await requests.AddWatchlistTitleAsync(title.MediaType, title.TmdbId);
-        title.InWatchlist = title.InWatchlist != true;
-        App.Services.GetService<WatchlistViewModel>()?.InvalidateExternalTitles();
-        if (_missing is { } session && _isActive) _ = session.RefreshAsync();
+        // The reread is best effort. Commit the write to the title and any other loaded filter first.
+        void ApplyConfirmed(Action<PersonMissingTitle> update)
+        {
+            update(title);
+            App.Services.GetService<PeopleApi>()?.MissingTitles.UpdateTitle(owner, title, update);
+        }
     }
 
     private void ApplyMissingLayout(int columns, double gap, bool resized)
@@ -266,5 +431,6 @@ public sealed partial class PersonDetailPage
         MissingGridLayout.MinItemWidth = width;
         MissingGridLayout.MinItemHeight = width * 1.5 + MissingCaptionHeight;
         if (resized) RebuildMissingCards();
+        QueueMissingFootCheck();
     }
 }

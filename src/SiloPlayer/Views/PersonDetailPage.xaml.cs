@@ -83,6 +83,8 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         // scrolls within 600px of the bottom. Matches webui IntersectionObserver
         // pattern, adapted for WinUI's ScrollViewer.
         ContentScroll.ViewChanged += ContentScroll_ViewChanged;
+        ContentScroll.SizeChanged += (_, _) => QueueMissingFootCheck();
+        ContentScroll.Loaded += (_, _) => QueueMissingFootCheck();
         PersonContentShell.SizeChanged += (_, _) => PlaceFilmographyNotice();
 
         // Sync the "Loading more…" indicator to IsLoadingMoreFilmography.
@@ -129,6 +131,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         var context = _apiClient.CaptureContext();
         ViewModel.ActingAdmin = AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>());
         _uiCustomizationService.Changed += UICustomization_Changed;
+        ObserveMissingAuthority();
         if (!_keptForBackAttached) { _keptForBackAttached = true; KeptForBack.Attach(this); }
 
         // B33: PersonDetailPage now accepts a string ID; supports non-numeric
@@ -224,6 +227,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         // A page left before its first read finished is not handed back half-loaded.
         if (ViewModel.IsLoading || ViewModel.IsLoadingFilmography) _kept.Forget();
         ViewModel.Cancel();
+        StopObservingMissingAuthority();
         _missing?.Cancel();
         _uiCustomizationService.Changed -= UICustomization_Changed;
         base.OnNavigatedFrom(e);

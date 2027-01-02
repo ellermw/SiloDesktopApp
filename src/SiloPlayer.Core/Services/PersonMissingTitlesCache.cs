@@ -17,6 +17,8 @@ public sealed class PersonMissingList
     public long UsedAt { get; set; }
     /// <summary>The request status revision the pages were read under: a later request makes them stale.</summary>
     public long RequestRevision { get; set; }
+    // A rejected chain stays blocked even if another filter is shown before recovery succeeds.
+    internal Exception? RejectedCursor { get; set; }
 }
 
 /// <summary>
@@ -53,6 +55,17 @@ public sealed class PersonMissingTitlesCache(TimeProvider clock)
             Prune(owner);
             list.UsedAt = Now;
             _lists[(owner, key)] = list;
+        }
+    }
+
+    public void UpdateTitle(RequestDiscoveryOwner owner, PersonMissingTitle title, Action<PersonMissingTitle> update)
+    {
+        lock (_lists)
+        {
+            foreach (var entry in _lists.Where(entry => entry.Key.Owner == owner))
+                foreach (var item in entry.Value.Pages.SelectMany(page => page.Items))
+                    if (!ReferenceEquals(item, title) && item.MediaType == title.MediaType && item.TmdbId == title.TmdbId)
+                        update(item);
         }
     }
 

@@ -228,6 +228,60 @@ public sealed class PersonMissingTitlesTests
     }
 
     [Fact]
+    public async Task FailedCursorRecoveryKeepsRetryOnPageOne()
+    {
+        using var wire = new Wire(); var session = wire.Session();
+        wire.Enqueue(Page([1], "bad"));
+        await session.ShowAsync(All);
+        wire.Fail("invalid_cursor", HttpStatusCode.BadRequest);
+        await session.LoadMoreAsync();
+        wire.Fail("dependency_unavailable", HttpStatusCode.BadRequest);
+        await session.RetryAsync();
+        Assert.NotNull(session.MoreError);
+        Assert.Equal([1], Ids(session));
+        var reads = wire.Paths.Count;
+        await session.LoadMoreAsync();
+        Assert.Equal(reads, wire.Paths.Count);
+        wire.Hold = true;
+        wire.Enqueue(Page([3], null));
+        var retry = session.RetryAsync();
+        Assert.True(session.IsRefreshing);
+        session.Cancel();
+        await retry;
+        Assert.NotNull(session.MoreError);
+        wire.Hold = false;
+        wire.Enqueue(Page([2], null));
+        await session.RetryAsync();
+        Assert.DoesNotContain("cursor=", wire.Paths[^1]);
+        Assert.Null(session.MoreError);
+        Assert.Equal([2], Ids(session));
+    }
+
+    [Theory]
+    [InlineData("[]", "")]
+    [InlineData("[{\"tmdb_id\":7}]", ",\"next_cursor\":\"\"")]
+    public async Task MissingContinuationNeverCommits(string items, string cursor)
+    {
+        using var wire = new Wire(); var session = wire.Session();
+        var malformed = "{\"tmdb_linked\":true,\"items\":" + items + ",\"page\":{\"has_more\":true" + cursor + "}}";
+        wire.Enqueue(malformed);
+        await session.ShowAsync(All);
+        Assert.NotNull(session.Error);
+        Assert.False(session.IsEmpty);
+        Assert.Empty(session.Slots);
+        wire.Enqueue(Page([1], "c1"));
+        await session.RetryAsync();
+        wire.Enqueue(malformed);
+        await session.LoadMoreAsync();
+        Assert.NotNull(session.MoreError);
+        Assert.Equal([1], Ids(session));
+        wire.Enqueue(Page([2], null));
+        await session.RetryAsync();
+        Assert.EndsWith("?cursor=c1", wire.Paths[^1]);
+        Assert.Equal([1, 2], Ids(session));
+    }
+
+    [Fact]
     public async Task RepeatedCursorStopsWithAnError()
     {
         using var wire = new Wire(); var session = wire.Session();
@@ -312,6 +366,33 @@ public sealed class PersonMissingTitlesTests
     }
 
     [Fact]
+    public async Task RefreshRetainsRequestPayloadChangesEvenWhenThePosterIsIdentical()
+    {
+        using var wire = new Wire(); var session = wire.Session();
+        wire.Enqueue(Page([1], null));
+        await session.ShowAsync(All);
+        wire.Enqueue(Page([1], null, overview: "Corrected", backdrop: "/new.jpg"));
+        await session.RefreshAsync();
+        var item = Assert.IsType<PersonMissingTitle>(Assert.Single(session.Slots));
+        Assert.Equal(("Corrected", "/new.jpg"), (item.Overview, item.BackdropPath));
+    }
+
+    [Fact]
+    public async Task RefreshRemovesAndReordersWithoutMoveNotifications()
+    {
+        using var wire = new Wire(); var session = wire.Session();
+        wire.Enqueue(Page([1, 2, 3, 4], null));
+        await session.ShowAsync(All);
+        var moves = 0;
+        session.Slots.CollectionChanged += (_, args) => { if (args.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Move) moves++; };
+        wire.Enqueue(Page([4, 2, 3], null, status: "pending", statusId: 3));
+        await session.RefreshAsync();
+        Assert.Equal(0, moves);
+        Assert.Equal([4, 2, 3], Ids(session));
+        Assert.Equal("pending", ((PersonMissingTitle)session.Slots[2]).Request.Status);
+    }
+
+    [Fact]
     public async Task LaterRequestMakesTheListStaleAndAFailedRereadKeepsIt()
     {
         using var wire = new Wire(); var session = wire.Session();
@@ -367,14 +448,16 @@ public sealed class PersonMissingTitlesTests
     private static string Capability(string state, bool allowed)
         => $$"""{"state":"{{state}}","allowed":{{(allowed ? "true" : "false")}},"revision":"1"}""";
 
-    private static string Page(int[] ids, string? next, bool linked = true, string status = "")
+    private static string Page(int[] ids, string? next, bool linked = true, string status = "", int? statusId = null,
+        string overview = "", string backdrop = "")
         => JsonSerializer.Serialize(new
         {
             tmdb_linked = linked,
             items = ids.Select(id => new
             {
                 media_type = "movie", tmdb_id = id, title = "Title " + id, availability = "missing",
-                request = new { requestable = true, status },
+                overview, backdrop_path = backdrop,
+                request = new { requestable = true, status = statusId == null || id == statusId ? status : "" },
             }),
             page = new { next_cursor = next ?? "", has_more = next != null },
         });

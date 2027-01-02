@@ -32,7 +32,8 @@ internal static class PersonMissingTitlesNativeFixture
         auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
         auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Fixture", IsPrimary = true });
         var people = new PeopleApi(client); var catalog = new CatalogApi(client); var settings = new SettingsApi(client);
-        var requests = new RequestsApi(client, auth);
+        var clock = new StatusClock();
+        var requests = new RequestsApi(client, auth, clock);
         var localSettings = new SettingsService(Path.Combine(Program.ResultDirectory, "person-missing-settings"));
         using var images = new ImageService(Path.Combine(Program.ResultDirectory, "person-missing-images"));
         var frame = new Frame();
@@ -58,10 +59,10 @@ internal static class PersonMissingTitlesNativeFixture
                 await Until(() => frame.Content is PersonDetailPage page && page.ViewModel.Person?.Id == id && !page.ViewModel.IsLoading && !page.ViewModel.IsLoadingFilmography, "person " + id);
                 await Task.Delay(120); Page().UpdateLayout(); return Page();
             }
-            async Task Resize(int width)
+            async Task Resize(int width, int height = 900)
             {
                 var scale = owner.XamlRoot.RasterizationScale;
-                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(width * scale), (int)Math.Round(900 * scale)));
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
                 await Task.Delay(200);
             }
             Windows.Foundation.Rect Bounds(FrameworkElement element)
@@ -74,6 +75,14 @@ internal static class PersonMissingTitlesNativeFixture
             Border Switch() => Named<Border>("FilmographyViewSwitch");
             ItemsRepeater Repeater() => Named<ItemsRepeater>("MissingRepeater");
             FrameworkElement? Card(int index) => (Repeater().TryGetElement(index) as ContentControl)?.Content as FrameworkElement;
+            bool HasAction(int index, string name) => Card(index) is Grid card && Descendants<Button>(card).Any(button =>
+                button.IsEnabled && AutomationProperties.GetName(button).Contains(name, StringComparison.OrdinalIgnoreCase));
+            bool HasText(int index, string text) => Card(index) is Grid card && Descendants<TextBlock>(card).Any(block => block.Text == text);
+            async Task RefreshStatus()
+            {
+                requests.InvalidateStatus();
+                await requests.GetStatusAsync();
+            }
             int Slots() => (Repeater().ItemsSource as System.Collections.ICollection)?.Count ?? 0;
             string Places(int columns) => string.Join(" | ", new[] { 0, 1, columns, columns + 1 }.Select(index =>
             {
@@ -180,15 +189,41 @@ internal static class PersonMissingTitlesNativeFixture
                 Program.Log($"PASS: person missing titles {width}: reserved switch, skeleton and loaded places, roles, failed page, empty, unlinked and failed first load.");
             }
 
-            // Requesting, the bookmark, the shared filter and Back.
+            // The footer may come into reach without a scroll or a new session publication.
+            await Resize(500, 500);
+            await Open("ada-resize");
+            Show(true);
+            await Until(() => Slots() == FirstTitles && wire.MoreReads("ada-resize") == 0, "rows before enlargement");
             await Resize(1440);
+            await Until(() => Slots() == FirstTitles + 3, "continuation after enlargement");
+            await Open("short");
+            wire.MoreGate = Gate();
+            Show(true);
+            await Until(() => wire.MoreReads("short") == 1, "short list continuation");
+            navigation.Navigate<Page>();
+            await Task.Delay(100);
+            navigation.GoBack();
+            await Until(() => frame.Content is PersonDetailPage && wire.MoreReads("short") == 2, "continuation resumed on Back");
+            Show(false);
+            wire.MoreGate.TrySetResult(); wire.MoreGate = null;
+            await Until(() => Repeater().ItemsSource is IList<object> { Count: 2 } slots && slots[1] is not PersonMissingPlaceholder
+                && Visible("LibraryFilmography"), "second page while hidden");
+            Show(true);
+            await Until(() => HasText(2, "Missing 3") && wire.MoreReads("short") == 3, "third page after switching back");
+
+            // Requesting, the bookmark, the shared filter and Back.
             await Open("ada-actions");
             await Until(() => Switch().Opacity == 1, "switch");
             wire.MoreFails = false;
             Show(true);
             await Until(() => Card(1) is Grid, "titles");
             var second = (FrameworkElement)Card(1)!;
+            wire.WriteGate = Gate();
             Invoke(Button(second, "Request Missing 2"));
+            await Until(() => wire.Requests.Count == 1, "sending");
+            await Resize(1100);
+            Check(Card(1) is Grid && Card(1) != second && !HasAction(1, "Request Missing 2"), "A rebuilt card must not submit twice.");
+            wire.WriteGate.TrySetResult(); wire.WriteGate = null;
             await Until(() => wire.Requests.Count == 1 && Card(1) is { } requested && Descendants<TextBlock>(requested).Any(text => text.Text == "Pending"), "requested");
             using (var body = JsonDocument.Parse(wire.Requests[0]))
             {
@@ -198,8 +233,13 @@ internal static class PersonMissingTitlesNativeFixture
             }
             Check(Slots() >= FirstTitles && Card(2) is Grid, "The other cards must stay.");
             var third = (FrameworkElement)Card(2)!;
+            wire.WriteGate = Gate();
             Invoke(Descendants<Button>(third).Single(button => AutomationProperties.GetName(button).Contains("watchlist", StringComparison.OrdinalIgnoreCase)));
             await Until(() => wire.Watchlisted.Count == 1, "bookmarked");
+            await Resize(1440);
+            Check(Card(2) is Grid && Card(2) != third && !HasAction(2, "watchlist"), "A rebuilt card must not repeat the bookmark write.");
+            wire.WriteGate.TrySetResult(); wire.WriteGate = null;
+            await Until(() => HasAction(2, "Remove") && wire.Watchlisted.Count == 1, "bookmark committed");
             Program.Log("PASS: Request posts the title without empty fields and the card shows its status; the bookmark adds the title to the watchlist.");
 
             var typed = wire.Paths.Count;
@@ -218,14 +258,73 @@ internal static class PersonMissingTitlesNativeFixture
             Check(Visible("LibraryFilmography") && !Visible("MissingFilmography") && Named<ToggleButton>("LibraryViewButton").IsChecked == true, "Another person must start on In library.");
             Program.Log("PASS: the filter applies to the shown view, Back returns on it, and another person starts on In library.");
 
+            Show(true);
+            await Until(() => Card(0) is Grid, "cached titles");
+            await ToEnd();
+            var offset = Named<ScrollViewer>("ContentScroll").VerticalOffset;
+            Check(offset > 0, "The retained list must be scrolled for this check.");
+            listReads = wire.ListReads("ada-other");
+            foreach (var enabled in new[] { true, false })
+            {
+                navigation.Navigate<Page>();
+                await Task.Delay(100);
+                clock.Advance();
+                wire.RequestsEnabled = enabled;
+                wire.StatusGate = Gate();
+                var beforeBack = wire.StatusReads;
+                navigation.GoBack();
+                await Until(() => frame.Content is PersonDetailPage && wire.StatusReads > beforeBack && Card(FirstTitles - 1) is StackPanel, "masked titles on Back");
+                Check(Visible("MissingFilmography") && Descendants<SkeletonBox>(Card(FirstTitles - 1)!).Any(), "The status check must keep loading rows, not cached content or blank space.");
+                wire.StatusGate.TrySetResult(); wire.StatusGate = null;
+                if (enabled)
+                {
+                    await Until(() => Card(FirstTitles - 1) is Grid, "retained rows restored");
+                    Check(Math.Abs(Named<ScrollViewer>("ContentScroll").VerticalOffset - offset) < 2, "A status check must not lose the retained scroll position.");
+                }
+            }
+            await Until(() => Visible("LibraryFilmography") && Switch().Opacity == 0 && Slots() == 0, "disabled on Back");
+            Check(!Visible("MissingFilmography") && wire.ListReads("ada-other") == listReads && people.KnownCanListMissingTitles == null
+                && people.MissingTitles.Find(people.CaptureMissingTitlesOwner(), new("ada-other", "77", null)) == null,
+                "Disabled status must retire the capability and cached lists without a list refusal.");
+            wire.RequestsEnabled = true;
+            wire.Allowed = false;
+            await RefreshStatus();
+            await Until(() => Switch().Opacity == 1 && Visible("LibraryFilmography"), "discovery restored without reopening");
+            Show(true);
+            await Until(() => Visible("MissingStatusText") && HasAction(0, "watchlist"), "account denial");
+            Check(!HasAction(0, "Request Missing 1"), "Account denial must block submission, not discovery.");
+            wire.Allowed = true;
+            await RefreshStatus();
+            await Until(() => HasAction(0, "Request Missing 1") && !Visible("MissingStatusText"), "submission restored");
+            wire.Bookmarks = false;
+            await RefreshStatus();
+            await Until(() => HasAction(0, "Request Missing 1") && !HasAction(0, "watchlist"), "bookmark-only status change");
+            Show(false);
+            wire.StatusFails = true;
+            requests.InvalidateStatus();
+            Show(true);
+            await Until(() => Card(0) is Grid && Visible("MissingStatusText"), "status failure");
+            Check(!HasAction(0, "Request Missing 1") && Named<TextBlock>("MissingStatusText").Text.Contains("Can't check"), "An unreadable status must not offer Request.");
+            wire.StatusFails = false;
+            wire.RequestsEnabled = false;
+            await RefreshStatus();
+            await Until(() => Visible("LibraryFilmography") && Switch().Opacity == 0 && Slots() == 0, "live discovery denial");
+            wire.RequestsEnabled = wire.Bookmarks = true;
+            await RefreshStatus();
+            await Until(() => Switch().Opacity == 1, "requests restored");
+
             // Requests turned off while the list is open.
             Show(true);
             await Until(() => Card(0) is Grid, "titles");
             wire.Refuse = true;
+            wire.CapabilityGate = Gate();
             wire.CapabilityBody = """{"state":"disabled","allowed":false,"revision":"2"}""";
             Invoke(Named<Button>("FilterSeriesButton"));
             await Until(() => Visible("LibraryFilmography") && !Visible("MissingFilmography") && Switch().Opacity == 0, "refused");
             Check(!Visible("FilmographyErrorPanel") && !Switch().IsHitTestVisible, "A refusal must return to the library without an error.");
+            Check(!Named<ToggleButton>("MissingViewButton").IsEnabled, "Revalidation must not leave the refused switch enabled.");
+            wire.CapabilityGate.TrySetResult(); wire.CapabilityGate = null;
+            await Until(() => people.KnownCanListMissingTitles == false, "refusal revalidated");
             Program.Log("PASS: a refused list returns to the library, hides the switch and shows no error.");
 
             // A server without the feature, one that has it turned off, and a person without a TMDB id.
@@ -253,9 +352,60 @@ internal static class PersonMissingTitlesNativeFixture
             await Task.Delay(100);
             Check(Switch().Visibility == Visibility.Collapsed && Visible("LibraryFilmography"), "A person without a TMDB id has no switch.");
             Program.Log("PASS: no switch without the feature or a TMDB id, with no message and one read.");
+
+            wire.Refuse = false;
+            await Open("ada-profile");
+            Show(true);
+            await Until(() => Card(0) is Grid, "profile titles");
+            auth.RefreshSelectedProfile(new() { Id = "fixture", Name = "Fixture", IsPrimary = true, RequestsAllowed = false });
+            await Until(() => Visible("LibraryFilmography") && Switch().Opacity == 0 && Slots() == 0, "profile discovery revoked");
+            auth.RefreshSelectedProfile(new() { Id = "fixture", Name = "Fixture", IsPrimary = true, RequestsAllowed = true });
+            await Until(() => Switch().Opacity == 1 && Visible("LibraryFilmography") && Slots() == 0, "profile discovery restored");
+
+            await Open("ada-capability");
+            wire.MoreGate = Gate();
+            Show(true);
+            await Until(() => wire.MoreReads("ada-capability") == 1, "first continuation before capability change");
+            navigation.Navigate<Page>();
+            await Task.Delay(100);
+            people.InvalidateMissingTitlesCapability();
+            wire.CapabilityGate = Gate();
+            var available = wire.CapabilityBody;
+            wire.CapabilityBody = """{"state":"disabled","allowed":false,"revision":"4"}""";
+            navigation.GoBack();
+            await Until(() => frame.Content is PersonDetailPage && wire.MoreReads("ada-capability") == 2, "continuation while checking capability");
+            wire.CapabilityGate.TrySetResult(); wire.CapabilityGate = null;
+            await Until(() => people.KnownCanListMissingTitles == false && Visible("LibraryFilmography") && Slots() == 0, "negative capability retired the list");
+            wire.MoreGate.TrySetResult(); wire.MoreGate = null;
+            await Task.Delay(100);
+            Check(people.MissingTitles.Find(people.CaptureMissingTitlesOwner(), new("ada-capability", "77", null)) == null,
+                "A continuation must not refill the cache after a negative capability.");
+            people.InvalidateMissingTitlesCapability();
+            wire.CapabilityBody = available;
+
+            await Open("ada-reorder");
+            Show(true);
+            await Until(() => HasAction(2, "Request Missing 3"), "request before removal");
+            Invoke(Button(Card(2)!, "Request Missing 3"));
+            await Until(() => HasText(0, "Missing 2") && HasText(1, "Missing 3") && HasText(1, "Pending"), "realized cards after removal and status change");
+            wire.LibraryMissing = true;
+            Invoke(Named<Button>("FilterMoviesButton"));
+            await Until(() => Page().ViewModel.FilmographyFailed && HasText(0, "Missing 2"), "filtered library 404");
+            Check(Visible("ContentScroll") && Visible("MissingFilmography") && Page().ViewModel.Person?.Id == "ada-reorder", "A hidden library 404 must not remove the person or the shown list.");
+            wire.LibraryMissing = false;
+
+            await Open("ada-confirmed");
+            Show(true);
+            await Until(() => Slots() == FirstTitles + 3 && HasAction(0, "Request Missing 1"), "two pages before request");
+            wire.MoreFails = true;
+            Invoke(Button(Card(0)!, "Request Missing 1"));
+            await Until(() => wire.MoreReads("ada-confirmed") >= 2 && HasText(0, "Pending"), "confirmed request despite failed reread");
+            await Resize(1100);
+            Check(HasText(0, "Pending") && !HasAction(0, "Request Missing 1"), "A failed second-page reread must not undo a confirmed request.");
         }
         finally
         {
+            wire.StatusGate?.TrySetResult(); wire.WriteGate?.TrySetResult();
             wire.CapabilityGate?.TrySetResult(); wire.FirstGate?.TrySetResult(); wire.MoreGate?.TrySetResult();
             if (frame.Content is PersonDetailPage page) page.ViewModel.Cancel();
             frame.Content = null; await Task.Delay(100);
@@ -279,9 +429,20 @@ internal static class PersonMissingTitlesNativeFixture
     private sealed class Services(IServiceProvider fallback, Dictionary<Type, object> overrides, Func<PersonDetailViewModel> person) : IServiceProvider
     { public object? GetService(Type type) => type == typeof(PersonDetailViewModel) ? person() : overrides.TryGetValue(type, out var value) ? value : fallback.GetService(type); }
 
+    private sealed class StatusClock : TimeProvider
+    {
+        private long _now = 1;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _now;
+        public void Advance() => _now += TimeSpan.FromSeconds(31).Ticks;
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
-        internal TaskCompletionSource? CapabilityGate, FirstGate, MoreGate;
+        internal TaskCompletionSource? CapabilityGate, FirstGate, MoreGate, StatusGate, WriteGate;
+        internal int StatusReads;
+        internal bool RequestsEnabled = true, Allowed = true, Bookmarks = true;
+        internal bool StatusFails, LibraryMissing;
         internal HttpStatusCode CapabilityStatus = HttpStatusCode.OK;
         internal string CapabilityBody = """{"state":"available","allowed":true,"revision":"1"}""";
         internal int CapabilityReads;
@@ -304,11 +465,17 @@ internal static class PersonMissingTitlesNativeFixture
                 return Json(CapabilityBody, CapabilityStatus);
             }
             if (path == "/api/v2/requests/status")
-                return Json("""{"requests_enabled":true,"allowed":true,"state":"available","watchlist_titles_supported":true}""");
+            {
+                StatusReads++;
+                if (StatusGate is { } statusGate) await statusGate.Task.WaitAsync(ct);
+                if (StatusFails) return Json("{}", HttpStatusCode.BadRequest);
+                return Json(JsonSerializer.Serialize(new { requests_enabled = RequestsEnabled, allowed = Allowed, state = "available", watchlist_titles_supported = Bookmarks }));
+            }
             if (path == "/api/v2/requests" && request.Method == HttpMethod.Post)
             {
                 var body = await request.Content!.ReadAsStringAsync(ct);
                 Requests.Add(body);
+                if (WriteGate is { } write) await write.Task.WaitAsync(ct);
                 using var sent = JsonDocument.Parse(body);
                 _requested.Add(sent.RootElement.GetProperty("tmdb_id").GetInt32());
                 return Json("""{"id":"request-1","status":"pending"}""");
@@ -316,6 +483,7 @@ internal static class PersonMissingTitlesNativeFixture
             if (path.StartsWith("/api/v2/watchlist/titles/") && request.Method == HttpMethod.Put)
             {
                 Watchlisted.Add(path);
+                if (WriteGate is { } write) await write.Task.WaitAsync(ct);
                 return Json("""{"media_type":"movie","tmdb_id":3}""");
             }
             if (path.EndsWith("/missing-titles"))
@@ -324,12 +492,19 @@ internal static class PersonMissingTitlesNativeFixture
                 var later = request.RequestUri.Query.Contains("cursor=");
                 if (Refuse) return Json("""{"type":"https://silo.dev/problems/capability_disabled","title":"Fixture","status":409}""", HttpStatusCode.Conflict);
                 if (later ? MoreGate is not null : FirstGate is not null) await (later ? MoreGate : FirstGate)!.Task.WaitAsync(ct);
+                if (person == "short")
+                {
+                    var number = !later ? 1 : request.RequestUri.Query.Contains("second") ? 2 : 3;
+                    return Json(JsonSerializer.Serialize(new { tmdb_linked = true, items = new[] { Title(number) },
+                        page = new { next_cursor = number == 1 ? "second" : "third", has_more = number < 3 } }));
+                }
                 if (later && MoreFails || person.StartsWith("broken") && BrokenFails)
                     return Json("""{"type":"https://silo.dev/problems/dependency_unavailable","title":"Fixture","status":500}""", HttpStatusCode.InternalServerError);
                 if (person.StartsWith("empty") || person.StartsWith("unlinked"))
                     return Json(JsonSerializer.Serialize(new { tmdb_linked = !person.StartsWith("unlinked"), items = Array.Empty<object>(), page = new { has_more = false } }));
                 // The second page repeats one title, as TMDB can.
                 var ids = later ? Enumerable.Range(FirstTitles, 4) : Enumerable.Range(1, FirstTitles);
+                if (person == "ada-reorder" && _requested.Contains(3)) ids = ids.Where(id => id != 1);
                 return Json(JsonSerializer.Serialize(new
                 {
                     tmdb_linked = true,
@@ -342,6 +517,7 @@ internal static class PersonMissingTitlesNativeFixture
                 var id = path.Split('/')[^1];
                 return Json(JsonSerializer.Serialize(new { id, name = "Ada Example", bio = "A short biography.", birth_date = "1970-01-02", tmdb_id = id == "noid" ? "" : "77" }));
             }
+            if (path == "/api/v2/catalog" && LibraryMissing) return Json("{}", HttpStatusCode.NotFound);
             if (path == "/api/v2/catalog" && request.RequestUri.Query.Contains("source=person"))
                 return Json(JsonSerializer.Serialize(new { items = Enumerable.Range(1, 5).Select(i => new { content_id = "film-" + i, type = "movie", title = "Library film " + i, year = 2000 + i }), total = 5, page = new { has_more = false } }));
             return Json("""{"items":[],"page":{"has_more":false}}""");
@@ -351,7 +527,7 @@ internal static class PersonMissingTitlesNativeFixture
         {
             media_type = id % 5 == 0 ? "series" : "movie", tmdb_id = id,
             title = id == 4 ? "Missing 4 with a title far too long for one poster" : "Missing " + id,
-            year = 2025 - id, overview = "What it is about.", poster_path = "", availability = "missing", in_watchlist = false,
+            year = 2025 - id, overview = "What it is about.", poster_path = "", availability = "missing", in_watchlist = id == 3 && Watchlisted.Count > 0,
             roles = id == 1 ? new[] { "Ada (voice)", "Director" } : id == 3 ? [] : new[] { "Herself" },
             request = new { requestable = !_requested.Contains(id), status = _requested.Contains(id) ? "pending" : "" },
         };

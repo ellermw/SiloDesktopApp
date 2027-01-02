@@ -59,6 +59,7 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
         Error = MoreError = null;
         _list = people.MissingTitles.Find(owner, key);
         if (_list == null) return ReadFirstAsync();
+        MoreError = _list.RejectedCursor;
         Publish();
         return ContinueAsync();
     }
@@ -96,6 +97,7 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
         {
             if (!IsCurrent(generation)) return;
             if (IsRefusal(ex)) { Refuse(); return; }
+            if (Is(ex, "invalid_cursor")) list.RejectedCursor = ex;
             MoreError = ex;
         }
         IsLoadingMore = false;
@@ -107,10 +109,11 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
     {
         if (Key == null) return Task.CompletedTask;
         if (Error != null) return ReadFirstAsync();
-        if (MoreError is not { } error) return Task.CompletedTask;
+        if (MoreError == null || IsRefreshing) return Task.CompletedTask;
+        // Keep the retry state until a replacement chain commits, including across failure or cancellation.
+        if (_list?.RejectedCursor != null) return RefreshAsync();
         MoreError = null;
-        // A cursor from before an access change is refused for good, so the list is read again from its first page.
-        return Is(error, "invalid_cursor") ? RefreshAsync() : LoadMoreAsync();
+        return LoadMoreAsync();
     }
 
     /// <summary>Reads the loaded pages again and changes only the cards that differ. A failure keeps what is shown.</summary>
@@ -153,7 +156,7 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
     /// <summary>Ends the reads of a page that is left. What was read stays for its return.</summary>
     public void Cancel()
     {
-        var busy = IsLoadingMore;
+        var busy = IsLoadingMore || (IsRefreshing && MoreError != null);
         Stop();
         if (busy) Publish();
     }
@@ -230,8 +233,8 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
     private static void Append(PersonMissingList list, PersonMissingTitlesResponse response, string? cursor,
         IReadOnlyDictionary<(string, int), PersonMissingTitle>? known)
     {
-        var next = response.Page is { HasMore: true, NextCursor: { Length: > 0 } value } ? value : null;
-        if (next != null && (next == cursor || list.Pages.Any(page => page.Next == next)))
+        var next = response.Page is { HasMore: true } page ? page.NextCursor : null;
+        if (response.Page?.HasMore == true && (string.IsNullOrWhiteSpace(next) || next == cursor || list.Pages.Any(p => p.Next == next)))
             throw new InvalidOperationException("The server returned a non-advancing missing-titles cursor.");
         if (list.Pages.Count == 0) list.TmdbLinked = response.TmdbLinked;
         var items = (response.Items ?? []).Where(item => item != null)
@@ -250,8 +253,8 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
 
     private static (string, int) Identity(PersonMissingTitle item) => (item.MediaType, item.TmdbId);
 
-    private static (string, int?, string, string, string, string?, bool?, string, string?, bool, string, bool?, bool?) Reading(PersonMissingTitle item)
-        => (item.Title, item.Year, item.PosterPath, item.RolesText, item.Availability, item.LibraryContentId, item.InWatchlist,
+    private static (string, int?, string, string, string, string, string, string?, bool?, string, string?, bool, string, bool?, bool?) Reading(PersonMissingTitle item)
+        => (item.Title, item.Year, item.PosterPath, item.Overview, item.BackdropPath, item.RolesText, item.Availability, item.LibraryContentId, item.InWatchlist,
             item.Request.Status, item.Request.State, item.Request.Requestable, item.Request.Reason, item.Request.Following, item.Request.RequestedByViewer);
 
     private static bool IsRefusal(Exception ex) => Is(ex, "capability_disabled") || Is(ex, "permission_denied");
@@ -264,17 +267,24 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
         var pending = IsLoading ? FirstPlaceholders
             : IsLoadingMore ? _list?.Pages is [.., { Items.Count: > 0 and var size }] ? size : PagePlaceholders
             : 0;
+        // Remove departed titles before patching their neighbours. WinUI can leave a stale realized
+        // card after Move then Replace, so express actual reorders as remove/insert too.
+        var remaining = titles.Select(Identity).ToHashSet();
+        for (var i = Slots.Count - 1; i >= 0; i--)
+            if (Slots[i] is PersonMissingTitle departed && !remaining.Contains(Identity(departed))) Slots.RemoveAt(i);
         var index = 0;
         foreach (var title in titles)
         {
             if (index >= Slots.Count) Slots.Add(title);
             else if (!ReferenceEquals(Slots[index], title))
             {
-                var mounted = IndexOf(title, index + 1);
-                if (mounted >= 0) Slots.Move(mounted, index);
-                // The same title read again, or a loading card it fills: the card in this place changes.
-                else if (Slots[index] is not PersonMissingTitle old || Identity(old) == Identity(title) || !titles.Contains(old)) Slots[index] = title;
-                else Slots.Insert(index, title);
+                if (Slots[index] is not PersonMissingTitle old || Identity(old) == Identity(title)) Slots[index] = title;
+                else
+                {
+                    for (var i = index + 1; i < Slots.Count; i++)
+                        if (Slots[i] is PersonMissingTitle mounted && Identity(mounted) == Identity(title)) { Slots.RemoveAt(i); break; }
+                    Slots.Insert(index, title);
+                }
             }
             index++;
         }
@@ -285,12 +295,5 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
         }
         while (Slots.Count > index) Slots.RemoveAt(Slots.Count - 1);
         Changed?.Invoke();
-    }
-
-    private int IndexOf(object item, int from)
-    {
-        for (var index = from; index < Slots.Count; index++)
-            if (ReferenceEquals(Slots[index], item)) return index;
-        return -1;
     }
 }

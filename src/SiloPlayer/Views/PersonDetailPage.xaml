@@ -344,6 +344,8 @@
 
                     <!-- Titles outside the library, on the same poster grid -->
                     <StackPanel x:Name="MissingFilmography" Spacing="16" Visibility="Collapsed">
+                        <TextBlock x:Name="MissingStatusText" FontSize="14" TextWrapping="Wrap" Visibility="Collapsed"
+                                   Foreground="{StaticResource SecondaryTextBrush}" AutomationProperties.LiveSetting="Polite" />
                         <ItemsRepeater x:Name="MissingRepeater" ElementPrepared="MissingRepeater_ElementPrepared" ElementClearing="MissingRepeater_ElementClearing">
                             <ItemsRepeater.Layout>
                                 <UniformGridLayout x:Name="MissingGridLayout" MinColumnSpacing="12" MinRowSpacing="12" ItemsStretch="None" />
