@@ -843,6 +843,7 @@
     "src/SiloPlayer.Core/Services/Admin/AdminAppVersion.cs",
     "src/SiloPlayer.Core/Api/AdminUserResourcesApi.cs",
     "src/SiloPlayer.Core/Api/AdminUserResourcesApi.Devices.cs",
+    "src/SiloPlayer.Core/Api/AdminUserResourcesApi.DeviceSubtitles.cs",
     "src/SiloPlayer.Core/Api/AdminUserResourcesApi.HistoryImport.cs",
     "src/SiloPlayer.Core/Api/SiloApiClient.AdminUserResources.cs",
     "src/SiloPlayer.Core/Models/Admin/AdminUserResourceModels.cs",
@@ -888,6 +889,7 @@
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.LiveAccess.cs",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Detail.cs",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Look.cs",
+    "src/SiloPlayer/Views/Admin/AdminDevicesPage.Subtitles.cs",
     "src/SiloPlayer/Views/Admin/AdminSettingSlider.cs",
     "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Mappings.cs",
     "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Profile.cs"
