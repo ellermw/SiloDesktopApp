@@ -10,6 +10,24 @@ public sealed class NewProfileSubtitlesTests
     private const string Key = NewProfileSubtitles.Key;
 
     [Fact]
+    public void FallbackSurvivesPairedSelectionAndDistinguishesMissingFromNone()
+    {
+        var initial = NewProfileSubtitles.Read("{}");
+        Assert.DoesNotContain(NewProfileSubtitles.FallbackKey, initial.WithAlwaysOn("fr"));
+        var second = NewProfileSubtitles.Read(initial.WithFallback("pt-BR"));
+        var draft = NewProfileSubtitles.Read(second.WithAlwaysOn("fr"));
+        Assert.Equal(("fr", "always", "pt-BR"), (draft.Language, draft.Mode, draft.Fallback));
+        using var cleared = JsonDocument.Parse(draft.WithFallback(""));
+        Assert.Equal(JsonValueKind.Null, cleared.RootElement.GetProperty(NewProfileSubtitles.FallbackKey).ValueKind);
+        Assert.Throws<ArgumentException>(() => initial.WithAlwaysOn(""));
+    }
+
+    [Theory]
+    [InlineData("""{"playback.subtitle_fallback_language":42}""")]
+    [InlineData("""{"playback.subtitle_fallback_language":"not a tag"}""")]
+    public void InvalidFallbackCannotBeSaved(string raw) => Assert.False(NewProfileSubtitles.IsValid(raw));
+
+    [Fact]
     public void ANewDraftOnlyWritesTheFieldsThatChanged()
     {
         var initial = NewProfileSubtitles.Read("{}");

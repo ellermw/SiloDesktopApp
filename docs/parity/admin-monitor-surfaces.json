@@ -149,6 +149,7 @@
     "src/SiloPlayer/Views/Admin/Tv/AdminTvCollectionsPage.Editor.cs",
     "src/SiloPlayer/Views/Admin/Tv/AdminTvCollectionsPage.Grants.cs",
     "src/SiloPlayer/Views/Admin/Tv/AdminTvCollectionsPage.List.cs",
+    "src/SiloPlayer/Views/Admin/Tv/AdminTvCollectionsPage.Order.cs",
     "src/SiloPlayer/Views/Admin/Tv/AdminTvCollectionsPage.Reach.cs",
     "src/SiloPlayer/Views/Admin/Tv/AdminTvCollectionsPage.cs",
     "src/SiloPlayer/Views/Admin/Tv/AdminTvCollectionsPage.xaml",

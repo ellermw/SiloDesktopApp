@@ -47,6 +47,15 @@ public class Profile
     public string? PreferredMetadataLanguage { get; set; }
     public string SubtitleLanguage { get; set; } = "";
     public string SubtitleMode { get; set; } = "";
+
+    public Profile WithSubtitlePreferences(string mode, string? language)
+    {
+        var copy = (Profile)MemberwiseClone();
+        copy.SubtitleMode = mode;
+        if (language != null) copy.SubtitleLanguage = language;
+        return copy;
+    }
+
     public bool AutoSkipIntro { get; set; }
     public bool AutoSkipCredits { get; set; }
     public bool AutoSkipRecap { get; set; }

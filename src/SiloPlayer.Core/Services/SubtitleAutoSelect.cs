@@ -83,6 +83,10 @@ public static class SubtitleAutoSelect
         return n;
     }
 
+    public static bool IsConcreteLanguage(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && MediaLanguageCatalog.IsLanguageTag(value) &&
+        NormalizeConcreteLanguage(value) != null && MediaLanguageCatalog.Normalize(value) != "und";
+
     private static string? CanonicalLanguageTag(string? language)
     {
         var tag = AppLanguageMatcher.Canonicalize(NormalizeConcreteLanguage(language));

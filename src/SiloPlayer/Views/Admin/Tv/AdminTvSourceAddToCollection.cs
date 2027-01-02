@@ -30,7 +30,8 @@ internal static class AdminTvSourceAddToCollection
         var name = new AdminTvSourceChannelInput(Text.T("collections.field.name"), "TvSourceCollectName", AdminTvGroupCollection.MaxNameLength, draft.SetName);
         Sheet.SendOnEnter(name, draft.SubmitAsync);
         var nameProblem = Parts.Problem("TvSourceCollectNameError");
-        RadioButton Who(string key, bool everyone) => Parts.Choice(Text.T("collections.create.visibility." + key), Text.T("collections.create.visibility." + key + "Help"),
+        RadioButton Who(string key, bool everyone) => Parts.Choice(Text.T(everyone ? "collections.filter.show" : "collections.create.visibility.grantedOnly"),
+            Text.T(everyone ? "collections.filter.showHelp" : "collections.filter.grantedHelp"),
             "TvSourceCollectVisibility", "TvSourceCollect_" + key, () => draft.SetEveryone(everyone)).Button;
         var everyone = Who("everyone", true);
         var granted = Who("grantedOnly", false);
@@ -40,7 +41,8 @@ internal static class AdminTvSourceAddToCollection
             Children =
             {
                 Parts.Field(Text.T("collections.field.name"), name.Box, nameProblem),
-                new StackPanel { Spacing = 8, Children = { Kit.Text(Text.T("collections.create.visibility.legend"), medium: true), everyone, granted } },
+                new StackPanel { Spacing = 8, Children = { Kit.Text(Text.T("collections.filter.title"), medium: true),
+                    Kit.Text(Text.T("collections.filter.help"), 12, muted: true), everyone, granted } },
             },
         };
 

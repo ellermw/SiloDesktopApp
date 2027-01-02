@@ -111,6 +111,12 @@ public sealed partial class MainWindow
         if (selected is NavigationViewItem selectedItem && ContainsSidebarItem(selectedItem))
         {
             if (!ReferenceEquals(NavView.SelectedItem, selectedItem)) NavView.SelectedItem = selectedItem;
+            // A shortcut or pin published after its page opened takes the highlight, also from the fixed row it
+            // replaces. The guide beside a docked channel is not the frame's page, so its choice stays.
+            if (_liveDockGuide == null && _lastShellPageType != null &&
+                NavigationItemFor(_lastShellPageType, _lastShellParameter) is { } current &&
+                !ReferenceEquals(NavView.SelectedItem, current))
+                NavView.SelectedItem = current;
         }
         else ResynchronizeSelectedNavigationItem();
         if (focused != null && focusedOwner != null && ContainsSidebarItem(focusedOwner))

@@ -127,7 +127,7 @@ public sealed class AdminNavigationTests
         var error = home.IndexOf("ShowPlaybackError(", StringComparison.Ordinal);
         Assert.True(confirmation >= 0 && approved > confirmation && navigate > approved && error > navigate,
             "Cancel must return before Frame navigation and ErrorState; Discard must bypass the Frame guard's queued dirty health.");
-        Assert.Contains("NavView.SelectedItem = HomeNavItem;", home);
+        Assert.Contains("SynchronizeSelectedNavigationItem(typeof(HomePage), null);", home);
         Assert.Contains("finally { CompleteAdminNavigation(); }", home);
 
         var monitor = File.ReadAllText(Path.Combine(sourceRoot, "MainWindow.AdminMonitor.cs"));
