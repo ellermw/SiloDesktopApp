@@ -36,7 +36,7 @@ internal static class PlaybackQualityMenuNativeFixture
         using var service = new PlayerService(playback, catalog, auth, api,
             new SettingsService(Path.Combine(Program.ResultDirectory, "quality-settings")), new SettingsApi(api));
         using var manager = new PlaybackManager(playback, catalog, auth, api);
-        var versions = new List<FileVersion>
+        var versions = mode == "sources" ? NamedSources() : new List<FileVersion>
         {
             new() { FileId = 41, Resolution = "1080p", CodecVideo = "hevc", Duration = 60 },
             new() { FileId = 71, Resolution = "2160p", CodecVideo = "av1", Hdr = true, Duration = 60 },
@@ -72,6 +72,13 @@ internal static class PlaybackQualityMenuNativeFixture
                     local r=state.layout[kind=='stats' and 'btn_stats' or 'btn_quality'] or {}
                     mp.commandv('script-message','silo-quality-fixture-state',id,require('mp.utils').format_json({x=r.cx or 0,y=r.cy or 0,w=r.w or 0,legacy=state.quality_menu_visible or false,pending=state.native_menu_request~=nil,touch=state.touch_input or false}))
                 end)
+                mp.register_script_message('quality-fixture-hud-list',function()
+                    state.native_quality_scope=nil
+                    show_osc()
+                    state.quality_menu_visible=true
+                    render_quality_menu()
+                    mp.commandv('script-message','silo-quality-fixture-hud-list')
+                end)
                 mp.commandv('script-message','silo-quality-fixture-ready')
                 """);
             Command(mpv, "load-script", observed); await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
@@ -82,6 +89,13 @@ internal static class PlaybackQualityMenuNativeFixture
             Call(service, "StopPlaybackStallWatchdog"); service.SetPaused(true);
             await Until(() => mpv.IsPaused && mpv.GetPropertyFlag("vo-configured"), "Generated video did not settle.");
             Call(service, "SendQualityInfoToOsc");
+            // A click before the host publishes its menu scopes opens the HUD's own list instead.
+            await Until(() => Get(service, "_nativeMenuOwner") != null, "The native menu scopes were not published.");
+            if (mode == "sources")
+            {
+                await SourceListAsync(await Open());
+                return;
+            }
             if (mode == "touch-settings")
             {
                 Call(video, "UpdatePointerMode", 4u); // IMDT_TOUCH
@@ -864,6 +878,119 @@ internal static class PlaybackQualityMenuNativeFixture
             GC.KeepAlive(retainedDirectCallbacks);
         }
 
+        // The official source list (QualityMenu.tsx): editions and parts tell files of one quality apart.
+        async Task SourceListAsync(object sources)
+        {
+            var list = (ListView)Get(sources, "_list")!;
+            var surface = ((Window)Get(sources, "_window")!).AppWindow;
+            const string hebrew = "\u200E\u202Bהגרסה המורחבת\u202C\u200E · 2160p HEVC HDR";
+            var expected = new (int File, string Title)[]
+            {
+                (41, "Standard · 1080p HEVC"),
+                (71, "Extended Cut · 1080p HEVC · Part 1"),
+                (72, "Extended Cut · 1080p HEVC · Part 2"),
+                (73, "Director’s Cut · 1080p HEVC"),
+                (74, hebrew),
+                (75, "Twentieth Anniversary Collector’s Restoration · 2160p HEVC HDR · Part 2"),
+            };
+            ListViewItem Row(int file) => list.Items.OfType<ListViewItem>().Single(row => row.Tag as string == "file:" + file);
+            TextBlock Title(int file, string text) => PlaybackAudioMenuNativeFixture.Descendants<TextBlock>((DependencyObject)Row(file).Content)
+                .Single(block => block.Text == text);
+            // WinUI answers positions only for an explicit run; a block filled through Text answers zero.
+            static void Draw(TextBlock block, string text)
+            {
+                block.Inlines.Clear();
+                block.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = text });
+                block.UpdateLayout();
+            }
+            static Windows.Foundation.Rect Glyph(TextBlock block, int index) => ((Microsoft.UI.Xaml.Documents.Run)block.Inlines[0]).ContentStart
+                .GetPositionAtOffset(index, Microsoft.UI.Xaml.Documents.LogicalDirection.Forward)
+                .GetCharacterRect(Microsoft.UI.Xaml.Documents.LogicalDirection.Forward);
+            static bool DigitsAfterName(TextBlock block)
+            {
+                var digits = Glyph(block, block.Text.IndexOf("2160", StringComparison.Ordinal));
+                var name = Enumerable.Range(0, block.Text.Length).Where(i => block.Text[i] is >= '\u05D0' and <= '\u05EA')
+                    .Select(i => Glyph(block, i)).ToArray();
+                return digits.Y > name.Max(glyph => glyph.Y) + 2 || digits.X > name.Max(glyph => glyph.X);
+            }
+            foreach (var (width, height, popup, name) in new[] { (1440, 900, 352, "sources-1440.png"), (460, 700, 352, "sources-460.png"),
+                (360, 640, 336, "sources-360.png") })
+            {
+                window.AppWindow.ResizeClient(new SizeInt32(width, height));
+                video.SynchronizePosition();
+                await Until(() => surface.Size.Width == popup && ((Grid)Get(sources, "_root")!).ActualWidth is var drawn && Math.Abs(drawn - popup) < 2,
+                    $"The source list did not take its {popup}px at {width}x{height}.");
+                await Task.Delay(250);
+                foreach (var (file, title) in expected)
+                {
+                    var block = Title(file, title);
+                    var row = Row(file);
+                    Require(!block.IsTextTrimmed && block.ActualWidth > 0 && block.ActualWidth <= row.ActualWidth,
+                        $"File {file} was cut off at {width}px: {block.ActualWidth} of {row.ActualWidth}.");
+                    var bottom = row.TransformToVisual(list).TransformPoint(new Windows.Foundation.Point(0, row.ActualHeight)).Y;
+                    Require(bottom <= list.ActualHeight + 1, $"File {file} lies below the visible list at {width}px.");
+                }
+                var wrapped = Title(75, expected[5].Title);
+                Require(wrapped.ActualHeight > 1.5 * Title(73, expected[3].Title).ActualHeight,
+                    $"The long edition did not wrap at {width}px.");
+                var rtl = Title(74, hebrew);
+                Draw(rtl, hebrew);
+                Require(DigitsAfterName(rtl), $"A Hebrew edition pulled the resolution to its side at {width}px.");
+                // The same line without the marks does reorder, so the check above can see the fault.
+                Draw(rtl, hebrew.Replace("\u200E", "").Replace("\u202B", "").Replace("\u202C", ""));
+                Require(!DigitsAfterName(rtl), "The unmarked Hebrew line kept its order; the order check proves nothing.");
+                Draw(rtl, hebrew);
+                await PlaybackAudioMenuNativeFixture.Capture(sources, name);
+                Program.Log($"PASS: source list at {width}x{height}: six files named whole, long name wrapped, Hebrew edition left of its resolution.");
+            }
+            window.AppWindow.ResizeClient(new SizeInt32(1440, 900));
+            video.SynchronizePosition();
+            var locales = SiloPlayer.Core.Localization.LocaleService.Shared;
+            SiloPlayer.Core.Localization.AppLocale Locale(string tag) =>
+                locales.Create(SiloPlayer.Core.Localization.AppLocaleResolution.Resolve(tag, ["en-US"], "en-US"));
+            try
+            {
+                locales.Apply(Locale("ar"));
+                // The open menu rebuilds its rows in the new language, on a right-to-left line.
+                TextBlock? Marked(int file) => PlaybackAudioMenuNativeFixture.Descendants<TextBlock>((DependencyObject)Row(file).Content)
+                    .FirstOrDefault(block => block.Text.Contains('\u200F') && block.ActualWidth > 0);
+                await Until(() => surface.Size.Width == 352 && Marked(72) != null && Marked(74) != null, "The source list did not follow an Arabic interface.");
+                await Task.Delay(250);
+                // A right-to-left block measures x from its right edge: what is read later has the larger x.
+                foreach (var file in new[] { 72, 74 })
+                {
+                    var block = Marked(file)!;
+                    Draw(block, block.Text);
+                    var edition = Glyph(block, block.Text.IndexOfAny(['E', 'ה']));
+                    var quality = Glyph(block, block.Text.IndexOf(file == 72 ? "1080" : "2160", StringComparison.Ordinal));
+                    Require(!block.IsTextTrimmed && (quality.Y > edition.Y + 2 || quality.X > edition.X),
+                        $"File {file}: an Arabic interface did not read the edition before its resolution.");
+                }
+                await PlaybackAudioMenuNativeFixture.Capture(sources, "sources-arabic-1440.png");
+                Program.Log("PASS: source list in an Arabic interface: edition first, then resolution and part, right to left.");
+            }
+            finally { locales.Apply(Locale("en")); }
+
+            // The HUD's own list, which the OSC draws when the host has published no menu scope: the same names, wrapped.
+            Call(sources, "Input", "cancel");
+            await Until(() => Menu(service) == null, "The source list did not close.");
+            window.AppWindow.ResizeClient(new SizeInt32(1280, 720));
+            video.SynchronizePosition();
+            await Task.Delay(300);
+            Call(service, "SendQualityInfoToOsc");
+            await Task.Delay(300);
+            var drawn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Drawn(string[] args) { if (args.Length > 0 && args[0] == "silo-quality-fixture-hud-list") drawn.TrySetResult(); }
+            mpv.ScriptMessageReceived += Drawn;
+            try { mpv.SendScriptMessage("quality-fixture-hud-list"); await drawn.Task.WaitAsync(TimeSpan.FromSeconds(4)); }
+            finally { mpv.ScriptMessageReceived -= Drawn; }
+            await Task.Delay(300);
+            var path = Path.Combine(Program.ResultDirectory, "sources-hud-list.png");
+            Command(mpv, "screenshot-to-file", path, "window");
+            await Until(() => System.IO.File.Exists(path), "The HUD source list was not captured.");
+            Program.Log("PASS: the HUD's own source list is drawn with the same names.");
+        }
+
         async Task DeliverOutgoingFileLoadedAsync()
         {
             // Deliver a real libmpv event for an already-submitted outgoing
@@ -996,6 +1123,21 @@ internal static class PlaybackQualityMenuNativeFixture
             }));
         }
         private static HttpResponseMessage Json(string value) => new(HttpStatusCode.OK) { Content = new StringContent(value, Encoding.UTF8, "application/json") };
+    }
+
+    private static List<FileVersion> NamedSources()
+    {
+        FileVersion File(int id, string resolution, string? raw = null, string? key = null, int? part = null, bool hdr = false) => new()
+        {
+            FileId = id, Resolution = resolution, CodecVideo = "hevc", Hdr = hdr, Duration = 60, EditionRaw = raw, EditionKey = key,
+            PresentationPartIndex = part, PresentationPartTotal = part == null ? null : 2,
+        };
+        return
+        [
+            File(41, "1080p"), File(71, "1080p", key: "extended_cut", part: 1), File(72, "1080p", key: "extended_cut", part: 2),
+            File(73, "1080p", "Director’s Cut", "directors_cut"), File(74, "2160p", "הגרסה המורחבת", hdr: true),
+            File(75, "2160p", "Twentieth Anniversary Collector’s Restoration", part: 2, hdr: true),
+        ];
     }
 
     private static object? Menu(PlayerService service) => Get(service, "_nativeMenu") ?? Get(service, "_nativeAudioMenu");

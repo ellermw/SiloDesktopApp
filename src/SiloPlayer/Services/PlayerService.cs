@@ -9944,10 +9944,12 @@ public partial class PlayerService : IDisposable
         var wd = _playbackManager.WatchDetail;
         var session = _playbackManager.CurrentSession;
 
-        var versions = (_tvProgram != null ? Versions : wd.Versions ?? []).Select(v => new Dictionary<string, object?>
+        var files = _tvProgram != null ? Versions : wd.Versions ?? [];
+        var hasEditions = PlaybackQualityMenuModel.HasEditions(files);
+        var versions = files.Select(v => new Dictionary<string, object?>
         {
             ["file_id"] = v.FileId,
-            ["label"] = $"{v.Resolution} {v.CodecVideo.ToUpperInvariant()}{(v.Hdr ? " HDR" : "")}".Trim(),
+            ["label"] = PlaybackQualityMenuModel.SourceFileLabel(v, hasEditions),
             ["resolution"] = v.Resolution ?? ""
         }).ToArray();
 

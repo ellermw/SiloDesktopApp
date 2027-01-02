@@ -4697,10 +4697,26 @@ local function render_quality_menu()
     local heading_h = math.floor(24 * sc)
     local tiers = visible_quality_tiers()
 
+    -- A source file's name is never cut: "Extended Cut · 1080p HEVC · Part 2" takes
+    -- the lines it needs beside its status, and its row grows with them.
+    local label_x = padding + math.floor(24 * sc)
+    local line_h = math.floor((config.stats_line_height - 2) * sc)
+    local sources, sources_h = {}, 0
+    for _, ver in ipairs(has_versions and versions or {}) do
+        local status = ver.file_id == active_file_id and T("web.player.quality.versionPlaying")
+            or (ver.file_id == requested_file_id and T("web.player.quality.versionRequested") or "")
+        local room = menu_w - label_x - padding
+        if status ~= "" then room = room - state.live_tv.measure(status, fs_small) - math.floor(8 * sc) end
+        local lines = state.live_tv.wrap(ver.label or ver.resolution or "Unknown", room, fs)
+        local height = item_h + math.max(0, #lines - 1) * line_h
+        table.insert(sources, { version = ver, status = status, lines = lines, h = height })
+        sources_h = sources_h + height
+    end
+
     -- Calculate menu height
     local menu_h = padding * 2 + (#tiers * item_h)
     if has_versions then
-        menu_h = menu_h + (#versions * item_h) + heading_h * 2 + 8
+        menu_h = menu_h + sources_h + heading_h * 2 + 8
     end
 
     -- Position above the quality button
@@ -4729,7 +4745,8 @@ local function render_quality_menu()
         draw_text(ass, menu_x + padding, cy + heading_h / 2, ass_escape_text(i18n.upper("web.player.quality.version")),
             fs_small, config.dim_text_color, "58", 1.0, 4, nil, true, bolder_weight.badge)
         cy = cy + heading_h
-        for _, ver in ipairs(versions) do
+        for _, source in ipairs(sources) do
+            local ver, row_h = source.version, source.h
             keyboard_row = keyboard_row + 1
             local is_active = (ver.file_id == active_file_id)
             local is_requested = (ver.file_id == requested_file_id)
@@ -4737,30 +4754,29 @@ local function render_quality_menu()
             if state.keyboard_menu_kind == "quality"
                 and state.keyboard_menu_index == keyboard_row then
                 draw_rounded_rect(ass, menu_x + 2, cy, menu_x + menu_w - 2,
-                    cy + item_h, 4, config.text_color, "E6", 1.0)
+                    cy + row_h, 4, config.text_color, "E6", 1.0)
             end
 
             if is_active then
-                draw_text(ass, menu_x + padding, cy + item_h / 2, "\226\156\147",
+                draw_text(ass, menu_x + padding, cy + row_h / 2, "\226\156\147",
                     fs, config.text_color, "00", 1.0, 4)
             end
 
-            local label = ver.label or ver.resolution or "Unknown"
-            draw_text(ass, menu_x + padding + math.floor(24 * sc), cy + item_h / 2, ass_escape_text(label),
-                fs, text_color, "00", 1.0, 4, nil, false, is_active and bolder_weight.label)
+            for index, line in ipairs(source.lines) do
+                draw_text(ass, menu_x + label_x, cy + item_h / 2 + (index - 1) * line_h, ass_escape_text(line),
+                    fs, text_color, "00", 1.0, 4, nil, false, is_active and bolder_weight.label)
+            end
 
-            local status = is_active and T("web.player.quality.versionPlaying")
-                or (is_requested and T("web.player.quality.versionRequested") or "")
-            if status ~= "" then
-                draw_text(ass, menu_x + menu_w - padding, cy + item_h / 2, ass_escape_text(status),
+            if source.status ~= "" then
+                draw_text(ass, menu_x + menu_w - padding, cy + row_h / 2, ass_escape_text(source.status),
                     fs_small, config.dim_text_color, "40", 1.0, 6, nil, false, bolder_weight.secondary)
             end
 
             table.insert(state.quality_menu_items, {
-                x = menu_x, y = cy, w = menu_w, h = item_h,
+                x = menu_x, y = cy, w = menu_w, h = row_h,
                 action = "version", file_id = ver.file_id
             })
-            cy = cy + item_h
+            cy = cy + row_h
         end
 
         -- Separator

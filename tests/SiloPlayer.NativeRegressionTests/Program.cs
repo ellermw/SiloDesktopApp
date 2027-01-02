@@ -451,6 +451,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PlaybackQualityMenuNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "native-quality-sources")
+            {
+                await PlaybackQualityMenuNativeFixture.RunAsync(_window, "sources");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "native-quality-retired")
             {
                 await PlaybackQualityMenuNativeFixture.RunAsync(_window, "retired");

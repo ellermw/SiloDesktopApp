@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services.PlaybackMenus;
 
 namespace SiloPlayer.Tests;
@@ -77,4 +78,55 @@ public sealed class PlaybackQualityMenuTests
         Assert.All(rows, r => { Assert.DoesNotContain("private", r.Title); Assert.DoesNotContain("private", r.Metadata); });
         Assert.Contains(rows, r => r.Title.Contains("AV1") && r.Title.Contains("HDR"));
     }
+
+    private static FileVersion Source(int id, string? key = null, string? raw = null, int? part = null) => new()
+    {
+        FileId = id, Resolution = "1080p", CodecVideo = "hevc", EditionKey = key, EditionRaw = raw,
+        PresentationPartIndex = part, PresentationPartTotal = part == null ? null : 2,
+    };
+
+    private static string[] SourceTitles(params FileVersion[] files) => PlaybackQualityMenuModel
+        .Build(files, Session(), "auto", null, false, false, "")
+        .Where(row => row.Kind == PlaybackQualityMenuOptionKind.Version).Select(row => row.Title).ToArray();
+
+    [Fact]
+    public void SourceRowsNameEditionsAndPartsAsTheWebMenuDoes()
+    {
+        // QualityMenu.test.tsx: cuts and parts at identical quality.
+        Assert.Equal(
+            ["Standard · 1080p HEVC", "Extended Cut · 1080p HEVC · Part 1", "Extended Cut · 1080p HEVC · Part 2",
+                "Director’s Cut · 1080p HEVC"],
+            SourceTitles(Source(7), Source(8, "extended_cut", part: 1), Source(9, "extended_cut", part: 2),
+                Source(10, "directors_cut", "  Director’s Cut ")));
+    }
+
+    [Fact]
+    public void SourceRowsWithoutEditionsNameNoneAndLeaveNoEmptySeparators()
+    {
+        var bare = new FileVersion { FileId = 12, EditionRaw = "  " };
+        var single = Source(13);
+        single.PresentationPartIndex = single.PresentationPartTotal = 1;
+        Assert.Equal(["1080p HEVC · Part 2", "Version 12", "1080p HEVC"], SourceTitles(Source(11, part: 2), bare, single));
+
+        var named = new FileVersion { FileId = 14, EditionKey = "imax_enhanced" };
+        Assert.Equal(["IMAX Enhanced", "Standard"], SourceTitles(named, new FileVersion { FileId = 15 }));
+    }
+
+    [Fact]
+    public void RightToLeftEditionNameCannotTakeTheResolutionDigitsToItsSide()
+    {
+        var title = SourceTitles(Source(16, raw: "גרסה מורחבת"), Source(17))[0];
+        Assert.Equal("\u200E\u202Bגרסה מורחבת\u202C\u200E · 1080p HEVC", title);
+        // A right-to-left interface keeps its own direction around any name.
+        Assert.Equal("\u200F\u202AExtended Cut\u202C\u200F", EditionNames.Isolated("Extended Cut", rightToLeftLine: true));
+        Assert.Equal("Director’s Cut", EditionNames.Isolated("Director’s Cut", rightToLeftLine: false));
+    }
+
+    [Theory]
+    [InlineData(null, "extended_cut", "Extended Cut")]
+    [InlineData(" Final Cut ", "ignored_key", "Final Cut")]
+    [InlineData("  ", "imax-open-matte", "IMAX Open Matte")]
+    [InlineData(null, null, "")]
+    public void EditionNamePrefersTheSuppliedCutName(string? raw, string? key, string expected) =>
+        Assert.Equal(expected, EditionNames.Name(raw, key));
 }

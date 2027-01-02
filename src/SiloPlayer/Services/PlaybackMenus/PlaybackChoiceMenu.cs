@@ -34,6 +34,8 @@ internal sealed record PlaybackMenuChoice(string Id, string Title, string Metada
     internal string Accent { get; init; } = "";
     /// <summary>One line only; long titles are cut with an ellipsis (chapters).</summary>
     internal bool SingleLine { get; init; }
+    /// <summary>As many lines as the title takes: a source file's part number is never cut off.</summary>
+    internal bool FullTitle { get; init; }
     /// <summary>Detail the row reads out but does not draw (an audio track's bitrate).</summary>
     internal string Spoken { get; init; } = "";
     /// <summary>The row's least height; 2.5rem for a choice, 4rem for a chapter.</summary>
@@ -267,7 +269,7 @@ internal class PlaybackChoiceMenu
             Text = choice.Title, FontSize = 15, Foreground = PlaybackMenuStyle.Paper,
             FontWeight = choice.IsCurrent ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
             TextWrapping = choice.SingleLine ? TextWrapping.NoWrap : TextWrapping.Wrap,
-            MaxLines = choice.SingleLine ? 1 : 2, TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = choice.SingleLine ? 1 : choice.FullTitle ? 0 : 2, TextTrimming = TextTrimming.CharacterEllipsis,
         };
         if (choice.Trailing.Length > 0)
         {
@@ -467,7 +469,7 @@ internal class PlaybackChoiceMenu
             a.IsCurrent == b.IsCurrent && a.IsEnabled == b.IsEnabled && a.DisabledReason == b.DisabledReason &&
             a.CloseOnInvoke == b.CloseOnInvoke && a.IsPending == b.IsPending &&
             a.Section == b.Section && a.Divider == b.Divider && a.Trailing == b.Trailing && a.Icon == b.Icon &&
-            a.PreviewUrl == b.PreviewUrl && a.Switch == b.Switch && a.Check == b.Check && a.Accent == b.Accent && a.SingleLine == b.SingleLine && a.Note == b.Note && a.MinHeight == b.MinHeight && a.Spoken == b.Spoken &&
+            a.PreviewUrl == b.PreviewUrl && a.Switch == b.Switch && a.Check == b.Check && a.Accent == b.Accent && a.SingleLine == b.SingleLine && a.FullTitle == b.FullTitle && a.Note == b.Note && a.MinHeight == b.MinHeight && a.Spoken == b.Spoken &&
             a.Segments.SequenceEqual(b.Segments);
         if (_choices.Count == choices.Count && _choices.Zip(choices).All(pair => Same(pair.First, pair.Second))) return;
         var sameIds = _choices.Count == choices.Count && _choices.Zip(choices).All(pair => pair.First.Id == pair.Second.Id);
