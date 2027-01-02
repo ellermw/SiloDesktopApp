@@ -297,34 +297,36 @@ public sealed class HlsProxy : IDisposable
                 var wholeSegment = (response.StatusCode == HttpStatusCode.OK && contentRange == null) ||
                     (response.StatusCode == HttpStatusCode.PartialContent &&
                      contentRange is { From: 0, To: long end, Length: long length } && end == length - 1);
-                // A length-aware reader can report EOF as soon as the last byte (or a
-                // zero-length header) arrives. Send the final chunk only after accounting.
-                var chunked = !headOnly && wholeSegment && resource.Segment?.Playlist.DeliveredSegments != null;
+                // Keep known lengths so mpv can resume an interrupted body with Range.
+                // Only expose the final byte (or empty headers) after accounting.
+                var tracked = !headOnly && wholeSegment && resource.Segment?.Playlist.DeliveredSegments != null;
+                var chunked = tracked && contentLength == null;
                 if (chunked) extraHeaders["Transfer-Encoding"] = "chunked";
 
-                responseStarted = true;
-                await WriteResponseHeaderAsync(
-                    stream,
-                    (int)response.StatusCode,
-                    response.ReasonPhrase ?? "OK",
-                    contentType,
-                    chunked ? null : contentLength,
-                    extraHeaders,
-                    ct).ConfigureAwait(false);
+                Task SendHeadersAsync()
+                {
+                    responseStarted = true;
+                    return WriteResponseHeaderAsync(stream, (int)response.StatusCode, response.ReasonPhrase ?? "OK",
+                        contentType, contentLength, extraHeaders, ct);
+                }
+                if (!tracked || contentLength != 0) await SendHeadersAsync().ConfigureAwait(false);
                 if (!headOnly)
                 {
                     await using var remoteStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                     using var sample = kind == ResourceKind.MediaSegment && !effectiveRemoteUri.IsLoopback
                         ? meter?.BeginResponse(isSegment: wholeSegment) : null;
-                    var copied = await CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample, chunked).ConfigureAwait(false);
-                    if (chunked && ((contentLength is long expected && copied != expected) ||
+                    var (copied, lastByte) = await CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample, chunked,
+                        tracked ? contentLength : null).ConfigureAwait(false);
+                    if (tracked && ((contentLength is long expected && copied != expected) ||
                         (contentRange?.Length is long total && copied != total)))
                         throw new HttpRequestException("Incomplete HLS segment response.");
                     sample?.Complete();
-                    if (chunked && resource.Segment is { } segment)
+                    if (tracked && resource.Segment is { } segment)
                     {
                         RecordSegmentResponse(response, segment, copied, ct);
-                        await stream.WriteAsync("0\r\n\r\n"u8.ToArray(), ct).ConfigureAwait(false);
+                        if (chunked) await stream.WriteAsync("0\r\n\r\n"u8.ToArray(), ct).ConfigureAwait(false);
+                        else if (contentLength == 0) await SendHeadersAsync().ConfigureAwait(false);
+                        else await stream.WriteAsync(new byte[] { lastByte }, ct).ConfigureAwait(false);
                     }
                 }
                 return;
@@ -434,14 +436,16 @@ public sealed class HlsProxy : IDisposable
             or SocketError.NetworkReset or SocketError.NotConnected;
     }
 
-    private static async Task<long> CopyWithIdleTimeoutAsync(
+    private static async Task<(long Copied, byte LastByte)> CopyWithIdleTimeoutAsync(
         Stream input,
         Stream output,
         CancellationToken ct,
         MediaRecoveryMeter.Response? sample,
-        bool chunked)
+        bool chunked,
+        long? holdLastByteAt)
     {
         long copied = 0;
+        byte lastByte = 0;
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         // Reserve eight hex digits and two CRLFs so framing needs no extra
         // allocations or socket writes, and the meter sees all backpressure.
@@ -476,6 +480,13 @@ public sealed class HlsProxy : IDisposable
                     break;
 
                 sample?.Read(read);
+                copied += read;
+                if (holdLastByteAt is long expected)
+                {
+                    if (copied > expected) throw new HttpRequestException("Oversized HLS segment response.");
+                    if (copied == expected) lastByte = buffer[--read];
+                    if (read == 0) continue;
+                }
                 if (chunked)
                 {
                     read.TryFormat(buffer.AsSpan(0, 8), out _, "X8", CultureInfo.InvariantCulture);
@@ -485,11 +496,10 @@ public sealed class HlsProxy : IDisposable
                 var write = output.WriteAsync(buffer.AsMemory(0, chunked ? read + 12 : read), ct);
                 if (sample != null && !write.IsCompletedSuccessfully) sample.MarkBackpressure();
                 await write.ConfigureAwait(false);
-                copied += read;
             }
 
             await output.FlushAsync(ct).ConfigureAwait(false);
-            return copied;
+            return (copied, lastByte);
         }
         finally
         {

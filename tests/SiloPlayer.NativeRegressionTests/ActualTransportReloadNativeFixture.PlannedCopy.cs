@@ -16,7 +16,8 @@ internal static partial class ActualTransportReloadNativeFixture
         foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-timeout", "copy-audiobook",
             "copy-load-handoff", "copy-refused-handoff", "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
             "copy-backoff", "copy-backoff-handoff", "copy-backoff-sidecar", "copy-ambiguous-backoff", "copy-video",
-            "copy-invalidation", "copy-invalidation-noop", "copy-audio-lost", "copy-audio-rate", "copy-short-transcode-refusal" })
+            "copy-invalidation", "copy-invalidation-noop", "copy-audio-lost", "copy-audio-rate", "copy-short-transcode-refusal",
+            "copy-short-transcode-refusal-off", "copy-short-transcode-resume" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -40,7 +41,7 @@ internal static partial class ActualTransportReloadNativeFixture
     private static string CopyDecision(string origin, string scenario, int attempt, double position)
     {
         var video = scenario == "copy-video";
-        var shortTranscode = scenario == "copy-short-transcode-refusal";
+        var shortTranscode = scenario.StartsWith("copy-short-transcode-", StringComparison.Ordinal);
         var start = shortTranscode || scenario is "copy-short" or "copy-entire" || (scenario == "copy-load-handoff" && attempt == 0) ? 0d : 60d;
         if (scenario == "copy-audiobook" && attempt > 0) start = position;
         if (scenario == "copy-invalidation" && attempt > 0) start = 50;
@@ -119,7 +120,7 @@ internal static partial class ActualTransportReloadNativeFixture
     // 112 half-second segments of silent AAC-LC. All bytes are served on loopback.
     // The playlist is deliberately complete even in the legacy test. Only the
     // timeline in the server decision can authorize local copy seeks.
-    private static async Task ServeCopyAsync(HttpListenerContext context)
+    private static async Task ServeCopyAsync(HttpListenerContext context, HeldMedia? media = null)
     {
         var path = context.Request.Url!.AbsolutePath;
         var playlist = path.EndsWith(".m3u8", StringComparison.Ordinal);
@@ -140,6 +141,25 @@ internal static partial class ActualTransportReloadNativeFixture
                 .SelectMany(packet => packet).ToArray();
         context.Response.ContentType = playlist ? "application/vnd.apple.mpegurl" : video ? "video/mp2t" : "audio/aac";
         context.Response.ContentLength64 = bytes.Length;
+        if (path == "/2.aac" && media is { InterruptSegment: true } && context.Request.HttpMethod == "GET")
+        {
+            var half = bytes.Length / 2;
+            context.Response.Headers["Accept-Ranges"] = "bytes";
+            if (Interlocked.Increment(ref media.SegmentRequests) == 1)
+            {
+                await context.Response.OutputStream.WriteAsync(bytes.AsMemory(0, half));
+                context.Response.Abort();
+                return;
+            }
+            if (context.Request.Headers["Range"] == $"bytes={half}-")
+            {
+                context.Response.StatusCode = (int)HttpStatusCode.PartialContent;
+                context.Response.Headers["Content-Range"] = $"bytes {half}-{bytes.Length - 1}/{bytes.Length}";
+                context.Response.ContentLength64 = bytes.Length - half;
+                bytes = bytes[half..];
+                media.SegmentResumed.TrySetResult();
+            }
+        }
         if (context.Request.HttpMethod != "HEAD") await context.Response.OutputStream.WriteAsync(bytes);
         context.Response.Close();
     }
@@ -155,15 +175,22 @@ internal static partial class ActualTransportReloadNativeFixture
         Call(service, "ApplyPreparedTransport", prepared);
         var local = (string)prepared.GetType().GetProperty("LocalUrl")!.GetValue(prepared)!;
         Require(new Uri(local).IsLoopback, "The copy did not use the local HLS proxy.");
-        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook"
-            or "copy-invalidation" or "copy-invalidation-noop" or "copy-audio-lost" or "copy-audio-rate" or "copy-short-transcode-refusal";
+        var refusedMovie = scenario is "copy-short-transcode-refusal" or "copy-short-transcode-refusal-off";
+        var owned = refusedMovie || scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook"
+            or "copy-invalidation" or "copy-invalidation-noop" or "copy-audio-lost" or "copy-audio-rate";
         if (owned) Call(service, "WireMpvEvents");
         var loaded = Signal();
         mpv.FileLoaded += () => loaded.TrySetResult();
         if (owned)
-            Call(service, "BeginOwnedMpvLoad", prepared, true, null, null);
+            Call(service, "BeginMpvLoad", prepared, true);
         else
         {
+            if (scenario == "copy-short-transcode-resume")
+            {
+                media.InterruptSegment = true;
+                mpv.SetProperty("loop-file", "no");
+                mpv.Pause();
+            }
             mpv.ConfigureNetworkBuffer(64, 16, 10, 1);
             mpv.LoadFile(local);
         }
@@ -171,16 +198,39 @@ internal static partial class ActualTransportReloadNativeFixture
         if (owned) await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null,
             "The owned copy did not finish initialization.");
         mpv.Pause();
-        if (scenario == "copy-short-transcode-refusal")
+        if (scenario == "copy-short-transcode-resume")
+        {
+            mpv.Play();
+            await media.SegmentResumed.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.Position > 1.9,
+                "mpv did not play all four 512 ms AAC segments after resuming the interrupted body.");
+            return;
+        }
+        if (refusedMovie)
         {
             mpv.SetProperty("loop-file", "no");
             mpv.SetProperty("keep-open", "yes");
+            var off = scenario == "copy-short-transcode-refusal-off";
+            if (off)
+            {
+                var captions = Path.Combine(Program.ResultDirectory, "short-transcode.srt");
+                await File.WriteAllTextAsync(captions, "1\n00:00:00,000 --> 00:00:02,000\nCaption\n\n");
+                Command(mpv, "sub-add", captions, "select");
+                await Until(() => mpv.GetPropertyDouble("sid") > 0, "Could not select the outgoing captions.");
+            }
             var ended = Signal();
-            service.PlaybackEnded += () => ended.TrySetResult();
+            var savesAtEnd = -1;
+            service.PlaybackEnded += () => { savesAtEnd = Volatile.Read(ref wire.SubtitleSaves); ended.TrySetResult(); };
             var change = service.SwitchAudioTrackAsync(1);
             try
             {
                 await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                if (off)
+                {
+                    await service.SetSubtitleTrackAndPersistAsync(0, null);
+                    Require(mpv.GetPropertyDouble("sid") > 0 && Get(service, "_pendingSubtitlePreferenceIndex") is -1,
+                        "Off was not deferred during the audio replan.");
+                }
                 mpv.Play();
                 await Until(() => mpv.GetPropertyFlag("eof-reached") && Get(service, "_suppressedEpisodeEnd") != null,
                     "The outgoing movie did not reach EOF during its audio replan.");
@@ -188,8 +238,19 @@ internal static partial class ActualTransportReloadNativeFixture
                     "The confirmed short end was not held by the switch.");
             }
             finally { wire.ReleaseFirst.TrySetResult(); }
+            if (off)
+            {
+                try
+                {
+                    await wire.SubtitleSaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                    Require(!ended.Task.IsCompleted && service.State != PlayerState.Idle && mpv.GetPropertyDouble("sid") <= 0,
+                        "The movie did not wait for the applied Off preference to save.");
+                }
+                finally { wire.ReleaseSubtitleSave.TrySetResult(); }
+            }
             await change.WaitAsync(TimeSpan.FromSeconds(6));
             await ended.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            if (off) Require(savesAtEnd == 1, "The deferred Off preference was not saved once before playback ended.");
             await Until(() => service.State == PlayerState.Idle, "The refused switch stranded the movie at EOF.");
             Require(wire.Positions.Count == 1, "A confirmed movie end started recovery.");
             return;

@@ -27,6 +27,7 @@ public sealed class HlsProxyTests
                     "#EXTINF:2.5,\nseg_00000.m4s\n#EXTINF:3.125,\nseg_00001.m4s\n" +
                     "#EXTINF:3.125,\nseg_00002.m4s\n#EXTINF:3,\nseg_00003.m4s\n#EXT-X-ENDLIST\n");
             var response = Media();
+            response.Content.Headers.ContentLength = null; // Exercise unknown-length framing through socket close.
             if (uri.AbsolutePath.EndsWith("seg_00003.m4s", StringComparison.Ordinal) && lastSegmentHeader != null)
                 response.Headers.TryAddWithoutValidation("X-Silo-Last-Segment", lastSegmentHeader);
             return response;
@@ -95,9 +96,11 @@ public sealed class HlsProxyTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HttpCompletionWaitsForAccountingEvenAfterTheEntireBodyArrives(bool delayMarker)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task HttpCompletionWaitsForAccountingEvenAfterTheEntireBodyArrives(bool delayMarker, bool knownLength)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var ct = timeout.Token;
@@ -107,7 +110,11 @@ public sealed class HlsProxyTests
             if (uri.AbsolutePath == "/master.m3u8") return Playlist(Vod + Tail);
             var marker = uri.AbsolutePath == "/tail.ts";
             var response = marker ? EmptyTail() : Media();
-            if (marker == delayMarker) response.Content = new StreamContent(delayed);
+            if (marker == delayMarker)
+            {
+                response.Content = new StreamContent(delayed);
+                if (!knownLength) response.Content.Headers.ContentLength = null;
+            }
             return response;
         });
         using var proxy = new HlsProxy("https://server.test/master.m3u8", null, () => null, handler);
@@ -115,20 +122,59 @@ public sealed class HlsProxyTests
         var root = proxy.Start();
         var routes = Routes(root, await player.GetStringAsync(root, ct));
         await player.GetByteArrayAsync(routes[delayMarker ? 1 : 2], ct);
-        using var response = await player.GetAsync(routes[delayMarker ? 2 : 1], HttpCompletionOption.ResponseHeadersRead, ct);
-        using var body = await response.Content.ReadAsStreamAsync(ct);
+        var headers = player.GetAsync(routes[delayMarker ? 2 : 1], HttpCompletionOption.ResponseHeadersRead, ct);
         await delayed.Waiting.Task.WaitAsync(ct);
-        if (!delayMarker) await body.ReadExactlyAsync(new byte[5], ct);
-        var eof = body.ReadAsync(new byte[1], ct);
+        if (knownLength && delayMarker)
+        {
+            try
+            {
+                Assert.False(headers.IsCompleted);
+                Assert.False(proxy.HasConfirmedEndAt(root, 5));
+            }
+            finally { delayed.Release.TrySetResult(); }
+            using var empty = await headers;
+            Assert.Equal(0L, empty.Content.Headers.ContentLength);
+            Assert.True(proxy.HasConfirmedEndAt(root, 5));
+            return;
+        }
+        using var response = await headers;
+        using var body = await response.Content.ReadAsStreamAsync(ct);
+        if (!delayMarker) await body.ReadExactlyAsync(new byte[knownLength ? 4 : 5], ct);
+        var last = new byte[1];
+        var completion = body.ReadAsync(last, ct);
         try
         {
-            Assert.True(response.Headers.TransferEncodingChunked);
-            Assert.False(eof.IsCompleted);
+            if (knownLength) Assert.Equal(5L, response.Content.Headers.ContentLength);
+            else Assert.True(response.Headers.TransferEncodingChunked);
+            Assert.False(completion.IsCompleted);
             Assert.False(proxy.HasConfirmedEndAt(root, 5));
         }
         finally { delayed.Release.TrySetResult(); }
-        Assert.Equal(0, await eof);
+        Assert.Equal(knownLength ? 1 : 0, await completion);
+        if (knownLength) Assert.Equal((byte)'a', last[0]);
         Assert.True(proxy.HasConfirmedEndAt(root, 5));
+    }
+
+    [Fact]
+    public async Task TruncatedVodRetainsResumeLengthWithoutConfirmingTheEnd()
+    {
+        var handler = new RecordingHandler(uri =>
+        {
+            if (uri.AbsolutePath == "/master.m3u8") return Playlist(Vod + Tail);
+            if (uri.AbsolutePath == "/tail.ts") return EmptyTail();
+            var response = Media();
+            response.Content.Headers.ContentLength = 10;
+            return response;
+        });
+        using var proxy = new HlsProxy("https://server.test/master.m3u8", null, () => null, handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var root = proxy.Start();
+        var routes = Routes(root, await player.GetStringAsync(root));
+        await player.GetByteArrayAsync(routes[2]);
+        using var response = await player.GetAsync(routes[1], HttpCompletionOption.ResponseHeadersRead);
+        Assert.Equal(10L, response.Content.Headers.ContentLength);
+        await Assert.ThrowsAsync<HttpRequestException>(() => response.Content.ReadAsByteArrayAsync());
+        Assert.False(proxy.HasConfirmedEndAt(root, 5));
     }
 
     private sealed class HeldEofStream(byte[] bytes) : MemoryStream(bytes)

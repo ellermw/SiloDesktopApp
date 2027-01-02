@@ -542,12 +542,21 @@ internal static partial class ActualTransportReloadNativeFixture
         internal readonly TaskCompletionSource BackoffStarted = Signal();
         internal readonly TaskCompletionSource SecondStarted = Signal(); internal readonly TaskCompletionSource ReleaseSecond = Signal();
         internal int SubtitleSaves;
+        internal readonly TaskCompletionSource SubtitleSaveStarted = Signal(), ReleaseSubtitleSave = Signal();
         internal readonly TaskCompletionSource RecoveryStarted = Signal(); internal readonly TaskCompletionSource ReleaseRecovery = Signal();
         internal readonly ConcurrentQueue<double> Positions = new(); internal bool FailFirst; private int _replans; private int _starts;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Require(request.RequestUri?.Host == "reload.fixture.invalid", "Synthetic API attempted external networking."); var path = request.RequestUri!.AbsolutePath;
-            if (request.Method == HttpMethod.Put && path.Contains("/subtitle-prefs/")) Interlocked.Increment(ref SubtitleSaves);
+            if (request.Method == HttpMethod.Put && path.Contains("/subtitle-prefs/"))
+            {
+                if (scenario == "copy-short-transcode-refusal-off")
+                {
+                    SubtitleSaveStarted.TrySetResult();
+                    await ReleaseSubtitleSave.Task.WaitAsync(ct);
+                }
+                Interlocked.Increment(ref SubtitleSaves);
+            }
             if (path.EndsWith("/capabilities")) return Json("""{"allowed":true,"state":"available","protocol_versions":[3],"features":["fixed_media_file_v1"],"installation_id":"11111111-1111-4111-8111-111111111111"}""");
             if (path.Contains("/settings/")) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             if (!path.EndsWith("/start") && !path.EndsWith("/replan")) return Json("""{"outcome":"applied"}""");
@@ -581,7 +590,7 @@ internal static partial class ActualTransportReloadNativeFixture
                     throw new TaskCanceledException("Replan delivery timed out.", new TimeoutException());
                 if (attempt == 1 && scenario is ("copy-ambiguous" or "copy-ambiguous-rate" or "copy-ambiguous-backoff"))
                     throw new HttpRequestException("Lost replan response.");
-                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate" or "copy-audio-rate" or "copy-audio-lost" or "copy-short-transcode-refusal"))
+                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate" or "copy-audio-rate" or "copy-audio-lost" or "copy-short-transcode-refusal" or "copy-short-transcode-refusal-off"))
                     return new(HttpStatusCode.TooManyRequests)
                     {
                         Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
@@ -621,6 +630,9 @@ internal static partial class ActualTransportReloadNativeFixture
         private readonly ConcurrentDictionary<int, bool> _failures = new();
         internal readonly TaskCompletionSource ReplacementStarted = Signal(); internal readonly TaskCompletionSource ReleaseReplacement = Signal();
         internal readonly TaskCompletionSource SidecarStarted = Signal(); internal readonly TaskCompletionSource ReleaseSidecar = Signal();
+        internal bool InterruptSegment;
+        internal int SegmentRequests;
+        internal readonly TaskCompletionSource SegmentResumed = Signal();
         internal string Origin { get; }
         internal HeldMedia()
         {
@@ -672,7 +684,7 @@ internal static partial class ActualTransportReloadNativeFixture
                     if (int.TryParse(Path.GetFileNameWithoutExtension(context.Request.Url.AbsolutePath),
                             CultureInfo.InvariantCulture, out var segment))
                         _started.GetOrAdd(segment, _ => Signal()).TrySetResult();
-                    await ServeCopyAsync(context);
+                    await ServeCopyAsync(context, this);
                     return;
                 }
                 var attempt = int.Parse(Path.GetFileNameWithoutExtension(context.Request.Url!.AbsolutePath), CultureInfo.InvariantCulture); _started.GetOrAdd(attempt, _ => Signal()).TrySetResult();

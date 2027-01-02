@@ -6745,14 +6745,35 @@ public partial class PlayerService : IDisposable
             ShowEndedNextUp(trigger, alreadyShown);
             return;
         }
+        HandleTitleEnd(end);
+    }
+
+    private void HandleTitleEnd(EpisodeEnd end)
+    {
         if (!string.IsNullOrWhiteSpace(WatchDetail?.SeriesId))
         {
             HandleSeriesEnd(end);
             return;
         }
 
+        lock (_playbackBusyLock)
+        {
+            if (!Current(end) || _nativeOutputOwner?.EpisodeEndConsumed == true) return;
+            if (IsSwitchingContent)
+            {
+                _suppressedEpisodeEnd = end;
+                return;
+            }
+            // Closing cancels the authority token used by the accepted subtitle write.
+            if (_nativeOutputOwner is { SubtitleReconciliations: > 0 } saving)
+            {
+                saving.DeferredClose = end;
+                return;
+            }
+            if (_nativeOutputOwner is { } output) output.EpisodeEndConsumed = true;
+        }
         // Standalone playback exits directly back to the detail surface.
-        LogToFile("state_trace.txt", $"  -> Standalone playback completed ({trigger}); closing player");
+        LogToFile("state_trace.txt", $"  -> Standalone playback completed ({end.Trigger}); closing player");
         InvokeSubscribersSafely(PlaybackEnded, nameof(PlaybackEnded));
         var dispatcher = App.MainWindowInstance?.DispatcherQueue;
         if (dispatcher != null)

@@ -196,7 +196,7 @@ public partial class PlayerService
             output.DeferredClose = null;
         }
         if (end != null && ReferenceEquals(output, _nativeOutputOwner) && output.SessionCurrent())
-            HandleSeriesEnd(end);
+            HandleTitleEnd(end);
     }
 
     // A replan can be refused without another EOF signal. Only consume the
