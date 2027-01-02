@@ -24,8 +24,8 @@ public sealed record AdminTvCollectionListRow(string Id, string Name, bool IsSyn
             var count => Text.Counted("collections.card.syncedGroups", count),
         };
         return new(record.Id, record.Name, record.Groups.Count > 0, sync, missing != null, Text.Counted("collections.card.channels", record.ChannelCount),
-            Text.T(record.DefaultVisible ? "collections.card.visible" : "collections.card.grantedOnly"),
-            record.GrantedProfileCount > 0 ? Text.Counted("collections.card.granted", record.GrantedProfileCount) : null,
+            Text.T(record.DefaultVisible ? "collections.filter.show" : "collections.card.grantedOnly"),
+            Text.Counted("collections.card.granted", record.GrantedProfileCount),
             Text.T("collections.order." + (AdminTvCollectionDetails.Orders.Contains(record.ChannelOrder) ? record.ChannelOrder : "manual")));
     }
 }
@@ -35,6 +35,26 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
 {
     private IReadOnlyList<AdminTvCollectionRecord>? _listed;
     private IReadOnlyList<AdminTvCollectionListRow>? _rows;
+    private IReadOnlyList<AdminTvCollectionListRow>? _moving;
+    public bool SavingOrder => _moving != null;
+    public bool WritingOrder { get; private set; }
+    private IReadOnlyList<AdminTvCollectionListRow>? _pickedUp;
+
+    public bool BeginMove(IReadOnlyList<AdminTvCollectionListRow> rows)
+    {
+        if (_pickedUp != null || SavingOrder || Creating != null || Owner is not { IsCurrent: true } ||
+            !ReferenceEquals(Rows, rows) || rows.Count < 2) return false;
+        _pickedUp = rows;
+        HoldsNews = true;
+        return true;
+    }
+
+    public void CancelMove()
+    {
+        _pickedUp = null;
+        HoldsNews = false;
+        Raise();
+    }
 
     /// <summary>A collection was made: open its page.</summary>
     public event Action<string>? Created;
@@ -44,6 +64,8 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
     {
         get
         {
+            if (_moving != null && Owner is { IsCurrent: true }) return _moving;
+            if (_pickedUp != null && Owner is { IsCurrent: true }) return _pickedUp;
             var listed = CollectionsRead.Value;
             if (ReferenceEquals(listed, _listed)) return _rows;
             _listed = listed;
@@ -53,7 +75,7 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
 
     public bool IsLoading => Rows == null && !Failed;
     /// <summary>The list could not be read, and there is none from before.</summary>
-    public bool Failed => Rows == null && CollectionsRead.Error != null;
+    public bool Failed => CollectionsRead.Error != null;
 
     /// <summary>What a new collection is asked for. The dialog is open exactly while it is set.</summary>
     public AdminTvNewCollection? Creating { get; private set; }
@@ -69,9 +91,63 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
 
     public Task RetryAsync() => CollectionsRead.ReadAgainAsync();
 
+    public async Task MoveAsync(IReadOnlyList<AdminTvCollectionListRow> shown, int from, int to)
+    {
+        if (Owner is not { IsCurrent: true } owner || Creating != null || SavingOrder || !ReferenceEquals(Rows, shown) ||
+            (uint)from >= shown.Count || (uint)to >= shown.Count || from == to)
+        {
+            if (ReferenceEquals(_pickedUp, shown)) CancelMove();
+            return;
+        }
+        var next = shown.ToList();
+        next.RemoveAt(from);
+        next.Insert(to, shown[from]);
+        _moving = next;
+        WritingOrder = true;
+        _pickedUp = null;
+        HoldsNews = false;
+        Raise();
+        try
+        {
+            var saved = await Api.ReorderAsync(owner, shown.Select(row => row.Id).ToArray(), next.Select(row => row.Id).ToArray());
+            if (!owner.IsCurrent || !ReferenceEquals(Owner, owner)) return;
+            if (!saved)
+                Say(AdminTvToastKind.Error, Text.T("collections.reorder.orderChanged"));
+            else
+                Store.Collections.Change(current =>
+                {
+                    var byId = current.ToDictionary(item => item.Id);
+                    return current.Count == next.Count && next.All(row => byId.ContainsKey(row.Id))
+                        ? next.Select(row => byId[row.Id]).ToArray() : current;
+                });
+        }
+        catch (Exception error)
+        {
+            if (owner.IsCurrent && ReferenceEquals(Owner, owner))
+                Say(AdminTvToastKind.Error, Text.T(error is ApiException { StatusCode: 412 }
+                    ? "collections.reorder.orderChanged" : "collections.reorder.orderFailed"));
+            return;
+        }
+        finally
+        {
+            if (owner.IsCurrent && ReferenceEquals(Owner, owner))
+            {
+                WritingOrder = false;
+                Store.Collections.MarkStale();
+                await CollectionsRead.ReadAgainAsync();
+                if (ReferenceEquals(_moving, next))
+                {
+                    _moving = null;
+                    Raise();
+                    ReadNews();
+                }
+            }
+        }
+    }
+
     public void StartCreating()
     {
-        if (Creating != null || Owner is not { IsCurrent: true }) return;
+        if (Creating != null || SavingOrder || Owner is not { IsCurrent: true }) return;
         Creating = new(this);
         _ = SourcesRead.EnsureAsync();
         Raise();
@@ -96,7 +172,7 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
         Created?.Invoke(record.Id);
     }
 
-    private protected override bool IsAtRest => Creating == null;
+    private protected override bool IsAtRest => Creating == null && !SavingOrder;
 
     private protected override void SharedAnswered()
     {
@@ -112,6 +188,10 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
 
     private protected override void ClearPage()
     {
+        _moving = null;
+        WritingOrder = false;
+        _pickedUp = null;
+        HoldsNews = false;
         Creating?.Dispose();
         Creating = null;
     }

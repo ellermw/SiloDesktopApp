@@ -222,9 +222,50 @@ internal static partial class AdminTvCollectionsNativeFixture
                     Check(Math.Abs(loaded - row) < 1.5, $"{width}: a row is as high as its placeholder ({row} -> {loaded})");
                     Check(Tree(panel).OfType<Button>().All(view => view.ActualWidth <= panel.ActualWidth), width + ": no row is wider than the list");
                     var texts = Texts(page);
-                    Check(new[] { "8 channels", "Granted profiles only", "2 profiles granted", "Group missing", "Source deleted", "Synced from Local", "By channel number", "By name", "Manual order", "0 channels" }.All(texts.Contains),
+                    var guideLabel = panel.ActualWidth >= 768 ? "Granted profiles only" : "Guide filter for granted profiles only";
+                    Check(new[] { "8 channels", guideLabel, "2 profiles granted", "0 profiles granted", "Group missing", "Source deleted", "Synced from Local", "By channel number", "By name", "Manual order", "0 channels" }.All(texts.Contains),
                         width + ": every collection says how much it holds, who sees it, its order and its sync");
                     await CaptureAsync(root, $"admin-tv-collections-list-{width}.png");
+                    var grip = Find<FrameworkElement>(page, "TvCollectionMove_c1")!;
+                    Check(grip.ActualWidth > 0 && AutomationProperties.GetName(grip) == "Reorder Kids", $"{width}: the collection has a named move handle");
+                    if (width == 420)
+                    {
+                        var first = ((System.Collections.IEnumerable)Property(Field(page, "_collections")!, "Rows")!).Cast<FrameworkElement>().First();
+                        bool Key(Windows.System.VirtualKey key) => Call(page, "CollectionKey", first, key) is true;
+                        var beforeDrop = server.Requests.Count;
+                        Check(Key(Windows.System.VirtualKey.Space) && Key(Windows.System.VirtualKey.Down) && Key(Windows.System.VirtualKey.Escape)
+                            && !server.Requests.Skip(beforeDrop).Any(r => r.Op.Contains("collection-order")), "cancel does not write an order");
+                        Check(grip.Focus(FocusState.Keyboard), "the move handle takes keyboard focus");
+                        await KeyAsync(0x0D, () => Field(page, "_move") != null, "Enter picks up the collection");
+                        await KeyAsync(0x28, () => Field(page, "_move") is { } move && Field(move, "Over") is 1, "Down moves it one place");
+                        var orderHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        server.Hold = asked => asked.Op == "GET " + Server.Tv + "collection-order" ? orderHold.Task : null;
+                        try
+                        {
+                            await KeyAsync(0x20, () => page.List!.SavingOrder && AutomationProperties.GetAutomationId(grip) == "TvCollectionMove_c2",
+                                "Space drops the collection and draws the pending order");
+                            Check(ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), grip), "saving does not displace keyboard focus");
+                        }
+                        finally { server.Hold = _ => null; orderHold.TrySetResult(); }
+                        await Until(() => page.List is { SavingOrder: false } list && list.Rows?[0].Id == "c2" && server.Collections[0].Id == "c2", "saved order reloads");
+                        await Until(() => FocusedId(root) == "TvCollectionMove_c1", "keyboard focus follows the moved collection");
+                        Check(server.Requests.Skip(beforeDrop).Count(r => r.Op.StartsWith("PUT ") && r.Op.EndsWith("collection-order")) == 1,
+                            "one guarded write moves the collection");
+
+                        // Changed runs after the new order arrives but before the queued redraw rebinds the first grip.
+                        var refreshed = page.List!;
+                        bool? stalePickup = null;
+                        void PickBeforeDraw()
+                        {
+                            if (refreshed.Rows?[0].Id == "c1" && AutomationProperties.GetAutomationId(grip) == "TvCollectionMove_c2")
+                                stalePickup = Key(Windows.System.VirtualKey.Space);
+                        }
+                        server.Collections = Server.FreshCollections();
+                        refreshed.Changed += PickBeforeDraw;
+                        try { await refreshed.RetryAsync(); }
+                        finally { refreshed.Changed -= PickBeforeDraw; }
+                        Check(stalePickup == false, "a same-size refresh cannot pick up a different collection before redraw");
+                    }
                 });
 
             await Step("the list in place, failed and empty", async () =>

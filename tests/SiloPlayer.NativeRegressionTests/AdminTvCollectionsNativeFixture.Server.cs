@@ -179,6 +179,14 @@ internal static partial class AdminTvCollectionsNativeFixture
                 case ("GET", ["sources", var source, "channels"]):
                     return Paged(asked, [.. Lineup.Where(channel => channel.Source == source && channel.Group == asked.One("group") && channel.Enabled)
                         .Select(channel => new JsonObject { ["channel_id"] = channel.Id, ["name"] = channel.Name, ["number"] = channel.Number })]);
+                case ("GET", ["collection-order"]):
+                    var orderReply = Reply(new() { ["collection_ids"] = JsonSerializer.SerializeToNode(Collections.Select(row => row.Id)) });
+                    orderReply.Headers.ETag = new("\"fixture-order\"");
+                    return orderReply;
+                case ("PUT", ["collection-order"]):
+                    if (asked.IfMatch != "\"fixture-order\"") return Problem(412, "precondition_failed", "Order changed");
+                    Collections = asked.Body!["collection_ids"]!.AsArray().Select(item => Collections.Single(row => row.Id == item!.GetValue<string>())).ToList();
+                    return Reply(asked.Body);
                 case ("GET", ["collections"]): return Items(Collections.Select(row => Json(row, summary: true)));
                 case ("POST", ["collections"]): return Create(asked.Body!);
                 case ("GET", ["access", "reach"]): return Reach(asked);

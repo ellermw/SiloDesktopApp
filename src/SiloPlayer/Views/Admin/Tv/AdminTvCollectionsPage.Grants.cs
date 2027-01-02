@@ -33,12 +33,12 @@ public sealed partial class AdminTvCollectionsPage
     private void BuildWho()
     {
         _grantsBeside = null;
-        _visibility = new("TvCollectionWho", Text.T("collections.who.title"),
-            ("everyone", Text.T("collections.create.visibility.everyone"), Text.T("collections.who.everyoneHelp")),
-            ("chosen", Text.T("collections.who.chosen"), Text.T("collections.who.chosenHelp")), everyone => _editor?.SetDefaultVisible(everyone));
+        _visibility = new("TvCollectionWho", Text.T("collections.filter.title"),
+            ("everyone", Text.T("collections.filter.show"), Text.T("collections.filter.showHelp")),
+            ("chosen", Text.T("collections.create.visibility.grantedOnly"), Text.T("collections.filter.grantedHelp")), everyone => _editor?.SetDefaultVisible(everyone));
 
         _grantsTitle = Kit.Polite(Kit.Named(TvUi.Heading("", 14, AutomationHeadingLevel.Level3), "TvCollectionGrantsTitle"));
-        var help = Kit.Text(Text.T("builder.grants.help"), 13, muted: true);
+        var help = Kit.Text(Text.T("collections.profileHelp"), 13, muted: true);
         _grantsFailed = new("TvCollectionGrantsFailed", _touch, () => _ = _editor?.RetryGrantsAsync(), Text.T("builder.grants.loadFailed"));
         _grantsLoading = Kit.Polite(Kit.Text(Text.T("common.loading"), muted: true));
 
@@ -61,7 +61,9 @@ public sealed partial class AdminTvCollectionsPage
         _grantColumns = new Grid { ColumnSpacing = 24, RowSpacing = 24, Children = { held, accounts } };
         var grants = new StackPanel { Spacing = 16, Children = { new StackPanel { Spacing = 4, Children = { _grantsTitle, help } }, _grantsFailed.Root, _grantsLoading, _grantColumns } };
         BuildReach();
-        _who = new(Text.T("collections.who.title"), "TvCollectionWhoSection", 16, new StackPanel { Spacing = 20, Children = { _visibility, grants, _reachPanel } })
+        _who = new(Text.T("collections.who.title"), "TvCollectionWhoSection", 16, new StackPanel { Spacing = 20, Children = {
+            new StackPanel { Spacing = 8, Children = { Kit.Text(Text.T("collections.filter.title"), medium: true), Kit.Text(Text.T("collections.filter.help"), 12, muted: true), _visibility } },
+            grants, _reachPanel } })
         {
             // It is drawn at once: it does not open on what it had before.
             Opened = () => { _editor?.OpenWho(); Draw(); },
