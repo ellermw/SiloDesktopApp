@@ -81,7 +81,11 @@ internal static class BoxSetSearchNativeFixture
         Check(Descendants<DefaultArtwork>(aggregate).Any() && !Descendants<Button>(aggregate).Any(), "full missing art has native fallback and no title menu or play button");
         var titleLayout = (UniformGridLayout)page.FindName("ResultsGridLayout");
         Check(Math.Abs(aggregate.ActualWidth - titleLayout.MinItemWidth) < 1, "full aggregate shares ordinary title column width");
-        Check(section.TransformToVisual(page).TransformPoint(new()).Y < ((FrameworkElement)page.FindName("ResultsRepeater")).TransformToVisual(page).TransformPoint(new()).Y, "full section precedes title grid");
+        // The full-search overview now renders its titles in BestRepeater.
+        // ResultsRepeater is the separate, initially collapsed Library view.
+        var titles = (ItemsRepeater)page.FindName("BestRepeater");
+        Check(titles.ActualHeight > 0 && section.TransformToVisual(page).TransformPoint(new()).Y <
+            titles.TransformToVisual(page).TransformPoint(new()).Y, "full section precedes the visible title grid");
         await MediaParityNativeFixture.CaptureAsync(section, "boxset-search-full-wide.png");
         frame.Width = 460; page.UpdateLayout(); await Task.Delay(120);
         aggregate = Descendants<BoxSetCard>(section).Single();

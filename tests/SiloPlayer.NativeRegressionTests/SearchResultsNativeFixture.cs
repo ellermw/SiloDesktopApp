@@ -92,10 +92,18 @@ internal static class SearchResultsNativeFixture
 
         // ---- People past the edge of the page are reached by scrolling the row ----
         var peopleScroll = (ScrollViewer)page.FindName("PeopleScroller");
+        // Capture returns the vertical scroller to the top. Bring the people
+        // row back into the viewport so its virtualizing layout realizes cards.
+        peopleScroll.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .5 });
+        await Task.Delay(250);
+        page.UpdateLayout();
         Check(model.PeopleResults.Count == 20 && peopleScroll.ScrollableWidth > 0, $"{tag}: a long people row scrolls sideways");
         peopleScroll.ChangeView(peopleScroll.ScrollableWidth, null, null, disableAnimation: true); await Task.Delay(250); page.UpdateLayout();
         var lastPerson = ((ItemsRepeater)page.FindName("PeopleRepeater")).TryGetElement(19) as FrameworkElement;
-        Check(lastPerson != null && lastPerson.TransformToVisual(peopleScroll).TransformPoint(new(lastPerson.ActualWidth, 0)).X <= peopleScroll.ActualWidth + 1, $"{tag}: the last person can be brought into view");
+        var right = lastPerson?.TransformToVisual(peopleScroll).TransformPoint(new(lastPerson.ActualWidth, 0)).X;
+        Check(lastPerson != null && right >= lastPerson.ActualWidth && right <= peopleScroll.ActualWidth + 1,
+            $"{tag}: the last person can be brought into view (right={right}, width={peopleScroll.ActualWidth}, offset={peopleScroll.HorizontalOffset}/{peopleScroll.ScrollableWidth})");
+        await MediaParityNativeFixture.CaptureAsync(peopleScroll, $"search-results-{tag}-last-person.png");
         Check(Visible(page, "ClearQueryButton"), $"{tag}: the query bar offers Clear search");
         peopleScroll.ChangeView(0, null, null, disableAnimation: true);
 
