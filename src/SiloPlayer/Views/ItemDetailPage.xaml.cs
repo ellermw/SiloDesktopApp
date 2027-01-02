@@ -1307,7 +1307,8 @@ public sealed partial class ItemDetailPage : Page
     }
 
     private async Task LoadDetailRouteAsync(string? contentId, int? libraryId, MediaItemDetail? preparedItem = null,
-        IReadOnlyList<Episode>? preparedSeasonEpisodes = null, IReadOnlyDictionary<string, long>? preparedProgress = null)
+        IReadOnlyList<Episode>? preparedSeasonEpisodes = null, IReadOnlyDictionary<string, long>? preparedProgress = null,
+        ItemDetailPrefetchCache.MetadataRead? preparedMetadata = null)
     {
         var seriesSwitch = _seriesSwitchCommitting ? _seriesSelectionRead : null;
         var ownsCollectionsAtLoad = ViewModel.OwnsSeriesEpisodeSelection;
@@ -1378,7 +1379,7 @@ public sealed partial class ItemDetailPage : Page
         {
             _currentContentId = contentId;
             // Watch before the first read, so a change that lands during it is not lost.
-            BeginServerMetadataWatch(contentId);
+            BeginServerMetadataWatch(contentId, libraryId, preparedMetadata);
             if (preparedItem == null) ShowBookSkeleton(libraryId);
             await ViewModel.LoadRouteInLibraryAsync(contentId, libraryId,
                 _playerService?.PendingProgressSave ?? Task.CompletedTask, preparedItem, navigationToken, preparedProgress);
@@ -1396,13 +1397,17 @@ public sealed partial class ItemDetailPage : Page
 
             if (!_isEmbeddedSeason)
             {
-                var parentProgress = ViewModel.Item.Type == "season"
-                    ? App.Services.GetRequiredService<ItemDetailPrefetchCache>().CaptureSettledProgressSaves() : null;
+                var parentCache = ViewModel.Item.Type == "season"
+                    ? App.Services.GetRequiredService<ItemDetailPrefetchCache>() : null;
+                var parentProgress = parentCache?.CaptureSettledProgressSaves();
+                using var parentMetadata = !string.IsNullOrEmpty(ViewModel.Item.SeriesId)
+                    ? parentCache?.TrackMetadataRead(ViewModel.Item.SeriesId, libraryId) : null;
                 var resolved = await ResolveSeriesRouteAsync(ViewModel.Item, libraryId, navigationToken);
                 if (!IsActiveDetail(contentId, navigationToken)) return;
                 if (resolved != null && resolved.ContentId != contentId)
                 {
-                    await LoadDetailRouteAsync(resolved.ContentId, libraryId, resolved, preparedProgress: parentProgress);
+                    await LoadDetailRouteAsync(resolved.ContentId, libraryId, resolved, preparedProgress: parentProgress,
+                        preparedMetadata: parentMetadata);
                     return;
                 }
                 PrepareSeriesNavigation(ViewModel.Item);

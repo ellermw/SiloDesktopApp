@@ -1056,6 +1056,7 @@ public sealed partial class ItemDetailPage
         {
             var cache = App.Services.GetRequiredService<ItemDetailPrefetchCache>();
             var preparedProgress = cache.CaptureSettledProgressSaves();
+            using var preparedMetadata = cache.TrackMetadataRead(contentId, library);
             var item = library == null || cache.SupportsLibraryScope
                 ? await cache.GetSnapshotAsync(contentId, library, read.Token)
                 : await api.GetItemDetailAsync(contentId, library, read.Token);
@@ -1081,7 +1082,8 @@ public sealed partial class ItemDetailPage
                 }
                 if (fromSeries) ContentScroll.ChangeView(null, 0, null, disableAnimation: true);
             }
-            await LoadDetailRouteAsync(contentId, library, item, preparedProgress: preparedProgress);
+            await LoadDetailRouteAsync(contentId, library, item, preparedProgress: preparedProgress,
+                preparedMetadata: preparedMetadata);
             if (IsCurrentDetail(contentId)) SaveSeriesVisit();
         }
         catch (OperationCanceledException) when (!Current()) { }
