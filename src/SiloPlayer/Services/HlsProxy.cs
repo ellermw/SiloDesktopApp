@@ -40,6 +40,7 @@ public sealed class HlsProxy : IDisposable
         public string Id { get; } = id;
         public List<double> SegmentStarts { get; } = [];
         public BitArray? DeliveredSegments { get; set; }
+        public Dictionary<int, (long Total, long Count)> DeliveredPrefixes { get; } = [];
         public int? LastSegment { get; set; }
     }
     private readonly record struct SegmentLocation(MediaPlaylist Playlist, int Index);
@@ -294,13 +295,17 @@ public sealed class HlsProxy : IDisposable
                 var extraHeaders = GetForwardHeaders(response);
                 var contentLength = response.Content.Headers.ContentLength;
                 var contentRange = response.Content.Headers.ContentRange;
+                long? rangeLength = response.StatusCode == HttpStatusCode.PartialContent &&
+                    contentRange is { From: long from, To: long to, Length: long length } &&
+                    contentRange.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) && from <= to && to < length &&
+                    (contentLength == null || contentLength == to - from + 1) ? to - from + 1 : null;
                 var wholeSegment = (response.StatusCode == HttpStatusCode.OK && contentRange == null) ||
-                    (response.StatusCode == HttpStatusCode.PartialContent &&
-                     contentRange is { From: 0, To: long end, Length: long length } && end == length - 1);
+                    (rangeLength != null && rangeLength == contentRange?.Length);
                 // Keep known lengths so mpv can resume an interrupted body with Range.
                 // Only expose the final byte (or empty headers) after accounting.
-                var tracked = !headOnly && wholeSegment && resource.Segment?.Playlist.DeliveredSegments != null;
+                var tracked = !headOnly && (wholeSegment || rangeLength != null) && resource.Segment?.Playlist.DeliveredSegments != null;
                 var chunked = tracked && contentLength == null;
+                var expectedLength = chunked ? rangeLength : (tracked ? contentLength : null);
                 if (chunked) extraHeaders["Transfer-Encoding"] = "chunked";
 
                 Task SendHeadersAsync()
@@ -316,14 +321,13 @@ public sealed class HlsProxy : IDisposable
                     using var sample = kind == ResourceKind.MediaSegment && !effectiveRemoteUri.IsLoopback
                         ? meter?.BeginResponse(isSegment: wholeSegment) : null;
                     var (copied, lastByte) = await CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample, chunked,
-                        tracked ? contentLength : null).ConfigureAwait(false);
-                    if (tracked && ((contentLength is long expected && copied != expected) ||
-                        (contentRange?.Length is long total && copied != total)))
-                        throw new HttpRequestException("Incomplete HLS segment response.");
+                        expectedLength, tracked && resource.Segment is { } interrupted
+                            ? count => RecordSegmentResponse(response, interrupted, count, ct, complete: false)
+                            : null).ConfigureAwait(false);
                     sample?.Complete();
                     if (tracked && resource.Segment is { } segment)
                     {
-                        RecordSegmentResponse(response, segment, copied, ct);
+                        RecordSegmentResponse(response, segment, copied, ct, complete: true);
                         if (chunked) await stream.WriteAsync("0\r\n\r\n"u8.ToArray(), ct).ConfigureAwait(false);
                         else if (contentLength == 0) await SendHeadersAsync().ConfigureAwait(false);
                         else await stream.WriteAsync(new byte[] { lastByte }, ct).ConfigureAwait(false);
@@ -442,9 +446,11 @@ public sealed class HlsProxy : IDisposable
         CancellationToken ct,
         MediaRecoveryMeter.Response? sample,
         bool chunked,
-        long? holdLastByteAt)
+        long? expectedLength,
+        Action<long>? onInterrupted)
     {
         long copied = 0;
+        long forwarded = 0;
         byte lastByte = 0;
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         // Reserve eight hex digits and two CRLFs so framing needs no extra
@@ -481,10 +487,10 @@ public sealed class HlsProxy : IDisposable
 
                 sample?.Read(read);
                 copied += read;
-                if (holdLastByteAt is long expected)
+                if (expectedLength is long expected)
                 {
                     if (copied > expected) throw new HttpRequestException("Oversized HLS segment response.");
-                    if (copied == expected) lastByte = buffer[--read];
+                    if (!chunked && copied == expected) lastByte = buffer[--read];
                     if (read == 0) continue;
                 }
                 if (chunked)
@@ -496,10 +502,18 @@ public sealed class HlsProxy : IDisposable
                 var write = output.WriteAsync(buffer.AsMemory(0, chunked ? read + 12 : read), ct);
                 if (sample != null && !write.IsCompletedSuccessfully) sample.MarkBackpressure();
                 await write.ConfigureAwait(false);
+                forwarded += read;
             }
 
+            if (expectedLength is long length && copied != length)
+                throw new HttpRequestException("Incomplete HLS segment response.");
             await output.FlushAsync(ct).ConfigureAwait(false);
             return (copied, lastByte);
+        }
+        catch
+        {
+            if (forwarded > 0) onInterrupted?.Invoke(forwarded);
+            throw;
         }
         finally
         {
@@ -547,7 +561,7 @@ public sealed class HlsProxy : IDisposable
         }
     }
 
-    private void RecordSegmentResponse(HttpResponseMessage response, SegmentLocation segment, long copied, CancellationToken ct)
+    private void RecordSegmentResponse(HttpResponseMessage response, SegmentLocation segment, long copied, CancellationToken ct, bool complete)
     {
         lock (_resources)
         {
@@ -556,12 +570,29 @@ public sealed class HlsProxy : IDisposable
 
             if (!response.Headers.TryGetValues("X-Silo-Last-Segment", out var values))
             {
-                if (copied > 0) delivered[segment.Index] = true;
+                if (copied == 0 || delivered[segment.Index]) return;
+                var range = response.Content.Headers.ContentRange;
+                var start = range?.From ?? 0;
+                var total = range?.Length ?? response.Content.Headers.ContentLength;
+                var prefixes = segment.Playlist.DeliveredPrefixes;
+                prefixes.TryGetValue(segment.Index, out var prefix);
+                // A suffix alone is not proof. Only extend contiguous bytes of the same length.
+                if (start > 0 && (prefix.Total != total || start > prefix.Count)) return;
+                if (complete && (total == null || copied == total - start))
+                {
+                    delivered[segment.Index] = true;
+                    prefixes.Remove(segment.Index);
+                }
+                else if (total is long length && copied < length - start &&
+                    (prefix.Total != length || start + copied > prefix.Count))
+                {
+                    prefixes[segment.Index] = (length, start + copied);
+                }
                 return;
             }
 
             // Only a complete past-end response in this playlist can name the last real segment.
-            if (response.StatusCode == HttpStatusCode.OK &&
+            if (complete && response.StatusCode == HttpStatusCode.OK &&
                 int.TryParse(string.Join(',', values), NumberStyles.None, CultureInfo.InvariantCulture, out var last) &&
                 last < segment.Index)
                 segment.Playlist.LastSegment = last;

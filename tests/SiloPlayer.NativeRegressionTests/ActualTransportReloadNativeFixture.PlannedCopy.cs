@@ -141,7 +141,7 @@ internal static partial class ActualTransportReloadNativeFixture
                 .SelectMany(packet => packet).ToArray();
         context.Response.ContentType = playlist ? "application/vnd.apple.mpegurl" : video ? "video/mp2t" : "audio/aac";
         context.Response.ContentLength64 = bytes.Length;
-        if (path == "/2.aac" && media is { InterruptSegment: true } && context.Request.HttpMethod == "GET")
+        if (path == "/3.aac" && media is { InterruptSegment: true } && context.Request.HttpMethod == "GET")
         {
             var half = bytes.Length / 2;
             context.Response.Headers["Accept-Ranges"] = "bytes";
@@ -204,6 +204,8 @@ internal static partial class ActualTransportReloadNativeFixture
             await media.SegmentResumed.Task.WaitAsync(TimeSpan.FromSeconds(6));
             await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.Position > 1.9,
                 "mpv did not play all four 512 ms AAC segments after resuming the interrupted body.");
+            Require((bool)Call(Get(service, "_hlsProxy")!, "HasConfirmedEndAt", local, mpv.Position)!,
+                "The resumed final segment did not confirm the short transcode's end.");
             return;
         }
         if (refusedMovie)

@@ -155,13 +155,29 @@ public sealed class HlsProxyTests
         Assert.True(proxy.HasConfirmedEndAt(root, 5));
     }
 
-    [Fact]
-    public async Task TruncatedVodRetainsResumeLengthWithoutConfirmingTheEnd()
+    [Theory]
+    [InlineData(1, 5, 10, true)]
+    [InlineData(1, 4, 10, true)]  // Overlap.
+    [InlineData(1, 6, 10, false)] // Gap.
+    [InlineData(1, 5, 11, false)] // Different total.
+    [InlineData(0, 5, 10, false)] // Prefix belongs to another segment.
+    public async Task TruncatedVodRetainsResumeLengthAndRequiresContiguousDelivery(
+        int interruptedSegment, int start, int total, bool confirmed)
     {
+        var attempts = 0;
         var handler = new RecordingHandler(uri =>
         {
             if (uri.AbsolutePath == "/master.m3u8") return Playlist(Vod + Tail);
             if (uri.AbsolutePath == "/tail.ts") return EmptyTail();
+            if (++attempts > 1)
+            {
+                var resumed = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new ByteArrayContent(new byte[total - start])
+                };
+                resumed.Content.Headers.ContentRange = new ContentRangeHeaderValue(start, total - 1, total);
+                return resumed;
+            }
             var response = Media();
             response.Content.Headers.ContentLength = 10;
             return response;
@@ -171,10 +187,18 @@ public sealed class HlsProxyTests
         var root = proxy.Start();
         var routes = Routes(root, await player.GetStringAsync(root));
         await player.GetByteArrayAsync(routes[2]);
-        using var response = await player.GetAsync(routes[1], HttpCompletionOption.ResponseHeadersRead);
+        using var response = await player.GetAsync(routes[interruptedSegment], HttpCompletionOption.ResponseHeadersRead);
         Assert.Equal(10L, response.Content.Headers.ContentLength);
         await Assert.ThrowsAsync<HttpRequestException>(() => response.Content.ReadAsByteArrayAsync());
         Assert.False(proxy.HasConfirmedEndAt(root, 5));
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, routes[1]);
+        request.Headers.Range = new RangeHeaderValue(start, null);
+        using var resume = await player.SendAsync(request);
+        Assert.Equal(HttpStatusCode.PartialContent, resume.StatusCode);
+        Assert.Equal($"bytes={start}-", handler.Requests[^1].Headers.Range?.ToString());
+        Assert.Equal(total - start, (await resume.Content.ReadAsByteArrayAsync()).Length);
+        Assert.Equal(confirmed, proxy.HasConfirmedEndAt(root, 5));
     }
 
     private sealed class HeldEofStream(byte[] bytes) : MemoryStream(bytes)
