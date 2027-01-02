@@ -122,7 +122,10 @@ internal static partial class SubtitlePreferencesNativeFixture
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_FINAL_CASE") is not { Length: > 0 }
                 && Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_DURABILITY_CASE") is not { Length: > 0 })
+            {
                 await CheckBrightnessAsync(parent, field);
+                await CheckDeviceSelectionAsync(parent, field);
+            }
         }
         finally { field.SetValue(null, original); }
     }

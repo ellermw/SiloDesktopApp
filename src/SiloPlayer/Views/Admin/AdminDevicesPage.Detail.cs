@@ -369,7 +369,8 @@ public sealed partial class AdminDevicesPage
         var forceAll = SupportedOverrides.Count == 0; var showAll = forceAll || _showAll;
         var offered = AdminDevicePresentation.ForPlatform(_device.Text("device_platform"), revision: _contractRevision).Select(x => x.Key).ToList();
         var keys = overrides.Keys.ToList(); if (showAll) keys.AddRange(offered.Where(key => !overrides.ContainsKey(key)));
-        keys = keys.OrderBy(AdminDevicePresentation.Order).ThenBy(key => key, StringComparer.Ordinal).ToList();
+        keys = DeviceSubtitleSettings.InOrder(keys.OrderBy(AdminDevicePresentation.Order).ThenBy(key => key, StringComparer.Ordinal), key => key).ToList();
+        var subtitles = SubtitlesInEffect(active, overrides); var subtitleNote = subtitles.LacksLanguage ? DeviceSubtitleSettings.NoteKey(keys) : null;
         var conflicts = AdminDevicePresentation.Conflicts(overrides.ToDictionary(x => x.Key, x => AdminDevicePresentation.ValueString(x.Value.Member("value")), StringComparer.Ordinal));
         var staleDays = DeviceAnomaly?.StaleDays; var suspect = 0; var rows = new List<FrameworkElement>();
         foreach (var key in keys)
@@ -378,7 +379,7 @@ public sealed partial class AdminDevicesPage
             AdminInheritedValue? inherited = !isOverride && definition != null ? AdminDevicePresentation.Inherited(definition, active.Id, active.Name, _values) : null;
             var value = isOverride ? AdminDevicePresentation.ValueString(row.Member("value")) : inherited?.Raw ?? "";
             var anomaly = AdminDevicePresentation.RowAnomaly(key, value, isOverride, conflicts, staleDays); if (anomaly != null) suspect++;
-            rows.Add(SettingRow(active, key, definition, isOverride, value, inherited, anomaly));
+            rows.Add(SettingRow(active, key, definition, isOverride, value, inherited, anomaly, subtitles, key == subtitleNote));
         }
         // The profile bar: the profile's colour fades in from the start edge, then its id, the counts, a suspect pill and Reset all.
         var meta = new Grid { ColumnSpacing = 12, Padding = new(16, 10, 16, 10) }; meta.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); meta.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -436,7 +437,8 @@ public sealed partial class AdminDevicesPage
         if (AdminShellPage.TryReplace(this, request)) _route = request;
     }
 
-    private FrameworkElement SettingRow(ProfileTab tab, string key, DeviceSettingDefinition? definition, bool isOverride, string value, AdminInheritedValue? inherited, AdminSettingAnomaly? anomaly)
+    private FrameworkElement SettingRow(ProfileTab tab, string key, DeviceSettingDefinition? definition, bool isOverride, string value, AdminInheritedValue? inherited, AdminSettingAnomaly? anomaly,
+        DeviceSubtitleSelection subtitles, bool showLanguageNote)
     {
         var canWrite = tab.Id != UnknownProfile && _device.Text("device_id").Length <= 128 && !Session.NeedsReview; var structured = AdminDevicePresentation.IsStructured(definition);
         var grid = new Grid { ColumnSpacing = 24, Margin = new(16, 0, 16, 0), Padding = new(0, 12, 0, 12) };
@@ -475,6 +477,8 @@ public sealed partial class AdminDevicesPage
         var rawKey = Mono(key, 11); rawKey.LineHeight = 14; rawKey.Opacity = .8;
         copy.Children.Add(title); copy.Children.Add(rawKey);
         if (definition?.Description is { Length: > 0 } description) { var about = Text(description, 12.5, true); about.LineHeight = 20; about.Margin = new(0, 4, 0, 0); copy.Children.Add(about); }
+        var languageNote = showLanguageNote ? SubtitleLanguageNote() : null;
+        if (languageNote != null) copy.Children.Add(languageNote);
         // The shown value reads at 80% of the text colour, then the default or the source in the muted colour.
         var valueLine = Text("", 11.5, true); valueLine.LineHeight = 17; valueLine.Margin = new(0, 2, 0, 0);
         valueLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = AdminDevicePresentation.FormatValue(key, value, _contractRevision), Foreground = LogsNativeUi.Tint("PrimaryTextBrush", .8) });
@@ -494,7 +498,9 @@ public sealed partial class AdminDevicesPage
         controls.VerticalAlignment = VerticalAlignment.Center;
         controls.MinWidth = 220;
         Grid.SetColumn(controls, 1);
-        var control = ControlFor(tab.Id, key, definition, value, canWrite);
+        // A subtitle language nothing would use is dimmed; its own override can still be reset.
+        var control = ControlFor(tab.Id, key, definition, value, canWrite && !subtitles.Unused(key), subtitles);
+        if (languageNote != null) Microsoft.UI.Xaml.Automation.AutomationProperties.GetDescribedBy(control).Add(languageNote);
         controls.Children.Add(control);
         if (isOverride)
         {
@@ -544,7 +550,7 @@ public sealed partial class AdminDevicesPage
         return row;
     }
 
-    private FrameworkElement ControlFor(string profile, string key, DeviceSettingDefinition? definition, string value, bool enabled)
+    private FrameworkElement ControlFor(string profile, string key, DeviceSettingDefinition? definition, string value, bool enabled, DeviceSubtitleSelection subtitles)
     {
         var owner = Session.Owner; var revision = _detailRevision; var label = definition?.Label ?? key;
         // True when the change was taken (sent, or refused with a notice); false when nothing could be sent, so a control can put itself back.
@@ -590,7 +596,12 @@ public sealed partial class AdminDevicesPage
             foreach (var option in options) select.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Value });
             select.SelectedItem = select.Items.OfType<ComboBoxItem>().FirstOrDefault(x => (string)x.Tag == value);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(select, label); Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(select, "DeviceSetting_" + key);
-            select.SelectionChanged += (_, _) => { if (select.SelectedItem is ComboBoxItem { Tag: string chosen } && chosen != value) Commit(chosen); };
+            select.SelectionChanged += (_, _) =>
+            {
+                if (select.SelectedItem is not ComboBoxItem { Tag: string chosen } || chosen == value) return;
+                if (key == DeviceSubtitleSettings.ModeKey && subtitles.NeedsLanguageFor(chosen)) _ = ChooseSubtitleLanguageAsync(owner, revision, profile, select, value);
+                else Commit(chosen);
+            };
             return select;
         }
         var text = DetailButton("Edit", "DeviceEdit_" + key, profile, () => _ = EditValueAsync(profile, key, definition, value)); text.IsEnabled = enabled; return text;
@@ -606,7 +617,7 @@ public sealed partial class AdminDevicesPage
     /// <summary>The write, then the saved state: controls always follow what the server holds, so a refused, conflicting or unknown change leaves no stale control behind.</summary>
     private async Task SaveSettingAsync(string profile, string key, JsonElement value)
     {
-        var owner = Session.Owner; var revision = _detailRevision; if (profile != _profile || profile == UnknownProfile) return;
+        var owner = Session.Owner; var revision = _detailRevision; if (profile != _profile || profile == UnknownProfile || !Supports(key)) return;
         var user = _device.Text("user_id"); var device = _device.Text("device_id");
         JsonElement stored = default;
         var ok = await Session.WriteAsync(async lease =>
@@ -625,6 +636,7 @@ public sealed partial class AdminDevicesPage
     private async Task ResetOneAsync(string profile, string key)
     {
         var owner = Session.Owner; var revision = _detailRevision; var user = _device.Text("user_id"); var device = _device.Text("device_id");
+        if (!Supports(key)) return;
         if (!await _host.ConfirmAsync(D("resetSetting.title"), D("resetSetting.description"), D("resetSetting.confirm"), destructive: true, stillCurrent: () => TargetCurrent(owner, revision, profile)) || !TargetCurrent(owner, revision, profile)) return;
         var ok = await Session.WriteAsync(async lease =>
         {

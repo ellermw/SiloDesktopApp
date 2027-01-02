@@ -506,9 +506,9 @@ public sealed partial class SettingsPage
             // Group names are the definitions' stable English group ids; only the headings translate.
             foreach (var groupName in new[] { "Picture", "Sound", "Subtitles", "Episodes" })
             {
-                var visible = definitions.Where(definition => definition.Group == groupName
+                var visible = DeviceSubtitleSettings.InOrder(definitions.Where(definition => definition.Group == groupName
                     && values.TryGetValue(definition.Key, out var entry)
-                    && (definition.AppliesTo(device.DevicePlatform) || entry.Scope == "profile_device")).ToList();
+                    && (definition.AppliesTo(device.DevicePlatform) || entry.Scope == "profile_device")), definition => definition.Key);
                 if (visible.Count == 0) continue;
                 var groupHeading = groupName switch { "Picture" => L("web.settings.deviceGroups.picture.title", "Picture"), "Sound" => L("web.settings.deviceGroups.sound.title", "Sound"), "Subtitles" => L("web.settings.deviceGroups.subtitles.title", "Subtitles"), _ => L("web.settings.deviceGroups.episodes.title", "Episodes") };
                 var group = CreateSettingsGroup(groupHeading, groupName switch { "Picture" => L("web.settings.deviceGroups.picture.description", "How video looks on this device"), "Sound" => L("web.settings.deviceGroups.sound.description", "Audio on this device"), "Subtitles" => L("web.settings.deviceGroups.subtitles.description", "On this device"), _ => L("web.settings.deviceGroups.episodes.description", "What happens between episodes") });
@@ -927,6 +927,7 @@ public sealed partial class SettingsPage
         var mainWritable = writable && !profileWide;
         var context = api.CaptureContext();
         var generation = _deviceDetailGeneration;
+        var subtitles = DeviceSubtitlesInEffect(values);
         if (row.Children[0] is StackPanel copy)
         {
             var changed = entry.Scope == "profile_device" || retainedHere;
@@ -995,6 +996,28 @@ public sealed partial class SettingsPage
                 combo.SelectionChanged += async (_, _) =>
                 {
                     if (combo.SelectedItem is not ComboBoxItem { Tag: string value } || value == "__other") return;
+                    if (definition.Key == DeviceSubtitleSettings.ModeKey)
+                    {
+                        // The prompt below puts the shown behavior back, which is not a choice to save.
+                        if (value == current) return;
+                        if (subtitles.NeedsLanguageFor(value))
+                        {
+                            if (busy) return;
+                            busy = true;
+                            var changed = false;
+                            try
+                            {
+                                // Let the open list close first. Nothing is saved until a language is chosen.
+                                await Task.Yield();
+                                SelectComboBoxByTag(combo, current);
+                                if (mainWritable) changed = await ChooseDeviceSubtitleLanguageAsync(api, device, context, generation,
+                                    values[DeviceSubtitleSettings.LanguageKey].SuggestedValues, changeWrites);
+                            }
+                            finally { busy = false; }
+                            if (changed && group.Parent is StackPanel) await reload();
+                            return;
+                        }
+                    }
                     await SaveAsync(value.Length == 0 ? null : definition.Type is "integer" or "number" || definition.Schema.TryGetProperty("values", out var members) && members.EnumerateArray().Any(member => member.GetProperty("value").ValueKind == JsonValueKind.Number)
                         ? double.Parse(value, System.Globalization.CultureInfo.InvariantCulture) : value);
                 };
@@ -1026,8 +1049,11 @@ public sealed partial class SettingsPage
                 controls.Children.Add(text);
                 break;
         }
+        if (definition.Key == DeviceSubtitleSettings.LanguageKey && subtitles.LacksLanguage && row.Children[0] is StackPanel languageCopy)
+            AddSubtitleLanguageNote(languageCopy, controls);
         SetSettingsEnabled(row, writable);
-        if (profileWide) foreach (var editor in controls.Children.OfType<Control>().Where(editor => editor is not Button)) editor.IsEnabled = false;
+        // An unused language is dimmed, but its own choice can still be cleared.
+        if (profileWide || subtitles.Unused(definition.Key)) foreach (var editor in controls.Children.OfType<Control>().Where(editor => editor is not Button)) editor.IsEnabled = false;
         ((StackPanel)group.Child).Children.Add(row);
     }
 
@@ -1124,6 +1150,7 @@ public sealed partial class SettingsPage
     {
         var audio = definition.Key == PlaybackAudioLanguage.Key;
         var first = audio ? PlaybackAudioLanguage.UnsetLabel(definition.ManifestRevision)
+            : definition.Key == DeviceSubtitleSettings.FallbackKey ? L("settingsManifest.playback.subtitle_fallback_language.unsetLabel", "None")
             : L("settingsManifest.playback.subtitle_language.unsetLabel", "None");
         var rows = new List<(string, string)> { ("", first) };
         if (audio && (definition.ManifestRevision is >= 9 and < PlaybackAudioLanguage.OriginalByDefaultRevision ||
