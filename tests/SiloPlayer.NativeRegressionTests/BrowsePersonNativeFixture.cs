@@ -169,7 +169,8 @@ internal static class BrowsePersonNativeFixture
             var film = await Open("film-retry");
             Check(film.ViewModel.Person?.Name == wire.Name && film.ViewModel.ErrorMessage == "Could not load catalog results." && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible,
                 "Filmography-only404 hid the successfully read person.");
-            var filmRetry = Descendants<Button>((ScrollViewer)film.FindName("ContentScroll")).Single(button => button.Content?.ToString() == "Try again");
+            var filmRetry = (Button)film.FindName("FilmographyRetryButton");
+            Check(filmRetry.Content?.ToString() == "Try again", "The failed filmography must offer Try again.");
             var personReads = wire.PersonReads;
             // A second not-found on Try again still leaves the person on screen (official PersonDetail).
             var retryReads = wire.FilmographyReads;
