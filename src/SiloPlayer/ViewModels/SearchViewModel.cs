@@ -87,6 +87,7 @@ public partial class SearchViewModel : ObservableObject
     private bool _hasMore;
     private CancellationTokenSource? _outsideCts;
     private long _queryGeneration;
+    internal long QueryGeneration => _queryGeneration;
     [ObservableProperty] private int _outsidePage = 1;
     public int OutsideRequestedPage { get; private set; } = 1;
     [ObservableProperty] private int _outsideTotalPages;
@@ -831,6 +832,8 @@ public partial class SearchViewModel : ObservableObject
         var discoveryOwner = _requestsApi.CaptureDiscoveryOwner();
         var statusRevision = _requestsApi.StatusRevision;
         var selectedPage = Math.Clamp(page, 1, OutsideTotalPages > 0 ? OutsideTotalPages : 500);
+        var refreshingPage = OutsideSettled && OutsideError == null && selectedPage == OutsidePage
+            && OutsideDiscoveryOwner == discoveryOwner && _outsideStatusRevision != statusRevision;
         OutsideRequestedPage = selectedPage;
         IsOutsideLoading = true; SetLocalizedMessage(nameof(OutsideError), () => null, value => OutsideError = value);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
@@ -858,6 +861,8 @@ public partial class SearchViewModel : ObservableObject
         {
             if (_outsideCts == owner && generation == _queryGeneration)
             {
+                // A failed freshness check keeps the published page and its old revision for the next Back.
+                if (refreshingPage && _requestsApi.IsCurrentDiscoveryOwner(discoveryOwner)) return;
                 // Official: a failed first read hides the section; a failed later page keeps it with Retry and Back to page 1.
                 SetLocalizedMessage(nameof(OutsideError), () => AppStrings.Get("web.requests.toAdd.pageFailed", new Dictionary<string, object?> { ["page"] = selectedPage }, fallback: $"Couldn’t load page {selectedPage}."), value => OutsideError = value);
                 OutsideSettled = true;

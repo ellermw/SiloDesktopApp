@@ -129,6 +129,12 @@ public sealed partial class SearchPage : Page
 
         ViewModel.PropertyChanged += (_, args) =>
         {
+            // A first page or metadata reread can publish the same cards without changing the layout.
+            if (args.PropertyName == nameof(ViewModel.IsLoading) && !ViewModel.IsLoading && ViewModel.LibraryResultsKnown)
+            {
+                _lastAutoFillCount = -1;
+                QueueLibraryFill();
+            }
             // Scope setters also prune incompatible rules before returning to the dispatcher.
             if (args.PropertyName is nameof(ViewModel.MediaType) or nameof(ViewModel.MediaScope))
                 DispatcherQueue.TryEnqueue(UpdateActiveResultFilters);
@@ -266,10 +272,10 @@ public sealed partial class SearchPage : Page
         }
     }
 
-    private async Task OpenQueryAsync(string query, long generation, string? requestedScope = null)
+    private async Task<long?> OpenQueryAsync(string query, long generation, string? requestedScope = null)
     {
         await EnsureInitializedAsync();
-        if (!_isNavigated || generation != _navigationGeneration) return;
+        if (!_isNavigated || generation != _navigationGeneration) return null;
         if (requestedScope != null)
         {
             // Apply route scope after saved preference loading but before the
@@ -277,7 +283,7 @@ public sealed partial class SearchPage : Page
             // request at the new scope with the previous page's search term.
             ViewModel.CancelPendingSearch(); ViewModel.Query = "";
             await ViewModel.SetMediaTypeAsync(requestedScope, remember: false);
-            if (!_isNavigated || generation != _navigationGeneration) return;
+            if (!_isNavigated || generation != _navigationGeneration) return null;
             _filterInitializing = true;
             SelectComboTag(ResultTypeCombo, ViewModel.MediaType ?? "all");
             _filterInitializing = false;
@@ -285,7 +291,10 @@ public sealed partial class SearchPage : Page
         }
         SearchBox.Text = query.Trim(); ViewModel.Query = query.Trim();
         _searchDebounce?.Stop(); ShowResultsShellForCurrentQuery();
-        await ViewModel.SearchCommand.ExecuteAsync(null);
+        var search = ViewModel.SearchCommand.ExecuteAsync(null);
+        var queryGeneration = ViewModel.QueryGeneration;
+        await search;
+        return queryGeneration;
     }
 
     private async Task OpenVisitAsync(SearchVisit visit, long generation)
@@ -301,8 +310,8 @@ public sealed partial class SearchPage : Page
         if (!string.IsNullOrWhiteSpace(visit.Query))
         {
             var query = visit.Query;
-            await OpenQueryAsync(query, generation, visit.Filters == null ? visit.MediaScope : null);
-            if (_isNavigated && generation == _navigationGeneration && visit.RequestPage > 1 &&
+            var queryGeneration = await OpenQueryAsync(query, generation, visit.Filters == null ? visit.MediaScope : null);
+            if (_isNavigated && generation == _navigationGeneration && queryGeneration == ViewModel.QueryGeneration && visit.RequestPage > 1 &&
                 query.Trim() == ViewModel.Query.Trim() && ViewModel.RequestsEnabled &&
                 (visit.View == SearchView.Requests || (visit.View == SearchView.Overview &&
                     (ViewModel.SearchFailed || (ViewModel.LibraryResultsKnown && ViewModel.Results.Count == 0)))))
@@ -592,6 +601,12 @@ public sealed partial class SearchPage : Page
             _lastAutoFillCount = shown;
             _lastAutoFillRows = ViewModel.LibraryRowsRead;
             await ViewModel.LoadMoreAsync();
+            if (!_isNavigated || ViewModel.ErrorMessage != null || !ViewModel.LibraryResultsKnown)
+            {
+                // A failed or retired read is not a duplicate window. Wait for Retry or a fresh search.
+                _lastAutoFillCount = -1;
+                return;
+            }
             QueueLibraryFill();
         }
     }
