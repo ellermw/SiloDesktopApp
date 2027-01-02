@@ -3107,15 +3107,9 @@ public sealed partial class MainWindow : Window
             return null;
         }
 
-        var pinned = FindNavigationItem(item =>
-            item.Tag is SidebarPinNavTag pin &&
-            pin.LibraryId == libraryId &&
-            string.Equals(pin.PinType, "section", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(pin.PinId, navigation.SectionId, StringComparison.Ordinal));
         var shortcut = FindShortcutNavigationItem(item => item.Type == "section" && item.LibraryId == libraryId &&
             string.Equals(item.SectionId, navigation.SectionId, StringComparison.Ordinal));
-        // A library's row stays marked while one of its sections is open (AppSidebar.tsx activeLibraryId).
-        return PreferSelectedNavigationItem(pinned, shortcut) ?? FindLibraryRow(libraryId);
+        return FindLibraryChildNavigationItem(libraryId, "section", navigation.SectionId, shortcut);
     }
 
     private NavigationViewItem? FindCollectionNavigationItem(object? parameter)
@@ -3123,15 +3117,27 @@ public sealed partial class MainWindow : Window
         if (parameter is not CollectionBrowsePage.NavArgs navigation)
             return null;
 
-        var pinned = navigation.LibraryId is not int pinLibraryId ? null : FindNavigationItem(item =>
-            item.Tag is SidebarPinNavTag pin &&
-            pin.LibraryId == pinLibraryId &&
-            string.Equals(pin.PinType, "collection", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(pin.PinId, navigation.CollectionId, StringComparison.Ordinal));
-        var shortcut = FindShortcutNavigationItem(item => item.Type == "collection" && item.LibraryId == navigation.LibraryId &&
+        // For personal collections the library is only the page the card was opened from.
+        var owner = navigation.IsUserCollection ? null : navigation.LibraryId;
+        var shortcut = FindShortcutNavigationItem(item => item.Type == "collection" && item.LibraryId == owner &&
             string.Equals(item.CollectionId, navigation.CollectionId, StringComparison.Ordinal));
-        return PreferSelectedNavigationItem(pinned, shortcut) ??
-            (navigation.LibraryId is int libraryId ? FindLibraryRow(libraryId) : null);
+        return owner is int libraryId
+            ? FindLibraryChildNavigationItem(libraryId, "collection", navigation.CollectionId, shortcut)
+            : shortcut;
+    }
+
+    private NavigationViewItem? FindLibraryChildNavigationItem(int libraryId, string type, string id, NavigationViewItem? shortcut)
+    {
+        var row = FindLibraryRow(libraryId);
+        if (shortcut != null && row is not { Visibility: Visibility.Visible, IsExpanded: true })
+            return shortcut;
+
+        var pinned = row?.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(item =>
+            item.Tag is SidebarPinNavTag pin &&
+            pin.LibraryId == libraryId &&
+            string.Equals(pin.PinType, type, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(pin.PinId, id, StringComparison.Ordinal));
+        return PreferSelectedNavigationItem(pinned, shortcut) ?? row;
     }
 
     private NavigationViewItem? FindPluginNavigationItem(object? parameter)
@@ -3826,14 +3832,16 @@ public sealed partial class MainWindow : Window
                 // Discard's health render may still be queued when the Frame guard runs.
                 _adminNavigationApproved = true;
             }
-            if (!_navigationService.Navigate<HomePage>() && !_navigationService.IsCurrentEntry(typeof(HomePage), null))
+            var accepted = _navigationService.Navigate<HomePage>();
+            // A cancelled or deferred request can be accepted without committing Home.
+            if (_navigationService.IsCurrentEntry(typeof(HomePage), null))
+                SynchronizeSelectedNavigationItem(typeof(HomePage), null);
+            else if (!accepted)
             {
                 var failure = new InvalidOperationException("The navigation frame rejected the Home page.");
                 LogNavigationFailure("navigate_home", failure);
                 ShowPlaybackError("Page failed to open", "Silo could not open Home. The current page is still available.");
-                return;
             }
-            SynchronizeSelectedNavigationItem(typeof(HomePage), null);
         }
         finally { CompleteAdminNavigation(); }
     }
@@ -3854,7 +3862,7 @@ public sealed partial class MainWindow : Window
             if (!_navigationService.Navigate(pageType, parameter))
                 throw new InvalidOperationException($"The navigation frame rejected {pageType.Name}.");
 
-            if (pageType == typeof(HomePage))
+            if (pageType == typeof(HomePage) && _navigationService.IsCurrentEntry(pageType, parameter))
                 SynchronizeSelectedNavigationItem(typeof(HomePage), null);
 
             // Reveal and hydrate the shell only after the destination page is
@@ -4595,14 +4603,20 @@ public sealed partial class MainWindow : Window
         // The expanded sidebar honors the user's Libraries toggle. The detail
         // rail always exposes library icons, matching AppSidebar.tsx's
         // `(showLabels ? librariesExpanded : true)` contract.
-        var visible = !isOpen || _librariesExpanded;
+        var visibility = !isOpen || _librariesExpanded ? Visibility.Visible : Visibility.Collapsed;
+        var changed = false;
         for (var i = headerIndex + 1; i < NavView.MenuItems.Count; i++)
         {
             if (NavView.MenuItems[i] is NavigationViewItemHeader)
                 break;
-            if (NavView.MenuItems[i] is NavigationViewItem { Tag: Library } item)
-                item.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (NavView.MenuItems[i] is NavigationViewItem { Tag: Library } item && item.Visibility != visibility)
+            {
+                item.Visibility = visibility;
+                changed = true;
+            }
         }
+        if (changed && _liveDockGuide == null && _settingsSidebarPage == null)
+            ResynchronizeSelectedNavigationItem();
     }
 
     // Appearance follows the server-wide theme. Profile theme switching was

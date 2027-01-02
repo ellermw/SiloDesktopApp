@@ -290,20 +290,22 @@ internal static class SidebarPublicationNativeFixture
         var sync = typeof(MainWindow).GetMethod("SynchronizeSelectedNavigationItem", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var root = (FrameworkElement)window.Content;
         var custom = provider.GetRequiredService<UICustomizationService>();
+        var navigation = provider.GetRequiredService<NavigationService>();
         await Until(() => LibraryNodes(nav).Any(n => ((Library)n.Tag).Id == 1));
         await custom.EnsureLoadedAsync();
-        Check(provider.GetRequiredService<NavigationService>().Frame!.Content is HomePage, "fixture is on Home before its menu is customized");
+        Check(navigation.Frame!.Content is HomePage, "fixture is on Home before its menu is customized");
         nav.SelectedItem = (NavigationViewItem)root.FindName("HomeNavItem");
         await custom.SavePrimaryMenuAsync([
             PrimaryMenuItem.Builtin("home"), PrimaryMenuItem.Builtin("for_you"),
             new() { Type = "library", LibraryId = 1, Label = "Library shortcut" },
             new() { Type = "section", LibraryId = 1, SectionId = "menu-section", Label = "Section shortcut" },
             new() { Type = "collection", LibraryId = 1, CollectionId = "menu-collection", Label = "Collection shortcut" },
+            new() { Type = "collection", CollectionId = "personal", Label = "Personal shortcut" },
         ]);
         await Drain();
         var shortcuts = PrimaryNodes(nav);
         var row = LibraryNodes(nav).Single(n => ((Library)n.Tag).Id == 1);
-        Check(shortcuts.Length == 5 && ReferenceEquals(nav.SelectedItem, shortcuts[0]),
+        Check(shortcuts.Length == 6 && ReferenceEquals(nav.SelectedItem, shortcuts[0]),
             "a custom menu published over an open Home page moves the highlight to its Home shortcut");
         bool Marks(Type page, object? parameter, NavigationViewItem? expected, NavigationViewItem? selected = null)
         {
@@ -327,6 +329,42 @@ internal static class SidebarPublicationNativeFixture
         Check(Marks(typeof(WatchTogetherRoomPage), null, Fixed("WatchParty")), "a room keeps Watch Party marked");
         Check(Marks(typeof(CollectionEditorPage), null, Fixed("Collections")), "the collection editor keeps Collections marked");
 
+        Pins = new Dictionary<string, object> { ["1"] = new[] {
+            new { type = "section", id = "menu-section", label = "Section pin" },
+            new { type = "collection", id = "menu-collection", label = "Collection pin" },
+        } };
+        await window.RefreshSidebarPinsAsync();
+        await Until(() => row.MenuItems.Count == 2);
+        typeof(MainWindow).GetMethod("RememberDesktopSidebarState", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [true]);
+        nav.IsPaneOpen = true;
+        await Drain();
+        row.IsExpanded = true;
+        await Drain();
+        var personal = new CollectionBrowsePage.NavArgs { IsUserCollection = true, LibraryId = 1, CollectionId = "personal" };
+        Check(Marks(typeof(CollectionBrowsePage), personal, shortcuts[5]), "a personal collection opened from a library marks its global shortcut");
+        personal.CollectionId = "another-collection";
+        Check(Marks(typeof(CollectionBrowsePage), personal, null), "a personal collection without a shortcut never falls back to its originating library");
+        personal.CollectionId = "menu-collection";
+        Check(Marks(typeof(CollectionBrowsePage), personal, null), "a personal collection ignores a same-ID library pin and shortcut");
+        Check(Marks(typeof(CatalogPage), Section("menu-section"), (NavigationViewItem)row.MenuItems[0]), "a visible section pin takes precedence");
+        Check(Marks(typeof(CollectionBrowsePage), Collection("menu-collection", 1), (NavigationViewItem)row.MenuItems[1]), "a visible collection pin takes precedence");
+        row.IsExpanded = false;
+        Check(Marks(typeof(CatalogPage), Section("menu-section"), shortcuts[3]), "a folded library's section pin yields to the shortcut");
+        Check(Marks(typeof(CollectionBrowsePage), Collection("menu-collection", 1), shortcuts[4]), "a folded library's collection pin yields to the shortcut");
+
+        navigation.Navigate<LibraryPage>(row.Tag);
+        await Until(() => navigation.Frame!.Content is LibraryPage { IsLoaded: true });
+        row.IsExpanded = true;
+        nav.SelectedItem = row;
+        var toggle = typeof(MainWindow).GetMethod("ToggleLibrariesSection", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        toggle.Invoke(window, null);
+        Check(row.Visibility == Visibility.Collapsed && ReferenceEquals(nav.SelectedItem, shortcuts[2]),
+            "collapsing Libraries immediately transfers the active library highlight to its shortcut");
+        Check(Marks(typeof(CatalogPage), Section("menu-section"), shortcuts[3]), "collapsed Libraries cannot hide the section highlight");
+        Check(Marks(typeof(CollectionBrowsePage), Collection("menu-collection", 1), shortcuts[4]), "collapsed Libraries cannot hide the collection highlight");
+        toggle.Invoke(window, null);
+        await CheckEditorHomeAsync(window, navigation, nav, Fixed("Collections"), shortcuts[0]);
+
         var heading = (NavigationViewItemHeader)root.FindName("ShellDiscoverHeader");
         var discover = new[] { "RecommendationsNavItem", "RequestsNavItem", "CalendarNavItem", "LiveNavItem", "NotificationsNavItem" }
             .Select(name => (NavigationViewItem)root.FindName(name)).ToArray();
@@ -336,6 +374,41 @@ internal static class SidebarPublicationNativeFixture
         discover[^1].Visibility = Visibility.Visible;
         Check(heading.Visibility == Visibility.Visible, "Discover returns with its first row");
         for (var index = 0; index < discover.Length; index++) discover[index].Visibility = before[index];
+    }
+
+    private static async Task CheckEditorHomeAsync(MainWindow window, NavigationService navigation, NavigationView nav,
+        NavigationViewItem collections, NavigationViewItem home)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var frame = navigation.Frame!;
+        navigation.Navigate<CollectionEditorPage>();
+        await Until(() => frame.Content is CollectionEditorPage { IsLoaded: true });
+        var editor = (CollectionEditorPage)frame.Content;
+        var baseline = typeof(CollectionEditorPage).GetField("_draftBaseline", flags)!;
+        await Until(() => baseline.GetValue(editor) != null);
+        editor.ViewModel.Name = "Unsaved collection";
+        var departure = typeof(CollectionEditorPage).GetField("_departureDialog", flags)!;
+        static Button? FindButton(DependencyObject parent, string name)
+        {
+            if (parent is Button button && button.Name == name) return button;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                if (FindButton(VisualTreeHelper.GetChild(parent, i), name) is { } found) return found;
+            return null;
+        }
+        async Task Answer(string name)
+        {
+            window.NavigateToHome();
+            Check(ReferenceEquals(nav.SelectedItem, collections), "Home is not highlighted before the editor confirms departure");
+            await Until(() => departure.GetValue(editor) is ContentDialog dialog && NativeDialogs.IsRealized(dialog) &&
+                FindButton(dialog, name) is { IsLoaded: true });
+            var button = FindButton((ContentDialog)departure.GetValue(editor)!, name)!;
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Until(() => departure.GetValue(editor) == null);
+        }
+        await Answer("CloseButton");
+        Check(ReferenceEquals(frame.Content, editor) && ReferenceEquals(nav.SelectedItem, collections), "Cancel keeps the editor and Collections highlight");
+        await Answer("PrimaryButton");
+        Check(frame.Content is HomePage && ReferenceEquals(nav.SelectedItem, home), "Discard commits Home and highlights its custom shortcut");
     }
 
     private static async Task CheckAccessBeforeReconnectAsync(MainWindow window, NavigationView nav, SiloApiClient api)
