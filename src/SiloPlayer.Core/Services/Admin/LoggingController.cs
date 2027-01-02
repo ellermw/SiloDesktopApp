@@ -9,6 +9,8 @@ public sealed record LoggingPageSnapshot
     public bool Loading { get; init; }
     public bool Loaded { get; init; }
     public bool Saving { get; init; }
+    public bool Reloading { get; init; }
+    public string? ReloadError { get; init; }
     public bool Conflict { get; init; }
     public bool RestartRequired { get; init; }
     public string? Error { get; init; }
@@ -31,7 +33,6 @@ public sealed class LoggingController : IDisposable
     private readonly LoggingDraft _draft;
     private readonly object _gate = new();
     private LoggingPageSnapshot _state = new();
-    private LoggingSettingsSnapshot? _reconciliation;
     private AdminEnvManagedSettings _environment = AdminEnvManagedSettings.None;
     private bool _statusKnown;
     private int _environmentRequest;
@@ -52,7 +53,7 @@ public sealed class LoggingController : IDisposable
         MonitorAuthorityLease owner;
         try { owner = _lifetime.Open(); }
         catch (OperationCanceledException) { Clear(); return; }
-        lock (_gate) { _draft.Clear(); _reconciliation = null; _environment = AdminEnvManagedSettings.None; _statusKnown = false; Interlocked.Increment(ref _environmentRequest); _state = new() { Owner = owner, Loading = true }; }
+        lock (_gate) { _draft.Clear(); _environment = AdminEnvManagedSettings.None; _statusKnown = false; Interlocked.Increment(ref _environmentRequest); _state = new() { Owner = owner, Loading = true }; }
         Changed?.Invoke();
         await Task.WhenAll(LoadSettingsAsync(owner), LoadRestartAsync(owner), RefreshEnvironmentAsync(owner)).ConfigureAwait(false);
     }
@@ -92,7 +93,7 @@ public sealed class LoggingController : IDisposable
             var environment = await _api.LoggingGetEnvironmentAsync(lease).ConfigureAwait(false);
             Update(lease, () =>
             {
-                if (request != Volatile.Read(ref _environmentRequest)) return;
+                if (_state.Conflict || _state.Reloading || request != Volatile.Read(ref _environmentRequest)) return;
                 _environment = environment; _statusKnown = true; _draft.ApplyEnvironment(environment);
             });
         }
@@ -104,14 +105,24 @@ public sealed class LoggingController : IDisposable
     {
         var owner = _lifetime.Owner;
         if (owner == null) return;
-        Update(owner, () => { _draft.Set(key, value); _state = _state with { Notice = null, Error = _state.Conflict ? _state.Error : null }; });
+        Update(owner, () =>
+        {
+            if (_state.Reloading) return;
+            _draft.Set(key, value);
+            _state = _state with { Notice = null, Error = _state.Conflict ? _state.Error : null };
+        });
     }
     public void ToggleServerAdvanced() { var owner = _lifetime.Owner; if (owner != null) Update(owner, _draft.ToggleServerAdvanced); }
     public void ToggleRetentionAdvanced() { var owner = _lifetime.Owner; if (owner != null) Update(owner, _draft.ToggleRetentionAdvanced); }
     public void Discard()
     {
         var owner = _lifetime.Owner;
-        if (owner != null) Update(owner, () => { _draft.Discard(); _state = _state with { Notice = null }; });
+        if (owner != null) Update(owner, () =>
+        {
+            _draft.Discard();
+            // Discard restores local values, not the revision rejected by the server.
+            _state = _state with { Notice = null };
+        });
     }
 
     public async Task SaveAsync(MonitorAuthorityLease action)
@@ -119,7 +130,7 @@ public sealed class LoggingController : IDisposable
         LoggingSaveIntent intent;
         lock (_gate)
         {
-            if (!_lifetime.IsCurrent(action) || _disposed || _state.Saving || _state.Conflict || _draft.DirtyKeys.Count == 0) return;
+            if (!_lifetime.IsCurrent(action) || _disposed || _state.Saving || _state.Reloading || _state.Conflict || _draft.DirtyKeys.Count == 0) return;
             try { intent = _draft.BeginSave(); }
             catch (ArgumentException error) { _state = _state with { Error = error.Message }; Changed?.Invoke(); return; }
             _state = _state with { Saving = true, Error = null, Notice = null };
@@ -132,7 +143,14 @@ public sealed class LoggingController : IDisposable
             await RefreshEnvironmentAsync(action).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!action.IsCurrent) { }
-        catch (LoggingSettingsConflictException error) { Update(action, () => _state = _state with { Saving = false, Conflict = true, Error = error.Message }); }
+        catch (LoggingSettingsConflictException)
+        {
+            Update(action, () =>
+            {
+                Interlocked.Increment(ref _environmentRequest);
+                _state = _state with { Saving = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage };
+            });
+        }
         catch (Exception error)
         {
             Update(action, () => _state = _state with { Saving = false, Error = error is ApiException ? error.Message : LogsText.T("logs.native.logging.saveFailed") });
@@ -141,29 +159,51 @@ public sealed class LoggingController : IDisposable
         }
     }
 
-    public async Task<LoggingSettingsSnapshot?> PrepareReconciliationAsync(MonitorAuthorityLease action)
+    public async Task ReloadAsync(MonitorAuthorityLease action)
     {
-        lock (_gate) { if (_disposed || !_lifetime.IsCurrent(action) || _state.Saving) return null; }
+        bool afterConflict;
+        lock (_gate)
+        {
+            if (_disposed || !_lifetime.IsCurrent(action) || _state.Loading || _state.Saving || _state.Reloading) return;
+            afterConflict = _state.Conflict;
+            Interlocked.Increment(ref _environmentRequest);
+            _state = _state with { Reloading = true, ReloadError = null };
+        }
+        Changed?.Invoke();
         try
         {
             var latest = await _api.LoggingGetSettingsAsync(action).ConfigureAwait(false);
-            lock (_gate) { if (_disposed || !_lifetime.IsCurrent(action)) return null; _reconciliation = latest; }
-            await RefreshEnvironmentAsync(action).ConfigureAwait(false);
-            lock (_gate) return _disposed || !_lifetime.IsCurrent(action) ? null : latest;
+            AdminEnvManagedSettings? environment = null;
+            try { environment = await _api.LoggingGetEnvironmentAsync(action).ConfigureAwait(false); }
+            catch (Exception) when (action.IsCurrent && (!afterConflict || State.DirtyKeys.Count == 0))
+            {
+                // Only reconciling pending edits needs a fresh environment comparison.
+            }
+            Update(action, () =>
+            {
+                var kept = _draft.ReloadPage(latest, environment ?? _environment, afterConflict, _statusKnown);
+                if (environment != null) { _environment = environment; _statusKnown = true; }
+                _state = _state with { Conflict = false, Error = null, Notice = kept ? LogsText.T("logs.native.logging.reloaded") : null };
+            });
         }
-        catch (OperationCanceledException) when (!action.IsCurrent) { return null; }
-        catch (Exception) { Update(action, () => _state = _state with { Error = LogsText.T("logs.native.logging.reloadFailed") }); return null; }
-    }
-
-    public void AcceptReconciliation(MonitorAuthorityLease action, LoggingSettingsSnapshot latest, bool preserveDraft)
-    {
-        Update(action, () =>
+        catch (OperationCanceledException) when (!action.IsCurrent) { }
+        catch (Exception)
         {
-            if (!ReferenceEquals(latest, _reconciliation) || _state.Saving) return;
-            _draft.Load(latest, preserveDraft);
-            _reconciliation = null;
-            _state = _state with { Loading = false, Conflict = false, Error = null, Notice = preserveDraft ? LogsText.T("logs.native.logging.reloaded") : null };
-        });
+            Update(action, () =>
+            {
+                var error = LogsText.T("logs.native.logging.reloadFailed");
+                if (_state.Conflict) _state = _state with { ReloadError = error };
+                else if (!afterConflict) _state = _state with { Error = error };
+            });
+        }
+        finally
+        {
+            Update(action, () =>
+            {
+                Interlocked.Increment(ref _environmentRequest);
+                _state = _state with { Reloading = false };
+            });
+        }
     }
 
     private void Update(MonitorAuthorityLease owner, Action update)
@@ -172,7 +212,7 @@ public sealed class LoggingController : IDisposable
         {
             if (_disposed || !_lifetime.IsCurrent(owner)) return;
             update();
-            if (!owner.IsCurrent) { _draft.Clear(); _reconciliation = null; _environment = AdminEnvManagedSettings.None; _statusKnown = false; _state = new(); }
+            if (!owner.IsCurrent) { _draft.Clear(); _environment = AdminEnvManagedSettings.None; _statusKnown = false; _state = new(); }
             else _state = _state with { Loaded = _draft.Loaded, Values = _draft.Values, DirtyKeys = _draft.DirtyKeys, RestartRequired = _draft.RestartRequired, ServerAdvancedOpen = _draft.ServerAdvancedOpen, RetentionAdvancedOpen = _draft.RetentionAdvancedOpen, EnvManaged = _environment, StatusKnown = _statusKnown };
         }
         Changed?.Invoke();
@@ -180,7 +220,7 @@ public sealed class LoggingController : IDisposable
 
     private void Clear()
     {
-        lock (_gate) { _draft.Clear(); _reconciliation = null; _environment = AdminEnvManagedSettings.None; _statusKnown = false; _state = new(); }
+        lock (_gate) { _draft.Clear(); _environment = AdminEnvManagedSettings.None; _statusKnown = false; _state = new(); }
         Changed?.Invoke();
     }
     public void Dispose()

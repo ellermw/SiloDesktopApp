@@ -131,7 +131,7 @@ public sealed class AdminEnvRemainingLoggingTests
     }
 
     [Fact]
-    public async Task AReloadThatFindsAKeyManagedDropsItsDraftAndAFailedReloadKeepsTheList()
+    public async Task AnEnvironmentChangeDropsAllDraftsOnlyAfterBothConflictReloadReadsSucceed()
     {
         using var server = new Server();
         using var controller = server.Controller();
@@ -139,22 +139,134 @@ public sealed class AdminEnvRemainingLoggingTests
         controller.Set("server.log_level", "debug");
         controller.Set("opslog.retention_days", "9");
 
-        server.Status = Managed;
+        server.PutStatus = HttpStatusCode.PreconditionFailed;
         using var action = controller.CaptureAction();
-        var latest = await controller.PrepareReconciliationAsync(action);
-        Assert.NotNull(latest);
-        controller.AcceptReconciliation(action, latest!, preserveDraft: true);
-        Assert.Equal(["opslog.retention_days"], controller.State.DirtyKeys);
-        Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
+        await controller.SaveAsync(action);
+        Assert.True(controller.State.Conflict);
 
-        // A later reload whose status read fails does not release the key.
         server.StatusFails = true;
-        latest = await controller.PrepareReconciliationAsync(action);
-        Assert.NotNull(latest);
-        controller.AcceptReconciliation(action, latest!, preserveDraft: true);
+        await controller.ReloadAsync(action);
+        Assert.True(controller.State.Conflict);
+        Assert.Equal(AdminSettingsForm.ConflictMessage, controller.State.Error);
+        Assert.False(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Equal(2, controller.State.DirtyKeys.Count);
+
+        server.StatusFails = false;
+        server.Status = Managed;
+        await controller.ReloadAsync(action);
+        Assert.False(controller.State.Conflict);
+        Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Empty(controller.State.DirtyKeys);
+        Assert.Equal("info", controller.State.Values["server.log_level"]);
+
+        // A failed read cannot release a key that was managed.
+        server.StatusFails = true;
+        await controller.ReloadAsync(action);
         Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
         controller.Set("server.log_level", "warn");
-        Assert.Equal(["opslog.retention_days"], controller.State.DirtyKeys);
+        Assert.Empty(controller.State.DirtyKeys);
+    }
+
+    [Theory]
+    [InlineData("saving")]
+    [InlineData("conflict")]
+    [InlineData("reloading")]
+    public async Task DiscardStillRequiresAndAcceptsTheCurrentRevision(string discardDuring)
+    {
+        using var server = new Server { Status = Managed };
+        using var controller = server.Controller();
+        await controller.OpenAsync();
+        using var action = controller.CaptureAction();
+        var respond = server.Kit.Http.Respond;
+        var rejected = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readingStatus = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var status = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var revisions = new List<string>();
+        server.Kit.Http.Respond = (request, ct) =>
+        {
+            if (request.Method == HttpMethod.Put)
+            {
+                revisions.Add(request.Headers.IfMatch.Single().ToString());
+                return revisions.Count == 1 ? rejected.Task : respond(request, ct);
+            }
+            if (request.RequestUri!.AbsolutePath.EndsWith("/effective"))
+            {
+                var latest = AdminMonitorKit.Json("""{"server.log_level":"info","opslog.retention_days":"7"}""");
+                latest.Headers.ETag = new("\"two\"");
+                return Task.FromResult(latest);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/sensitive-status") && readingStatus.TrySetResult()) return status.Task;
+            return respond(request, ct);
+        };
+
+        controller.Set("opslog.retention_days", "14");
+        var save = controller.SaveAsync(action);
+        if (discardDuring == "saving") controller.Discard();
+        rejected.SetResult(AdminMonitorKit.Json("{}", HttpStatusCode.PreconditionFailed));
+        await save;
+        if (discardDuring == "conflict") controller.Discard();
+        Assert.True(controller.State.Conflict);
+        Assert.Equal(AdminSettingsForm.ConflictMessage, controller.State.Error);
+
+        var reload = controller.ReloadAsync(action);
+        await readingStatus.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        controller.Set("server.log_quiet", "metadata");
+        Assert.DoesNotContain("server.log_quiet", controller.State.DirtyKeys);
+        if (discardDuring == "reloading") controller.Discard();
+        Assert.True(controller.State.Conflict);
+        Assert.Empty(controller.State.DirtyKeys);
+        status.SetResult(discardDuring == "reloading" ? AdminMonitorKit.Json(Managed) : AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable));
+        await reload;
+        Assert.False(controller.State.Conflict);
+        Assert.Null(controller.State.ReloadError);
+        Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Equal("7", controller.State.Values["opslog.retention_days"]);
+
+        controller.Set("opslog.retention_days", "9");
+        await controller.SaveAsync(action);
+        Assert.Equal(["\"one\"", "\"two\""], revisions);
+        Assert.Empty(controller.State.DirtyKeys);
+    }
+
+    [Fact]
+    public async Task LatePostSaveStatusCannotReplaceTheConflictBaseline()
+    {
+        using var server = new Server();
+        using var controller = server.Controller();
+        await controller.OpenAsync();
+        using var first = controller.CaptureAction();
+        using var second = controller.CaptureAction();
+        var respond = server.Kit.Http.Respond;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Kit.Http.Respond = (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/sensitive-status") && started.TrySetResult()) return pending.Task;
+            if (request.RequestUri.AbsolutePath.EndsWith("/effective"))
+            {
+                var latest = AdminMonitorKit.Json("""{"server.log_level":"info","opslog.retention_days":"9"}""");
+                latest.Headers.ETag = new("\"three\"");
+                return Task.FromResult(latest);
+            }
+            return respond(request, ct);
+        };
+        controller.Set("opslog.retention_days", "9");
+        var save = controller.SaveAsync(first);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        controller.Set("opslog.retention_days", "14");
+        server.PutStatus = HttpStatusCode.PreconditionFailed;
+        await controller.SaveAsync(second);
+        Assert.True(controller.State.Conflict);
+
+        server.Status = Managed;
+        pending.SetResult(AdminMonitorKit.Json(Managed));
+        await save;
+        Assert.False(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Equal("14", controller.State.Values["opslog.retention_days"]);
+        await controller.ReloadAsync(second);
+        Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Empty(controller.State.DirtyKeys);
+        Assert.Equal("9", controller.State.Values["opslog.retention_days"]);
     }
 
     [Fact]
@@ -179,29 +291,32 @@ public sealed class AdminEnvRemainingLoggingTests
     }
 
     [Fact]
-    public async Task AnOlderStatusAnswerIsIgnoredWhenANewerOneHasArrived()
+    public async Task RepeatedReloadsDoNotStartAnotherReadWhileStatusIsPending()
     {
         using var server = new Server();
         using var controller = server.Controller();
         await controller.OpenAsync();
-        // Two overlapping reads: the one started last wins, whatever order they finish in.
-        var slow = new TaskCompletionSource<HttpResponseMessage>();
-        var first = true;
+        var slow = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
         server.Kit.Http.Respond = (request, _) =>
         {
             var path = request.RequestUri!.AbsolutePath;
             if (!path.EndsWith("/sensitive-status")) return Task.FromResult(AdminMonitorDiagnosticsControllerTests.Reply(path));
-            if (first) { first = false; return slow.Task; }
-            return Task.FromResult(AdminMonitorKit.Json(Managed));
+            ++reads;
+            started.TrySetResult();
+            return slow.Task;
         };
         using var action = controller.CaptureAction();
-        var older = controller.PrepareReconciliationAsync(action);
-        await Task.Delay(50);
-        var newer = controller.PrepareReconciliationAsync(action);
-        await newer;
-        Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
-        slow.SetResult(AdminMonitorKit.Json(NotManaged));
-        await older;
+        var reload = controller.ReloadAsync(action);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await controller.ReloadAsync(action).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(controller.State.Reloading);
+        Assert.Equal(1, reads);
+        Assert.False(controller.State.EnvManaged.IsManaged("server.log_level"));
+        slow.SetResult(AdminMonitorKit.Json(Managed));
+        await reload;
+        Assert.False(controller.State.Reloading);
         Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
     }
 

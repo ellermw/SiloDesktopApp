@@ -136,6 +136,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         if (_route == AdminRoute.AiSettings) { BuildAiLoading(); ContentRoot.Children.Add(_aiLoadError); }
         ContentRoot.Children.Add(_alerts);
         if (_route == AdminRoute.AiSettings) ContentRoot.Children.Add(_aiLoading);
+        if (_route == AdminRoute.AiSettings) _domainStatus.MinHeight = Math.Ceiling(_domainStatus.LineHeight);
         ContentRoot.Children.Add(_domain); ContentRoot.Children.Add(_providerEditorHost); ContentRoot.Children.Add(_domainStatus);
         ContentRoot.Children.Add(_settingsHost = BuildSettings());
         if (_route == AdminRoute.AiSettings) ApplyAiView(_controller?.State);
@@ -388,7 +389,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     private void SetDomainStatus(MonitorAuthorityLease lease, string value) { if (_active && lease.IsCurrent) UpdateDomainStatus(value); }
     private void UpdateDomainStatus(string value)
     {
-        _textCheck = null;
+        _modelCheck = null;
         AdminSettingsUi.UpdateLiveText(_domainStatus, value);
     }
     private void QueueRender() => DispatcherQueue.TryEnqueue(() =>
@@ -408,7 +409,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     private void Render(AdminIntegrationSettingsState state)
     {
         if (!_active) return;
-        if (_textCheck is { } check && (check.Account != TextAccountId || check.Values.Any(pair => Value(pair.Key) != pair.Value)))
+        if (_modelCheck is { } check && !IsCurrent(check))
             UpdateDomainStatus("");
         // Only the alerts above the recovery row are replaced; the row itself stays the last child.
         while (_alerts.Children.Count > 1) _alerts.Children.RemoveAt(0);
@@ -560,7 +561,8 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         _providers = []; _providerTypes = []; _providersRead = false; _providersFailed = false; _models.Clear(); _accountModels = []; _capabilities = _understoryCapabilities = null; _understoryModel = null; _connection = null; _chatGptSetupOpen = false;
         _recommendations = null; _jellyfinWeb = null; _acceptedWebOperation = null; _webReceiptDeadline = null; _domainLoaded = false; _domainError = null; _accountModelsError = null; _commandUnknown = false; _busy = false;
         _fields.Clear(); _fieldCommits.Clear(); _alerts.Children.Clear(); _recovery.Children.Clear(); _domain.Children.Clear(); _domainShape = ""; _providerEditorHost.Children.Clear();
-        _textCheck = null; _domainStatus.Text = ""; ContentRoot.Children.Clear(); _save = null; _discard = null;
+        _modelCheck = null; _domainStatus.Text = ""; AutomationProperties.SetName(_domainStatus, "");
+        ContentRoot.Children.Clear(); _save = null; _discard = null;
         _modelChecks.Clear();
         _modelPickers.Clear();
     }

@@ -47,6 +47,9 @@ internal static class AdminIntegrationsNativeFixture
         internal string LastBody = "";
         /// <summary>When set, the text model check answers with exactly this JSON (a failed check with its reason key, or an older server's bare message).</summary>
         internal string? ChatCheckAnswer;
+        internal bool SpeechCheckSucceeds = true;
+        internal bool FailSpeechRequest;
+        internal string? ExtraSpeechUrl;
         internal string ActiveAccount = "account-1", LoginResult = "idle";
         /// <summary>The server offers Watch Companion (official #6930); false answers the capability without a state.</summary>
         internal bool Companion, FirstConnection;
@@ -56,6 +59,7 @@ internal static class AdminIntegrationsNativeFixture
             foreach (var (key, value) in new Dictionary<string, string>
             {
                 ["ai.auth_mode"] = "api_key", ["ai.text_provider_id"] = "openai", ["ai.chat_model"] = "gpt-test",
+                ["ai.speech_provider_id"] = "openai", ["ai.asr_model"] = "whisper-1",
                 ["ai.max_concurrent_jobs"] = "2", ["subtitle_ai.batch_size"] = "40", ["subtitle_ai.context_neighbors"] = "2",
                 ["subtitle_ai.asr_chunk_seconds"] = "600", ["subtitle_ai.transcribe_quota_jobs"] = "0", ["metadata_ai.on_view"] = "off",
                 ["recommendations.enabled"] = "true", ["recommendations.embedding_provider_id"] = "openai",
@@ -96,6 +100,8 @@ internal static class AdminIntegrationsNativeFixture
                     if (ChatCheckAnswer != null) return Json(JsonDocument.Parse(ChatCheckAnswer).RootElement.Clone());
                     return Json(new { success = true, message = "Usage checked" });
                 }
+                if (path.EndsWith("/settings/check/ai_transcription", StringComparison.Ordinal))
+                    return FailSpeechRequest ? Json(new { }, HttpStatusCode.BadRequest) : Json(new { success = SpeechCheckSucceeds, message = "Speech model checked" });
                 if (request.Method == HttpMethod.Put || path.EndsWith("/settings", StringComparison.Ordinal))
                 {
                     Check(request.Headers.IfMatch.SingleOrDefault()?.ToString() == $"\"fixture-{Version}\"", "canonical strong ETag used");
@@ -147,6 +153,7 @@ internal static class AdminIntegrationsNativeFixture
                 "/api/v2/admin/ai/providers" => new { providers = ProviderList(), types = new[] { new { type = "openai", label = "OpenAI", default_base_url = "https://example.invalid/v1", capabilities = new[] { "chat", "embeddings" }, key_required = true } } },
                 "/api/v2/admin/ai/providers/openai/models" => new { success = true, models = new[] { new { id = "gpt-test", kind = "chat" }, new { id = "embedding-test", kind = "embeddings" }, new { id = "unsupported-image-model", kind = "" } } },
                 "/api/v2/admin/ai/providers/created/models" => new { success = true, models = new[] { new { id = "gpt-test", kind = "chat" } } },
+                "/api/v2/admin/ai/providers/speech/models" => new { success = true, models = new[] { new { id = "whisper-1", kind = "speech" } } },
                 "/api/v2/admin/recommendations/status" => new { embeddings = new { running = false, count = 10, total = 10 }, taste_profiles = new { running = false, count = 2 }, cowatch = new { running = false, count = 2 }, recommendations = new { running = false, count = 2 }, lock_conflict = LockKey == "" ? "" : LockKey == "unknown" ? "Synthetic conflict text from the server." : "Synthetic English text from the server.", lock_conflict_key = LockKey == "" ? null : LockKey == "unknown" ? "web.admin.settings.fields.managedByEnv" : LockKey,
                     lock_conflict_args = LockKey == "" ? null : new Dictionary<string, string> { ["locked_model"] = "model-a", ["model"] = "model-b", ["env"] = "X" }, stale_sweep = new { pending = 0 } },
                 "/api/v2/admin/jellyfin-compat/status" => WebStatus(),
@@ -180,11 +187,12 @@ internal static class AdminIntegrationsNativeFixture
         {
             object Provider(string id, string name, string? declaredBy = null)
             {
-                var item = new Dictionary<string, object?> { ["id"] = id, ["type"] = "openai", ["name"] = name, ["base_url"] = "https://example.invalid/v1", ["has_api_key"] = true, ["capabilities"] = new[] { "chat", "embeddings" }, ["used_by"] = Array.Empty<string>() };
+                var item = new Dictionary<string, object?> { ["id"] = id, ["type"] = "openai", ["name"] = name, ["base_url"] = id == "speech" ? ExtraSpeechUrl : "https://example.invalid/v1", ["has_api_key"] = true, ["capabilities"] = id is "openai" or "speech" ? new[] { "chat", "embeddings", "speech" } : new[] { "chat", "embeddings" }, ["used_by"] = Array.Empty<string>() };
                 if (declaredBy != null) item["managed_by_env_var"] = declaredBy;
                 return item;
             }
             var list = new List<object> { Provider("openai", "OpenAI", TakeOverOpenAi ? DeclaredName : null) };
+            if (ExtraSpeechUrl != null) list.Add(Provider("speech", "Speech"));
             if (CreatedProvider) list.Add(Provider("created", "Created"));
             if (DeclaredProvider) list.Add(Provider("declared", "Declared by the deployment", DeclaredName));
             return list.ToArray();
@@ -288,6 +296,7 @@ internal static class AdminIntegrationsNativeFixture
             ReviewCheck(suggestions.Items.OfType<ComboBoxItem>().Select(item => item.Tag?.ToString()).SequenceEqual(new[] { "gpt-test" }), "model suggestions require the exact usable kind");
             ReviewCheck(!Find<TextBox>(page, "AdminIntegration-ai.chat_model").IsReadOnly, "provider models retain manual entry");
             await CaptureBoth(window, outer, "integrations-ai");
+            await CheckSpeechResult(window, outer, page, handler);
             var textProvider = Find<ComboBox>(page, "AdminIntegration-ai.text_provider_id");
             var textAdvanced = Find<Expander>(page, "AdminIntegrationTextModelAdvanced");
             textAdvanced.IsExpanded = true;
@@ -420,9 +429,14 @@ internal static class AdminIntegrationsNativeFixture
             await Unload(outer, page); page = null;
 
             page = await Open(outer, "/admin/settings/ai"); await Idle(page);
+            Invoke(Find<Button>(page, "AdminAiSpeechCheck")); await Idle(page);
+            var retiredStatus = (TextBlock)Field(page, "_domainStatus")!;
+            Check(retiredStatus.Text.StartsWith("Connection succeeded.", StringComparison.Ordinal) && AutomationProperties.GetName(retiredStatus) == retiredStatus.Text,
+                "the previous owner's speech result has an accessible name");
             var retiredController = Field(page, "_controller"); authority.Retire();
             await Until(() => Field(page, "_controller") is AdminIntegrationSettingsController reopened && !ReferenceEquals(reopened, retiredController) && Enabled(page, "AdminAiProviderAdd"), "authority change reloads the shown page under the new authority");
             await Idle(page);
+            Check(retiredStatus.Text == "" && AutomationProperties.GetName(retiredStatus) == "", "reopening clears both the visible and accessible model result");
             handler.ReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var demotedRead = Refresh(page); await Until(() => handler.InFlight == 1, "private response held before demotion");
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
@@ -938,6 +952,96 @@ internal static class AdminIntegrationsNativeFixture
         ReviewCheck(combo.IsEnabled && (!focusHeld || ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), combo)), "the selector used to choose " + label + " keeps focus until that read settles");
         combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().First(item => item.Tag?.ToString() == saved); await Idle(page);
     }
+    private static async Task CheckSpeechResult(Window window, Frame root, AdminIntegrationsPage page, Server server)
+    {
+        var status = (TextBlock)Field(page, "_domainStatus")!;
+        var settings = (FrameworkElement)Field(page, "_settingsHost")!;
+        var scroll = Descendants(page).OfType<ScrollViewer>().First();
+        var model = Find<TextBox>(page, "AdminIntegration-ai.asr_model");
+        var test = Find<Button>(page, "AdminAiSpeechCheck");
+        await Until(() => test.IsEnabled && settings.ActualHeight > 0, "speech editor and test are ready");
+        Windows.Foundation.Point SettingsPosition() => settings.TransformToVisual(page.ScrollContent).TransformPoint(default);
+        page.UpdateLayout();
+        var initialPosition = SettingsPosition();
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection succeeded. Speech model checked", "speech shows the result of its current model");
+        page.UpdateLayout();
+        var resultPosition = SettingsPosition();
+        Check(resultPosition == initialPosition, $"the speech result leaves the settings section in place ({initialPosition} to {resultPosition})");
+
+        foreach (var width in new[] { 1440, 720 })
+        {
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900));
+            await Until(() => root.ActualWidth == width, "speech capture width");
+            status.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.35 });
+            await Until(() =>
+            {
+                var position = status.TransformToVisual(scroll).TransformPoint(default);
+                return position.Y >= 0 && position.Y + status.ActualHeight <= scroll.ActualHeight;
+            }, "speech result is inside the viewport");
+            await Capture(root, "integrations-speech-result-" + width + ".png");
+        }
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
+        await Until(() => root.ActualWidth == 1440, "restore wide size after the speech result");
+        if (scroll.VerticalOffset > 0)
+        {
+            scroll.ChangeView(null, 0, null, true);
+            await Until(() => scroll.VerticalOffset == 0, "restore AI scroll position");
+        }
+
+        model.Text = "whisper-draft";
+        await Until(() => status.Text.Length == 0 && test.IsEnabled, "editing the speech model clears its result");
+        server.SpeechCheckSucceeds = false;
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection failed. Speech model checked", "a failed test for a speech draft is visible");
+        using (var request = JsonDocument.Parse(server.LastBody))
+        {
+            var values = request.RootElement.GetProperty("values");
+            Check(values.GetProperty("ai.speech_provider_id").GetString() == "openai" &&
+                  values.GetProperty("ai.asr_model").GetString() == "whisper-draft",
+                "the speech test submits the selected provider and draft model");
+        }
+        Invoke(Find<Button>(page, "AdminIntegrationsDiscard"));
+        await Until(() => status.Text.Length == 0 && model.Text == "whisper-1" && test.IsEnabled,
+            "discard restores the saved speech model and clears the draft's result");
+        server.SpeechCheckSucceeds = true;
+        Invoke(test); await Idle(page);
+        var provider = Find<ComboBox>(page, "AdminIntegration-ai.speech_provider_id");
+        var discard = Find<Button>(page, "AdminIntegrationsDiscard");
+        provider.SelectedItem = provider.Items.OfType<ComboBoxItem>().First(item => item.Tag?.ToString() == "");
+        await Until(() => status.Text.Length == 0 && !test.IsEnabled && discard.IsEnabled,
+            "changing the speech provider clears its result");
+        Invoke(discard);
+        await Until(() => (provider.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "openai" && test.IsEnabled,
+            "discard restores the saved speech provider");
+        await Idle(page);
+
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection succeeded. Speech model checked", "the saved speech settings pass before retest");
+        server.FailSpeechRequest = true;
+        Invoke(test); await Idle(page);
+        Check(Field(page, "_domainError") != null && status.Text == "" && AutomationProperties.GetName(status) == "",
+            "a failed request replaces the previous success even with unchanged settings");
+        server.FailSpeechRequest = false;
+
+        server.ExtraSpeechUrl = "https://speech.invalid/v1";
+        await Refresh(page);
+        provider.SelectedItem = provider.Items.OfType<ComboBoxItem>().Single(item => item.Tag?.ToString() == "speech");
+        await Idle(page);
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection succeeded. Speech model checked", "an unsaved speech provider can be tested");
+        server.ExtraSpeechUrl = "https://changed.invalid/v1";
+        await Refresh(page);
+        Check(status.Text == "" && test.IsEnabled, "changing the endpoint of the same provider clears its result");
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection succeeded. Speech model checked", "the new speech endpoint passes");
+        server.ExtraSpeechUrl = null;
+        await Refresh(page);
+        Check((provider.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "speech" && !test.IsEnabled && status.Text == "",
+            "removing the provider clears its result even while the draft retains its ID");
+        Invoke(discard); await Idle(page);
+    }
+
     private static async Task CaptureBoth(Window window, Frame root, string name)
     {
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));

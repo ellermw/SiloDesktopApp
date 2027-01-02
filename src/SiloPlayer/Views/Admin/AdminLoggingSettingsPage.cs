@@ -46,6 +46,8 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
     private readonly Button _save;
     private readonly Button _discard;
     private readonly LogsActionFeedback _feedback;
+    private readonly Border _conflict;
+    private readonly Button _reload;
     private readonly Border _spacer = new() { Height = 112 };
     private readonly Button _serverDisclosure;
     private readonly Button _retentionDisclosure;
@@ -93,6 +95,23 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
             Background = new LinearGradientBrush { StartPoint = new Windows.Foundation.Point(0, 1), EndPoint = new Windows.Foundation.Point(0, 0), GradientStops = { new GradientStop { Color = background, Offset = 0 }, new GradientStop { Color = middle, Offset = 0.5 }, new GradientStop { Color = clear, Offset = 1 } } } }; root.Children.Add(_saveScrim);
         _saveBar = Panel(bar, 999, 8, true); SiloPlayer.Helpers.RoundedBadge.SetRadius(_saveBar, 999); _saveBar.Padding = new(20, 8, 8, 8); var surface = ((SolidColorBrush)Brush("SurfaceBrush")).Color; _saveBar.Background = new AcrylicBrush { TintColor = surface, TintOpacity = 0.82, FallbackColor = surface }; _saveBar.Shadow = new ThemeShadow(); _saveBar.Translation = new System.Numerics.Vector3(0, 0, 20); root.SizeChanged += (_, args) => _saveBar.MaxWidth = Math.Max(0, args.NewSize.Width - 32); _saveBar.HorizontalAlignment = HorizontalAlignment.Center; _saveBar.VerticalAlignment = VerticalAlignment.Bottom; _saveBar.Margin = new(0, 0, 0, 24); _saveBar.Visibility = Visibility.Collapsed; AutomationProperties.SetName(_saveBar, T("web.shell.saveBar.regionLabel")); root.Children.Add(_saveBar); Content = root;
         root.Children.Add(_feedback);
+        var conflictContent = Stack(8);
+        var conflictText = Text(AdminSettingsForm.ConflictMessage, 13);
+        AutomationProperties.SetLiveSetting(conflictText, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        conflictContent.Children.Add(conflictText);
+        _reload = Button("Reload", "LoggingReload");
+        _reload.HorizontalAlignment = HorizontalAlignment.Right;
+        _reload.Click += async (_, _) => await ReloadAsync();
+        conflictContent.Children.Add(_reload);
+        _conflict = Panel(conflictContent, 12, 16, true);
+        _conflict.Background = Brush("SurfaceRaisedBrush");
+        _conflict.MaxWidth = 356;
+        _conflict.Margin = new(24, 24, 24, 100);
+        _conflict.HorizontalAlignment = HorizontalAlignment.Right;
+        _conflict.VerticalAlignment = VerticalAlignment.Bottom;
+        _conflict.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(_conflict, "LoggingConflict");
+        root.Children.Add(_conflict);
         Loaded += (_, _) => Open(); Unloaded += (_, _) => Close();
     }
     private FrameworkElement Field(string key, string label, string? description = null, bool numeric = false, string? unit = null, string? hint = null, IEnumerable<(string Value, string Label)>? options = null)
@@ -181,7 +200,7 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
         _dialog?.Hide(); _dialog = null; if (_controller != null) { _controller.Changed -= QueueRender; _controller.Dispose(); _controller = null; }
         _syncing = true; foreach (var control in _controls.Values) { control.IsEnabled = false; if (control is TextBox input) input.Text = ""; else if (control is ComboBox select) select.SelectedIndex = -1; } _syncing = false;
         foreach (var note in _notes.Values) { note.Text = ""; note.Visibility = Visibility.Collapsed; }
-        _alerts.Children.Clear(); _saveBar.Visibility = Visibility.Collapsed; _saveScrim.Visibility = Visibility.Collapsed; _spacer.Visibility = Visibility.Collapsed; SetHealth(new(false, false, false, 0, false));
+        _alerts.Children.Clear(); _conflict.Visibility = Visibility.Collapsed; _saveBar.Visibility = Visibility.Collapsed; _saveScrim.Visibility = Visibility.Collapsed; _spacer.Visibility = Visibility.Collapsed; SetHealth(new(false, false, false, 0, false));
     }
     private void QueueRender()
     {
@@ -197,7 +216,7 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
             {
                 // A setting the server's environment sets is read-only, with the variable named under its description (official SettingField managedByEnv).
                 var managed = state.Loaded && state.EnvManaged.IsManaged(key);
-                control.IsEnabled = state.Loaded && !managed; var value = state.Values.GetValueOrDefault(key, "");
+                control.IsEnabled = state.Loaded && !state.Reloading && !managed; var value = state.Values.GetValueOrDefault(key, "");
                 var note = managed ? state.EnvManaged.Note(key) ?? "" : "";
                 var envNote = _notes[key]; if (envNote.Text != note) envNote.Text = note; envNote.Visibility = note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 AutomationProperties.SetHelpText(control, string.Join(" ", new[] { _descriptions[key], note }.Where(part => part.Length > 0)));
@@ -209,11 +228,21 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
         }
         finally { _syncing = false; }
         _fields.Visibility = state.Loaded ? Visibility.Visible : Visibility.Collapsed;
+        var conflictVisibility = state.Conflict ? Visibility.Visible : Visibility.Collapsed;
+        if (_conflict.Visibility != conflictVisibility) _feedback.Clear();
+        _conflict.Visibility = conflictVisibility;
+        _reload.IsEnabled = !state.Reloading;
         if (state.Owner == null) { _feedback.Clear(); _dialog?.Hide(); _saveBar.Visibility = Visibility.Collapsed; _saveScrim.Visibility = Visibility.Collapsed; _spacer.Visibility = Visibility.Collapsed; SetHealth(new(false, false, false, 0, false)); return; }
         _loading.Visibility = state.Loading ? Visibility.Visible : Visibility.Collapsed; _header.Visibility = state.Loading ? Visibility.Collapsed : Visibility.Visible;
-        if (state.Error != null) _alerts.Children.Add(Banner(state.Error, true));
-        _feedback.Present(state.Loaded ? state.Error : null, state.Notice);
-        if (!state.Loading && (!state.Loaded || state.Conflict)) { var retry = Button(state.Conflict ? "Reload server changes" : "Retry", "LoggingReload"); retry.Click += async (_, _) => await ReconcileAsync(); _alerts.Children.Add(retry); }
+        if (!state.Conflict && state.Error != null) _alerts.Children.Add(Banner(state.Error, true));
+        _feedback.Present(state.Conflict ? state.ReloadError : state.Loaded ? state.Error : null, state.Notice);
+        if (!state.Loading && !state.Loaded)
+        {
+            var retry = Button("Retry", "LoggingRetry");
+            retry.IsEnabled = !state.Reloading;
+            retry.Click += async (_, _) => await ReloadAsync();
+            _alerts.Children.Add(retry);
+        }
         // Restart prompting belongs to the shared shell banner; fields retain their restart annotations.
         foreach (var group in _groups)
         {
@@ -225,7 +254,7 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
         _serverAdvanced.Visibility = state.ServerAdvancedOpen ? Visibility.Visible : Visibility.Collapsed; ((FrameworkElement)_serverAdvanced.Parent).Visibility = _serverAdvanced.Visibility;
         _retentionAdvanced.Visibility = state.RetentionAdvancedOpen ? Visibility.Visible : Visibility.Collapsed; ((FrameworkElement)_retentionAdvanced.Parent).Visibility = _retentionAdvanced.Visibility;
         _serverDisclosure.Content = DisclosureContent(state.ServerAdvancedOpen, 1); _retentionDisclosure.Content = DisclosureContent(state.RetentionAdvancedOpen, 3);
-        _saveCount.Text = T("web.shell.saveBar.count", ("count", state.DirtyKeys.Count), ("shown", state.DirtyKeys.Count)); _save.Content = T(state.Saving ? "web.ui.saving" : "common.save"); _save.IsEnabled = !state.Saving && !state.Conflict; _discard.IsEnabled = true;
+        _saveCount.Text = T("web.shell.saveBar.count", ("count", state.DirtyKeys.Count), ("shown", state.DirtyKeys.Count)); _save.Content = T(state.Saving ? "web.ui.saving" : "common.save"); _save.IsEnabled = !state.Saving && !state.Reloading && !state.Conflict; _discard.IsEnabled = true;
         _saveBar.Visibility = state.DirtyKeys.Count > 0 ? Visibility.Visible : Visibility.Collapsed; _saveScrim.Visibility = _saveBar.Visibility; _spacer.Visibility = _saveBar.Visibility;
         SetHealth(new(state.Loaded, !state.Loaded && state.Error != null, state.Conflict, state.DirtyKeys.Count, state.RestartRequired));
     }
@@ -237,16 +266,12 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
         try { using var action = controller.CaptureAction(); await controller.SaveAsync(action); }
         catch (OperationCanceledException) { }
     }
-    private async Task ReconcileAsync()
+    private async Task ReloadAsync()
     {
         var controller = _controller; if (controller == null) return;
-        try
-        {
-            using var action = controller.CaptureAction(); var latest = await controller.PrepareReconciliationAsync(action); if (latest == null || !controller.IsActionCurrent(action)) return;
-            if (!controller.State.Loaded || controller.State.DirtyKeys.Count == 0) { controller.AcceptReconciliation(action, latest, false); return; }
-            var result = await ConfirmAsync(action, T("logs.native.logging.conflictTitle"), T("logs.native.logging.conflictDescription"), T("logs.native.logging.keepEdits"), T("logs.native.logging.discardEdits"));
-            if (ReferenceEquals(controller, _controller) && controller.IsActionCurrent(action) && result != ContentDialogResult.None) controller.AcceptReconciliation(action, latest, result == ContentDialogResult.Primary);
-        }
+        // A fast retry can finish before the dispatcher renders the cleared error.
+        _feedback.Clear();
+        try { using var action = controller.CaptureAction(); await controller.ReloadAsync(action); }
         catch (OperationCanceledException) { }
     }
     public async Task<bool> CanLeaveAsync()
@@ -266,14 +291,14 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
         catch (OperationCanceledException) { return !ReferenceEquals(controller, _controller) || !owner.IsCurrent; }
         finally { _leaving = false; }
     }
-    private async Task<ContentDialogResult> ConfirmAsync(MonitorAuthorityLease action, string title, string description, string primary, string? secondary = null)
+    private async Task<ContentDialogResult> ConfirmAsync(MonitorAuthorityLease action, string title, string description, string primary)
     {
         if (_dialog != null || !action.IsCurrent) return ContentDialogResult.None;
-        var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = description, PrimaryButtonText = primary, SecondaryButtonText = secondary ?? "", CloseButtonText = T("common.cancel"), DefaultButton = ContentDialogButton.Close }; _dialog = dialog;
+        var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = description, PrimaryButtonText = primary, CloseButtonText = T("common.cancel"), DefaultButton = ContentDialogButton.Close }; _dialog = dialog;
         using var cancellation = action.Token.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide()));
         try { var result = await dialog.ShowAsync(); action.ThrowIfRetired(); return result; }
         // Another shell dialog may already be open. Keep the draft and cancel
-        // this leave/reconciliation attempt rather than escaping an async UI handler.
+        // this leave attempt rather than escaping an async UI handler.
         catch (Exception ex) when (ex.HResult == unchecked((int)0x80000019))
         {
             return ContentDialogResult.None;
