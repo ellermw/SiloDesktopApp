@@ -315,7 +315,7 @@ internal sealed class AdminTvChannelPageCollections
     {
         private readonly CheckBox _box;
         private readonly TextBlock _name = Kit.Text("", wrap: false, medium: true), _count = Kit.Text("", 12, muted: true, wrap: false);
-        private readonly StackPanel _badges = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+        private readonly LogsWrapPanel _badges = new() { Spacing = 6 };
         private string _badgesKey = "";
         private bool _ticked;
 

@@ -36,7 +36,8 @@ public sealed class AdminTvCollectionEditorTests
         await bench.OpenAsync();
         bench.Page.RemoveChannel("c1");
         bench.Page.OpenAdd();
-        bench.Page.OpenWho();
+        bench.Page.OpenReach();
+        bench.Page.OpenPermissions();
         bench.Page.Suspend();
         Assert.True(bench.Page is { Record: null, Add: null, Reach: null, IsDirty: false, State: AdminTvCollectionState.Loading });
         await AdminTvPage.RestAsync();
@@ -327,7 +328,29 @@ public sealed class AdminTvCollectionEditorTests
         Assert.True(bench.Page.Contents.IsEmpty);
     });
 
-    // --- Who can see it ---------------------------------------------------------------------------
+    // --- Profile permissions and who has access ---------------------------------------------------
+
+    [Fact]
+    public void EachPanelReadsWhatOnlyItShows() => AdminTvCollectionBench.Run(Server.WithOwn(1), async bench =>
+    {
+        bench.Server.The.Profiles = [("6", "p3")];
+        await bench.OpenAsync();
+        var page = bench.Page;
+        // The grants are counted while the panel is closed, whatever the guide filter says.
+        Assert.Equal("1 profile", page.PermissionsSummary);
+        page.SetDefaultVisible(false);
+        Assert.True(page.IsDirty);
+        Assert.Equal("1 profile", page.PermissionsSummary);
+        page.OpenReach();
+        await Until(() => page.Reach!.Summary != null, "who has access");
+        Assert.Null(page.Accounts);
+        Assert.Empty(bench.Server.Of("GET /api/v2/admin/users"));
+        page.OpenPermissions();
+        await Until(() => page.Accounts != null, "the accounts");
+        page.OpenPermissions();
+        await bench.SettleAsync();
+        Assert.Single(bench.Server.Of("GET /api/v2/admin/users"));
+    });
 
     [Fact]
     public void ProfilesAreGrantedByAccountAndReadWhenAnAccountIsOpened() => AdminTvCollectionBench.Run(Server.WithOwn(1), async bench =>
@@ -335,10 +358,11 @@ public sealed class AdminTvCollectionEditorTests
         bench.Server.The.Profiles = [("6", "p3")];
         await bench.OpenAsync();
         var page = bench.Page;
-        Assert.Equal("Everyone", page.WhoSummary);
+        Assert.Equal("1 profile", page.PermissionsSummary);
         Assert.Empty(bench.Server.Of("GET /api/v2/admin/users"));
-        page.OpenWho();
-        await Until(() => page.Accounts != null && page.Reach!.Summary != null, "the accounts");
+        page.OpenPermissions();
+        await Until(() => page.Accounts != null, "the accounts");
+        Assert.Null(page.Reach);
         Assert.Equal(["sam", "ana"], page.Accounts!.Select(account => account.Name));
         Assert.Equal(new string?[] { null, "1 granted" }, page.Accounts!.Select(account => account.Granted));
         page.SetAccountSearch(" SAM@ ");
@@ -348,7 +372,7 @@ public sealed class AdminTvCollectionEditorTests
         Assert.True(sam.OffersAll);
         sam.GrantAll();
         page.SetDefaultVisible(false);
-        Assert.Equal("Only profiles you choose \u00B7 3 profiles \u00B7 1 child profile", page.WhoSummary);
+        Assert.Equal("3 profiles \u00B7 1 child profile", page.PermissionsSummary);
         Assert.Equal("Granted to 3 profiles", page.GrantsTitle);
         Assert.Equal(["ana", "sam"], page.GrantGroups.Select(group => group.Title));
         Assert.True(page.IsGranted(sam.Profiles![1]));
@@ -382,7 +406,7 @@ public sealed class AdminTvCollectionEditorTests
             JsonNode.Parse("""{"subject":{"kind":"group","name":"Family"},"via":[{"kind":"all"},{"kind":"source_group","source_id":"src-1","group":"News"}],"whole":true}"""),
             JsonNode.Parse("""{"subject":{"kind":"profile","name":"Kid","user_name":"sam","child":true},"via":[{"kind":"collection","collection_id":"3"}],"whole":false}"""));
         await bench.OpenAsync();
-        bench.Page.OpenWho();
+        bench.Page.OpenReach();
         var reach = bench.Page.Reach!;
         await Until(() => !reach.IsLoading, "who has access");
         Assert.Equal("Selected groups, accounts, and profiles \u00B7 2 enabled channels", reach.Summary);
@@ -401,7 +425,7 @@ public sealed class AdminTvCollectionEditorTests
     {
         bench.Server.ReachItems = new JsonArray(JsonNode.Parse("""{"subject":{"kind":"group","name":"Family"},"via":[{"kind":"source","source_id":"src-1"},{"kind":"collection","collection_id":"3"}],"whole":true}"""));
         await bench.OpenAsync();
-        bench.Page.OpenWho();
+        bench.Page.OpenReach();
         var reach = bench.Page.Reach!;
         await Until(() => !reach.IsLoading, "the access list");
         var before = Assert.Single(reach.Rows);

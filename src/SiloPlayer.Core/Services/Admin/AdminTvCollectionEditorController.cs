@@ -23,7 +23,7 @@ public sealed record AdminTvCollectionWriteError(string Text, IReadOnlyList<(str
 
 /// <summary>
 /// The page of one channel collection (WebUI <c>AdminTvCollectionDetail</c>): its details, what it holds, who it is granted to, and the one save that
-/// writes them. <c>.Save.cs</c> has the writes and <c>.Grants.cs</c> "Who can see it".
+/// writes them. <c>.Save.cs</c> has the writes and <c>.Grants.cs</c> who it is granted to and who has access.
 /// </summary>
 public sealed partial class AdminTvCollectionEditorController : AdminTvCollectionsModel
 {

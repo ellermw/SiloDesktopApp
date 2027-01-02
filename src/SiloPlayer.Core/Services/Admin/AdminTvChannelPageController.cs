@@ -375,7 +375,7 @@ public sealed partial class AdminTvChannelPageController : IDisposable
             {
                 Channels = Text.Counted("collections.card.channels", collection.ChannelCount),
                 Everyone = collection.DefaultVisible,
-                Visibility = Text.T(collection.DefaultVisible ? "collections.card.visible" : "collections.card.grantedOnly"),
+                Visibility = Text.T(collection.DefaultVisible ? "collections.filter.shown" : "collections.filter.limited"),
                 Synced = SyncedGroup(collection),
             }).ToList();
             rows.AddRange(_chosen.Union(_chosenFrom).Where(id => offered.All(collection => collection.Id != id))

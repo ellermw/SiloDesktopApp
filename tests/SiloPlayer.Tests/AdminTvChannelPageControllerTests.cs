@@ -889,7 +889,7 @@ public sealed class AdminTvChannelPageControllerTests
         {
             await bench.OpenAsync();
             var page = bench.Page;
-            Assert.Equal(["Kids 2 channels Granted profiles only True", "Late Night 1 channel Visible to everyone False"], page.Memberships.Select(row => $"{row.Name} {row.Channels} {row.Visibility} {row.Ticked}"));
+            Assert.Equal(["Kids 2 channels Guide filter for granted profiles only True", "Late Night 1 channel Guide filter shown by default False"], page.Memberships.Select(row => $"{row.Name} {row.Channels} {row.Visibility} {row.Ticked}"));
             Assert.Equal("Kids", page.MembershipsSummary);
             // Meanwhile someone puts it in "4" and in one that did not exist when the page was opened.
             server.Channel!["collection_ids"] = new JsonArray("3", "4", "5");
