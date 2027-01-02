@@ -645,11 +645,15 @@ public sealed partial class SectionRow : UserControl
         Visibility = completedEmpty ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    // Only predict from the layout while loading. Once cards arrive, their kind decides.
+    private bool IsCollectionRow => Section is { HoldsCollections: true } or
+        { SectionType: "collection_posters", LoadCompleted: false, LoadFailed: false, Items.Count: 0 };
+
     private void UpdateNavigationPresentation()
     {
         if (ExploreAllBtn == null || TitleLinkBtn == null || SectionTitle == null) return;
         // A row of collections has no Explore all: its collections are the whole row, and each has its own page.
-        var canOpen = OnViewAll != null && Section is not { HoldsCollections: true };
+        var canOpen = OnViewAll != null && !IsCollectionRow;
         var hasTarget = canOpen && !_headingPending;
         var titleLink = hasTarget && (UseTitleViewLink || UseSectionBrowseLinks);
         TitleLinkBtn.Visibility = titleLink
@@ -928,7 +932,7 @@ public sealed partial class SectionRow : UserControl
 
     private void UpdatePinAvailability()
     {
-        var canPin = _libraryId is > 0 && IsBrowseSupported(Section?.SectionType) && Section is not { HoldsCollections: true };
+        var canPin = _libraryId is > 0 && IsBrowseSupported(Section?.SectionType) && !IsCollectionRow;
         PinSectionBtn.Visibility = canPin && !_headingPending ? Visibility.Visible : Visibility.Collapsed;
         if (!canPin) _isPinned = false;
         UpdatePinVisual();
@@ -936,7 +940,7 @@ public sealed partial class SectionRow : UserControl
 
     private void SyncPinState()
     {
-        if (_libraryId is not > 0 || Section == null || !IsBrowseSupported(Section.SectionType) || Section.HoldsCollections)
+        if (_libraryId is not > 0 || Section == null || !IsBrowseSupported(Section.SectionType) || IsCollectionRow)
             return;
         _isPinned = App.MainWindowInstance is MainWindow window
             && window.IsSidebarPin(_libraryId.Value, "section", Section.Id);

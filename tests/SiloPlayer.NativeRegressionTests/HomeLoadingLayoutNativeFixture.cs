@@ -322,6 +322,13 @@ internal static class HomeLoadingLayoutNativeFixture
         var collections = HomeRow(width, new() { Id = "loading-collections", Title = "Collections", SectionType = "collection_posters" });
         var collected = HomeRow(width, new() { Id = "loaded-collections", Title = "Collections", SectionType = "collection_posters", LoadCompleted = true,
             Collections = [new() { Id = "one", Title = "Space films", ItemCount = 12 }, new() { Id = "two", Title = "Heist films", ItemCount = 4 }] });
+        foreach (var row in new[] { collections, collected })
+        {
+            row.UseSectionBrowseLinks = true;
+            row.OnViewAll = () => { };
+            if (!Shows(row, "SectionTitle") || Shows(row, "TitleLinkBtn") || Shows(row, "ExploreAllBtn"))
+                failures.Add($"{width}: '{row.Section!.Id}' must show a plain collection heading without browse links.");
+        }
         pairs.Add(("Collections", collections, collected));
         column.Children.Add(collections); column.Children.Add(collected);
 

@@ -4390,16 +4390,30 @@ public sealed partial class LibraryPage : Page,
     private async Task RetryLibrarySectionAsync(SectionRow row, string sectionId, int libraryId)
     {
         var version = _recommendationsVersion;
-        var placeholder = row.Section;
-        if (placeholder == null) return;
-        placeholder.LoadFailed = false;
-        row.Section = null;
-        row.Section = placeholder;
+        if (row.Section is not { LoadFailed: true } placeholder ||
+            !_rawRecommendedSections.TryGetValue(sectionId, out var raw) || !raw.LoadFailed) return;
+
+        // Other rows can publish a projection while this read is pending.
+        void SetFailed(bool failed)
+        {
+            raw.LoadFailed = placeholder.LoadFailed = failed;
+            raw.LoadCompleted = placeholder.LoadCompleted = failed;
+            row.RefreshPresentation();
+        }
+        bool OwnsRetry() => ReferenceEquals(_rawRecommendedSections.GetValueOrDefault(sectionId), raw);
+
+        SetFailed(false);
         try
         {
             var response = await App.Services.GetRequiredService<CatalogApi>()
                 .GetLibrarySectionItemsAsync(libraryId, sectionId);
-            if (version != _recommendationsVersion || _currentTab != "Recommended" || !_isNavigated) return;
+            if (!OwnsRetry()) return;
+            if (version != _recommendationsVersion || _currentTab != "Recommended" || !_isNavigated)
+            {
+                // A retained row must offer Retry again, not wait for a discarded response.
+                SetFailed(true);
+                return;
+            }
             var completed = response.Section ?? HomeSectionDedupe.Snapshot(placeholder);
             completed.LoadFailed = false;
             completed.LoadCompleted = true;
@@ -4408,10 +4422,7 @@ public sealed partial class LibraryPage : Page,
         }
         catch
         {
-            if (version != _recommendationsVersion || _currentTab != "Recommended" || !_isNavigated) return;
-            placeholder.LoadFailed = true;
-            row.Section = null;
-            row.Section = placeholder;
+            if (OwnsRetry()) SetFailed(true);
         }
     }
 
