@@ -2,7 +2,6 @@ using System.Reflection;
 using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 
@@ -14,7 +13,7 @@ using SiloPlayer.Controls;
 /// </summary>
 internal static class ScrollHeroRailPixels
 {
-    private static readonly int[] Widths = [1, 2, 3, 4, 5, 37, 52, 100, 142, 143, 144];
+    private static readonly int[] Widths = [0, 1, 2, 3, 4, 5, 37, 52, 100, 142, 143, 144];
 
     internal static async Task<(bool? Identical, string Summary)> CompareAsync(Window window, HeroCarousel hero)
     {
@@ -22,11 +21,9 @@ internal static class ScrollHeroRailPixels
         if (typeof(HeroCarousel).GetMethod("SetProgressRail", Private) is not { } setRail)
             return (null, "this build draws the rail with a Width animation: nothing to compare");
         var fill = (Border)hero.FindName("ProgressRailFill");
-        var start = (Border)hero.FindName("ProgressRailStart");
-        var body = (FrameworkElement)hero.FindName("ProgressRailBody");
-        var bodyVisual = ElementCompositionPreview.GetElementVisual(body);
-        var bodyClip = bodyVisual.Clip;
         var track = (FrameworkElement)hero.FindName("ProgressRailContainer");
+        if (fill.CornerRadius != new CornerRadius(0) || ((Border)track).CornerRadius != new CornerRadius(1))
+            throw new InvalidOperationException("Only the two-pixel track may round the fill.");
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         var root = (UIElement)window.Content;
         var scale = hero.XamlRoot.RasterizationScale;
@@ -52,19 +49,15 @@ internal static class ScrollHeroRailPixels
             return previous!;
         }
 
-        // As before the compositor rail: the fill itself w wide, nothing slid, held still or hidden.
+        // Reference layout uses a plain, unscaled WebUI rectangle under the rounded track.
         Task<byte[]> AsWidthAsync(double w) => ShowAsync(() =>
         {
             setRail.Invoke(hero, [144d]);
-            start.Visibility = Visibility.Collapsed;
-            bodyVisual.Clip = null;
             fill.Width = w;
         });
         // The rail as the app holds it at w.
         Task<byte[]> AsRailAsync(double w) => ShowAsync(() =>
         {
-            start.Visibility = Visibility.Visible;
-            bodyVisual.Clip = bodyClip;
             fill.Width = 144;
             setRail.Invoke(hero, [w]);
         });
@@ -99,8 +92,6 @@ internal static class ScrollHeroRailPixels
         }
         finally
         {
-            start.Visibility = Visibility.Visible;
-            bodyVisual.Clip = bodyClip;
             fill.Width = 144;
             setRail.Invoke(hero, [0d]);
         }

@@ -89,8 +89,6 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     internal string? ProfileId => _model.ProfileId;
     internal ScrollViewer PageScroller => _page;
     internal LiveView View => _model.View;
-    /// <summary>The page went from one view to the other: the guide takes the sidebar's room.</summary>
-    internal event Action? ViewSwitched;
 
     private void Post(Action action) => DispatcherQueue.TryEnqueue(() => action());
 
@@ -133,11 +131,9 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     {
         if (_active) _view.Deactivate();
         _view.Dispose();
-        var switched = _shownView != _model.View;
         _view = MakeView(_model);
         if (ActualWidth > 0) Fit(ActualWidth);
         if (_active) _view.Activate();
-        if (switched) ViewSwitched?.Invoke();
     }
 
     /// <summary>Another profile, or another size of text: everything is made again, for whoever is here now.</summary>

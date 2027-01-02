@@ -8,6 +8,7 @@
 
     <Grid x:Name="PageContent">
         <ListView x:Name="NotificationsList" SelectionMode="None" VerticalAlignment="Top" Padding="16,64,16,100">
+            <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
             <ListView.Resources>
                 <!-- The row owns the unread/selected fill for grouped and single notifications alike. -->
                 <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="Transparent" />

@@ -312,7 +312,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 Microsoft.UI.Xaml.Input.PointerEventHandler pressed = (_, _) => presses++;
                 Button? FindToggle() => Descendants<Button>(nav).FirstOrDefault(button => button.Name == "TogglePaneButton" &&
                     TryGetOwnedClickPoint(root, button, hwnd, out _));
-                for (var attempt = 0; attempt < 3 && clicks == 0 && sidebar.BrowsingOpen != open; attempt++)
+                var settings = App.Services.GetRequiredService<SettingsService>();
+                // Before closing, use a separate pass for gestures that should not click.
+                for (var attempt = open ? 0 : -1; attempt < 3 && clicks == 0 && sidebar.BrowsingOpen != open; attempt++)
                 {
                     await Until(() => FindToggle() != null);
                     var toggle = FindToggle()!;
@@ -334,6 +336,33 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     toggle.AddHandler(UIElement.PointerPressedEvent, pressed, handledEventsToo: true);
                     try
                     {
+                        if (attempt < 0)
+                        {
+                            // Neither a secondary click nor a primary press released outside the button commits a toggle.
+                            foreach (var secondary in new[] { true, false })
+                            {
+                                var before = presses;
+                                Check(TryGetOwnedClickPoint(root, toggle, hwnd, out var target) && BoxSetGetCursorPos(out var cursor) &&
+                                    target.X == cursor.X && target.Y == cursor.Y, "Lost the owned toggle before the uncommitted press.");
+                                BoxSetMouseEvent(secondary ? 0x0008u : 0x0002u, 0, 0, 0, UIntPtr.Zero);
+                                try
+                                {
+                                    await Until(() => presses > before);
+                                    if (!secondary)
+                                    {
+                                        Check(BoxSetGetAncestor(BoxSetWindowFromPoint(away), 2) == hwnd && BoxSetSetCursorPos(away.X, away.Y),
+                                            "Could not move off the toggle within the owned window.");
+                                        await Task.Delay(60);
+                                    }
+                                }
+                                finally { BoxSetMouseEvent(secondary ? 0x0010u : 0x0004u, 0, 0, 0, UIntPtr.Zero); }
+                                await Task.Delay(100);
+                                Check(clicks == 0 && sidebar.BrowsingOpen && nav.IsPaneOpen && settings.Load().DesktopSidebarOpen,
+                                    $"An uncommitted press changed the sidebar (secondary={secondary}).");
+                            }
+                            presses = 0;
+                            continue; // Reacquire the live toggle before the real click.
+                        }
                         BoxSetMouseEvent(0x0002, 0, 0, 0, UIntPtr.Zero);
                         try { await Task.Delay(40); }
                         finally { BoxSetMouseEvent(0x0004, 0, 0, 0, UIntPtr.Zero); }
@@ -347,7 +376,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 }
                 var deadline = Environment.TickCount64 + 4000;
                 while (!Settled() && Environment.TickCount64 < deadline) await Task.Delay(20);
-                Check(Settled() && presses > 0 && clicks == 1,
+                Check(Settled() && settings.Load().DesktopSidebarOpen == open && presses > 0 && clicks == 1,
                     $"Actual mouse click did not settle the desktop sidebar to {mode}; saw {nav.PaneDisplayMode}, open={nav.IsPaneOpen}, preference={sidebar.BrowsingOpen}, presses={presses}, clicks={clicks}.");
             }
             Program.Log("PASS: real desktop sidebar toggle opens and closes both the native pane and the browsing preference.");

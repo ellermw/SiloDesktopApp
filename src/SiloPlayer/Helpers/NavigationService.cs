@@ -71,6 +71,9 @@ public class NavigationService
     /// <summary>Holds a frame to that rule, whoever calls its GoBack or GoForward.</summary>
     public void Guard(Frame frame)
     {
+        // Also suppress the Frame's implicit transition on Forward and restored
+        // entries, where WinUI has no GoForward(transition) overload.
+        frame.ContentTransitions = new TransitionCollection();
         frame.Navigating -= GuardHistory;
         frame.Navigating += GuardHistory;
     }

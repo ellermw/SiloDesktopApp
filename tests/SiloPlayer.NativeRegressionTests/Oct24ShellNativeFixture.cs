@@ -3,6 +3,9 @@ using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
@@ -81,36 +84,140 @@ internal static class Oct24ShellNativeFixture
                     await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftMinimal, false, "Switch to the narrow pane");
                 window.AppWindow.ResizeClient(new(1920, 1080));
                 window.RestoreMainPane();
-                await WaitForPaneAsync(nav, state.IsOpen ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact,
-                    state.IsOpen, "Restore the saved desktop pane after navigation and resize");
+                await WaitForPaneAsync(nav, state.BrowsingOpen ? NavigationViewPaneDisplayMode.Left : NavigationViewPaneDisplayMode.LeftCompact,
+                    state.BrowsingOpen, "Restore the saved desktop pane after navigation and resize");
             }
             Program.Log("PASS: direct PaneOpening callback defers mode mutation; authenticated shell navigation and repeated compact/expanded/responsive pane transitions.");
             await EpisodeQuickPlayNativeFixture.VerifyDesktopSidebarToggleAsync(window, nav, presentation);
             var frame = navigation.Frame!;
-            var firstSettingsFrame = new TaskCompletionSource<(bool Open, double Offset)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            void ObserveSettingsFrame(object? sender, object args)
+            Check(frame.ContentTransitions.Count == 0, "Shell retained its implicit navigation transition.");
+            var inner = new Frame();
+            navigation.Guard(inner);
+            Check(inner.ContentTransitions.Count == 0, "Nested frame retained its implicit navigation transition.");
+            // Let the explicit user toggle finish, then sample every rendered frame.
+            await Task.Delay(450);
+            double Left(FrameworkElement element) => element.TransformToVisual(root).TransformPoint(new(0, 0)).X;
+            var start = Left(frame);
+            var offsets = new List<double>();
+            void Observe(object? sender, object args)
             {
-                if (frame.Content is SettingsPage { IsLoaded: true })
-                    firstSettingsFrame.TrySetResult((nav.IsPaneOpen && nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left,
-                        frame.TransformToVisual(root).TransformPoint(new(0, 0)).X));
+                if (frame.Content is FrameworkElement { IsLoaded: true } page)
+                    offsets.Add(Left(page));
             }
-            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += ObserveSettingsFrame;
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Observe;
             try
             {
                 Check(navigation.Navigate<SettingsPage>(), "The Settings route was rejected.");
-                var (open, offset) = await firstSettingsFrame.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                Check(open && !presentation.BrowsingOpen,
-                    $"First routed Settings frame still used the compact pane state. Offset={offset}.");
+                await Task.Delay(500);
+                Check(frame.Content is SettingsPage && !nav.IsPaneOpen && !presentation.BrowsingOpen && nav.IsPaneToggleButtonVisible,
+                    $"Compact Settings lost the toggle or changed the rail. Page={frame.Content?.GetType().Name}, open={nav.IsPaneOpen}, saved={presentation.BrowsingOpen}, toggle={nav.IsPaneToggleButtonVisible}.");
+                var directory = (SettingsPage)frame.Content;
+                // A measured desktop goes straight to Playback. Before measurement
+                // the responsive page can still be on the overview.
+                if (directory.FindName("SettingsOverviewPanel") is FrameworkElement { Visibility: Visibility.Visible } overview)
+                {
+                    Check(overview.ActualWidth > 0, "The Settings overview had no usable width.");
+                    directory.SelectSettingsSection("Playback");
+                }
+                Check(directory.FindName("SettingsLayoutGrid") is FrameworkElement { Visibility: Visibility.Visible },
+                    "The Settings section was not displayed.");
+                await Task.Delay(160);
+                Check(directory.FindName("SettingsNavigationScroller") is FrameworkElement { Visibility: Visibility.Visible, ActualWidth: > 0 },
+                    "Compact Settings section lost its directory.");
+                CheckDirectory(directory, primary: true);
+                var rebuild = typeof(SettingsPage).GetMethod("BuildSettingsOverview", instance)!;
+                var profile = auth.SelectedProfile!;
+                profile.IsPrimary = false;
+                rebuild.Invoke(directory, null);
+                CheckDirectory(directory, primary: false);
+                profile.IsPrimary = true;
+                rebuild.Invoke(directory, null);
+                CheckDirectory(directory, primary: true);
+
+                typeof(SettingsPage).GetMethod("ShowSettingsOverview", instance)!.Invoke(directory, null);
+                var search = (TextBox)directory.FindName("SettingsSearchBox");
+                search.Text = "bitrate";
+                await Task.Delay(100);
+                var cards = ((StackPanel)directory.FindName("SettingsOverviewGroups")).Children.OfType<StackPanel>()
+                    .SelectMany(group => group.Children.OfType<Grid>()).SelectMany(grid => grid.Children.OfType<Button>());
+                var playback = cards.Single(button => Equals(button.Tag, "Playback"));
+                Check(playback.Visibility == Visibility.Visible && cards.Any(button => button.Visibility == Visibility.Collapsed),
+                    "Overview search did not filter the cards.");
+                Invoke(playback);
+                await Task.Delay(160);
+                Check(directory.ActiveSettingsSection == "Playback" && search.Text.Length == 0, "Opening a result retained the overview query.");
+                CheckDirectory(directory, primary: true);
+                navigation.GoBackImmediately();
+                await Task.Delay(400);
+                Check(frame.Content is not SettingsPage, "Back did not leave Settings.");
+                navigation.GoForwardImmediately();
+                await Task.Delay(400);
+                Check(frame.Content is SettingsPage, "Forward did not restore Settings.");
+                Check(ReferenceEquals(frame.Content, directory), "Forward did not exercise the cached Settings page.");
+                CheckDirectory(directory, primary: true);
+                search.Text = "bitrate";
+                await Task.Delay(100);
+                var clear = (Button)directory.FindName("ClearSettingsSearchButton");
+                Check(clear.Visibility == Visibility.Visible && clear.ActualWidth > 0 && search.ActualWidth > 0 &&
+                    directory.FindName("LibrariesTab") is Button { Visibility: Visibility.Collapsed }, "Directory search has no visible reset or did not filter.");
+                Invoke(clear);
+                await Task.Delay(100);
+                CheckDirectory(directory, primary: true);
+                Check(navigation.Navigate<Page>(), "The return to browsing was rejected.");
+                await Task.Delay(400);
             }
-            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= ObserveSettingsFrame; }
-            // WinUI's existing SplitView animation interpolates the content inset
-            // even when the first composition frame already has the open state.
-            bool HasExpandedInset() => frame.TransformToVisual(root).TransformPoint(new(0, 0)).X >= nav.OpenPaneLength - 1;
-            for (var attempt = 0; attempt < 150 && !HasExpandedInset(); attempt++) await Task.Delay(20);
-            Check(HasExpandedInset(), "The routed Settings page did not settle to the full desktop sidebar width.");
-            Check(navigation.Navigate<Page>(), "The return to browsing was rejected.");
-            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Restore the compact browsing pane after Settings");
-            Program.Log("PASS: routed Settings has the expanded pane state at its first frame, settles to the full inset, and restores compact browsing on exit.");
+            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Observe; }
+            Check(offsets.Count > 0 && offsets.All(x => Math.Abs(x - start) < 1),
+                $"Page moved from {start} across {offsets.Count} frames (first offsets {string.Join(",", offsets.Take(8))}).");
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Keep the compact pane after Settings");
+            Program.Log($"PASS: Settings, Back, Forward and browsing stay at x={start} across {offsets.Count} rendered frames.");
+
+            window.AppWindow.ResizeClient(new(600, 1080));
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftMinimal, false, "Open narrow Settings");
+            navigation.GoBackImmediately();
+            await Task.Delay(400);
+            var settings = (SettingsPage)frame.Content;
+            Check(settings.FindName("SettingsOverviewPanel") is FrameworkElement { Visibility: Visibility.Visible },
+                "Narrow Settings did not open the overview.");
+            ((TextBox)settings.FindName("SettingsSearchBox")).Text = "bitrate";
+            await Task.Delay(100);
+            settings.SelectSettingsSection("Playback");
+            window.AppWindow.ResizeClient(new(1920, 1080));
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.LeftCompact, false, "Restore the compact Settings directory");
+            CheckDirectory(settings, primary: true);
+            Invoke((Button)settings.FindName("ImportTab"));
+            await Task.Delay(100);
+            Check(settings.ActiveSettingsSection == "HistoryImport" && settings.FindName("ImportPanel") is FrameworkElement { Visibility: Visibility.Visible },
+                "The compact History Import tab did not publish its sidebar section.");
+            presentation.BrowsingOpen = true;
+            window.RestoreMainPane();
+            await WaitForPaneAsync(nav, NavigationViewPaneDisplayMode.Left, true, "Expand before switching shells");
+            await Task.Delay(400);
+            Check(nav.SelectedItem is NavigationViewItem selected && AutomationProperties.GetName(selected) ==
+                settings.SidebarEntries.Single(entry => entry.Section == "HistoryImport").Label, "Expanded Settings lost the History Import selection.");
+            Check(navigation.Navigate<Page>(), "Could not leave expanded Settings.");
+            await Task.Delay(400);
+            var expanded = Left(frame);
+            offsets.Clear();
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Observe;
+            try
+            {
+                // Admin and profile selection both use this shell hide/restore path.
+                window.HideMainNavigation();
+                await Task.Delay(400);
+                var hidden = Left(frame);
+                Check(hidden < expanded && offsets.Count > 0 &&
+                    offsets.All(x => Math.Abs(x - expanded) < 1 || Math.Abs(x - hidden) < 1),
+                    $"Shell slid when hidden between {expanded} and {hidden}: {string.Join(",", offsets.Take(12))}.");
+                offsets.Clear();
+                window.ShowMainNavigation();
+                await Task.Delay(450);
+                Check(Math.Abs(Left(frame) - expanded) < 1 && offsets.Count > 0 &&
+                    offsets.All(x => Math.Abs(x - expanded) < 1 || Math.Abs(x - hidden) < 1),
+                    $"Shell slid on restore: {string.Join(",", offsets.Take(12))}.");
+                Program.Log($"PASS: shell switches directly between x={hidden} and {expanded}.");
+            }
+            finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Observe; }
         }
         finally
         {
@@ -118,6 +225,17 @@ internal static class Oct24ShellNativeFixture
             mainProperty.SetValue(null, previousMain);
             servicesField.SetValue(null, previous);
         }
+    }
+
+    private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+
+    private static void CheckDirectory(SettingsPage page, bool primary)
+    {
+        var visible = ((StackPanel)page.FindName("SettingsNavigationGroups")).Children.OfType<StackPanel>()
+            .Where(group => group.Visibility == Visibility.Visible).SelectMany(group => group.Children.OfType<Button>())
+            .Where(button => button.Visibility == Visibility.Visible).Select(button => (string)button.Tag).ToArray();
+        Check(visible.Contains("Sessions") == primary && visible.SequenceEqual(page.SidebarEntries.Select(entry => entry.Section)),
+            $"Compact Settings differs from authorized sidebar entries (primary={primary}): {string.Join(",", visible)}");
     }
 
     private static async Task WaitForPaneAsync(NavigationView nav, NavigationViewPaneDisplayMode mode, bool open, string operation)

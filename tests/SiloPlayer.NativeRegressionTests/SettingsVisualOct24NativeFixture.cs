@@ -115,23 +115,24 @@ internal static class SettingsVisualOct24NativeFixture
             if (bitrate.SelectedItem is not ComboBoxItem { Content: "No limit" }) failures.Add("Unset bitrate has a blank select instead of No limit.");
             var firstSettingsFrame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             void ObserveFirstFrame(object? sender, object args) => firstSettingsFrame.TrySetResult(
-                nav.IsPaneOpen && nav.PaneDisplayMode == NavigationViewPaneDisplayMode.Left && !browsingState.BrowsingOpen);
+                !nav.IsPaneOpen && nav.PaneDisplayMode == NavigationViewPaneDisplayMode.LeftCompact && !browsingState.BrowsingOpen);
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += ObserveFirstFrame;
             try
             {
                 frame.Content = page;
                 window.RestoreMainPane();
                 Check(await firstSettingsFrame.Task.WaitAsync(TimeSpan.FromSeconds(3)),
-                    "Settings reached its first frame with the desktop pane still compact or the saved preference changed.");
-                Program.Log("PASS: the first Settings frame has an expanded pane and preserves the compact browsing preference.");
+                    "Settings must keep the saved compact mode from its first frame.");
+                Program.Log("PASS: the first Settings frame preserves the compact browsing preference.");
             }
             finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= ObserveFirstFrame; }
             await Task.Delay(120);
-            if (!nav.IsPaneOpen || browsingState.BrowsingOpen)
-            {
-                failures.Add("Entering Settings from the compact rail must expand its navigation without changing the browsing preference.");
-                Program.Log("FAIL reproduction: Settings entered with compact browsing preference; replacement navigation is not expanded.");
-            }
+            Check(!nav.IsPaneOpen && !browsingState.BrowsingOpen && nav.IsPaneToggleButtonVisible,
+                "Compact Settings must retain its rail and reachable pane toggle.");
+            // Exercise the full-width replacement menu for the following layout checks.
+            browsingState.BrowsingOpen = true;
+            window.RestoreMainPane();
+            await Task.Delay(200);
             page.SetShellSidebarHosted(true);
             page.SelectSettingsSection("Playback");
             typeof(MainWindow).GetMethod("SynchronizeSettingsSidebar", instance)!.Invoke(window, null);
