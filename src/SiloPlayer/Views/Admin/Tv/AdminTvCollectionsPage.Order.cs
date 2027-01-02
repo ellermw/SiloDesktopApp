@@ -91,7 +91,7 @@ public sealed partial class AdminTvCollectionsPage
 
     private bool BeginCollectionMove(AdminTvCollectionListRowView view, uint? pointer, Point start)
     {
-        if (_move != null || _list is not { SavingOrder: false, Creating: null, Rows: { Count: > 1 } rows } ||
+        if (_move != null || _list is not { SavingOrder: false, Creating: null } || _drawnCollectionRows is not { Count: > 1 } rows ||
             !_collections.IsWhole || !view.Grip.IsEnabled) return false;
         var views = _collections.Rows.ToArray();
         int from = Array.IndexOf(views, view);

@@ -359,6 +359,28 @@ public sealed class AdminTvCollectionAddTests
     });
 
     [Fact]
+    public void OrderConflictIsReportedBeforeLeavingDuringReload() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Collections.Add(new() { Id = "4", Name = "Desk" });
+        var list = bench.List;
+        list.Toast += toast => bench.Toasts.Add(toast.Message);
+        list.Open();
+        await Until(() => list.Rows?.Count == 2, "list before move");
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Hold = asked => asked.Op == "GET " + Server.Tv + "/collections" ? hold.Task : null;
+        bench.Server.Intercept = asked => asked.Op == "GET " + OrderUrl
+            ? AdminMonitorKit.Json("""{"collection_ids":["3","4","5"]}""") : null;
+        var moving = list.MoveAsync(list.Rows!, 0, 1);
+        await Until(() => bench.Server.Of("GET " + Server.Tv + "/collections").Count() == 2, "conflict reload");
+        Assert.True(list.SavingOrder && !list.WritingOrder);
+        Assert.Contains("The collection list changed. Review the latest order and try again.", bench.Toasts);
+        Assert.Empty(bench.Server.Writes);
+        list.Suspend();
+        hold.TrySetResult();
+        await moving;
+    });
+
+    [Fact]
     public void SwitchingProfileDuringOrderReadPreventsTheWrite() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
     {
         bench.Server.Collections.Add(new() { Id = "4", Name = "Desk" });

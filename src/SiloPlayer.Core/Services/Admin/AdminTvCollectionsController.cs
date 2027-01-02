@@ -107,11 +107,13 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
         _pickedUp = null;
         HoldsNews = false;
         Raise();
-        bool saved;
         try
         {
-            saved = await Api.ReorderAsync(owner, shown.Select(row => row.Id).ToArray(), next.Select(row => row.Id).ToArray());
-            if (saved && owner.IsCurrent && ReferenceEquals(Owner, owner))
+            var saved = await Api.ReorderAsync(owner, shown.Select(row => row.Id).ToArray(), next.Select(row => row.Id).ToArray());
+            if (!owner.IsCurrent || !ReferenceEquals(Owner, owner)) return;
+            if (!saved)
+                Say(AdminTvToastKind.Error, Text.T("collections.reorder.orderChanged"));
+            else
                 Store.Collections.Change(current =>
                 {
                     var byId = current.ToDictionary(item => item.Id);
@@ -141,8 +143,6 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
                 }
             }
         }
-        if (!saved && owner.IsCurrent && ReferenceEquals(Owner, owner))
-            Say(AdminTvToastKind.Error, Text.T("collections.reorder.orderChanged"));
     }
 
     public void StartCreating()

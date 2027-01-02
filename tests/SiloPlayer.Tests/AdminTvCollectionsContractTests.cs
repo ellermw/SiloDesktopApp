@@ -187,6 +187,16 @@ public sealed class AdminTvCollectionsContractTests : IDisposable
     }
 
     [Fact]
+    public void AddToCollectionDialogMessagesResolveThroughSourceChannels()
+    {
+        var path = Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Views", "Admin", "Tv", "AdminTvSourceAddToCollection.cs");
+        var keys = Regex.Matches(File.ReadAllText(path), "\"([A-Za-z]+(?:\\.[A-Za-z]+)+)\"")
+            .Select(match => match.Groups[1].Value).Distinct().ToArray();
+        Assert.Contains("collections.filter.title", keys);
+        Assert.All(keys, key => Assert.NotEqual(key, AdminTvSourceChannelsText.T(key)));
+    }
+
+    [Fact]
     public void EveryMessageThesePagesAskForIsThere()
     {
         Assert.All(AdminTvCollectionsText.Keys, key => Assert.NotEqual("", AdminTvCollectionsText.T(key)));

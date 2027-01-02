@@ -18,6 +18,7 @@ public sealed partial class AdminTvCollectionsPage
 
     private AdminTvCollectionRetry _listFailed = null!;
     private AdminTvCollectionPool<AdminTvCollectionListRowView> _collections = null!;
+    private IReadOnlyList<AdminTvCollectionListRow>? _drawnCollectionRows;
     private Border _collectionsPanel = null!, _none = null!;
     private Button _new = null!;
     private Grid _columnNames = null!;
@@ -85,11 +86,13 @@ public sealed partial class AdminTvCollectionsPage
         var count = rows?.Count ?? (list.IsLoading ? s_lastRows : 0);
         _collections.Show(count, (view, at) =>
         {
-            view.Grip.IsEnabled = rows is { Count: > 1 } && !list.SavingOrder;
-            view.Grip.Opacity = rows == null ? 0 : view.Grip.IsEnabled ? 1 : .4;
+            // Keep focus on the initiating grip until the save finishes. BeginMove blocks another pickup.
+            view.Grip.IsEnabled = rows is { Count: > 1 } && (!list.SavingOrder || view.Grip.FocusState != FocusState.Unfocused);
+            view.Grip.Opacity = rows == null ? 0 : view.Grip.IsEnabled && !list.SavingOrder ? 1 : .4;
             view.Show(rows?[at], first: at == 0);
             view.Fit(WideList);
         });
+        _drawnCollectionRows = rows;
         _new.IsEnabled = list.Owner is { IsCurrent: true } && !list.SavingOrder;
         IsDrawn = !list.IsLoading;
     }
