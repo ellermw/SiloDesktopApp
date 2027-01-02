@@ -316,7 +316,8 @@ public sealed class AdminUsersWorkspace : IDisposable
             AdminUsersOperation.WithdrawDeviceApproval => new(operation, account, root + "/device-preapprovals", false, true),
             AdminUsersOperation.ClearProfileSetOverride or AdminUsersOperation.ClearHiddenProfile or AdminUsersOperation.DismissSettledProfileEdit
                 => new(operation, account, root + "/profile-set/edits", false, true),
-            AdminUsersOperation.SetSetting or AdminUsersOperation.ResetSetting => new(operation, account, root + "/settings/values", true, true),
+            AdminUsersOperation.SetSetting or AdminUsersOperation.ResetSetting or AdminUsersOperation.ChooseAlwaysOn
+                => new(operation, account, root + "/settings/values", true, true),
             AdminUsersOperation.SaveSections or AdminUsersOperation.ResetSections
                 => new(operation, account, root + "/profiles/" + AdminUsersApi.Segment(write.ResourceId!) + "/sections?scope=home", true, true),
             AdminUsersOperation.Quota => new(operation, account, "/api/v2/admin/request-users/" + AdminUsersApi.Segment(account) + "/limit", false, true),

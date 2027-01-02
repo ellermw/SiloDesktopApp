@@ -56,6 +56,68 @@ public sealed class AdminUsersNestedGuardTests
     }
 
     [Theory]
+    [InlineData(true, true, "pt-BR", false, true)]
+    [InlineData(false, true, "pt-BR", false, false)]
+    [InlineData(true, false, "pt-BR", false, false)]
+    [InlineData(true, true, "invalid code", false, false)]
+    [InlineData(true, true, "und", false, false)]
+    [InlineData(true, true, "UnD", false, false)]
+    [InlineData(true, true, "pt-BR", true, false)]
+    public async Task AlwaysOnUsesOneGuardedBatchForTheExactProfileLevel(
+        bool supportsBatch, bool hasLanguage, string language, bool stale, bool saves)
+    {
+        using var fixture = new Fixture();
+        fixture.Reads["/api/v2/admin/users/capabilities"]["settings_batch"] = supportsBatch;
+        var definitions = fixture.Reads["/api/v2/settings/contract"]["definitions"]!.AsArray();
+        definitions.Add(JsonNode.Parse("""{"key":"playback.subtitle_mode","introduced_in":1,"persistence":"remote","allowed_scopes":["profile_library"],"value_schema":{"type":"enum","values":[{"value":"auto"},{"value":"always"}]}}"""));
+        if (hasLanguage)
+            definitions.Add(JsonNode.Parse("""{"key":"playback.subtitle_language","introduced_in":1,"persistence":"remote","allowed_scopes":["profile_library"],"value_schema":{"type":"language_tag","nullable":true}}"""));
+        var readback = fixture.Snapshot(SettingValues, """{"items":[],"page":{"has_more":false},"revision":30}""");
+        if (stale) fixture.Reads[SettingValues]["items"] = JsonNode.Parse("""[{"key":"another.setting","scope":"profile","profile_id":"p2","value":true}]""");
+        var write = new AdminUsersWrite(AdminUsersOperation.ChooseAlwaysOn, new JsonObject { ["language"] = language },
+            Identity: new("profile_library", "p2", LibraryId: "17"), Readbacks: [readback]);
+
+        if (!saves)
+        {
+            if (stale) await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => fixture.Send(write));
+            else await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Send(write));
+            Assert.Equal(0, fixture.Writes);
+            return;
+        }
+
+        await fixture.Send(write);
+        Assert.Equal(1, fixture.Writes);
+        Assert.Equal("PUT /api/v2/admin/users/2/settings/values/batch",
+            Assert.Single(fixture.Kit.Http.Requests.Where(request => request.StartsWith("PUT ", StringComparison.Ordinal))));
+        var actual = JsonNode.Parse(Assert.Single(fixture.Kit.Http.Bodies.Where(body => body.Length > 0)));
+        var expected = JsonNode.Parse("""
+            {"entries":[
+              {"key":"playback.subtitle_language","scope":"profile_library","profile_id":"p2","library_id":"17","value":"pt-BR"},
+              {"key":"playback.subtitle_mode","scope":"profile_library","profile_id":"p2","library_id":"17","value":"always"}
+            ]}
+            """);
+        Assert.True(JsonNode.DeepEquals(expected, actual));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("UND", false)]
+    [InlineData("yue-Hant", true)]
+    public async Task SingleAlwaysOnRequiresAReviewedConcreteLanguage(string? language, bool saves)
+    {
+        using var fixture = new Fixture();
+        var definitions = fixture.Reads["/api/v2/settings/contract"]["definitions"]!.AsArray();
+        definitions.Add(JsonNode.Parse("""{"key":"playback.subtitle_mode","introduced_in":1,"persistence":"remote","allowed_scopes":["profile"],"value_schema":{"type":"enum","values":[{"value":"auto"},{"value":"always"}]}}"""));
+        var row = new JsonObject { ["key"] = AdminUserSubtitlePreferences.Language, ["scope"] = "profile", ["profile_id"] = "p2", ["value"] = language };
+        var readback = fixture.Snapshot(SettingValues, "{\"items\":[" + row.ToJsonString() + "],\"page\":{\"has_more\":false}}");
+        var write = new AdminUsersWrite(AdminUsersOperation.SetSetting, new JsonObject { ["value"] = "always" },
+            Identity: new("profile", "p2"), SettingKey: AdminUserSubtitlePreferences.Mode, Readbacks: [readback]);
+        if (saves) await fixture.Send(write);
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Send(write));
+        Assert.Equal(saves ? 1 : 0, fixture.Writes);
+    }
+
+    [Theory]
     [InlineData(AdminUsersOperation.CreateProfile, "profile_management")]
     [InlineData(AdminUsersOperation.SaveSections, "profile_sections")]
     [InlineData(AdminUsersOperation.Transfer, "ownership_transfer")]
