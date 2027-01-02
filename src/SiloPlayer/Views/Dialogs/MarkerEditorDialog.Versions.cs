@@ -39,6 +39,10 @@ public sealed partial class MarkerEditorDialog
         label.VerticalAlignment = VerticalAlignment.Center;
         label.Keyed("web.detail.versions.versionButton");
         var picker = _versionPicker = new ComboBox { FontSize = 14, MinWidth = 0, MinHeight = 36, HorizontalAlignment = HorizontalAlignment.Stretch };
+        // The dialog's popup can realize the selector after the initial
+        // typography walk. Give it a design baseline before first layout so
+        // the selected value and the separate dropdown use the same scale.
+        App.Services.GetService<AccessibilityService>()?.SetLayoutTextSize(picker, 14);
         AutomationProperties.SetAutomationId(picker, "MarkerVersionPicker");
         AutomationProperties.SetName(picker, label.Text);
         picker.KeyedName("web.detail.versions.versionButton");
@@ -89,7 +93,6 @@ public sealed partial class MarkerEditorDialog
             SetFileName(file);
             await LoadSafelyAsync();
         };
-        Opened += (_, _) => App.Services.GetService<AccessibilityService>()?.ApplySaved(this);
         picker.DropDownOpened += (_, _) =>
         {
             foreach (var item in picker.Items.OfType<ComboBoxItem>()) item.FontSize = picker.FontSize;

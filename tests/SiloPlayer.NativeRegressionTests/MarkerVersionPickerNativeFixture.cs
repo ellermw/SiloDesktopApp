@@ -95,8 +95,16 @@ internal static class MarkerVersionPickerNativeFixture
             {
                 await Until(() => dialog.IsPrimaryButtonEnabled);
                 var picker = Picker(dialog)!;
-                Check(picker.FontSize > 14, "The marker version picker uses the saved Extra Large text scale.");
+                Check(Math.Abs(picker.FontSize - 17.5) < .01, $"Extra Large should size the 14px marker picker to 17.5. Actual size {picker.FontSize}.");
+                await Until(() => HasText(dialog, "History 21"));
+                bool Sized(string value, double size) => Descendants<TextBlock>(dialog)
+                    .Any(text => text.Text == value && Math.Abs(text.FontSize - size) < .01);
+                Check(Sized("Version", 17.5) && Math.Abs(Start(dialog).FontSize - 17.5) < .01 &&
+                    Sized("Directors.WEB-DL.mkv", 15) && Sized("History 21", 15),
+                    "The version label, time input, file name and loaded history use Extra Large before the test reapplies typography.");
                 await CaptureAsync(dialog, picker, "extra-large");
+                accessibility.ApplySaved(dialog);
+                Check(Math.Abs(picker.FontSize - 17.5) < .01, "Applying the saved scale again must not enlarge the picker twice.");
             }
             finally { dialog.Hide(); await showing; }
 
@@ -106,6 +114,7 @@ internal static class MarkerVersionPickerNativeFixture
             try
             {
                 await Until(() => dialog.IsPrimaryButtonEnabled);
+                Check(Math.Abs(Start(dialog).FontSize - 17.5) < .01, "Single-file marker fields use Extra Large without a version picker.");
                 Check(Picker(dialog) == null && Start(dialog).Text == "1:11" &&
                     wire.Requests.Skip(before).SequenceEqual(["GET /api/v2/markers/files/11"]) &&
                     !Descendants<TextBlock>(dialog).Any(text => text.Text == "Recent changes" && ((FrameworkElement)text.Parent).Parent is Border { Visibility: Visibility.Visible }),
