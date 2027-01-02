@@ -108,7 +108,7 @@ public partial class PlayerService
         }
 
         if (key is "playback.audio_language" or "playback.subtitle_language" or "playback.subtitle_mode" or
-            "playback.show_forced_subtitles")
+            "playback.show_forced_subtitles" or SubtitleSelectionSettings.FallbackKey)
         {
             // These defaults are inputs to the next start. Retire held /watch
             // responses as well as hover reads, without re-reading while idle.

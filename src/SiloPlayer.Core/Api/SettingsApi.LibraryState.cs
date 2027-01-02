@@ -8,6 +8,7 @@ public partial class SettingsApi
     public LibraryPageStateStore LibraryPageState => new(this);
     public LocalizedMediaReads LocalizedReads => client.LocalizedReads;
     public SettingsRequestContext CaptureSettingsContext() => client.CaptureSettingsContext();
+    public SettingsRequestContext? CaptureSettingsContext(SettingsIdentityContext owner) => client.CaptureSettingsContext(owner);
     public bool IsCurrentSettingsContext(SettingsRequestContext owner) => CaptureSettingsContext() == owner;
     public SettingsIdentityContext CaptureSettingsIdentityContext() => client.CaptureSettingsIdentityContext();
     public bool IsCurrentSettingsIdentityContext(SettingsIdentityContext owner) => CaptureSettingsIdentityContext() == owner;

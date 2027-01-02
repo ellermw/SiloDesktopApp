@@ -112,11 +112,13 @@ public sealed partial class SettingsPage
             RefreshRetained(BuildCardOverlayPresetCards);
         }
         RefreshRetained(SynchronizeUpdateSettings);
-        foreach (var combo in new[] { SpokenLanguageComboBox, SubtitleLanguageComboBox })
+        foreach (var combo in new[] { SpokenLanguageComboBox, SubtitleLanguageComboBox, SubtitleFallbackComboBox })
             if (combo.Items.FirstOrDefault() is ComboBoxItem { Tag: "" } unset)
                 unset.Content = ReferenceEquals(combo, SpokenLanguageComboBox)
                     ? PlaybackAudioLanguage.UnsetLabel(ViewModel.AudioLanguageRevision)
-                    : L("settingsManifest.playback.subtitle_language.unsetLabel", "None");
+                    : ReferenceEquals(combo, SubtitleFallbackComboBox)
+                        ? L("settingsManifest.playback.subtitle_fallback_language.unsetLabel", "None")
+                        : L("settingsManifest.playback.subtitle_language.unsetLabel", "None");
         foreach (var item in SpokenLanguageComboBox.Items.OfType<ComboBoxItem>())
             if (PlaybackAudioLanguage.IsOriginal(item.Tag as string)) item.Content = PlaybackAudioLanguage.OriginalLabel;
         if (MetadataLanguageComboBox.Items.Count > 1)

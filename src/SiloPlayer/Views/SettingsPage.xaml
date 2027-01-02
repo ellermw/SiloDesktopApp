@@ -1182,15 +1182,6 @@
                                 </Grid>
                             </StackPanel>
                         </Grid>
-<Border Style="{StaticResource SettingsSeparator}" />
-                        <Grid>
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" Spacing="2">
-                                <TextBlock Text="Subtitle language" loc:Localized.Text="web.settings.subtitleAppearance.subtitles.languageLabel" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" />
-                                <TextBlock Text="Pick a subtitle language or leave subtitles off by default." loc:Localized.Text="web.settings.subtitleAppearance.subtitles.languageDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" />
-                            </StackPanel>
-                            <ComboBox x:Name="SubtitleLanguageComboBox" Grid.Column="1" Width="220" SelectionChanged="SubtitleLanguageComboBox_SelectionChanged" />
-                        </Grid>
                         <Border Style="{StaticResource SettingsSeparator}" />
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -1198,9 +1189,34 @@
                                 <TextBlock Text="Subtitle behavior" loc:Localized.Text="web.settings.subtitleAppearance.subtitles.behaviorLabel" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" />
                                 <TextBlock Text="Decide when subtitles should appear." loc:Localized.Text="web.settings.subtitleAppearance.subtitles.behaviorDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="SubtitleModeComboBox" Grid.Column="1" Width="220" SelectionChanged="SubtitleModeComboBox_SelectionChanged">
-                                <ComboBoxItem Content="Auto" loc:Localized.Content="settingsManifest.playback.subtitle_mode.option.auto" Tag="auto" /><ComboBoxItem Content="Always" loc:Localized.Content="settingsManifest.playback.subtitle_mode.option.always" Tag="always" /><ComboBoxItem Content="Off" loc:Localized.Content="settingsManifest.playback.subtitle_mode.option.off" Tag="off" />
+                            <ComboBox x:Name="SubtitleModeComboBox" Grid.Column="1" Width="220" loc:Localized.Name="web.settings.subtitleAppearance.subtitles.behaviorLabel"
+                                      SelectionChanged="SubtitleModeComboBox_SelectionChanged">
+                                <ComboBoxItem Content="Auto" loc:Localized.Content="settingsManifest.playback.subtitle_mode.option.auto" Tag="auto" /><ComboBoxItem Content="Always on" loc:Localized.Content="settingsManifest.playback.subtitle_mode.option.always" Tag="always" /><ComboBoxItem Content="Off" loc:Localized.Content="settingsManifest.playback.subtitle_mode.option.off" Tag="off" />
                             </ComboBox>
+                        </Grid>
+                        <Border Style="{StaticResource SettingsSeparator}" />
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="Subtitle language" loc:Localized.Text="web.settings.subtitleAppearance.subtitles.languageLabel" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" />
+                                <TextBlock loc:Localized.Text="web.settings.subtitleAppearance.subtitles.languageDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SubtitleLanguageNote" loc:Localized.Text="settings.subtitles.chooseLanguageNote" Visibility="Collapsed"
+                                           Foreground="{StaticResource WarningBrush}" FontSize="12" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="SubtitleLanguageComboBox" Grid.Column="1" Width="220" loc:Localized.Name="web.settings.subtitleAppearance.subtitles.languageLabel"
+                                      SelectionChanged="SubtitleLanguageComboBox_SelectionChanged" />
+                        </Grid>
+                        <Border x:Name="SubtitleFallbackSeparator" Style="{StaticResource SettingsSeparator}" Visibility="Collapsed" />
+                        <Grid x:Name="SubtitleFallbackRow" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="Fallback subtitle language" loc:Localized.Text="settingsManifest.playback.subtitle_fallback_language.label"
+                                           FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" />
+                                <TextBlock loc:Localized.Text="settingsManifest.playback.subtitle_fallback_language.description"
+                                           FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="SubtitleFallbackComboBox" Grid.Column="1" Width="220" loc:Localized.Name="settingsManifest.playback.subtitle_fallback_language.label"
+                                      SelectionChanged="SubtitleFallbackComboBox_SelectionChanged" />
                         </Grid>
                         <Border Style="{StaticResource SettingsSeparator}" />
                         <Grid>
@@ -1209,7 +1225,7 @@
                                 <TextBlock Text="Show forced subtitles" loc:Localized.Text="settingsManifest.playback.show_forced_subtitles.label" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" />
                                 <TextBlock Text="Display forced subtitles for foreign-language dialogue." loc:Localized.Text="web.settings.subtitleAppearance.subtitles.forcedDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="ForcedSubtitlesToggle" Grid.Column="1" IsOn="{x:Bind ViewModel.ShowForcedSubtitles, Mode=TwoWay}" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="ForcedSubtitlesToggle" Grid.Column="1" Toggled="ForcedSubtitlesToggle_Toggled" OnContent="" OffContent="" />
                         </Grid>
                     </StackPanel>
                 </Border>
