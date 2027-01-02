@@ -7,6 +7,20 @@ namespace SiloPlayer.Tests;
 public sealed class CollectionAddPositionTests
 {
     [Fact]
+    public async Task PickerAppendsAfterSparsePositionsWithoutRebasingAnOpenEditor()
+    {
+        var server = new CollectionServer(("a", 0), ("b", 5));
+        var client = server.Client();
+        var api = new CollectionsApi(client);
+        await api.GetCollectionItemsAsync("c1");
+        await api.SetMembershipAsync(client.CaptureContext(), "c1", "x", true, default);
+        Assert.Equal(6, server.LastPosition);
+        Assert.Equal(["a", "b", "x"], server.Order);
+        var conflict = await Assert.ThrowsAsync<ApiException>(() => api.ReorderCollectionItemsAsync("c1", ["b", "a"]));
+        Assert.Equal(412, conflict.StatusCode);
+    }
+
+    [Fact]
     public async Task AddAtAKnownPositionMakesOneRequestAndKeepsTheOrderBaselineCurrent()
     {
         var server = new CollectionServer(("a", 0), ("b", 5));
