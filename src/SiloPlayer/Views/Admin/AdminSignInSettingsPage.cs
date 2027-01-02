@@ -140,9 +140,12 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
                 else if (entry.Input is PasswordBox password && password.Password != text) password.Password = text;
                 else if (entry.Input is ToggleSwitch toggle) toggle.IsOn = text == "true";
                 else if (entry.Input is ComboBox select) AdminAccessPageUi.Select(select, text);
-                else if (entry.Input is ListView list && value is JsonArray selected)
+                else if (entry.Input is ListView list)
                 {
-                    list.SelectedItems.Clear(); foreach (var item in list.Items.OfType<ListViewItem>()) if (selected.Any(n => n?.ToString() == item.Tag as string)) list.SelectedItems.Add(item);
+                    list.SelectedItems.Clear();
+                    if (value is JsonArray selected)
+                        foreach (var item in list.Items.OfType<ListViewItem>())
+                            if (selected.Any(n => n?.ToString() == item.Tag as string)) list.SelectedItems.Add(item);
                 }
                 if (entry.Input is PasswordBox secret)
                 {
