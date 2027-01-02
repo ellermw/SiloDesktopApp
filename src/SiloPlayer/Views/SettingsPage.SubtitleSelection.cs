@@ -200,8 +200,10 @@ public sealed partial class SettingsPage
         forcedOptions[0] = ("", Inherit(forcedOptions[ViewModel.ShowForcedSubtitles ? 1 : 2].Label));
         var choosing = false;
 
+        // Install the handler once all of the rows it synchronizes exist.
+        Action<string>? changeMode = null;
         var modeRow = BuildDropdownRow(L("web.settings.library.subtitleBehavior", "Subtitle behavior"),
-            modeOptions, card.SubtitleMode, ChangeMode);
+            modeOptions, card.SubtitleMode, value => changeMode?.Invoke(value));
         var languageRow = BuildDropdownRow(L("web.settings.library.subtitleLanguage", "Subtitle language"),
             Languages(nameNone, subtitleOptions, ViewModel.SubtitleLanguage), card.SubtitleLanguage,
             tag => card.SubtitleLanguage = tag, languages: true);
@@ -228,6 +230,7 @@ public sealed partial class SettingsPage
         var languageCombo = languageRow.Children.OfType<ComboBox>().Single();
         var fallbackCombo = fallbackRow?.Children.OfType<ComboBox>().Single();
         var forcedCombo = forcedRow.Children.OfType<ComboBox>().Single();
+        changeMode = ChangeMode;
         Sync();
         card.PropertyChanged += (_, args) =>
         {
