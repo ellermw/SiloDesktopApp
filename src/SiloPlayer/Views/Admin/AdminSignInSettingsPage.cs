@@ -140,9 +140,12 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
                 else if (entry.Input is PasswordBox password && password.Password != text) password.Password = text;
                 else if (entry.Input is ToggleSwitch toggle) toggle.IsOn = text == "true";
                 else if (entry.Input is ComboBox select) AdminAccessPageUi.Select(select, text);
-                else if (entry.Input is ListView list && value is JsonArray selected)
+                else if (entry.Input is ListView list)
                 {
-                    list.SelectedItems.Clear(); foreach (var item in list.Items.OfType<ListViewItem>()) if (selected.Any(n => n?.ToString() == item.Tag as string)) list.SelectedItems.Add(item);
+                    list.SelectedItems.Clear();
+                    if (value is JsonArray selected)
+                        foreach (var item in list.Items.OfType<ListViewItem>())
+                            if (selected.Any(n => n?.ToString() == item.Tag as string)) list.SelectedItems.Add(item);
                 }
                 if (entry.Input is PasswordBox secret)
                 {
@@ -661,7 +664,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
             case AdminSignInEditor.Switch: input = new ToggleSwitch { OffContent = "", OnContent = "", MinWidth = 0 }; break;
             case AdminSignInEditor.Select: input = U.Select(shownLabel, id, field.Options.Select(o => (o.Value, o.Label))); break;
             case AdminSignInEditor.MultiSelect:
-                var list = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 180, MinWidth = 200 };
+                var list = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 180, MinWidth = 200, ItemContainerTransitions = new() };
                 foreach (var option in field.Options) list.Items.Add(new ListViewItem { Content = option.Label, Tag = option.Value }); input = list; break;
             case AdminSignInEditor.Multiline: input = AdminAccessPageUi.Multiline(shownLabel, id, "", Math.Clamp(field.Rows, 3, 10) * 24); break;
             default: input = U.Input(shownLabel, id, field.Placeholder, field.Control == "NUMBER"); break;

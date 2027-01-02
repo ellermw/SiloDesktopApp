@@ -121,7 +121,8 @@ public sealed class AdminNotificationSettingsController : IDisposable
     }
     private async Task LoadSettings(MonitorAuthorityLease owner, bool preserveDraft)
     {
-        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.GetSensitiveStatusAsync(owner); var restart = _store.GetRestartKeysAsync(owner);
+        var reconcile = preserveDraft && State is { Conflict: true } or { OutcomeUnknown: true };
+        var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.ReadPageStatusAsync(owner, effective, reconcile); var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null; LoggingRestartKeys restartKeys = new(); var sensitiveError = false;
         try { status = await sensitive.ConfigureAwait(false); } catch (OperationCanceledException) when (!owner.IsCurrent) { return; } catch { sensitiveError = true; }
         try { restartKeys = await restart.ConfigureAwait(false); } catch (OperationCanceledException) when (!owner.IsCurrent) { return; } catch { }
@@ -139,7 +140,7 @@ public sealed class AdminNotificationSettingsController : IDisposable
             }
             Update(owner, () =>
             {
-                if (_form == null) _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag); else _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (_form == null) _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag); else _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status, reconcile);
                 // The form needs which secrets are saved to tell an emptied secret with nothing saved (nothing staged) from a clear.
                 _form.ApplyConfigured(status?.Configured);
                 if (sensitiveError) foreach (var key in DiscordKeys) _form.Reset(key);
@@ -151,7 +152,7 @@ public sealed class AdminNotificationSettingsController : IDisposable
             });
         }
         catch (OperationCanceledException) when (!owner.IsCurrent) { }
-        catch (Exception error) { Update(owner, () => _state = _state with { Loading = false, Loaded = false, Error = "Could not load notification settings. Reload to try again.", Failure = AdminFailures.Classify(error, owner) }); }
+        catch (Exception error) { Update(owner, () => _state = _state with { Loading = false, Loaded = (_state.Conflict || _state.OutcomeUnknown) && _state.Loaded, Error = "Could not load notification settings. Reload to try again.", Failure = AdminFailures.Classify(error, owner) }); }
     }
     public async Task LoadMoreChannelsAsync()
     {
@@ -290,10 +291,10 @@ public sealed class AdminNotificationSettingsController : IDisposable
             catch (Exception error)
             {
                 // A clear that was not acknowledged must not stay staged for a later Discord Save.
-                Update(owner, () => { _form?.EndSave(intent); if (clear && _form != null) foreach (var key in DiscordKeys) _form.Reset(key);
+                Update(owner, () => { _form?.EndSave(intent, outcomeUnknown: error is AdminSettingsOutcomeUnknownException); if (clear && _form != null) foreach (var key in DiscordKeys) _form.Reset(key);
                     _state = _state with { Saving = false, SavingDiscord = false,
                     Conflict = error is AdminSettingsConflictException, OutcomeUnknown = error is AdminSettingsOutcomeUnknownException,
-                    Error = error is AdminSettingsConflictException or AdminSettingsOutcomeUnknownException ? error.Message : "Could not save notification settings.", Failure = AdminFailures.Classify(error, owner) }; });
+                    Error = error is AdminSettingsConflictException ? AdminSettingsForm.ConflictMessage : error is AdminSettingsOutcomeUnknownException ? error.Message : "Could not save notification settings.", Failure = AdminFailures.Classify(error, owner) }; });
             }
             return (true, acknowledged);
         }

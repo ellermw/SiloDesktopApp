@@ -128,7 +128,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         _fields.Clear(); ContentRoot.Children.Clear(); _alerts.Children.Clear(); _recovery.Children.Clear(); _domain.Children.Clear(); _domainShape = ""; _providerEditorHost.Children.Clear();
         // Render runs on every poll and keystroke, so the recovery actions are built once: a focused or pressed one must survive it.
         AddAction(_recovery, "Retry", "AdminIntegrationsRetry", false, async () => { if (_controller?.State.Loaded != true) await ReloadAsync(false); else await RefreshDomainAsync(); });
-        AddAction(_recovery, "Reload, keep changes", "AdminIntegrationsReloadKeep", false, () => ReloadAsync(true));
+        AddAction(_recovery, "Reload", "AdminIntegrationsReloadKeep", false, () => ReloadAsync(true));
         AddAction(_recovery, "Reload, discard changes", "AdminIntegrationsReloadDiscard", false, () => ReloadAsync(false));
         _alerts.Children.Add(_recovery);
         ContentRoot.Children.Add(AdminSettingsUi.ClearActivityButton(AdminSettingsUi.Title(_route switch { AdminRoute.AiSettings => AdminText.T("web.admin.settings.ai.page.title"), AdminRoute.Recommendations => "Recommendations", _ => "Compatibility proxies" })));
@@ -261,7 +261,9 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                     if (!status.OperationRunning)
                     {
                         _commandUnknown = false; _domainError = null;
-                        await controller.ReloadAsync(true);
+                        // A failed save already requires an explicit settings reload, which will pick up the installer change.
+                        if (controller.State is { Saving: false, Conflict: false, OutcomeUnknown: false })
+                            await controller.ReloadAsync(true);
                     }
                 }
                 else if (_webReceiptDeadline is { } deadline && DateTimeOffset.UtcNow >= deadline)

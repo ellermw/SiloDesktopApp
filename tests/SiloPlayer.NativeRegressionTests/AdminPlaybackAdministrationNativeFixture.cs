@@ -36,11 +36,13 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         internal int Writes, TaskRuns, LibraryCapsReads; internal string? IfMatch, LastBody; internal bool Conflict, FailLibraryCaps;
+        internal int SubtitleCapsReads, SubtitleRevision = 40;
+        internal bool FailSubtitleCaps;
         internal string[] ManagedKeys = [];
         /// <summary>False models an older server that sends the managed list but no managed_by_env_vars map.</summary>
         internal bool NamedVariables = true;
         internal bool RejectNodePut, DropNodePutAck, FailNodesList, EmptyNodes, DropTaskRunAck, RefuseTaskRun, RunMarksRunning, HeldTasksStarted;
-        internal TaskCompletionSource? HoldTasks, HoldReprobe;
+        internal TaskCompletionSource? HoldTasks, HoldReprobe, HoldSubtitleCaps;
         internal string? AddedNode;
         internal string Tasks = """{"items":[{"key":"sync_markers","name":"Sync online markers","state":"idle","last_execution":{"task_key":"sync_markers","status":"failed","completed_at":"2026-11-01T10:00:00Z","error_message":"Synthetic provider unreachable"}},{"key":"detect_intro_markers","name":"Detect markers on this server","state":"idle","last_execution":{"task_key":"detect_intro_markers","status":"cancelled","completed_at":"2026-11-01T11:00:00Z"}},{"key":"contribute_markers","name":"Share detected markers","state":"idle","last_execution":{"task_key":"contribute_markers","status":"completed","completed_at":"2026-11-01T12:00:00Z","result_data":{"submitted":1200,"skipped":3,"invalid":0,"failed":2}}}]}""";
         internal readonly Dictionary<string, string> Values = new() { ["playback.hw_accel"] = "auto", ["playback.transcode_enabled"] = "true", ["allow_4k_transcode"] = "true", ["markers.mode"] = "both", ["markers.online_storage"] = "stored", ["playback.preview_image_width"] = "300", ["playback.trickplay_interval_seconds"] = "10", ["playback.paused_session_timeout_minutes"] = "15" };
@@ -48,6 +50,15 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath; object body = new { };
+            if (path == "/api/v2/settings/contract/capabilities")
+            {
+                SubtitleCapsReads++;
+                if (FailSubtitleCaps) return Json(new { type = "internal", status = 500 }, HttpStatusCode.InternalServerError);
+                var revision = SubtitleRevision;
+                var hold = HoldSubtitleCaps; HoldSubtitleCaps = null;
+                if (hold != null) await hold.Task.WaitAsync(ct);
+                return Json(new { api_version = 1, manifest_revision = revision, supports_batched_effective = true });
+            }
             if (request.Method == HttpMethod.Put)
             {
                 Writes++; IfMatch = request.Headers.IfMatch.SingleOrDefault()?.ToString(); LastBody = await request.Content!.ReadAsStringAsync(ct);
@@ -150,6 +161,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         auth.SelectProfile("p1", null, new Profile { Id = "p1", Name = "Primary", IsPrimary = true });
         using var authority = new AdminMonitorAuthority(client, auth); var navigation = new NavigationService();
         var collection = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(new AdminMonitorApi(client)).AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new LoggingDisclosurePreferences(Program.ResultDirectory)).AddSingleton(new SettingsService(Path.Combine(Program.ResultDirectory, "nodes-settings")));
+        collection.AddSingleton(new SettingsApi(client));
         typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Services.AdminConfigureServices")!.GetMethod("Add", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(null, [collection]);
         await using var services = collection.BuildServiceProvider(); var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var previousServices = field.GetValue(null); var previousContent = window.Content; var outer = new Frame();

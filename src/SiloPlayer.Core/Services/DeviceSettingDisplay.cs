@@ -16,8 +16,8 @@ public sealed record DeviceSettingDefinition(JsonElement Data)
         ? PlaybackAudioLanguage.PickerValue(current, ManifestRevision) : current;
     public string Description => Key == PlaybackAudioLanguage.Key && ManifestRevision < PlaybackAudioLanguage.OriginalByDefaultRevision
         ? "Choose which spoken language Silo should prefer first." : Translated("description", Data.GetProperty("description").GetString() ?? "");
-    // The Live TV rows read the same catalog text as the profile's Live group; the older rows keep the manifest's English.
-    private string Translated(string member, string english) => Key.StartsWith("tv.", StringComparison.Ordinal)
+    // The Live TV rows read the same catalog text as the profile's Live group, and the fallback language its own; the older rows keep the manifest's English.
+    private string Translated(string member, string english) => Key.StartsWith("tv.", StringComparison.Ordinal) || Key == DeviceSubtitleSettings.FallbackKey
         ? AppStrings.Get($"settingsManifest.{Key}.{member}", fallback: english) : english;
     public string Type => Schema.GetProperty("type").GetString()!;
     public string Control => Data.TryGetProperty("recommended_control", out var control) ? control.GetString()! : Type == "boolean" ? "switch" : "text";

@@ -111,11 +111,11 @@ public sealed partial class AdminUsersPage
             line.Children.Add(caption);
             line.Children.Add(AdminMonitorUi.Icon("arrow-right", 12, enabled
                 ? AdminMonitorUi.Solid(AdminMonitorUi.ToneColor(ActivityTone.Success)) : Brush("PrimaryTextBrush")));
-            actions.Children.Add(Wire(AdminMonitorUi.Plain(badge, label, new Thickness(0, 4, 0, 4)),
-                () => { AdminShellPage.Open(new(AdminRoute.SignInSettings)); return Task.CompletedTask; }));
+            actions.Children.Add(WireLink(AdminMonitorUi.Plain(badge, label, new Thickness(0, 4, 0, 4)),
+                () => AdminShellPage.Open(new(AdminRoute.SignInSettings))));
         }
-        actions.Children.Add(Wire(ActionButton(T("web.admin.users.list.accessGroupsLink"), "settings-2", height: _wide ? 32 : 44),
-            () => { AdminShellPage.Open(new(AdminRoute.AccessGroups)); return Task.CompletedTask; }));
+        actions.Children.Add(WireLink(ActionButton(T("web.admin.users.list.accessGroupsLink"), "settings-2", height: _wide ? 32 : 44),
+            () => AdminShellPage.Open(new(AdminRoute.AccessGroups))));
         var add = Wire(ActionButton(T("web.admin.users.list.addUser"), "plus", "AccentButtonStyle", _wide ? 32 : 44),
             CreateUserAsync, available && !_workspace.NeedsReloadReview);
         if (_wide) actions.Children.Add(add);
@@ -254,14 +254,38 @@ public sealed partial class AdminUsersPage
         var from = _displayPage * _pageSize + 1; var to = Math.Min((_displayPage + 1) * _pageSize, total);
         var size = Select(T("admin.native.users.rows"), new[] { 25, 50, 100 }.Select(count => (count.ToString(), T("web.admin.users.list.pageSizeOption", ("count", count)))), _pageSize.ToString(),
             value => { _pageSize = int.Parse(value); _displayPage = 0; RefreshUsers(); }, 128);
-        var previous = Action(T("web.admin.users.list.previousPage"), () => { _displayPage--; RefreshUsers(); return Task.CompletedTask; }, _displayPage > 0);
-        var next = Action(T("web.admin.users.list.nextPage"), () => { _displayPage++; RefreshUsers(); return Task.CompletedTask; }, (_displayPage + 1) * _pageSize < total);
+        var previous = WireLink(ActionButton(T("web.admin.users.list.previousPage")), () => { _displayPage--; RefreshUsers(); }, _displayPage > 0);
+        var next = WireLink(ActionButton(T("web.admin.users.list.nextPage")), () => { _displayPage++; RefreshUsers(); }, (_displayPage + 1) * _pageSize < total);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         buttons.Children.Add(previous); buttons.Children.Add(next);
         var start = new LogsWrapPanel { Spacing = 16, RowSpacing = 8 };
         start.Children.Add(Text(T("web.admin.users.list.pageRange", ("from", from), ("to", to), ("total", total)), 14, true));
         start.Children.Add(size);
         return new Border { Child = new SplitRow(start, buttons) { MinStart = 192, Gap = 12, RowGap = 12, CenterVertically = true }, Padding = new(16, 16, 16, 16), BorderThickness = new(0, 1, 0, 0), BorderBrush = Tint("BorderBrush", 0.6) };
+    }
+
+    /// <summary>
+    /// Connects a list link, or a step through rows already read. The rows are painted before every read has answered and stay up while an older list is
+    /// read again, so as in WebUI a running load does not hold these back. Actions that change an account keep the stricter <see cref="Wire"/>.
+    /// </summary>
+    private Button WireLink(Button button, Action open, bool enabled = true)
+    {
+        button.IsEnabled = enabled;
+        // Re-reading the same directory changes the load generation. A change
+        // of authority, however, retires even a link in an open flyout.
+        var epoch = _dataEpoch;
+        var actions = _actionRevision;
+        var tab = _location.Get("tab") ?? "users";
+        bool Current() => _activePage && _review != null && epoch != null && _dataEpoch == epoch &&
+            actions == _actionRevision && tab == (_location.Get("tab") ?? "users") &&
+            _location.Segment(0) == null && CanPublish(_generation);
+        button.Click += (_, _) =>
+        {
+            if (!enabled || _actionBusy || !Current()) return;
+            try { open(); }
+            catch (Exception error) { if (Current()) ShowError(error); }
+        };
+        return button;
     }
 
     private bool RowManage(JsonObject user) => AdminUsersRules.CanManage(user, _review!.Viewer.Text("id"), _review.Viewer.Flag("is_owner"));
@@ -340,7 +364,7 @@ public sealed partial class AdminUsersPage
             AutomationProperties.SetName(link, user.Text("username"));
             link.HorizontalAlignment = HorizontalAlignment.Left;
             var id = user.Text("id");
-            Wire(link, () => { Navigate(id, "overview"); return Task.CompletedTask; });
+            WireLink(link, () => Navigate(id, "overview"));
             Place(link, 0);
             Place(Wrapped(user.Text("email"), 14, email: true), 1);
             Place(RoleBadge(user), 2);
@@ -350,7 +374,7 @@ public sealed partial class AdminUsersPage
                 var groupId = user.Text("access_group_id");
                 var groupLink = AdminMonitorUi.LinkButton(groupCell, GroupName(user), AdminMonitorUi.Foreground);
                 groupLink.HorizontalAlignment = HorizontalAlignment.Left;
-                Wire(groupLink, () => { AdminShellPage.Open(new AdminRouteRequest(AdminRoute.AccessGroups) { Segments = [groupId] }); return Task.CompletedTask; });
+                WireLink(groupLink, () => AdminShellPage.Open(new AdminRouteRequest(AdminRoute.AccessGroups) { Segments = [groupId] }));
                 Place(groupLink, 3);
             }
             else Place(groupCell, 3);
@@ -361,11 +385,11 @@ public sealed partial class AdminUsersPage
             Place(last, 6);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             var username = user.Text("username");
-            buttons.Children.Add(Wire(IconAction("history", T("web.admin.users.list.historyAria", ("username", username)), 28, 12), () => { OpenHistory(user); return Task.CompletedTask; }));
+            buttons.Children.Add(WireLink(IconAction("history", T("web.admin.users.list.historyAria", ("username", username)), 28, 12), () => OpenHistory(user)));
             if (CanViewAs(user))
                 buttons.Children.Add(Wire(IconAction("user-round", T("web.admin.users.list.viewAsAria", ("username", username)), 28, 12), () => BeginViewAsAsync(id), !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs)));
             if (RowManage(user))
-                buttons.Children.Add(Wire(IconAction("pencil", T("web.admin.users.list.editAria", ("username", username)), 28, 12), () => { Navigate(id, "access"); return Task.CompletedTask; }));
+                buttons.Children.Add(WireLink(IconAction("pencil", T("web.admin.users.list.editAria", ("username", username)), 28, 12), () => Navigate(id, "access")));
             if (RowDelete(user))
                 buttons.Children.Add(Wire(IconAction("trash-2", T("web.admin.users.list.deleteAria", ("username", username)), 28, 12),
                     () => ConfirmDeleteAccountAsync(id), !_workspace.NeedsReloadReview));
@@ -406,12 +430,12 @@ public sealed partial class AdminUsersPage
             var link = AdminMonitorUi.Plain(body, username, new Thickness(16, 10, 4, 10));
             link.CornerRadius = new(0); link.HorizontalAlignment = HorizontalAlignment.Stretch; link.VerticalAlignment = VerticalAlignment.Stretch;
             AutomationProperties.SetAutomationId(link, "UsersOpen_" + id);
-            Wire(link, () => { Navigate(id, "overview"); return Task.CompletedTask; });
+            WireLink(link, () => Navigate(id, "overview"));
             grid.Children.Add(link);
-            var menuItems = new List<Button> { Wire(MenuButton(T("web.admin.users.list.historyAria", ("username", username))), () => { OpenHistory(user); return Task.CompletedTask; }) };
+            var menuItems = new List<Button> { WireLink(MenuButton(T("web.admin.users.list.historyAria", ("username", username))), () => OpenHistory(user)) };
             if (CanViewAs(user))
                 menuItems.Add(Wire(MenuButton(T("web.admin.users.list.viewAsAria", ("username", username))), () => BeginViewAsAsync(id), !_workspace.NeedsReviewFor(id, AdminUsersOperation.ViewAs)));
-            if (RowManage(user)) menuItems.Add(Wire(MenuButton(T("web.admin.users.list.editAria", ("username", username))), () => { Navigate(id, "access"); return Task.CompletedTask; }));
+            if (RowManage(user)) menuItems.Add(WireLink(MenuButton(T("web.admin.users.list.editAria", ("username", username))), () => Navigate(id, "access")));
             if (RowDelete(user))
                 menuItems.Add(Wire(MenuButton(T("web.admin.users.list.deleteAria", ("username", username)), destructive: true),
                     () => ConfirmDeleteAccountAsync(id), !_workspace.NeedsReloadReview));

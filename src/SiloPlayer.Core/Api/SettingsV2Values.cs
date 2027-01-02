@@ -28,6 +28,7 @@ internal static class SettingsV2Values
     {
         ["playback.audio_language"] = "language_tag",
         ["playback.subtitle_language"] = "language_tag",
+        [SubtitleSelectionSettings.FallbackKey] = "language_tag",
         ["playback.subtitle_mode"] = "enum",
         ["playback.show_forced_subtitles"] = "boolean",
         ["playback.subtitle_appearance"] = "object",

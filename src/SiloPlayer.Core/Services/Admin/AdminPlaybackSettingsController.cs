@@ -13,7 +13,9 @@ public sealed record AdminPlaybackSettingsState
     public bool Conflict { get; init; }
     public bool OutcomeUnknown { get; init; }
     public bool SubtitleConflict { get; init; }
-    public bool NeedsReview => Conflict || OutcomeUnknown || SubtitleConflict;
+    public bool? SubtitleFallbackSupported { get; init; }
+    public bool SubtitleFallbackNeedsReview { get; init; }
+    public bool NeedsReview => Conflict || OutcomeUnknown || SubtitleConflict || SubtitleFallbackNeedsReview;
     public bool RestartRequired { get; init; }
     public string? Error { get; init; }
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
@@ -31,6 +33,8 @@ public sealed record AdminPlaybackSettingsState
 public sealed class AdminPlaybackSettingsController : IDisposable
 {
     private readonly AdminServerSettingsApi _api;
+    private readonly SettingsApi? _settings;
+    private long _subtitleSupportSequence;
     private readonly AdminServerSettingsStore _store;
     private readonly AdminAuthorityLifetime _lifetime;
     private readonly object _gate = new();
@@ -44,7 +48,11 @@ public sealed class AdminPlaybackSettingsController : IDisposable
     private bool _resumeUnitReported;
     public IReadOnlyList<string> Keys { get; }
     public AdminPlaybackSettingsController(AdminServerSettingsApi api, AdminServerSettingsStore store, AdminMonitorAuthority authority, bool routing)
+        : this(api, store, authority, routing, null) { }
+
+    public AdminPlaybackSettingsController(AdminServerSettingsApi api, AdminServerSettingsStore store, AdminMonitorAuthority authority, bool routing, SettingsApi? settings)
     {
+        _settings = settings;
         _api = api; _store = store; _lifetime = new(authority); _lifetime.Retired += Clear;
         Keys = routing ? AdminPlaybackSettingsRules.RoutingKeys : AdminPlaybackSettingsRules.Keys;
     }
@@ -67,13 +75,15 @@ public sealed class AdminPlaybackSettingsController : IDisposable
     }
     private async Task Load(MonitorAuthorityLease owner, bool preserveDraft)
     {
-        var effective = _store.GetEffectiveAsync(owner); var restart = _store.GetRestartKeysAsync(owner); var status = _store.GetSensitiveStatusAsync(owner);
+        var effective = _store.GetEffectiveAsync(owner); var restart = _store.GetRestartKeysAsync(owner); var status = _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict);
         LoggingRestartKeys restartKeys = new(); AdminSettingsSensitiveStatus? sensitive = null;
         try { restartKeys = await restart.ConfigureAwait(false); } catch { }
         try { sensitive = await status.ConfigureAwait(false); } catch { }
         try
         {
             var snapshot = await effective.ConfigureAwait(false);
+            MonitorAuthorityLease? supportOwner = null;
+            long sequence = 0;
             Update(owner, () =>
             {
                 const string key = NewProfileSubtitles.Key;
@@ -87,7 +97,13 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                     (draft, subtitleConflict) = NewProfileSubtitles.Rebase(_form.GetPersisted(key), _form.Get(key), latest);
                     subtitleConflict = draft != latest && (subtitleConflict || _state.SubtitleConflict);
                 }
-                if (_form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft); else _form = new(Keys, [], snapshot.Values, snapshot.ETag);
+                if (_form == null) _form = new(Keys, [], snapshot.Values, snapshot.ETag);
+                else if (!_form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, sensitive, _state.Conflict, draft != null ? key : null))
+                {
+                    draft = null;
+                    subtitleConflict = false;
+                }
+                _form.ApplyConfigured(sensitive?.Configured);
                 _form.ApplyEnvironment(environment);
                 // A reload can replace a supporting server with an older node. Never send a hidden draft.
                 if (draft != null) _form.Set(key, draft);
@@ -105,12 +121,44 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                     else _form.Reset(_form.Get(AdminPlaybackSettingsRules.MinResumeUnitKey) == AdminPlaybackSettingsRules.MinResumeUnitMinutes
                         ? AdminPlaybackSettingsRules.MinResumePercentKey : AdminPlaybackSettingsRules.MinResumeMinutesKey);
                 }
-                _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, SubtitleConflict = subtitleConflict, Error = null, ManagedByEnv = environment.Keys, EnvManaged = environment, RestartKeys = restartKeys };
+                _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, SubtitleConflict = subtitleConflict, SubtitleFallbackSupported = null, Error = null, ManagedByEnv = environment.Keys, EnvManaged = environment, RestartKeys = restartKeys };
+                // A fresh snapshot may come from a different node, even under the same owner.
+                sequence = ++_subtitleSupportSequence;
+                if (Keys.Contains(key) && _form.GetPersisted(key).Length > 0) supportOwner = _state.Owner;
             });
+            if (supportOwner != null) _ = ReadSubtitleSupportAsync(supportOwner, sequence);
         }
         catch (OperationCanceledException) when (!owner.IsCurrent) { }
         catch { Update(owner, () => _state = _state with { Loading = false, Error = "Could not load settings. Reload before editing." }); }
     }
+    public Task RefreshSubtitleSupportAsync()
+    {
+        MonitorAuthorityLease owner;
+        long sequence;
+        lock (_gate)
+        {
+            if (_disposed || _state.Loading || _state.Owner is not { IsCurrent: true } current ||
+                string.IsNullOrEmpty(_state.PersistedValues.GetValueOrDefault(NewProfileSubtitles.Key))) return Task.CompletedTask;
+            owner = current;
+            sequence = ++_subtitleSupportSequence;
+        }
+        return ReadSubtitleSupportAsync(owner, sequence);
+    }
+
+    private async Task ReadSubtitleSupportAsync(MonitorAuthorityLease owner, long sequence)
+    {
+        if (_settings == null || !owner.IsCurrent) return;
+        SettingsContractCapabilities caps;
+        try { caps = await _settings.GetContractCapabilitiesAsync(owner.Token).ConfigureAwait(false); }
+        catch (Exception) { return; } // A failed refresh does not revoke the last good read for this snapshot.
+        if (caps == null) return;
+        Update(owner, () =>
+        {
+            if (sequence != _subtitleSupportSequence || !ReferenceEquals(owner, _state.Owner)) return;
+            _state = _state with { SubtitleFallbackSupported = caps is { ApiVersion: 1, Revision: >= 40, SupportsBatchedEffective: true } };
+        });
+    }
+
     public void Set(string key, string value)
     {
         if (!Keys.Contains(key)) throw new ArgumentException("This setting belongs to another page.");
@@ -185,7 +233,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                 if (_lifetime.IsCurrent(owner)) _store.Invalidate();
             }
             catch (OperationCanceledException) when (!owner.IsCurrent) { }
-            catch (AdminSettingsConflictException) { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." }; }); }
+            catch (AdminSettingsConflictException) { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage }; }); }
             catch (AdminSettingsOutcomeUnknownException) { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, OutcomeUnknown = true, Error = "The save outcome is unknown. Reload and review before saving again." }; }); }
             catch { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Error = "The server refused these settings. Review permissions and values." }; }); }
         }
@@ -208,7 +256,10 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                 }
                 var values = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, Read));
                 var dirty = Array.AsReadOnly(_form.DirtyKeys.ToArray());
-                _state = _state with { Values = values, PersistedValues = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, _form.GetPersisted)), DirtyKeys = dirty, RestartRequired = _form.RestartRequired, Errors = AdminPlaybackSettingsRules.Validate(values, dirty) };
+                const string subtitles = NewProfileSubtitles.Key;
+                var reviewFallback = _state.SubtitleFallbackSupported != true && dirty.Contains(subtitles) &&
+                    NewProfileSubtitles.HasFallbackEdit(_form.GetPersisted(subtitles), values[subtitles]);
+                _state = _state with { Values = values, PersistedValues = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, _form.GetPersisted)), DirtyKeys = dirty, SubtitleFallbackNeedsReview = reviewFallback, RestartRequired = _form.RestartRequired, Errors = AdminPlaybackSettingsRules.Validate(values, dirty) };
             }
         }
         Changed?.Invoke();

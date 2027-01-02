@@ -118,7 +118,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
     private async Task LoadSettingsAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft, int generation)
     {
         var effective = _store.GetEffectiveAsync(owner);
-        var sensitive = _store.GetSensitiveStatusAsync(owner);
+        var sensitive = _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict);
         var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null;
         LoggingRestartKeys restartKeys = new();
@@ -143,8 +143,9 @@ public sealed class AdminLibrarySettingsController : IDisposable
             {
                 if (generation != _loadGeneration) return;
                 loadLanguages = snapshot.Values.ContainsKey(AdminLibrarySettingsRules.SavedLanguages);
-                if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, status, _state.Conflict);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
+                _form.ApplyConfigured(status?.Configured);
                 ApplyEnvironment();
                 // A reload can reach a server without a key the page holds a draft for. The row goes, so the draft goes too and is never sent.
                 // A server with the saved-languages choice may still report a stored row of the switch it replaced.
@@ -302,7 +303,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
             catch (OperationCanceledException) when (!action.IsCurrent) { }
             catch (AdminSettingsConflictException)
             {
-                Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." }; });
+                Update(action, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage }; });
             }
             catch (AdminSettingsOutcomeUnknownException)
             {

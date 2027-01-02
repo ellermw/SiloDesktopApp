@@ -141,7 +141,7 @@ public static class AdminDirectConnectionsText
         ["configure.native.direct.checking"] = "Checking",
         ["configure.native.direct.settingsFailed"] = "Could not read the direct connection settings.",
         ["configure.native.direct.reload"] = "Reload",
-        ["configure.native.direct.conflict"] = "Settings changed on the server. Reload and review your changes.",
+        ["configure.native.direct.conflict"] = AdminSettingsForm.ConflictMessage,
         ["configure.native.direct.outcomeUnknown"] = "The save outcome is unknown. Reload and review before saving again.",
         ["configure.native.direct.saveFailed"] = "Failed to update settings.",
         ["configure.native.direct.stun.tooMany"] = "direct_connections.stun_servers accepts at most 8 entries",

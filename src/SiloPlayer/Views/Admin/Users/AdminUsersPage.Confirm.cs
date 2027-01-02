@@ -92,6 +92,8 @@ public sealed partial class AdminUsersPage
         RequireGeneration(generation);
         if (completed == AdminUsersOperation.DeleteAccount)
         {
+            // The evicted rows stay on screen until the reload's review returns.
+            RetirePageActions();
             EvictRead(_listData, "users");
             if (_location.Segment(0) == null) await LoadAsync(_location);
             else Navigate(null, "users", force: true);

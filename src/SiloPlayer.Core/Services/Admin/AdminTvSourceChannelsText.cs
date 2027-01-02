@@ -8,8 +8,8 @@ namespace SiloPlayer.Core.Services.Admin;
 
 /// <summary>
 /// The English of the channels of a source, their guides and their dialogs: official <c>web.admin.tv.*</c> messages of silo-server
-/// cd3a4e46d89a192bf62cc5f32da2b9dc5d6ee565, without that prefix. What the Channels page says too is in <see cref="AdminTvChannelsText"/>, where
-/// a key that is not in this table is looked up.
+/// cd3a4e46d89a192bf62cc5f32da2b9dc5d6ee565, without that prefix. Guide filter messages are shared with <see cref="AdminTvCollectionsText"/>,
+/// and other shared messages with <see cref="AdminTvChannelsText"/>.
 /// </summary>
 public static class AdminTvSourceChannelsText
 {
@@ -147,6 +147,7 @@ public static class AdminTvSourceChannelsText
 
     public static string T(string key, params (string Name, object? Value)[] values) => English.TryGetValue(key, out var pattern)
         ? AdminText.Format(pattern, values.ToDictionary(value => value.Name, value => value.Value, StringComparer.Ordinal))
+        : key.StartsWith("collections.filter.", StringComparison.Ordinal) ? AdminTvCollectionsText.T(key, values)
         : AdminTvChannelsText.T(key, values);
 
     /// <summary>A message with a count, printed in the interface's digits.</summary>

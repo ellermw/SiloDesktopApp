@@ -78,7 +78,13 @@ public sealed partial class AdminGeneralSettingsPage : Page, IAdminGutterScrollP
         _alerts.Children.Add(Alert(_errorText)); _alerts.Children.Add(_reload);
         _reload.Click += async (_, _) =>
         {
-            if (_controller is { State.Loading: false } controller) await controller.ReloadAsync(preserveDraft: true);
+            if (_controller is not { State.Loading: false } controller) return;
+            await controller.ReloadAsync(preserveDraft: true);
+            if (ReferenceEquals(_controller, controller) && controller.State is { Error: null, DirtyKeys.Count: 0 })
+            {
+                _redisEnabledOverride = null;
+                QueueRender();
+            }
         };
         _body.Children.Add(_loading); _body.Children.Add(_alerts); _body.Children.Add(_fields);
         var identity = Group("identity", ["branding.server_name", "branding.login_subtitle"]);
