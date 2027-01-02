@@ -226,10 +226,10 @@ public sealed partial class LiveChannelPlayback
     });
 
     /// <summary>The player came to the end of a program's stream.</summary>
-    public void OnProgramEnded(long attempt, ProgramPicture at) => _clock.Post(() =>
+    public void OnProgramEnded(long attempt, ProgramPicture at, bool mediaEndConfirmed = false) => _clock.Post(() =>
     {
         if (_stopped || _programs == null) return;
-        _programs.End(attempt, at);
+        _programs.End(attempt, at, mediaEndConfirmed);
         Publish();
     });
 

@@ -4,6 +4,18 @@ namespace SiloPlayer.Tests;
 
 public sealed class PlaybackTimelineTests
 {
+    [Theory]
+    [InlineData(60, false, false, true)]
+    [InlineData(60, false, true, false)]
+    [InlineData(60, true, false, true)]
+    [InlineData(60, true, true, false)]
+    [InlineData(95, false, false, true)]
+    [InlineData(95, true, false, false)]
+    [InlineData(98, false, false, false)]
+    public void OnlyAnUnconfirmedEndBeforeTheExistingToleranceIsPremature(
+        double position, bool scheduled, bool mediaEndConfirmed, bool expected) =>
+        Assert.Equal(expected, PlaybackTimeline.IsPrematureEnd(position, 100, scheduled, mediaEndConfirmed));
+
     [Fact]
     public void CopyHlsTimeline_MapsPlayerZeroToRequestedMediaPosition()
     {

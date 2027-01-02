@@ -182,11 +182,13 @@ public sealed class ScheduledPlaybackTests
         Assert.True(SpinWait.SpinUntil(() => kit.Library.Vacated.IsCompleted, TimeSpan.FromSeconds(2)));
     }
 
-    [Fact]
-    public void AFileShorterThanItsSlotSaysThatTheNextProgramStartsSoon()
+    [Theory]
+    [InlineData(7200, false)]
+    [InlineData(7000, true)]
+    public void AFileShorterThanItsSlotSaysThatTheNextProgramStartsSoon(double position, bool mediaEndConfirmed)
     {
         var kit = new Kit().Open().Show();
-        kit.Player.OnProgramEnded(kit.Library.Last.Attempt, new(7200, 7200, false));
+        kit.Player.OnProgramEnded(kit.Library.Last.Attempt, new(position, 7200, false), mediaEndConfirmed);
         kit.Channels.Clock.Flush();
         Assert.Equal("Nothing playing right now", kit.Channels.CoverTitle);
         Assert.Equal("The next program starts soon.", kit.Channels.Cover.GetProperty("detail").GetString());
@@ -194,6 +196,18 @@ public sealed class ScheduledPlaybackTests
         Assert.Single(kit.Library.Starts);
         kit.On = () => kit.Program("two", 0, kit.Now + 60 * Minute);
         kit.Channels.Clock.Advance(30 * Minute + 500);
+        Assert.Equal(2, kit.Library.Starts.Count);
+    }
+
+    [Fact]
+    public void AProgramThatEndsEarlyWithoutConfirmationIsRetried()
+    {
+        var kit = new Kit().Open().Show();
+        kit.Player.OnProgramEnded(kit.Library.Last.Attempt, new(7000, 7200, false));
+        kit.Channels.Clock.Flush();
+        Assert.Equal("Trying again shortly.", kit.Channels.Cover.GetProperty("detail").GetString());
+        Assert.Single(kit.Library.Starts);
+        kit.Channels.Clock.Advance(Minute);
         Assert.Equal(2, kit.Library.Starts.Count);
     }
 

@@ -1,3 +1,5 @@
+using SiloPlayer.Core.Services.LiveTv;
+
 namespace SiloPlayer.Core.Services;
 
 /// <summary>
@@ -34,5 +36,20 @@ public static class PlaybackTimeline
         if (playerWindowDurationSeconds <= 0 || mediaSeconds < timelineOffsetSeconds)
             return false;
         return ToPlayerTime(mediaSeconds, timelineOffsetSeconds) <= playerWindowDurationSeconds;
+    }
+
+    public static bool IsPrematureEnd(double position, double duration, bool scheduled, bool mediaEndConfirmed) =>
+        !mediaEndConfirmed && duration > 0 && position >= 0 &&
+        (scheduled ? ScheduledChannel.IsEarlyEnd(position, duration) : !IsAtMediaEnd(position, duration));
+
+    public static bool IsAtMediaEnd(double position, double duration)
+    {
+        if (duration <= 0 || position < 0)
+            return false;
+
+        // Catalog/plan duration is rounded independently from the final decoded timestamp.
+        // Bound rounding allowance to three seconds and 2% for short clips.
+        var tolerance = Math.Min(duration * 0.02, 3.0);
+        return position >= duration - tolerance;
     }
 }
