@@ -93,7 +93,7 @@ public sealed class LoggingController : IDisposable
             var environment = await _api.LoggingGetEnvironmentAsync(lease).ConfigureAwait(false);
             Update(lease, () =>
             {
-                if (_state.Reloading || request != Volatile.Read(ref _environmentRequest)) return;
+                if (_state.Conflict || _state.Reloading || request != Volatile.Read(ref _environmentRequest)) return;
                 _environment = environment; _statusKnown = true; _draft.ApplyEnvironment(environment);
             });
         }
@@ -105,7 +105,12 @@ public sealed class LoggingController : IDisposable
     {
         var owner = _lifetime.Owner;
         if (owner == null) return;
-        Update(owner, () => { _draft.Set(key, value); _state = _state with { Notice = null, Error = _state.Conflict ? _state.Error : null }; });
+        Update(owner, () =>
+        {
+            if (_state.Reloading) return;
+            _draft.Set(key, value);
+            _state = _state with { Notice = null, Error = _state.Conflict ? _state.Error : null };
+        });
     }
     public void ToggleServerAdvanced() { var owner = _lifetime.Owner; if (owner != null) Update(owner, _draft.ToggleServerAdvanced); }
     public void ToggleRetentionAdvanced() { var owner = _lifetime.Owner; if (owner != null) Update(owner, _draft.ToggleRetentionAdvanced); }
@@ -115,7 +120,8 @@ public sealed class LoggingController : IDisposable
         if (owner != null) Update(owner, () =>
         {
             _draft.Discard();
-            _state = _state with { Conflict = false, Error = _state.Conflict ? null : _state.Error, ReloadError = null, Notice = null };
+            // Discard restores local values, not the revision rejected by the server.
+            _state = _state with { Notice = null };
         });
     }
 
@@ -141,8 +147,8 @@ public sealed class LoggingController : IDisposable
         {
             Update(action, () =>
             {
-                var conflict = _draft.DirtyKeys.Count > 0;
-                _state = _state with { Saving = false, Conflict = conflict, Error = conflict ? AdminSettingsForm.ConflictMessage : null };
+                Interlocked.Increment(ref _environmentRequest);
+                _state = _state with { Saving = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage };
             });
         }
         catch (Exception error)
@@ -169,11 +175,12 @@ public sealed class LoggingController : IDisposable
             var latest = await _api.LoggingGetSettingsAsync(action).ConfigureAwait(false);
             AdminEnvManagedSettings? environment = null;
             try { environment = await _api.LoggingGetEnvironmentAsync(action).ConfigureAwait(false); }
-            catch (Exception) when (!afterConflict && action.IsCurrent) { /* An initial retry can still show settings with the last known environment list. */ }
+            catch (Exception) when (action.IsCurrent && (!afterConflict || State.DirtyKeys.Count == 0))
+            {
+                // Only reconciling pending edits needs a fresh environment comparison.
+            }
             Update(action, () =>
             {
-                // Discard can dismiss the conflict while the reads are in flight.
-                if (afterConflict && !_state.Conflict) return;
                 var kept = _draft.ReloadPage(latest, environment ?? _environment, afterConflict, _statusKnown);
                 if (environment != null) { _environment = environment; _statusKnown = true; }
                 _state = _state with { Conflict = false, Error = null, Notice = kept ? LogsText.T("logs.native.logging.reloaded") : null };

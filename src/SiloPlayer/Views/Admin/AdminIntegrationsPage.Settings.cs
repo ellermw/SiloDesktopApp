@@ -172,23 +172,28 @@ public sealed partial class AdminIntegrationsPage
             if (controller.State.Error != null) return;
         }
     }
-    private sealed record ModelCheck(IReadOnlyDictionary<string, string> Values, bool UsesTextAccount, string? Account);
+    private sealed record ModelCheck(IReadOnlyDictionary<string, string> Values, bool UsesTextAccount, string? Account, AdminAiProvider? SpeechProvider = null);
 
     private ModelCheck? _modelCheck;
 
     private bool IsCurrent(ModelCheck check) =>
-        (!check.UsesTextAccount || check.Account == TextAccountId) &&
-        check.Values.All(pair => Value(pair.Key) == pair.Value);
+        check.Values.All(pair => Value(pair.Key) == pair.Value) &&
+        (check.UsesTextAccount ? check.Account == TextAccountId :
+            check.SpeechProvider is { } tested && _providers.Any(provider => provider.Id == tested.Id &&
+                provider.Capabilities.Contains("speech") && provider.Type == tested.Type &&
+                provider.BaseUrl == tested.BaseUrl && provider.HasApiKey == tested.HasApiKey));
 
     private string? TextAccountId => Value("ai.auth_mode") == "chatgpt" ? _connection?.ActiveClientId : null;
     private async Task CheckModelAsync(string kind, IReadOnlyList<string> keys) => await RunCommandAsync(async lease =>
     {
+        UpdateDomainStatus("");
         var state = _controller!.State;
         var values = keys.ToDictionary(key => key, key => Value(key));
         var check = kind switch
         {
             "ai_chat" => new ModelCheck(values, UsesTextAccount: true, TextAccountId),
-            "ai_transcription" => new ModelCheck(values, UsesTextAccount: false, Account: null),
+            "ai_transcription" => new ModelCheck(values, UsesTextAccount: false, Account: null,
+                SpeechProvider: _providers.FirstOrDefault(provider => provider.Id == values["ai.speech_provider_id"])),
             _ => null,
         };
         var result = await _api.CheckModelAsync(lease, kind, values, state.DirtyKeys.Where(keys.Contains).ToArray());

@@ -48,6 +48,8 @@ internal static class AdminIntegrationsNativeFixture
         /// <summary>When set, the text model check answers with exactly this JSON (a failed check with its reason key, or an older server's bare message).</summary>
         internal string? ChatCheckAnswer;
         internal bool SpeechCheckSucceeds = true;
+        internal bool FailSpeechRequest;
+        internal string? ExtraSpeechUrl;
         internal string ActiveAccount = "account-1", LoginResult = "idle";
         /// <summary>The server offers Watch Companion (official #6930); false answers the capability without a state.</summary>
         internal bool Companion, FirstConnection;
@@ -99,7 +101,7 @@ internal static class AdminIntegrationsNativeFixture
                     return Json(new { success = true, message = "Usage checked" });
                 }
                 if (path.EndsWith("/settings/check/ai_transcription", StringComparison.Ordinal))
-                    return Json(new { success = SpeechCheckSucceeds, message = "Speech model checked" });
+                    return FailSpeechRequest ? Json(new { }, HttpStatusCode.BadRequest) : Json(new { success = SpeechCheckSucceeds, message = "Speech model checked" });
                 if (request.Method == HttpMethod.Put || path.EndsWith("/settings", StringComparison.Ordinal))
                 {
                     Check(request.Headers.IfMatch.SingleOrDefault()?.ToString() == $"\"fixture-{Version}\"", "canonical strong ETag used");
@@ -151,6 +153,7 @@ internal static class AdminIntegrationsNativeFixture
                 "/api/v2/admin/ai/providers" => new { providers = ProviderList(), types = new[] { new { type = "openai", label = "OpenAI", default_base_url = "https://example.invalid/v1", capabilities = new[] { "chat", "embeddings" }, key_required = true } } },
                 "/api/v2/admin/ai/providers/openai/models" => new { success = true, models = new[] { new { id = "gpt-test", kind = "chat" }, new { id = "embedding-test", kind = "embeddings" }, new { id = "unsupported-image-model", kind = "" } } },
                 "/api/v2/admin/ai/providers/created/models" => new { success = true, models = new[] { new { id = "gpt-test", kind = "chat" } } },
+                "/api/v2/admin/ai/providers/speech/models" => new { success = true, models = new[] { new { id = "whisper-1", kind = "speech" } } },
                 "/api/v2/admin/recommendations/status" => new { embeddings = new { running = false, count = 10, total = 10 }, taste_profiles = new { running = false, count = 2 }, cowatch = new { running = false, count = 2 }, recommendations = new { running = false, count = 2 }, lock_conflict = LockKey == "" ? "" : LockKey == "unknown" ? "Synthetic conflict text from the server." : "Synthetic English text from the server.", lock_conflict_key = LockKey == "" ? null : LockKey == "unknown" ? "web.admin.settings.fields.managedByEnv" : LockKey,
                     lock_conflict_args = LockKey == "" ? null : new Dictionary<string, string> { ["locked_model"] = "model-a", ["model"] = "model-b", ["env"] = "X" }, stale_sweep = new { pending = 0 } },
                 "/api/v2/admin/jellyfin-compat/status" => WebStatus(),
@@ -184,11 +187,12 @@ internal static class AdminIntegrationsNativeFixture
         {
             object Provider(string id, string name, string? declaredBy = null)
             {
-                var item = new Dictionary<string, object?> { ["id"] = id, ["type"] = "openai", ["name"] = name, ["base_url"] = "https://example.invalid/v1", ["has_api_key"] = true, ["capabilities"] = id == "openai" ? new[] { "chat", "embeddings", "speech" } : new[] { "chat", "embeddings" }, ["used_by"] = Array.Empty<string>() };
+                var item = new Dictionary<string, object?> { ["id"] = id, ["type"] = "openai", ["name"] = name, ["base_url"] = id == "speech" ? ExtraSpeechUrl : "https://example.invalid/v1", ["has_api_key"] = true, ["capabilities"] = id is "openai" or "speech" ? new[] { "chat", "embeddings", "speech" } : new[] { "chat", "embeddings" }, ["used_by"] = Array.Empty<string>() };
                 if (declaredBy != null) item["managed_by_env_var"] = declaredBy;
                 return item;
             }
             var list = new List<object> { Provider("openai", "OpenAI", TakeOverOpenAi ? DeclaredName : null) };
+            if (ExtraSpeechUrl != null) list.Add(Provider("speech", "Speech"));
             if (CreatedProvider) list.Add(Provider("created", "Created"));
             if (DeclaredProvider) list.Add(Provider("declared", "Declared by the deployment", DeclaredName));
             return list.ToArray();
@@ -425,9 +429,14 @@ internal static class AdminIntegrationsNativeFixture
             await Unload(outer, page); page = null;
 
             page = await Open(outer, "/admin/settings/ai"); await Idle(page);
+            Invoke(Find<Button>(page, "AdminAiSpeechCheck")); await Idle(page);
+            var retiredStatus = (TextBlock)Field(page, "_domainStatus")!;
+            Check(retiredStatus.Text.StartsWith("Connection succeeded.", StringComparison.Ordinal) && AutomationProperties.GetName(retiredStatus) == retiredStatus.Text,
+                "the previous owner's speech result has an accessible name");
             var retiredController = Field(page, "_controller"); authority.Retire();
             await Until(() => Field(page, "_controller") is AdminIntegrationSettingsController reopened && !ReferenceEquals(reopened, retiredController) && Enabled(page, "AdminAiProviderAdd"), "authority change reloads the shown page under the new authority");
             await Idle(page);
+            Check(retiredStatus.Text == "" && AutomationProperties.GetName(retiredStatus) == "", "reopening clears both the visible and accessible model result");
             handler.ReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var demotedRead = Refresh(page); await Until(() => handler.InFlight == 1, "private response held before demotion");
             auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });
@@ -1006,6 +1015,31 @@ internal static class AdminIntegrationsNativeFixture
         await Until(() => (provider.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "openai" && test.IsEnabled,
             "discard restores the saved speech provider");
         await Idle(page);
+
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection succeeded. Speech model checked", "the saved speech settings pass before retest");
+        server.FailSpeechRequest = true;
+        Invoke(test); await Idle(page);
+        Check(Field(page, "_domainError") != null && status.Text == "" && AutomationProperties.GetName(status) == "",
+            "a failed request replaces the previous success even with unchanged settings");
+        server.FailSpeechRequest = false;
+
+        server.ExtraSpeechUrl = "https://speech.invalid/v1";
+        await Refresh(page);
+        provider.SelectedItem = provider.Items.OfType<ComboBoxItem>().Single(item => item.Tag?.ToString() == "speech");
+        await Idle(page);
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection succeeded. Speech model checked", "an unsaved speech provider can be tested");
+        server.ExtraSpeechUrl = "https://changed.invalid/v1";
+        await Refresh(page);
+        Check(status.Text == "" && test.IsEnabled, "changing the endpoint of the same provider clears its result");
+        Invoke(test); await Idle(page);
+        Check(status.Text == "Connection succeeded. Speech model checked", "the new speech endpoint passes");
+        server.ExtraSpeechUrl = null;
+        await Refresh(page);
+        Check((provider.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "speech" && !test.IsEnabled && status.Text == "",
+            "removing the provider clears its result even while the draft retains its ID");
+        Invoke(discard); await Idle(page);
     }
 
     private static async Task CaptureBoth(Window window, Frame root, string name)

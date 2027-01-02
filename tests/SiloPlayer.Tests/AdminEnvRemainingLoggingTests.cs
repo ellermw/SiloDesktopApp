@@ -167,6 +167,108 @@ public sealed class AdminEnvRemainingLoggingTests
         Assert.Empty(controller.State.DirtyKeys);
     }
 
+    [Theory]
+    [InlineData("saving")]
+    [InlineData("conflict")]
+    [InlineData("reloading")]
+    public async Task DiscardStillRequiresAndAcceptsTheCurrentRevision(string discardDuring)
+    {
+        using var server = new Server { Status = Managed };
+        using var controller = server.Controller();
+        await controller.OpenAsync();
+        using var action = controller.CaptureAction();
+        var respond = server.Kit.Http.Respond;
+        var rejected = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readingStatus = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var status = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var revisions = new List<string>();
+        server.Kit.Http.Respond = (request, ct) =>
+        {
+            if (request.Method == HttpMethod.Put)
+            {
+                revisions.Add(request.Headers.IfMatch.Single().ToString());
+                return revisions.Count == 1 ? rejected.Task : respond(request, ct);
+            }
+            if (request.RequestUri!.AbsolutePath.EndsWith("/effective"))
+            {
+                var latest = AdminMonitorKit.Json("""{"server.log_level":"info","opslog.retention_days":"7"}""");
+                latest.Headers.ETag = new("\"two\"");
+                return Task.FromResult(latest);
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/sensitive-status") && readingStatus.TrySetResult()) return status.Task;
+            return respond(request, ct);
+        };
+
+        controller.Set("opslog.retention_days", "14");
+        var save = controller.SaveAsync(action);
+        if (discardDuring == "saving") controller.Discard();
+        rejected.SetResult(AdminMonitorKit.Json("{}", HttpStatusCode.PreconditionFailed));
+        await save;
+        if (discardDuring == "conflict") controller.Discard();
+        Assert.True(controller.State.Conflict);
+        Assert.Equal(AdminSettingsForm.ConflictMessage, controller.State.Error);
+
+        var reload = controller.ReloadAsync(action);
+        await readingStatus.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        controller.Set("server.log_quiet", "metadata");
+        Assert.DoesNotContain("server.log_quiet", controller.State.DirtyKeys);
+        if (discardDuring == "reloading") controller.Discard();
+        Assert.True(controller.State.Conflict);
+        Assert.Empty(controller.State.DirtyKeys);
+        status.SetResult(discardDuring == "reloading" ? AdminMonitorKit.Json(Managed) : AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable));
+        await reload;
+        Assert.False(controller.State.Conflict);
+        Assert.Null(controller.State.ReloadError);
+        Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Equal("7", controller.State.Values["opslog.retention_days"]);
+
+        controller.Set("opslog.retention_days", "9");
+        await controller.SaveAsync(action);
+        Assert.Equal(["\"one\"", "\"two\""], revisions);
+        Assert.Empty(controller.State.DirtyKeys);
+    }
+
+    [Fact]
+    public async Task LatePostSaveStatusCannotReplaceTheConflictBaseline()
+    {
+        using var server = new Server();
+        using var controller = server.Controller();
+        await controller.OpenAsync();
+        using var first = controller.CaptureAction();
+        using var second = controller.CaptureAction();
+        var respond = server.Kit.Http.Respond;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Kit.Http.Respond = (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/sensitive-status") && started.TrySetResult()) return pending.Task;
+            if (request.RequestUri.AbsolutePath.EndsWith("/effective"))
+            {
+                var latest = AdminMonitorKit.Json("""{"server.log_level":"info","opslog.retention_days":"9"}""");
+                latest.Headers.ETag = new("\"three\"");
+                return Task.FromResult(latest);
+            }
+            return respond(request, ct);
+        };
+        controller.Set("opslog.retention_days", "9");
+        var save = controller.SaveAsync(first);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        controller.Set("opslog.retention_days", "14");
+        server.PutStatus = HttpStatusCode.PreconditionFailed;
+        await controller.SaveAsync(second);
+        Assert.True(controller.State.Conflict);
+
+        server.Status = Managed;
+        pending.SetResult(AdminMonitorKit.Json(Managed));
+        await save;
+        Assert.False(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Equal("14", controller.State.Values["opslog.retention_days"]);
+        await controller.ReloadAsync(second);
+        Assert.True(controller.State.EnvManaged.IsManaged("server.log_level"));
+        Assert.Empty(controller.State.DirtyKeys);
+        Assert.Equal("9", controller.State.Values["opslog.retention_days"]);
+    }
+
     [Fact]
     public async Task AStatusThatNeverAnsweredLeavesTheKeyEditableAsTheOfficialPageDoesAndOpeningAgainStartsFromNothing()
     {

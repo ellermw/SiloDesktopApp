@@ -216,7 +216,7 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
             {
                 // A setting the server's environment sets is read-only, with the variable named under its description (official SettingField managedByEnv).
                 var managed = state.Loaded && state.EnvManaged.IsManaged(key);
-                control.IsEnabled = state.Loaded && !managed; var value = state.Values.GetValueOrDefault(key, "");
+                control.IsEnabled = state.Loaded && !state.Reloading && !managed; var value = state.Values.GetValueOrDefault(key, "");
                 var note = managed ? state.EnvManaged.Note(key) ?? "" : "";
                 var envNote = _notes[key]; if (envNote.Text != note) envNote.Text = note; envNote.Visibility = note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 AutomationProperties.SetHelpText(control, string.Join(" ", new[] { _descriptions[key], note }.Where(part => part.Length > 0)));
@@ -269,6 +269,8 @@ public sealed partial class AdminLoggingSettingsPage : Page, IAdminLoggingNaviga
     private async Task ReloadAsync()
     {
         var controller = _controller; if (controller == null) return;
+        // A fast retry can finish before the dispatcher renders the cleared error.
+        _feedback.Clear();
         try { using var action = controller.CaptureAction(); await controller.ReloadAsync(action); }
         catch (OperationCanceledException) { }
     }

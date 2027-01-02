@@ -466,18 +466,26 @@ internal static partial class AdminMonitorLogsNativeFixture
             Check(Position(level) == levelPosition && Position(days) == daysPosition,
                 $"the conflict block leaves both settings regions in place at {width} ({levelPosition} to {Position(level)}, {daysPosition} to {Position(days)})");
 
+            var feedback = Find<ContentControl>(page, "LogsActionFeedback");
             server.FailLoggingReload = true;
             Invoke(reload);
-            await Until(() => controller.State is { ReloadError: not null, Reloading: false } && reload.IsEnabled);
+            await Until(() => controller.State is { ReloadError: not null, Reloading: false } && reload.IsEnabled && feedback.Visibility == Visibility.Visible);
             Check(days.Text == "14" && conflict.Visibility == Visibility.Visible && !save.IsEnabled, "failed reload retains the draft and conflict block");
+            await ExpireFeedback(feedback);
+            Invoke(reload);
+            await Until(() => feedback.Visibility == Visibility.Visible && reload.IsEnabled);
+            Check(controller.State.ReloadError != null && feedback.Visibility == Visibility.Visible, "an identical retry failure shows fresh feedback after expiry");
 
             server.FailLoggingReload = false;
             server.LoggingRetentionDays = 9;
+            server.LoggingStatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Invoke(reload);
-            await Until(() => controller.State is { Conflict: false, Reloading: false } && conflict.Visibility == Visibility.Collapsed && days.Text == "9");
+            await Until(() => controller.State.Reloading && !reload.IsEnabled);
+            Check(!days.IsEnabled && !level.IsEnabled, "Logging fields cannot accept edits during conflict reload");
+            server.LoggingStatusGate.SetResult(); server.LoggingStatusGate = null;
+            await Until(() => controller.State is { Conflict: false, Reloading: false } && conflict.Visibility == Visibility.Collapsed && days.Text == "9" && days.IsEnabled);
             Check(controller.State.DirtyKeys.Count == 0 && VisualTreeHelper.GetOpenPopupsForXamlRoot(frame.XamlRoot).Count == 0,
                 "a changed Logging setting drops every draft without a dialog");
-            var feedback = Find<ContentControl>(page, "LogsActionFeedback");
             await ExpireFeedback(feedback);
             await Capture(frame, $"admin-logging-conflict-after-reload-{width}.png");
             Check(Position(level) == levelPosition && Position(days) == daysPosition,
@@ -599,6 +607,7 @@ internal static partial class AdminMonitorLogsNativeFixture
         public bool Receiving;
         public int BatchWrites;
         public bool LoggingConflictFixture, FailLoggingReload;
+        public TaskCompletionSource? LoggingStatusGate;
         public int LoggingRetentionDays = 7;
         public bool RestartRequired;
         /// <summary>The environment sets the log level (named by <see cref="ManagedVariable"/>); false answers the status like a server that has no such route.</summary>
@@ -620,6 +629,7 @@ internal static partial class AdminMonitorLogsNativeFixture
                 return Json("{}", HttpStatusCode.PreconditionFailed);
             if (FailLoggingReload && path == "/api/v2/admin/settings/effective")
                 return Json("{}", HttpStatusCode.ServiceUnavailable);
+            if (LoggingStatusGate is { } gate && path == "/api/v2/admin/settings/sensitive-status") await gate.Task;
             if (request.Method == HttpMethod.Put) { BatchWrites++; LastPut = request.Content == null ? "" : await request.Content.ReadAsStringAsync(cancellationToken); var result = Json(RestartRequired ? "{\"values\":{\"server.log_level\":\"debug\"},\"restart_required\":true}" : "{\"values\":{\"opslog.retention_days\":\"14\",\"server.log_quiet\":\"metadata, scanner\"},\"restart_required\":false}"); result.Headers.ETag = new("\"two\""); return result; }
             if (path == "/api/v2/admin/server/status") { ServerStatusReads++; return Json(RestartRequired ? "{\"restart_required\":true,\"restart_mark_count\":1}" : "{\"restart_required\":false,\"restart_mark_count\":0}"); }
             var body = path switch
