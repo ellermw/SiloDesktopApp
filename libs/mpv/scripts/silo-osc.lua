@@ -516,6 +516,8 @@ local state = {
     quality_menu_visible = false,
     quality_menu_overlay = nil,
     quality_menu_items  = {},
+    quality_menu_rows   = {},
+    quality_menu_scroll = 0,
     keyboard_menu_kind = nil,
     keyboard_menu_index = -1,
     controller_focus_name = nil,
@@ -4664,13 +4666,13 @@ end
 -- Quality Menu
 --------------------------------------------------------------------------------
 
-local function render_quality_menu()
+local function render_quality_menu(wheel)
     if not state.quality_menu_visible then
         if state.quality_menu_overlay then
             state.quality_menu_overlay.data = ""
             state.quality_menu_overlay:update()
         end
-        state.quality_menu_items = {}
+        state.quality_menu_items, state.quality_menu_rows, state.quality_menu_scroll = {}, {}, 0
         return
     end
 
@@ -4694,11 +4696,51 @@ local function render_quality_menu()
     local heading_h = math.floor(24 * sc)
     local tiers = visible_quality_tiers()
 
-    -- Calculate menu height
-    local menu_h = padding * 2 + (#tiers * item_h)
-    if has_versions then
-        menu_h = menu_h + (#versions * item_h) + heading_h * 2 + 8
+    -- A source file's name is never cut: "Extended Cut · 1080p HEVC · Part 2" takes
+    -- the lines it needs beside its status, and its row grows with them.
+    local label_x = padding + math.floor(24 * sc)
+    local line_h = math.floor((config.stats_line_height - 2) * sc)
+    -- Keyboard indices cover all choices, not just the visible pointer targets.
+    local rows, content_h = {}, has_versions and heading_h or 0
+    for _, ver in ipairs(has_versions and versions or {}) do
+        local active = ver.file_id == active_file_id
+        local status = active and T("web.player.quality.versionPlaying")
+            or (ver.file_id == requested_file_id and T("web.player.quality.versionRequested") or "")
+        local room = menu_w - label_x - padding
+        local status_w = status ~= "" and math.ceil(state.live_tv.measure(status, fs_small, false, bolder_weight.secondary) + 8 * sc) or 0
+        local stacked = room - status_w < 2 * fs
+        if not stacked then room = room - status_w end
+        local lines = state.live_tv.wrap(ver.label or ver.resolution or "Unknown", room, fs, false, active and bolder_weight.label)
+        local height = item_h + math.max(0, #lines - 1) * line_h + (stacked and line_h or 0)
+        table.insert(rows, { action = "version", file_id = ver.file_id, top = content_h, h = height,
+            active = active, status = status, stacked = stacked, lines = lines, room = room })
+        content_h = content_h + height
     end
+
+    local separator = content_h
+    if has_versions then content_h = content_h + 8 + heading_h end
+    for _, tier in ipairs(tiers) do
+        table.insert(rows, { action = "quality", tier_id = tier.id, top = content_h, h = item_h,
+            active = tier.id == state.active_quality, status = tier.sublabel, lines = { tier.label } })
+        content_h = content_h + item_h
+    end
+    state.quality_menu_rows = rows
+    local view_h = math.min(content_h, math.max(1, H - 20 - 2 * padding))
+    local menu_h = view_h + 2 * padding
+    local scroll = clamp(state.quality_menu_scroll, 0, content_h - view_h)
+    local focus = state.keyboard_menu_kind == "quality" and rows[state.keyboard_menu_index]
+    if wheel then
+        local offset = clamp(scroll + wheel * item_h, 0, content_h - view_h)
+        if offset ~= scroll and focus and (focus.top < offset or focus.top + focus.h > offset + view_h) then
+            focus, state.keyboard_menu_index = nil, -1
+        end
+        scroll = offset
+    elseif focus then
+        -- A row taller than the viewport starts at its first line; the wheel can reveal the rest.
+        scroll = clamp(scroll, focus.top + math.min(focus.h, view_h) - view_h, focus.top)
+        if focus == rows[1] and focus.top + focus.h <= view_h then scroll = 0 end
+    end
+    state.quality_menu_scroll = scroll
 
     -- Position above the quality button
     compute_layout()
@@ -4717,91 +4759,60 @@ local function render_quality_menu()
     draw_rounded_rect(ass, menu_x, menu_y, menu_x + menu_w, menu_y + menu_h,
         8, "000000", "1A", 1.0)
 
-    local cy = menu_y + padding
+    local top, bottom = menu_y + padding, menu_y + padding + view_h
+    local origin = top - scroll
+    local function clip(right)
+        return string.format("{\\clip(%d,%d,%d,%d)}", menu_x, top, right or menu_x + menu_w, bottom)
+    end
+    local viewport = clip()
     state.quality_menu_items = {}
-    local keyboard_row = 0
-
-    -- Versions section
     if has_versions then
-        draw_text(ass, menu_x + padding, cy + heading_h / 2, ass_escape_text(i18n.upper("web.player.quality.version")),
-            fs_small, config.dim_text_color, "58", 1.0, 4, nil, true, bolder_weight.badge)
-        cy = cy + heading_h
-        for _, ver in ipairs(versions) do
-            keyboard_row = keyboard_row + 1
-            local is_active = (ver.file_id == active_file_id)
-            local is_requested = (ver.file_id == requested_file_id)
-            local text_color = (is_active or is_requested) and config.text_color or config.dim_text_color
-            if state.keyboard_menu_kind == "quality"
-                and state.keyboard_menu_index == keyboard_row then
-                draw_rounded_rect(ass, menu_x + 2, cy, menu_x + menu_w - 2,
-                    cy + item_h, 4, config.text_color, "E6", 1.0)
+        local function heading(y, key)
+            if y < bottom and y + heading_h > top then
+                draw_text(ass, menu_x + padding, y + heading_h / 2, viewport .. ass_escape_text(i18n.upper(key)),
+                    fs_small, config.dim_text_color, "58", 1.0, 4, nil, true, bolder_weight.badge)
             end
-
-            if is_active then
-                draw_text(ass, menu_x + padding, cy + item_h / 2, "\226\156\147",
-                    fs, config.text_color, "00", 1.0, 4)
-            end
-
-            local label = ver.label or ver.resolution or "Unknown"
-            draw_text(ass, menu_x + padding + math.floor(24 * sc), cy + item_h / 2, ass_escape_text(label),
-                fs, text_color, "00", 1.0, 4, nil, false, is_active and bolder_weight.label)
-
-            local status = is_active and T("web.player.quality.versionPlaying")
-                or (is_requested and T("web.player.quality.versionRequested") or "")
-            if status ~= "" then
-                draw_text(ass, menu_x + menu_w - padding, cy + item_h / 2, ass_escape_text(status),
-                    fs_small, config.dim_text_color, "40", 1.0, 6, nil, false, bolder_weight.secondary)
-            end
-
-            table.insert(state.quality_menu_items, {
-                x = menu_x, y = cy, w = menu_w, h = item_h,
-                action = "version", file_id = ver.file_id
-            })
-            cy = cy + item_h
         end
-
-        -- Separator
-        cy = cy + 4
-        draw_rect(ass, menu_x + padding, cy, menu_x + menu_w - padding, cy + 1,
-            config.dim_text_color, "60", 1.0)
-        cy = cy + 4
-
-        draw_text(ass, menu_x + padding, cy + heading_h / 2, ass_escape_text(i18n.upper("web.player.quality.title")),
-            fs_small, config.dim_text_color, "58", 1.0, 4, nil, true, bolder_weight.badge)
-        cy = cy + heading_h
+        heading(origin, "web.player.quality.version")
+        local line_y = origin + separator + 4
+        if line_y >= top and line_y < bottom then
+            draw_rect(ass, menu_x + padding, line_y, menu_x + menu_w - padding, line_y + 1,
+                config.dim_text_color, "60", 1.0)
+        end
+        heading(line_y + 4, "web.player.quality.title")
     end
 
-    -- Quality tiers
-    for _, tier in ipairs(tiers) do
-        keyboard_row = keyboard_row + 1
-        local is_active = (tier.id == state.active_quality)
-        local text_color = is_active and config.text_color or config.dim_text_color
-        if state.keyboard_menu_kind == "quality"
-            and state.keyboard_menu_index == keyboard_row then
-            draw_rounded_rect(ass, menu_x + 2, cy, menu_x + menu_w - 2,
-                cy + item_h, 4, config.text_color, "E6", 1.0)
+    for _, row in ipairs(rows) do
+        local cy = origin + row.top
+        local first, last = math.max(top, cy), math.min(bottom, cy + row.h)
+        if first < last then
+            if row == focus then
+                draw_rounded_rect(ass, menu_x + 2, first, menu_x + menu_w - 2, last, 4, config.text_color, "E6", 1.0)
+            end
+            if row.active then
+                draw_text(ass, menu_x + padding, cy + row.h / 2, viewport .. "\226\156\147",
+                    fs, config.text_color, "00", 1.0, 4)
+            end
+            local requested = row.action == "version" and row.file_id == requested_file_id
+            local text_color = (row.active or requested) and config.text_color or config.dim_text_color
+            local column = row.room and clip(menu_x + label_x + row.room) or viewport
+            for index, line in ipairs(row.lines) do
+                local y = cy + item_h / 2 + (index - 1) * line_h
+                if y + item_h / 2 > top and y - item_h / 2 < bottom then
+                    draw_text(ass, menu_x + label_x, y, column .. ass_escape_text(line),
+                        fs, text_color, "00", 1.0, 4, nil, false, row.active and bolder_weight.label)
+                end
+            end
+            if row.status and row.status ~= "" then
+                local y = row.stacked and cy + row.h - item_h / 2 or cy + row.h / 2
+                draw_text(ass, menu_x + menu_w - padding, y, viewport .. ass_escape_text(row.status),
+                    fs_small, config.dim_text_color, "40", 1.0, 6, nil, false, bolder_weight.secondary)
+            end
+            table.insert(state.quality_menu_items, {
+                x = menu_x, y = first, w = menu_w, h = last - first,
+                action = row.action, file_id = row.file_id, tier_id = row.tier_id
+            })
         end
-
-        if is_active then
-            draw_text(ass, menu_x + padding, cy + item_h / 2, "\226\156\147",
-                fs, config.text_color, "00", 1.0, 4)
-        end
-
-        draw_text(ass, menu_x + padding + math.floor(24 * sc), cy + item_h / 2, ass_escape_text(tier.label),
-            fs, text_color, "00", 1.0, 4, nil, false, is_active and bolder_weight.label)
-
-        local sublabel = tier.sublabel
-
-        if sublabel then
-            draw_text(ass, menu_x + menu_w - padding, cy + item_h / 2, ass_escape_text(sublabel),
-                fs_small, config.dim_text_color, "40", 1.0, 6, nil, false, bolder_weight.secondary)
-        end
-
-        table.insert(state.quality_menu_items, {
-            x = menu_x, y = cy, w = menu_w, h = item_h,
-            action = "quality", tier_id = tier.id
-        })
-        cy = cy + item_h
     end
 
     -- Update overlay
@@ -6259,7 +6270,7 @@ end
 
 local function current_keyboard_menu()
     if state.subtitle_menu_visible then return "subtitles", state.subtitle_menu_items end
-    if state.quality_menu_visible then return "quality", state.quality_menu_items end
+    if state.quality_menu_visible then return "quality", state.quality_menu_rows end
     if state.audio_menu_visible then return "audio", state.audio_menu_items end
     if state.chapter_menu_visible then return "chapters", state.chapter_menu_items end
     return nil, {}
@@ -6964,6 +6975,24 @@ local function handle_mouse_down()
         end
     end
 
+    -- A tall quality list (z=70) can cover the transport buttons and floating prompts.
+    if state.quality_menu_visible then
+        for _, item in ipairs(state.quality_menu_items) do
+            if point_in_rect(mx, my, item) then
+                consume_video_click()
+                if item.action == "version" then
+                    mp.commandv("script-message", "silo-version-select", tostring(item.file_id))
+                elseif item.action == "quality" then
+                    state.quality_switching = true
+                    mp.commandv("script-message", "silo-quality-select", item.tier_id)
+                end
+                state.quality_menu_visible = false
+                render_quality_menu()
+                return
+            end
+        end
+    end
+
     -- Playback Info (z=60) is drawn over the Watch Party card (z=50) and the
     -- skip, next-episode and countdown surfaces (z=55-57). A wide two-column
     -- panel can cover them, so the visible panel and its close button take
@@ -6974,7 +7003,6 @@ local function handle_mouse_down()
         { state.audio_menu_visible, state.audio_menu_items },
         { state.chapter_menu_visible, state.chapter_menu_items },
         { state.subtitle_menu_visible, state.subtitle_menu_items },
-        { state.quality_menu_visible, state.quality_menu_items },
     }) do
         if menu[1] then
             for _, item in ipairs(menu[2] or {}) do
@@ -7219,23 +7247,9 @@ local function handle_mouse_down()
         return
     end
 
-    -- Quality menu click handling
+    -- Click outside the quality list.
     if state.quality_menu_visible then
         consume_video_click()
-        for _, item in ipairs(state.quality_menu_items) do
-            if point_in_rect(mx, my, item) then
-                if item.action == "version" then
-                    mp.commandv("script-message", "silo-version-select", tostring(item.file_id))
-                elseif item.action == "quality" then
-                    state.quality_switching = true
-                    mp.commandv("script-message", "silo-quality-select", item.tier_id)
-                end
-                state.quality_menu_visible = false
-                render_quality_menu()
-                return
-            end
-        end
-        -- Click outside menu — close it
         if toggle_transport_menu_from_button(mx, my) then return end
         state.quality_menu_visible = false
         render_quality_menu()
@@ -7423,6 +7437,7 @@ end
 local function handle_wheel_up()
     if state.native_menu_request or native_dialog_active() then return end
     if state.playback_failure_visible then return end
+    if state.quality_menu_visible then return render_quality_menu(-1) end
     if state.stats_visible and state.stats_panel_rect and
         point_in_rect(state.mouse_x, state.mouse_y, state.stats_panel_rect) then
         state.stats_scroll_offset = math.max(0,
@@ -7455,6 +7470,7 @@ end
 local function handle_wheel_down()
     if state.native_menu_request or native_dialog_active() then return end
     if state.playback_failure_visible then return end
+    if state.quality_menu_visible then return render_quality_menu(1) end
     if state.stats_visible and state.stats_panel_rect and
         point_in_rect(state.mouse_x, state.mouse_y, state.stats_panel_rect) then
         state.stats_scroll_offset = math.min(state.stats_scroll_max or 0,
@@ -8488,9 +8504,17 @@ local function observe_properties()
         request_tick()
     end)
 
-    mp.register_script_message("osc-set-quality-info", function(json_str)
+    mp.register_script_message("osc-set-quality-info", function(json_str, mode)
         local ok, data = pcall(require("mp.utils").parse_json, json_str)
-        if ok and data then
+        if not ok or not data then return end
+        if mode == "labels" then
+            -- A switch may be in flight. Keep the current inventory, order and selection.
+            local labels = {}
+            for _, ver in ipairs(data.versions or {}) do labels[ver.file_id] = ver.label end
+            for _, ver in ipairs(state.quality_info and state.quality_info.versions or {}) do
+                ver.label = labels[ver.file_id] or ver.label
+            end
+        else
             state.quality_info = data
             state.quality_switching = false
             if data.active_quality then
@@ -8498,6 +8522,7 @@ local function observe_properties()
             end
             if data.quality_preference then state.quality_preference = data.quality_preference end
         end
+        if state.quality_menu_visible then render_quality_menu() end
     end)
 
     -- The second argument is the viewer's saved preference ("2160p"), which
@@ -8939,20 +8964,23 @@ function state.define_live_tv()
     end
 
     -- Lines no wider than the room. A word longer than a line, as in a script without spaces, is broken.
-    function live.wrap(text, room, size)
+    function live.wrap(text, room, size, bold, weight)
         local lines, line = {}, ""
         for word in tostring(text or ""):gmatch("%S+") do
             local longer = line == "" and word or (line .. " " .. word)
-            if live.measure(longer, size) <= room then line = longer
+            if live.measure(longer, size, bold, weight) <= room then line = longer
             else
                 if line ~= "" then lines[#lines + 1] = line end
-                line = ""
-                for char in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-                    if line ~= "" and i18n.units(line .. char) * size * 0.56 > room then
-                        lines[#lines + 1] = line
-                        line = ""
+                line = word
+                if live.measure(word, size, bold, weight) > room then
+                    line = ""
+                    for char in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+                        if line ~= "" and live.measure(line .. char, size, bold, weight) > room then
+                            lines[#lines + 1] = line
+                            line = ""
+                        end
+                        line = line .. char
                     end
-                    line = line .. char
                 end
             end
         end

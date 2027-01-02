@@ -6822,15 +6822,8 @@ public sealed partial class ItemDetailPage : Page
     }
     internal static string BuildEditionLabel(PlaybackVariant variant, bool hasNamedEditions)
     {
-        if (!string.IsNullOrWhiteSpace(variant.EditionRaw)) return variant.EditionRaw.Trim();
-        if (!string.IsNullOrWhiteSpace(variant.EditionKey))
-        {
-            return string.Join(" ", variant.EditionKey
-                .Split(['_', '-'], StringSplitOptions.RemoveEmptyEntries)
-                .Select(part => part.Equals("imax", StringComparison.OrdinalIgnoreCase)
-                    ? "IMAX"
-                    : char.ToUpperInvariant(part[0]) + part[1..]));
-        }
+        var name = SiloPlayer.Core.Services.EditionNames.Name(variant.EditionRaw, variant.EditionKey);
+        if (name.Length > 0) return name;
         return hasNamedEditions ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.versions.standardEdition") : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.versions.editionFallback");
     }
 

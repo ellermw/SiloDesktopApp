@@ -28,6 +28,8 @@ internal static class PlaybackQualityMenuModel
             rows.Add(new("room-version", PlaybackQualityMenuOptionKind.Information, "Shared version",
                 "The room controls the source version. Streaming quality is your own choice.", [], IsEnabled: false));
         else if (versions.Count > 1)
+        {
+            var hasEditions = HasEditions(versions);
             foreach (var version in versions)
             {
                 var playing = version.FileId == session.MediaFileId;
@@ -36,10 +38,10 @@ internal static class PlaybackQualityMenuModel
                 if (playing) badges.Add(AppStrings.Get("web.player.quality.versionPlaying", fallback: "Playing"));
                 if (requested) badges.Add(AppStrings.Get("web.player.quality.versionRequested", fallback: "Requested"));
                 rows.Add(new("file:" + version.FileId.ToString(CultureInfo.InvariantCulture),
-                    PlaybackQualityMenuOptionKind.Version,
-                    $"{version.Resolution} {version.CodecVideo?.ToUpperInvariant()}{(version.Hdr ? " HDR" : "")}".Trim(),
+                    PlaybackQualityMenuOptionKind.Version, SourceFileLabel(version, hasEditions),
                     "Source version", badges, playing, requested && switching, !switching, FileId: version.FileId));
             }
+        }
 
         // For protocol 3 the server ladder is authoritative, including an empty ladder.
         var qualities = session.ProtocolVersion >= 3
@@ -67,6 +69,28 @@ internal static class PlaybackQualityMenuModel
                 { Rate = quality.BitrateKbps is > 0 ? Bitrate(quality.BitrateKbps.Value) : "" });
         }
         return rows;
+    }
+
+    /// <summary>Whether any file of the list names an edition: then every row says which one it is.</summary>
+    internal static bool HasEditions(IEnumerable<FileVersion> versions) => versions.Any(file =>
+        !string.IsNullOrWhiteSpace(file.EditionRaw) || !string.IsNullOrWhiteSpace(file.EditionKey));
+
+    /// <summary>
+    /// What tells one file of the title from another, "Extended Cut · 1080p HEVC · Part 2", for the native menu
+    /// and the HUD's own list (WebUI <c>QualityMenu.tsx</c> <c>sourceFileLabel</c>).
+    /// </summary>
+    internal static string SourceFileLabel(FileVersion file, bool hasEditions)
+    {
+        var quality = string.Join(" ", new[] { file.Resolution?.Trim(), file.CodecVideo?.Trim().ToUpperInvariant(), file.Hdr ? "HDR" : null }
+            .Where(part => !string.IsNullOrEmpty(part)));
+        string? edition = null;
+        if (hasEditions)
+        {
+            var name = EditionNames.Name(file.EditionRaw, file.EditionKey);
+            if (name.Length == 0) name = AppStrings.Get("web.detail.versions.standardEdition", fallback: "Standard");
+            edition = EditionNames.Isolated(name, AppStrings.IsRightToLeft);
+        }
+        return IssueText.VersionChoiceLabel(edition, quality, file.FileId, file.PresentationPartIndex, file.PresentationPartTotal);
     }
 
     // Display only: numbers in the display culture with the catalog's units.

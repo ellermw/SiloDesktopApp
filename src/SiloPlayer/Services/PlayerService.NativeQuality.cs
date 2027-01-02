@@ -51,7 +51,7 @@ public partial class PlayerService
                     row.DisabledReason.Length > 0 ? row.DisabledReason : row.IsEnabled ? "" : "A playback change is already in progress.",
                     IsPending: row.IsPending)
                 {
-                    Trailing = row.Rate, SingleLine = !quality,
+                    Trailing = row.Rate, FullTitle = !quality,
                     Divider = first && rows.Count > 0 && !rows[^1].Note,
                     Section = !first ? "" : quality ? HudText("web.player.quality.streamingQuality", "Streaming quality")
                         : HudText("web.player.quality.sourceFile", "Source file"),

@@ -9969,19 +9969,30 @@ public partial class PlayerService : IDisposable
         }
     }
 
-    private void SendQualityInfoToOsc()
+    private void SendQualityInfoToOsc() => PublishOscQuality(labelsOnly: false);
+
+    private void PublishOscQuality(bool labelsOnly)
     {
         if (_mpv == null || _playbackManager?.WatchDetail == null || _playbackManager.CurrentSession == null) return;
 
         var wd = _playbackManager.WatchDetail;
         var session = _playbackManager.CurrentSession;
 
-        var versions = (_tvProgram != null ? Versions : wd.Versions ?? []).Select(v => new Dictionary<string, object?>
+        var files = _tvProgram != null ? Versions : wd.Versions ?? [];
+        var hasEditions = PlaybackQualityMenuModel.HasEditions(files);
+        var versions = files.Select(v => new Dictionary<string, object?>
         {
             ["file_id"] = v.FileId,
-            ["label"] = $"{v.Resolution} {v.CodecVideo.ToUpperInvariant()}{(v.Hdr ? " HDR" : "")}".Trim(),
+            ["label"] = PlaybackQualityMenuModel.SourceFileLabel(v, hasEditions),
             ["resolution"] = v.Resolution ?? ""
         }).ToArray();
+
+        // A locale change is not a switch acknowledgement or a new native menu scope.
+        if (labelsOnly)
+        {
+            _mpv.SendScriptMessage("osc-set-quality-info", JsonSerializer.Serialize(new { versions }), "labels");
+            return;
+        }
 
         var info = new Dictionary<string, object?>
         {
