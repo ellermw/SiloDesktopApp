@@ -1008,7 +1008,8 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("credits_end = MarkerTimingFor(\"credits\")?.End", service);
         Assert.Contains("InvokeSubscribersSafely(MarkersChanged", service);
         Assert.Contains("mp.register_script_message(\"osc-set-markers\"", osc);
-        Assert.Contains("if segment.kind == kind and a and b and b > a and pos >= a and pos < b then", osc);
+        Assert.Contains("if segment.kind == kind then", osc);
+        Assert.Contains("if a and b and b > a and pos >= a and pos < b then", osc);
     }
 
     [Fact]

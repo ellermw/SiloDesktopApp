@@ -152,11 +152,7 @@ public sealed partial class MpvOscRuntimeTests
     {
         var result = CaptureStats(1920, 1080, 1920, 1080, false, setup: $$"""
             osc_test_state.visible = false
-            {{scenario}}
-            mp.set_property('user-data/skip-test', 'passed')
-            """, rawAss: true, resultProperty: "user-data/skip-test", beforeScript: """
-            handlers, keys, sent = {}, {}, {}
-            clock, stopped, cache_paused = 100, false, false
+            local clock, stopped, cache_paused = 100, false, false
             mp.get_time = function() return clock end
             local native = mp.get_property_native
             mp.get_property_native = function(name, fallback)
@@ -164,6 +160,10 @@ public sealed partial class MpvOscRuntimeTests
                 if name == 'paused-for-cache' then return cache_paused end
                 return native(name, fallback)
             end
+            {{scenario}}
+            mp.set_property('user-data/skip-test', 'passed')
+            """, rawAss: true, resultProperty: "user-data/skip-test", beforeScript: """
+            handlers, keys, sent = {}, {}, {}
             local register = mp.register_script_message
             mp.register_script_message = function(name, fn) handlers[name] = fn; return register(name, fn) end
             local add = mp.add_forced_key_binding

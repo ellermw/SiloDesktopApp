@@ -533,7 +533,7 @@ local state = {
     skip_visible    = false,
     skip_label      = "",
     skip_target     = 0,
-    marker_prompts  = { offers = {}, resolved = {}, attempted = {}, seek_serial = 0 },
+    marker_prompts  = { duration = 10, pause_grace = 1.5, offers = {}, resolved = {}, attempted = {}, seek_serial = 0 },
     skip_overlay    = nil,
     skip_rect       = nil,
     skip_hovered    = false,
@@ -5584,16 +5584,13 @@ function state.holds_asked_line(first, last)
         or (hold.replay ~= nil and hold.replay >= first and hold.replay < last)
 end
 
-local SKIP_PROMPT_SECONDS = 10
-local SKIP_PAUSE_GRACE_SECONDS = 1.5
-
 -- The deadline is also the fill clock. A brief rebuffer keeps its original
 -- deadline. A sustained pause restores what was left at the pause edge.
 function state.update_skip_clock(prompt, now, playing, covered)
     if covered or not playing then
         if prompt.deadline then
             prompt.paused_at = prompt.paused_at or now
-            if covered or now - prompt.paused_at >= SKIP_PAUSE_GRACE_SECONDS then
+            if covered or now - prompt.paused_at >= state.marker_prompts.pause_grace then
                 prompt.remaining = math.max(0, prompt.deadline - prompt.paused_at)
                 prompt.deadline, prompt.paused_at = nil, nil
             end
@@ -5601,7 +5598,7 @@ function state.update_skip_clock(prompt, now, playing, covered)
         -- While the pause is settling the fill may run, but expiry waits.
         return prompt.deadline and math.max(0, prompt.deadline - now) or prompt.remaining
     end
-    if prompt.paused_at and now - prompt.paused_at >= SKIP_PAUSE_GRACE_SECONDS then
+    if prompt.paused_at and now - prompt.paused_at >= state.marker_prompts.pause_grace then
         prompt.remaining = math.max(0, prompt.deadline - prompt.paused_at)
         prompt.deadline = nil
     end
@@ -5618,7 +5615,7 @@ function state.show_skip_offer(prompt, remaining)
     state.skip_offer = prompt
     state.skip_visible = prompt ~= nil
     state.skip_timed = prompt ~= nil and prompt.remaining > 0
-    state.skip_progress = state.skip_timed and (1 - remaining / SKIP_PROMPT_SECONDS) or nil
+    state.skip_progress = state.skip_timed and (1 - remaining / state.marker_prompts.duration) or nil
     if prompt then state.skip_label, state.skip_target = prompt.label, prompt.target end
     local r = state.skip_rect
     if previous ~= prompt or was_timed ~= state.skip_timed
@@ -5639,7 +5636,8 @@ function state.request_marker_skip(prompt, automatic)
     local pending = prompts.pending
     if pending and pending.prompt == prompt then return end
     local at = mp.get_time()
-    prompts.pending = { prompt = prompt, automatic = automatic, at = at, origin = state.time_pos,
+    local target = state.duration > 0 and math.min(state.duration, prompt.target) or prompt.target
+    prompts.pending = { prompt = prompt, target = target, automatic = automatic, at = at, origin = state.time_pos,
         last_position = state.time_pos, last_at = at, seek_serial = prompts.seek_serial }
     local intent = prompt.label == "Skip Intro" and "skip_intro" or prompt.kind == "recap" and "skip_recap" or nil
     seek_and_resume(prompt.target, "absolute+keyframes", automatic, intent)
@@ -5655,19 +5653,19 @@ function state.settle_marker_skip(pos, now)
     -- on its own. Look for a seek or a discontinuity (e.g. a transport replan)
     -- and for movement toward the requested landing.
     local jumped = math.abs(pos - pending.last_position) > (now - pending.last_at) * speed + 0.25
-    local moved = (pos - pending.origin) * (prompt.target > pending.origin and 1 or -1)
+    local moved = (pos - pending.origin) * (pending.target > pending.origin and 1 or -1)
     if (jumped or prompts.seek_serial ~= pending.seek_serial) and moved > 0
-        and math.abs(pos - prompt.target) < math.min(3, math.abs(prompt.target - pending.origin) / 2) then
+        and math.abs(pos - pending.target) < math.min(3, math.abs(pending.target - pending.origin) / 2) then
         prompts.resolved[prompt.key] = true
         if prompt == prompts.undo then
             prompts.undo = nil
         elseif pending.automatic and prompt.kind == "intro" then
             prompts.undo = { kind = "intro", key = prompt.key, label = "Watch Intro",
-                target = prompt.first, remaining = SKIP_PROMPT_SECONDS }
+                target = prompt.first, remaining = state.marker_prompts.duration }
         end
         prompts.pending = nil
     elseif now - pending.at >= 5 or (prompt.first and jumped
-        and (pos < prompt.first or pos > prompt.target + 3)) then
+        and (pos < prompt.first or pos > pending.target + 3)) then
         prompts.pending = nil
     else
         pending.last_position, pending.last_at = pos, now
@@ -5679,7 +5677,7 @@ function state.marker_offer(kind, first, last, label)
     local prompt = prompts.offers[kind]
     if prompt and prompt.first == first and prompt.target == last then return prompt end
     local key = table.concat({state.marker_content_id or "", state.marker_file_id or "", kind, first, last}, ":")
-    return { kind = kind, key = key, first = first, target = last, label = label, remaining = SKIP_PROMPT_SECONDS }
+    return { kind = kind, key = key, first = first, target = last, label = label, remaining = state.marker_prompts.duration }
 end
 
 function state.visible_marker_offer(prompt, now, playing, covered)
@@ -5706,7 +5704,7 @@ check_skip_markers = function()
                 if segment.kind == kind then
                     local a, b = tonumber(segment.start_seconds), tonumber(segment.end_seconds)
                     first, last = 0, 0
-                    if a and b and pos >= a and pos < b then first, last = a, b; break end
+                    if a and b and b > a and pos >= a and pos < b then first, last = a, b; break end
                 end
             end
             if first then state[kind .. "_start"], state[kind .. "_end"] = first, last end
@@ -6821,7 +6819,7 @@ local function activate_transport_control(name, keyboard)
 end
 
 function state.activate_timed_skip()
-    if not state.skip_timed or state.osc_disabled or state.post_roll_active or state.live_tv.on
+    if not state.skip_visible or not state.skip_timed or state.osc_disabled or state.post_roll_active or state.live_tv.on
         or state.live_tv.list_open() or state.party_countdown or state.playback_failure_visible
         or state.native_menu_request or native_dialog_active() or current_keyboard_menu()
         or state.compact_menu_visible or state.stats_visible or state.watch_party_end_confirm
@@ -7528,6 +7526,10 @@ local function observe_properties()
     mp.observe_property("time-pos", "number", function(_, val)
         state.raw_time_pos = val or 0
         update_media_timeline()
+        -- A credits seek can land after Next Up has covered the OSC and stopped its ticks.
+        if val and state.post_roll_active and state.marker_prompts.pending then
+            state.settle_marker_skip(state.time_pos, mp.get_time())
+        end
     end)
 
     mp.observe_property("duration", "number", function(_, val)
@@ -8702,7 +8704,7 @@ local function setup_key_bindings()
         -- The list has the keys while it is open; one that comes here all the same closes it, not the player.
         if state.live_tv.list_open() then return mp.commandv("script-message", "silo-live-list", "close") end
         if not close_keyboard_surface() then
-            local prompt = state.skip_offer
+            local prompt = state.skip_visible and state.skip_offer
             if prompt then
                 if state.skip_timed then
                     state.marker_prompts.resolved[prompt.key] = true

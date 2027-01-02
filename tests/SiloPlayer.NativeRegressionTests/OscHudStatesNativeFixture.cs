@@ -409,7 +409,7 @@ internal static partial class OscHudStatesNativeFixture
                 try { receiver.TrySetResult(JsonSerializer.Deserialize<Probe>(message[2], new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!); }
                 catch (Exception error) { receiver.TrySetException(error); }
             }
-            else if (message[0] is "silo-exit" or "silo-minimize" or "silo-pause-toggle") intents.Enqueue(message[0]);
+            else if (message[0] is "silo-exit" or "silo-minimize" or "silo-pause-toggle" or "silo-seek-absolute") intents.Enqueue(message[0]);
         };
         var script = Path.Combine(Program.AppDirectory, "libs", "mpv", "scripts", "silo-osc.lua");
         var diagnostic = Path.Combine(Program.ResultDirectory, runPrefix + "hud-render-observer.lua");
@@ -467,9 +467,16 @@ internal static partial class OscHudStatesNativeFixture
                 await Capture($"{width}-recap-timed.png");
 
                 player.SendScriptMessage("osc-set-next-episode", "true");
-                player.SendScriptMessage("osc-set-markers", """{"content_id":"credits-fixture","credits_start":5,"credits_end":30}""");
+                player.SendScriptMessage("osc-set-markers", """{"content_id":"credits-fixture","credits_start":5,"credits_end":26}""");
                 await WaitForSkip(p => p is { Skip: true, Timed: true, Label: "Skip Credits", NextAvailable: true } && p.Progress >= .12);
                 await Capture($"{width}-credits-next-episode-timed.png");
+                var seeks = intents.Count(value => value == "silo-seek-absolute");
+                SendMessageW(video.Hwnd, 0x0100 /* WM_KEYDOWN */, new IntPtr(0x0D /* VK_RETURN */), IntPtr.Zero);
+                await Until(() => intents.Count(value => value == "silo-seek-absolute") == seeks + 1);
+                player.Seek(26);
+                await WaitForSkip(p => player.Position >= 26 && !p.Skip);
+                player.Seek(15);
+                await WaitForSkip(p => Math.Abs(player.Position - 15) < .3 && !p.Skip);
                 Program.Log($"PASS: {width}px timed recap fill, timed credits with a next episode, and untimed intro with controls shown and stable bounds.");
             }
             return;
