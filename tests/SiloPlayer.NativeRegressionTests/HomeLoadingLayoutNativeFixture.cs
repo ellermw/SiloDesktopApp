@@ -20,7 +20,8 @@ using SiloPlayer.Views;
 /// Home while it loads (official #6555) and the Featured heading (#6545), with synthetic data at 1440 and 480 wide:
 /// a loading row is as high as the row that replaces it, the banner placeholder appears only for a profile whose Home
 /// had one, rows stay where they are when they load, and an episode slide is headed by its series with its own title
-/// beneath. Selector: home-loading-layout.
+/// beneath. A Home or library row the server may title after its items shows a heading placeholder until they arrive,
+/// and its header keeps its bounds (official #6547). Selector: home-loading-layout.
 /// </summary>
 internal static class HomeLoadingLayoutNativeFixture
 {
@@ -33,6 +34,10 @@ internal static class HomeLoadingLayoutNativeFixture
             await RowHeightsAsync(parent, width, failures);
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
         Program.Log("PASS: HOME_LOADING_ROWS every loading row is as high as the row that replaces it.");
+        foreach (var width in new[] { 1440d, 480d })
+            await HeadingsAsync(parent, width, failures);
+        if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
+        Program.Log("PASS: HOME_ROW_HEADINGS a retitled row's heading waits for its items and no header changes bounds.");
     }
 
     internal static async Task RunPageAsync(Window window, StackPanel parent)
@@ -63,6 +68,154 @@ internal static class HomeLoadingLayoutNativeFixture
         }
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
         Program.Log("PASS: HOME_LOADING_PAGE banner record, top padding, rows in place and the series heading.");
+    }
+
+    // ----- Headings -------------------------------------------------------------------------------------------------------
+
+    private static async Task HeadingsAsync(StackPanel parent, double width, List<string> failures)
+    {
+        var column = new StackPanel { Width = width, Background = Brush("AppBackgroundBrush") };
+        var cases = new (string Type, string Loading, string Loaded, bool Library)[]
+        {
+            ("because_you_watched", "Because You Watched", "Because You Watched Dune", false),
+            ("recently_added", "Recently Added Movies", "Recently Added Movies", false),
+            ("recommended_for_you", "Recommended for You", "Popular on This Server", true),
+            ("recently_added", "Recently Added TV", "Recently Added TV", true),
+        };
+        var rows = new List<SectionRow>();
+        var bars = new Dictionary<int, Windows.Foundation.Rect>();
+        HomeSectionWithItems Section(int index, bool loaded) => new()
+        {
+            Id = "heading-" + index, SectionType = cases[index].Type, Title = loaded ? cases[index].Loaded : cases[index].Loading,
+            LoadCompleted = loaded, Items = loaded ? new([Item("movie", "A film for heading " + index)]) : new(),
+        };
+        for (var index = 0; index < cases.Length; index++)
+        {
+            // As the pages make them: the library or Home mark first, then the row's content, then where its heading leads.
+            var row = cases[index].Library ? new SectionRow { Width = width, LibraryId = 7 } : new SectionRow { Width = width };
+            if (!cases[index].Library) typeof(SectionRow).GetProperty("IsHomeRow", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(row, true);
+            row.Section = Section(index, loaded: false);
+            row.UseSectionBrowseLinks = true;
+            row.OnViewAll = () => { };
+            rows.Add(row); column.Children.Add(row);
+        }
+        var scroller = new ScrollViewer { Content = column, Height = 900, Width = width };
+        parent.Children.Add(scroller);
+        try
+        {
+            await Settle(column);
+            var loadingBounds = rows.Select(HeaderBounds).ToArray();
+            for (var index = 0; index < cases.Length; index++)
+            {
+                var (type, title, loaded, library) = cases[index];
+                var row = rows[index];
+                var name = $"{width}: the loading {(library ? "library" : "Home")} row '{title}'";
+                var placeholder = (FrameworkElement)row.FindName("HeadingPlaceholder");
+                if (title != loaded)
+                {
+                    var bar = bars[index] = Bounds((FrameworkElement)row.FindName("HeadingPlaceholderBar"), row);
+                    if (placeholder.Visibility != Visibility.Visible || Math.Abs(bar.Width - 192) > .6 || Math.Abs(bar.Height - 28) > .6)
+                        failures.Add($"{name} must show a 192 by 28 heading placeholder, not {placeholder.Visibility} {bar.Width:F1} by {bar.Height:F1}.");
+                    foreach (var part in new[] { "SectionTitle", "TitleLinkBtn", "ExploreAllBtn", "PinSectionBtn" })
+                        if (Shows(row, part)) failures.Add($"{name} must not show {part}.");
+                    if (Microsoft.UI.Xaml.Input.FocusManager.FindFirstFocusableElement((FrameworkElement)row.FindName("SectionHeader")) is { } focusable)
+                        failures.Add($"{name} can focus {focusable.GetType().Name} in its header.");
+                    if (Announced(row).FirstOrDefault(said => said.Contains(title, StringComparison.Ordinal)) is { } spoken)
+                        failures.Add($"{name} still says '{spoken}' to a screen reader.");
+                }
+                else
+                {
+                    if (placeholder.Visibility == Visibility.Visible) failures.Add($"{name} must keep its title, not show a placeholder.");
+                    CheckTitled(row, name, title, library);
+                }
+            }
+            await MediaParityNativeFixture.CaptureAsync(column, $"home-row-headings-loading-{width:0}.png");
+
+            // The same row control takes the read: on Home as a new section, on a library page after letting go of the old one.
+            for (var index = 0; index < cases.Length; index++)
+            {
+                if (cases[index].Library) rows[index].Section = null;
+                rows[index].Section = Section(index, loaded: true);
+            }
+            await Settle(column);
+            for (var index = 0; index < cases.Length; index++)
+            {
+                var (_, _, loaded, library) = cases[index];
+                var row = rows[index];
+                var name = $"{width}: the loaded {(library ? "library" : "Home")} row '{loaded}'";
+                if (((FrameworkElement)row.FindName("HeadingPlaceholder")).Visibility == Visibility.Visible) failures.Add($"{name} kept its heading placeholder.");
+                CheckTitled(row, name, loaded, library);
+                if (bars.TryGetValue(index, out var placed))
+                {
+                    var heading = Bounds((FrameworkElement)row.FindName("TitleLinkTitle"), row);
+                    if (Math.Abs(placed.X - heading.X) > .6 || Math.Abs(placed.Y - heading.Y) > .6 || Math.Abs(placed.Height - heading.Height) > .6)
+                        failures.Add($"{name} heading {heading} is not where its placeholder {placed} was.");
+                }
+                var before = loadingBounds[index];
+                var after = HeaderBounds(row);
+                if (Math.Abs(before.X - after.X) > .6 || Math.Abs(before.Y - after.Y) > .6 || Math.Abs(before.Width - after.Width) > .6 || Math.Abs(before.Height - after.Height) > .6)
+                    failures.Add($"{name} header moved from {before} to {after}.");
+                Program.Log($"Home row heading {width} '{loaded}': loading {before}, loaded {after}.");
+            }
+            await MediaParityNativeFixture.CaptureAsync(column, $"home-row-headings-loaded-{width:0}.png");
+        }
+        finally { parent.Children.Remove(scroller); }
+
+        void CheckTitled(SectionRow row, string name, string title, bool library)
+        {
+            if (!Shows(row, "TitleLinkBtn") || ((TextBlock)row.FindName("TitleLinkTitle")).Text != title)
+                failures.Add($"{name} must show its title as a link.");
+            if (!Shows(row, "ExploreAllBtn")) failures.Add($"{name} must offer Explore all.");
+            if (Shows(row, "PinSectionBtn") != library) failures.Add($"{name} {(library ? "must" : "must not")} have a pin.");
+        }
+    }
+
+    private static bool Shows(SectionRow row, string name) => ((FrameworkElement)row.FindName(name)).Visibility == Visibility.Visible;
+
+    private static Windows.Foundation.Rect HeaderBounds(SectionRow row) => Bounds((FrameworkElement)row.FindName("SectionHeader"), row);
+
+    private static Windows.Foundation.Rect Bounds(FrameworkElement element, UIElement relative)
+    {
+        var origin = element.TransformToVisual(relative).TransformPoint(default);
+        return new(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
+    }
+
+    // What a screen reader can meet under an element: names, descriptions and text of everything shown.
+    private static IEnumerable<string> Announced(DependencyObject element)
+    {
+        if (element is UIElement { Visibility: Visibility.Collapsed }) yield break;
+        if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetAccessibilityView(element) != Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw)
+        {
+            yield return Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(element);
+            yield return Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(element);
+            if (element is TextBlock text) yield return text.Text;
+        }
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+            foreach (var said in Announced(VisualTreeHelper.GetChild(element, i))) yield return said;
+    }
+
+    // The placeholder's line grows with the profile's text size as the heading does. The loaded title is short: one that wraps is a line higher.
+    private static async Task HeadingTextSizeAsync(Grid root, double factor, List<string> failures)
+    {
+        var loading = HomeRow(root.ActualWidth, new() { Id = "size-loading", Title = "Seasonal Picks", SectionType = "seasonal_themed" });
+        var loaded = HomeRow(root.ActualWidth, new() { Id = "size-loaded", Title = "Spooky Season", SectionType = "seasonal_themed",
+            LoadCompleted = true, Items = new([Item("movie", "A film at a larger text size")]) });
+        var column = new StackPanel();
+        foreach (var row in new[] { loading, loaded })
+        {
+            row.UseSectionBrowseLinks = true;
+            row.OnViewAll = () => { };
+            column.Children.Add(row);
+        }
+        root.Children.Clear();
+        root.Children.Add(column);
+        await Settle(root);
+        var before = HeaderBounds(loading);
+        var after = HeaderBounds(loaded);
+        var bar = ((FrameworkElement)loading.FindName("HeadingPlaceholderBar")).ActualHeight;
+        if (Math.Abs(bar - 28 * factor) > 1 || Math.Abs(before.Height - after.Height) > .6)
+            failures.Add($"Extra Large text: the placeholder is {bar:F1} high, not {28 * factor:F1}; the loading header {before.Height:F1}, the loaded one {after.Height:F1}.");
+        Program.Log($"Row heading at Extra Large: loading {before.Height:F1}, loaded {after.Height:F1}.");
     }
 
     // ----- Text size ------------------------------------------------------------------------------------------------------
@@ -119,6 +272,7 @@ internal static class HomeLoadingLayoutNativeFixture
             await ResizeClientAsync(window, root, 480, 900);
             Check("after a resize", root.ActualWidth);
             await MediaParityNativeFixture.CaptureAsync(root, "home-hero-x-large-480.png");
+            await HeadingTextSizeAsync(root, factor, failures);
         }
         finally
         {
@@ -168,6 +322,13 @@ internal static class HomeLoadingLayoutNativeFixture
         var collections = HomeRow(width, new() { Id = "loading-collections", Title = "Collections", SectionType = "collection_posters" });
         var collected = HomeRow(width, new() { Id = "loaded-collections", Title = "Collections", SectionType = "collection_posters", LoadCompleted = true,
             Collections = [new() { Id = "one", Title = "Space films", ItemCount = 12 }, new() { Id = "two", Title = "Heist films", ItemCount = 4 }] });
+        foreach (var row in new[] { collections, collected })
+        {
+            row.UseSectionBrowseLinks = true;
+            row.OnViewAll = () => { };
+            if (!Shows(row, "SectionTitle") || Shows(row, "TitleLinkBtn") || Shows(row, "ExploreAllBtn"))
+                failures.Add($"{width}: '{row.Section!.Id}' must show a plain collection heading without browse links.");
+        }
         pairs.Add(("Collections", collections, collected));
         column.Children.Add(collections); column.Children.Add(collected);
 

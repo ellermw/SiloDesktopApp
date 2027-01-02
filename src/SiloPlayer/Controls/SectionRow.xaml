@@ -62,6 +62,22 @@
             <!-- A heading too long for its column wraps, and a word too long for it breaks (official #5229 wrap-anywhere), so it never
                  runs under Explore all. The pin follows the heading, on the next line when it does not fit. -->
             <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="0" VerticalAlignment="Center">
+                <!-- A loading row the server may title after its items: a bar one heading line high until they arrive (official #6547). -->
+                <Grid x:Name="HeadingPlaceholder" Width="192" Visibility="Collapsed">
+                    <Grid VerticalAlignment="Center">
+                        <!-- Unseen and unread: it gives the bar the heading's line at every text size. -->
+                        <TextBlock
+                            x:Name="HeadingPlaceholderLine"
+                            Text="&#160;"
+                            Opacity="0"
+                            IsHitTestVisible="False"
+                            FontSize="20"
+                            LineHeight="28" LineStackingStrategy="BlockLineHeight"
+                            FontWeight="SemiBold"
+                            AutomationProperties.AccessibilityView="Raw" />
+                        <controls:SkeletonText x:Name="HeadingPlaceholderBar" Height="Auto" />
+                    </Grid>
+                </Grid>
                 <TextBlock
                     x:Name="SectionTitle"
                     TextWrapping="Wrap"
@@ -72,6 +88,7 @@
                     VerticalAlignment="Center" />
                 <Button
                     x:Name="TitleLinkBtn"
+                    MinHeight="36"
                     Background="Transparent"
                     BorderThickness="0"
                     Padding="0"
@@ -108,6 +125,7 @@
             </controls:WrapPanel>
                 <Button
                     x:Name="ExploreAllBtn"
+                MinHeight="36"
                 Grid.Column="1"
                 Margin="16,0,0,0"
                 HorizontalAlignment="Right"

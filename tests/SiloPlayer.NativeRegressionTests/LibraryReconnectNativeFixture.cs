@@ -216,6 +216,33 @@ internal static class LibraryReconnectNativeFixture
                 "only the failed section shows its failed state, without its old cards");
             Program.Log("PASS: a single failed section during Recommended reconnect confirmation keeps the other confirmed rows and hero.");
 
+            var retryRow = sections.Children.OfType<SectionRow>().Single(row => row.Section?.Id == "row");
+            bool Shows(string name) => ((FrameworkElement)retryRow.FindName(name)).Visibility == Visibility.Visible;
+            foreach (var failure in new[] { "row", "none" })
+            {
+                wire.RecommendedFailure = failure;
+                var gate = wire.RecommendedRowGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                try
+                {
+                    retryRow.OnRetry!(retryRow.Section!);
+                    // Another section publishing during the request must not bring the old failure back.
+                    typeof(LibraryPage).GetMethod("ApplyRecommendedProjection", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, [41]);
+                    page.UpdateLayout();
+                    Check(retryRow.Section is { LoadFailed: false, LoadCompleted: false } && retryRow.Visibility == Visibility.Visible &&
+                        Shows("SkeletonPanel") && Shows("HeadingPlaceholder") && !Shows("ErrorPanel") && !Shows("TitleLinkBtn"),
+                        "a pending library retry keeps the row, skeleton cards and loading heading visible");
+                }
+                finally { wire.RecommendedRowGate = null; gate.TrySetResult(); }
+                await Until(() => retryRow.Section is { LoadCompleted: true });
+                if (failure == "row")
+                    Check(retryRow.Section!.LoadFailed && Shows("ErrorPanel") && !Shows("HeadingPlaceholder"), "a failed retry offers Retry again");
+                else
+                    Check(retryRow.Section is { LoadFailed: false, Items.Count: 1 } && Shows("CardsScrollViewer") &&
+                        !Shows("SkeletonPanel") && !Shows("HeadingPlaceholder") && Shows("TitleLinkBtn") &&
+                        ((TextBlock)retryRow.FindName("TitleLinkTitle")).Text == "Popular on This Server",
+                        "a successful retry replaces the skeleton and heading with the returned cards and title");
+            }
+
             // A later successful refresh of a hero-less layout clears an earlier layout failure.
             wire.RecommendedFailure = "layout";
             await (Task)typeof(LibraryPage).GetMethod("LoadRecommendationsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, null)!;
@@ -432,6 +459,7 @@ internal static class LibraryReconnectNativeFixture
         internal TaskCompletionSource? WindowGate;
         internal int RecommendedLayoutReads;
         internal TaskCompletionSource? RecommendedLayoutGate;
+        internal TaskCompletionSource? RecommendedRowGate;
         internal TaskCompletionSource RecommendedLayoutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private string Id(int index) => Inserted < 0 || index < Inserted ? "item-" + index : index == Inserted ? "inserted" : "item-" + (index - 1);
         private int Total => BaseTotal + (Inserted < 0 ? 0 : 1);
@@ -474,19 +502,22 @@ internal static class LibraryReconnectNativeFixture
                 if (RecommendedFailure == "layout") return Reply(new { detail = "Synthetic layout failure" }, HttpStatusCode.ServiceUnavailable);
                 var layoutSections = new[] {
                     new { id = "hero", section_type = "recently_added", title = "Featured", featured = true, item_limit = 1 },
-                    new { id = "row", section_type = "recently_added", title = "Titles", featured = false, item_limit = 1 },
+                    new { id = "row", section_type = "recommended_for_you", title = "Recommended for You", featured = false, item_limit = 1 },
                 };
                 return ReplyRecommendedLayoutAsync(new { sections = RecommendedNoHero ? layoutSections[1..] : layoutSections }, ct);
             }
             if (path.Contains("/sections/", StringComparison.Ordinal) && path.EndsWith("/items") && RecommendedEnabled)
             {
-                if (RecommendedFailure == "section" || (RecommendedFailure == "row" && !path.Contains("/hero/", StringComparison.Ordinal)))
-                    return Reply(new { detail = "Synthetic section failure" }, HttpStatusCode.ServiceUnavailable);
+                var id = path.Contains("/hero/", StringComparison.Ordinal) ? "hero" : "row";
+                var gate = id == "row" ? RecommendedRowGate : null;
+                if (RecommendedFailure == "section" || (RecommendedFailure == "row" && id == "row"))
+                    return Reply(new { detail = "Synthetic section failure" }, HttpStatusCode.ServiceUnavailable, gate, ct);
                 if (RecommendedFailure == "null")
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("null", System.Text.Encoding.UTF8, "application/json") });
-                var id = path.Contains("/hero/", StringComparison.Ordinal) ? "hero" : "row";
-                return Reply(new { id, section_type = "recently_added", title = "Fixture " + id, item_limit = 1,
-                    items = RecommendedRevoked ? Array.Empty<object>() : new object[] { new { content_id = id + "-title", title = "Previously authorized", type = "movie" } } });
+                return Reply(new { id, section_type = id == "row" ? "recommended_for_you" : "recently_added",
+                    title = id == "row" ? "Popular on This Server" : "Fixture hero", item_limit = 1,
+                    items = RecommendedRevoked ? Array.Empty<object>() : new object[] { new { content_id = id + "-title", title = "Previously authorized", type = "movie" } } },
+                    gate: gate, ct: ct);
             }
             if (path.EndsWith("/layout") || path.EndsWith("/sections")) return Reply(new { sections = Array.Empty<object>() });
             if (path.EndsWith("/filters")) return Reply(new { genres = Array.Empty<string>() });
