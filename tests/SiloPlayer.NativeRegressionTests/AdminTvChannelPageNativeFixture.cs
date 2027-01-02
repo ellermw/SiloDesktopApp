@@ -637,6 +637,8 @@ internal static partial class AdminTvChannelPageNativeFixture
                     var badges = Blocks(memberships).Where(text => text.Text.StartsWith("Guide filter") || text.Text.StartsWith("Synced from")).ToArray();
                     Check(badges.Any(text => text.Text == "Guide filter shown by default") && badges.Any(text => text.Text == "Guide filter for granted profiles only") && badges.All(text => !text.IsTextTrimmed),
                         width + ": the badges say what the guide filter does, in full");
+                    var cut = Blocks(memberships).Where(text => text.IsTextTrimmed).Select(text => text.Text).ToArray();
+                    Check(cut.Length == 0, width + ": nothing beside a badge is cut short " + string.Join(", ", cut));
                     await CaptureAsync(memberships, $"channel-page-memberships-{width}.png");
                 }
                 await SizeAsync(1440);
