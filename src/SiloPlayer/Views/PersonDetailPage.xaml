@@ -45,6 +45,46 @@
             <Setter Property="MinHeight" Value="0" />
             <Setter Property="MinWidth" Value="0" />
         </Style>
+
+        <!-- The "In library / Not in library" pair: a muted label that fills when it is the shown view. -->
+        <Style x:Key="FilmographyViewButtonStyle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{StaticResource SecondaryTextBrush}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12,4" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="UseSystemFocusVisuals" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}" Padding="12,0">
+                            <ContentPresenter x:Name="Label" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                              FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters><Setter Target="Label.Foreground" Value="{StaticResource PrimaryTextBrush}" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters><Setter Target="Label.Foreground" Value="{StaticResource PrimaryTextBrush}" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Checked" />
+                                    <VisualState x:Name="CheckedPointerOver" />
+                                    <VisualState x:Name="CheckedPressed" />
+                                    <VisualState x:Name="Disabled" />
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Page.Resources>
 
     <Grid x:Name="PersonRoot">
@@ -199,30 +239,32 @@
                 <!-- Filmography section -->
                 <StackPanel Spacing="24">
 
-                    <!-- Title + filter tabs + count -->
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                    <!-- Title, the view switch and the filter tabs -->
+                    <controls:SplitHeaderPanel x:Name="FilmographyHeader">
 
                         <TextBlock
-                            Grid.Column="0"
+                            x:Name="FilmographyTitle"
                             Text="Filmography"
                             FontSize="20" CharacterSpacing="-25" LineHeight="28" LineStackingStrategy="BlockLineHeight"
                             FontWeight="SemiBold"
                             Foreground="{StaticResource PrimaryTextBrush}"
-                            VerticalAlignment="Center"  loc:Localized.Text="web.person.filmography"/>
+                            loc:Localized.Text="web.person.filmography"/>
+
+                        <!-- Offered only where this viewer can use requests; its place is kept while that is being read. -->
+                        <Border x:Name="FilmographyViewSwitch" Visibility="Collapsed" Height="30" Padding="2" CornerRadius="10" BorderThickness="1"
+                                AutomationProperties.Name="Filmography" loc:Localized.Name="web.person.filmography">
+                            <StackPanel Orientation="Horizontal">
+                                <ToggleButton x:Name="LibraryViewButton" Content="In library" Style="{StaticResource FilmographyViewButtonStyle}"
+                                              Click="FilmographyView_Click" loc:Localized.Content="web.person.viewInLibrary" />
+                                <ToggleButton x:Name="MissingViewButton" Content="Not in library" Style="{StaticResource FilmographyViewButtonStyle}"
+                                              Click="FilmographyView_Click" loc:Localized.Content="web.person.viewMissing" />
+                            </StackPanel>
+                        </Border>
 
                         <!-- Filter tabs align to the right edge in the WebUI. -->
                         <StackPanel
-                            Grid.Column="3"
                             Orientation="Horizontal"
-                            Spacing="6"
-                            Margin="16,0,0,0"
-                            VerticalAlignment="Center">
+                            Spacing="6">
                             <Button
                                 x:Name="FilterAllButton"
                                 Content="All"
@@ -243,7 +285,9 @@
                                 Tag="series"  loc:Localized.Content="web.catalog.mediaType.series"/>
                         </StackPanel>
 
-                    </Grid>
+                    </controls:SplitHeaderPanel>
+
+                    <StackPanel x:Name="LibraryFilmography" Spacing="24">
 
                     <!-- The pinned later-page notice rests here (its Border is over the scroller, below). -->
                     <Border x:Name="FilmographyNoticeSpace" Height="56" Visibility="Collapsed" />
@@ -295,6 +339,38 @@
                                    FontSize="13"
                                    Foreground="{StaticResource SecondaryTextBrush}"
                                    VerticalAlignment="Center" loc:Localized.Text="web.home.tasteSeed.loadingMore" />
+                    </StackPanel>
+                    </StackPanel>
+
+                    <!-- Titles outside the library, on the same poster grid -->
+                    <StackPanel x:Name="MissingFilmography" Spacing="16" Visibility="Collapsed">
+                        <ItemsRepeater x:Name="MissingRepeater" ElementPrepared="MissingRepeater_ElementPrepared" ElementClearing="MissingRepeater_ElementClearing">
+                            <ItemsRepeater.Layout>
+                                <UniformGridLayout x:Name="MissingGridLayout" MinColumnSpacing="12" MinRowSpacing="12" ItemsStretch="None" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate><DataTemplate><ContentControl IsTabStop="False" /></DataTemplate></ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+
+                        <TextBlock x:Name="MissingEmptyText" Margin="0,64" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight"
+                                   Foreground="{StaticResource SecondaryTextBrush}" TextAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed" />
+
+                        <StackPanel x:Name="MissingFailedPanel" Margin="0,64" Spacing="12" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive">
+                            <TextBlock Text="Can't load the titles outside the library." FontSize="16" FontWeight="Medium" LineHeight="24" LineStackingStrategy="BlockLineHeight"
+                                       Foreground="{StaticResource PrimaryTextBrush}" TextAlignment="Center" TextWrapping="Wrap" loc:Localized.Text="web.person.missingLoadFailed" />
+                            <Button x:Name="MissingRetryButton" Style="{StaticResource OutlineButtonStyle}" Height="32" MinHeight="0" FontSize="14" Padding="12,0" HorizontalAlignment="Center" Click="RetryMissing_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Data="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5" Stroke="{StaticResource PrimaryTextBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" /></Canvas></Viewbox>
+                                    <TextBlock Text="Retry" FontSize="14" VerticalAlignment="Center" loc:Localized.Text="common.retry" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel x:Name="MissingMorePanel" Margin="0,24" Spacing="12" Visibility="Collapsed">
+                            <TextBlock Text="Couldn’t load more titles." FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource SecondaryTextBrush}"
+                                       TextAlignment="Center" TextWrapping="Wrap" loc:Localized.Text="web.requests.results.loadMoreFailed" />
+                            <Button x:Name="MissingMoreRetryButton" Content="Try again" Style="{StaticResource OutlineButtonStyle}" Height="32" MinHeight="0" FontSize="14" Padding="12,0"
+                                    HorizontalAlignment="Center" Click="RetryMissing_Click" loc:Localized.Content="common.tryAgain" />
+                        </StackPanel>
                     </StackPanel>
                 </StackPanel>
             </StackPanel>
