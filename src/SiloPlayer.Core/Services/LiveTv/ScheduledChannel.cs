@@ -158,10 +158,10 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     public static bool IsEarlyEnd(double position, double duration) => duration > 0 && position < duration - EarlyEndSeconds;
 
     /// <summary>The player came to the end of a try's stream.</summary>
-    public void End(long attempt, ProgramPicture at)
+    public void End(long attempt, ProgramPicture at, bool mediaEndConfirmed = false)
     {
         if (!Running || attempt != _attempt || OnAir is not { } onAir) return;
-        if (IsEarlyEnd(at.Position, at.Duration)) Fail(attempt, ProgramFailure.Passing);
+        if (!mediaEndConfirmed && IsEarlyEnd(at.Position, at.Duration)) Fail(attempt, ProgramFailure.Passing);
         else ended(onAir.PlayKey);
     }
 

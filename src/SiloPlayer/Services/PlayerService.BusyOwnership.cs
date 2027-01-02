@@ -290,8 +290,12 @@ public partial class PlayerService
             _nativeOutputOwner is { FileLoaded: true, EpisodeEndConsumed: false } output &&
             _mpv is { } mpv && output.SessionCurrent() && ReferenceEquals(output, _nativeOutputOwner) &&
             output.FileGeneration == Volatile.Read(ref _playbackFileGeneration) && mpv.IsCurrentInput(output.Url) &&
-            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration))
-            ProcessMpvEndSignal(end.Trigger, end);
+            mpv.GetPropertyFlag("eof-reached"))
+        {
+            var position = CurrentMediaPosition;
+            if (PlaybackTimeline.IsAtMediaEnd(position, CurrentMediaDuration) || HasConfirmedHlsMediaEnd(position))
+                ProcessMpvEndSignal(end.Trigger, end);
+        }
     }
 
     private bool BusyPlaybackMatches(PlaybackBusyOwner owner) => !_closing &&

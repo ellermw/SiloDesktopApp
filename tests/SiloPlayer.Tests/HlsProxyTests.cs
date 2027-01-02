@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
@@ -8,6 +9,58 @@ namespace SiloPlayer.Tests;
 
 public sealed class HlsProxyTests
 {
+    [Theory]
+    [InlineData("2", true, true)]
+    [InlineData(null, true, false)]
+    [InlineData("3", true, false)]
+    [InlineData("-1", true, false)]
+    [InlineData("2, 1", true, false)]
+    [InlineData("2", false, false)]
+    public async Task PastEndProofRequiresPlaybackToReachTheLastDeliveredSegment(
+        string? lastSegmentHeader, bool vod, bool confirmed)
+    {
+        var handler = new RecordingHandler(uri =>
+        {
+            if (uri.AbsolutePath.EndsWith(".m3u8", StringComparison.Ordinal))
+                return Playlist("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n" +
+                    (vod ? "#EXT-X-PLAYLIST-TYPE:VOD\n" : "") +
+                    "#EXTINF:2.5,\nseg_00000.m4s\n#EXTINF:3.125,\nseg_00001.m4s\n" +
+                    "#EXTINF:3.125,\nseg_00002.m4s\n#EXTINF:3,\nseg_00003.m4s\n#EXT-X-ENDLIST\n");
+            var response = Media();
+            if (uri.AbsolutePath.EndsWith("seg_00003.m4s", StringComparison.Ordinal) && lastSegmentHeader != null)
+                response.Headers.TryAddWithoutValidation("X-Silo-Last-Segment", lastSegmentHeader);
+            return response;
+        });
+        using var proxy = new HlsProxy("https://server.test/master.m3u8", null, () => null, handler);
+        using var player = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var manifestUrl = proxy.Start();
+        var playlist = await player.GetStringAsync(manifestUrl);
+        var routes = playlist.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => !line.StartsWith('#')).Select(line => new Uri(new Uri(manifestUrl), line)).ToArray();
+
+        await ReadSegmentThroughCloseAsync(routes[3]); // A read ahead can see the empty tail first.
+        Assert.False(proxy.HasConfirmedEndAt(manifestUrl, 5.625));
+        await ReadSegmentThroughCloseAsync(routes[2]);
+        Assert.False(proxy.HasConfirmedEndAt(manifestUrl, 5.624));
+        Assert.Equal(confirmed, proxy.HasConfirmedEndAt(manifestUrl, 5.625));
+        Assert.False(proxy.HasConfirmedEndAt(manifestUrl + "-old", 8));
+        proxy.Stop();
+        Assert.False(proxy.HasConfirmedEndAt(manifestUrl, 8));
+    }
+
+    private static async Task ReadSegmentThroughCloseAsync(Uri route)
+    {
+        // The body may reach the reader just before the proxy accounts for its delivery.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var client = new TcpClient();
+        await client.ConnectAsync(route.Host, route.Port, timeout.Token);
+        await using var stream = client.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(
+            $"GET {route.PathAndQuery} HTTP/1.1\r\nHost: {route.Authority}\r\nConnection: close\r\n\r\n"), timeout.Token);
+        using var reader = new StreamReader(stream);
+        Assert.EndsWith("\r\n\r\nmedia", await reader.ReadToEndAsync(timeout.Token));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

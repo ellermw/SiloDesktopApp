@@ -635,7 +635,7 @@ public sealed class PlayerServiceSourceTests
 
         var method = source[methodStart..methodEnd];
         Assert.Contains("InvokeSubscribersSafely(ShowPlayingNextRequested, true", method);
-        Assert.Contains("IsAtMediaEnd(pos, dur)", method);
+        Assert.Contains("PlaybackTimeline.IsPrematureEnd(pos, dur,", method);
         Assert.DoesNotContain("dur * 0.95", method);
 
         var wireStart = methodEnd;

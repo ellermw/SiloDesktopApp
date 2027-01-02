@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -33,7 +35,16 @@ public sealed class HlsProxy : IDisposable
     private readonly HttpClient _http;
     private readonly string _routeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
     private enum ResourceKind { Other, MediaSegment, Subtitle }
-    private readonly Dictionary<string, (string Url, ResourceKind Kind)> _resources = new(StringComparer.Ordinal);
+    private sealed class MediaPlaylist
+    {
+        public List<double> SegmentStarts { get; } = [];
+        public BitArray? DeliveredSegments { get; set; }
+    }
+    private readonly record struct SegmentLocation(MediaPlaylist Playlist, int Index);
+    private readonly record struct Resource(string Url, ResourceKind Kind, SegmentLocation? Segment);
+    private readonly Dictionary<string, Resource> _resources = new(StringComparer.Ordinal);
+    private SegmentLocation? _confirmedLastSegment;
+    private string? _manifestUrl;
     private int _resourceTableBytes;
     private readonly ConcurrentDictionary<int, Task> _clientTasks = new();
     private TcpListener? _listener;
@@ -104,9 +115,11 @@ public sealed class HlsProxy : IDisposable
         _port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _started = true;
         _everStarted = true;
+        var manifestUrl = $"http://127.0.0.1:{_port}/master.m3u8?k={_routeToken}";
+        _manifestUrl = manifestUrl;
         _acceptLoopTask = AcceptLoopAsync(listener, cts.Token);
         Log($"Started on port {_port}");
-        return $"http://127.0.0.1:{_port}/master.m3u8?k={_routeToken}";
+        return manifestUrl;
     }
 
     public void Stop()
@@ -116,6 +129,11 @@ public sealed class HlsProxy : IDisposable
 
         _started = false;
         _cts?.Cancel();
+        lock (_resources)
+        {
+            _manifestUrl = null;
+            _confirmedLastSegment = null;
+        }
         try { _listener?.Stop(); } catch { }
         try { (_listener as IDisposable)?.Dispose(); } catch { }
         _listener = null;
@@ -176,7 +194,7 @@ public sealed class HlsProxy : IDisposable
                 }
 
                 var headOnly = string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase);
-                var remoteUrl = ResolveRemoteUrl(request.Target, out var kind);
+                var remoteUrl = ResolveRemoteUrl(request.Target, out var resource);
                 if (remoteUrl == null)
                 {
                     await WriteResponseAsync(stream, 404, "Not Found", "text/plain", null, headOnly, ct).ConfigureAwait(false);
@@ -184,7 +202,7 @@ public sealed class HlsProxy : IDisposable
                 }
 
                 request.Headers.TryGetValue("Range", out var range);
-                await ServeRemoteAsync(client.Client, stream, remoteUrl, kind, range, headOnly, ct).ConfigureAwait(false);
+                await ServeRemoteAsync(client.Client, stream, remoteUrl, resource, range, headOnly, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -196,11 +214,12 @@ public sealed class HlsProxy : IDisposable
         Socket client,
         NetworkStream stream,
         Uri remoteUri,
-        ResourceKind kind,
+        Resource resource,
         string? range,
         bool headOnly,
         CancellationToken ct)
     {
+        var kind = resource.Kind;
         // Keep retries bound to the adoption that opened this local request.
         var meter = headOnly || kind == ResourceKind.Subtitle ? null : RecoveryMeter;
         void ReportMediaTrouble()
@@ -289,6 +308,8 @@ public sealed class HlsProxy : IDisposable
                         ? meter?.BeginResponse(isSegment: wholeSegment) : null;
                     await CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample).ConfigureAwait(false);
                     sample?.Complete();
+                    if (wholeSegment && resource.Segment is { } segment)
+                        RecordSegmentResponse(response, segment, ct);
                 }
                 return;
             }
@@ -479,9 +500,40 @@ public sealed class HlsProxy : IDisposable
         }
     }
 
-    private Uri? ResolveRemoteUrl(string target, out ResourceKind kind)
+    internal bool HasConfirmedEndAt(string manifestUrl, double position)
     {
-        kind = ResourceKind.Other;
+        lock (_resources)
+        {
+            return _manifestUrl == manifestUrl && double.IsFinite(position) &&
+                _confirmedLastSegment is { } last && last.Playlist.DeliveredSegments![last.Index] &&
+                position >= last.Playlist.SegmentStarts[last.Index];
+        }
+    }
+
+    private void RecordSegmentResponse(HttpResponseMessage response, SegmentLocation segment, CancellationToken ct)
+    {
+        lock (_resources)
+        {
+            if (ct.IsCancellationRequested || segment.Playlist.DeliveredSegments is not { } delivered)
+                return;
+
+            if (!response.Headers.TryGetValues("X-Silo-Last-Segment", out var values))
+            {
+                delivered[segment.Index] = true;
+                return;
+            }
+
+            // Only a complete past-end response in this playlist can name the last real segment.
+            if (response.StatusCode == HttpStatusCode.OK &&
+                int.TryParse(string.Join(',', values), NumberStyles.None, CultureInfo.InvariantCulture, out var last) &&
+                last < segment.Index)
+                _confirmedLastSegment = new(segment.Playlist, last);
+        }
+    }
+
+    private Uri? ResolveRemoteUrl(string target, out Resource resource)
+    {
+        resource = default;
         if (!Uri.TryCreate("http://127.0.0.1" + target, UriKind.Absolute, out var localUri))
             return null;
         if (!string.Equals(GetQueryParameter(localUri, "k"), _routeToken, StringComparison.Ordinal))
@@ -494,8 +546,7 @@ public sealed class HlsProxy : IDisposable
         var id = GetQueryParameter(localUri, "id");
         lock (_resources)
         {
-            if (id == null || !_resources.TryGetValue(id, out var resource)) return null;
-            kind = resource.Kind;
+            if (id == null || !_resources.TryGetValue(id, out resource)) return null;
             return new Uri(resource.Url);
         }
     }
@@ -503,7 +554,13 @@ public sealed class HlsProxy : IDisposable
     private string RewritePlaylist(string playlist, Uri playlistUri, bool subtitles)
     {
         var builder = new StringBuilder();
-        var resources = new Dictionary<string, (string Url, ResourceKind Kind)>(StringComparer.Ordinal);
+        var resources = new Dictionary<string, Resource>(StringComparer.Ordinal);
+        var timeline = new MediaPlaylist();
+        var isVod = false;
+        var hasEndList = false;
+        var hasZeroSequence = true;
+        var position = 0d;
+        var duration = 0d;
         var segment = false;
         var byteRange = false;
         using var reader = new StringReader(playlist);
@@ -515,7 +572,22 @@ public sealed class HlsProxy : IDisposable
             }
             else if (line[0] == '#')
             {
-                if (line.StartsWith("#EXTINF:", StringComparison.Ordinal)) segment = true;
+                if (line.StartsWith("#EXTINF:", StringComparison.Ordinal))
+                {
+                    segment = true;
+                    if (isVod)
+                    {
+                        var value = line.AsSpan(8);
+                        var comma = value.IndexOf(',');
+                        if (comma >= 0) value = value[..comma];
+                        if (!double.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out duration))
+                            duration = double.NaN;
+                    }
+                }
+                if (line == "#EXT-X-PLAYLIST-TYPE:VOD") isVod = !subtitles;
+                if (line == "#EXT-X-ENDLIST") hasEndList = true;
+                if (line.StartsWith("#EXT-X-MEDIA-SEQUENCE:", StringComparison.Ordinal))
+                    hasZeroSequence = line == "#EXT-X-MEDIA-SEQUENCE:0";
                 if (line.StartsWith("#EXT-X-BYTERANGE:", StringComparison.Ordinal)) byteRange = true;
                 var kind = subtitles || (line.StartsWith("#EXT-X-MEDIA:", StringComparison.Ordinal)
                     && line.Contains("TYPE=SUBTITLES", StringComparison.Ordinal))
@@ -527,12 +599,24 @@ public sealed class HlsProxy : IDisposable
             else
             {
                 var kind = subtitles ? ResourceKind.Subtitle : segment && !byteRange ? ResourceKind.MediaSegment : ResourceKind.Other;
-                builder.AppendLine(CreateLocalResourceUrl(line, playlistUri, resources, kind));
+                SegmentLocation? location = null;
+                if (isVod && segment)
+                {
+                    if (kind == ResourceKind.MediaSegment) location = new(timeline, timeline.SegmentStarts.Count);
+                    timeline.SegmentStarts.Add(position);
+                    position = duration > 0 ? position + duration : double.NaN;
+                }
+                builder.AppendLine(CreateLocalResourceUrl(line, playlistUri, resources, kind, location));
                 segment = byteRange = false;
             }
             if (builder.Length > MaxPlaylistBytes)
                 throw new InvalidDataException("The rewritten HLS playlist exceeded the size limit.");
         }
+
+        // Encoded VOD starts at sequence zero on the player timeline. Live/remux windows
+        // and incomplete timelines cannot resolve this response header reliably.
+        if (isVod && hasEndList && hasZeroSequence && double.IsFinite(position))
+            timeline.DeliveredSegments = new BitArray(timeline.SegmentStarts.Count);
 
         lock (_resources)
         {
@@ -540,6 +624,9 @@ public sealed class HlsProxy : IDisposable
             // cannot consume the remaining budget or invalidate playing media.
             var additionalBytes = resources.Where(pair => !_resources.ContainsKey(pair.Key))
                 .Sum(pair => 256L + pair.Value.Url.Length * 2L);
+            if (resources.Any(pair => pair.Value.Segment.HasValue &&
+                (!_resources.TryGetValue(pair.Key, out var existing) || existing.Kind < pair.Value.Kind)))
+                additionalBytes += 128L + timeline.SegmentStarts.Capacity * sizeof(double) + timeline.SegmentStarts.Count / 8;
             if (_resourceTableBytes + additionalBytes > MaxResourceTableBytes)
                 throw new InvalidDataException("The HLS resource table exceeded the session limit.");
 
@@ -554,7 +641,7 @@ public sealed class HlsProxy : IDisposable
     }
 
     private string CreateLocalResourceUrl(string value, Uri playlistUri,
-        Dictionary<string, (string Url, ResourceKind Kind)> resources, ResourceKind kind)
+        Dictionary<string, Resource> resources, ResourceKind kind, SegmentLocation? segment = null)
     {
         // Only http(s) addresses are fetched through this proxy. Anything else
         // stays as the playlist wrote it and never carries a credential.
@@ -567,7 +654,7 @@ public sealed class HlsProxy : IDisposable
         var url = PlaybackDeliveryUrl.WithoutAccountToken(remote).AbsoluteUri;
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
         if (!resources.TryGetValue(id, out var existing) || existing.Kind < kind)
-            resources[id] = (url, kind);
+            resources[id] = new(url, kind, segment);
         return "/resource?k=" + _routeToken + "&id=" + id;
     }
 

@@ -6597,16 +6597,24 @@ public partial class PlayerService : IDisposable
         ProcessClaimedMpvEnd(end, pos, dur);
     }
 
-    private bool IsPrematureEnd(double pos, double dur) => dur > 0 && pos >= 0 &&
-        (_tvProgram != null ? ScheduledChannel.IsEarlyEnd(pos, dur) : !IsAtMediaEnd(pos, dur));
+    private bool HasConfirmedHlsMediaEnd(double position) =>
+        position >= 0 &&
+        _nativeOutputOwner is { FileLoaded: true, Plan.TransportKind: PlaybackTransportKind.TranscodeHls } output &&
+        _hlsProxy?.HasConfirmedEndAt(output.Url, PlaybackTimeline.ToPlayerTime(position, _timelineOffsetSeconds)) == true;
+
+    private bool IsPrematureEnd(double pos, double dur, bool mediaEndConfirmed) =>
+        PlaybackTimeline.IsPrematureEnd(pos, dur, scheduled: _tvProgram != null, mediaEndConfirmed);
 
     private void ProcessClaimedMpvEnd(EpisodeEnd end, double pos, double dur)
     {
         var trigger = end.Trigger;
-        var premature = IsPrematureEnd(pos, dur);
+        bool mediaEndConfirmed;
+        bool premature;
         lock (_playbackBusyLock)
         {
             if (end.Load != Volatile.Read(ref _fileLoadGeneration) || end.Seek != Volatile.Read(ref _episodeSeek)) return;
+            mediaEndConfirmed = HasConfirmedHlsMediaEnd(pos);
+            premature = IsPrematureEnd(pos, dur, mediaEndConfirmed);
             if (ReferenceEquals(end, _suppressedEpisodeEnd))
             {
                 _suppressedEpisodeEnd = null;
@@ -6708,7 +6716,7 @@ public partial class PlayerService : IDisposable
         if (_tvProgram is { } tv)
         {
             // What follows is the schedule's to say. Until then the last picture stands.
-            tv.Channel.OnProgramEnded(tv.Attempt, new(pos, dur, Playing: false));
+            tv.Channel.OnProgramEnded(tv.Attempt, new(pos, dur, Playing: false), mediaEndConfirmed);
             return;
         }
         if (IsWatchTogetherPlayback)
@@ -6835,19 +6843,6 @@ public partial class PlayerService : IDisposable
             lock (_playbackBusyLock)
                 if (claim.Revision == _playbackBusyRevision) SetSwitchingContent(false);
         }
-    }
-
-    private static bool IsAtMediaEnd(double position, double duration)
-    {
-        if (duration <= 0 || position < 0)
-            return false;
-
-        // Catalog/plan duration is rounded independently from the final
-        // decoded timestamp. A real 3700.1s file was advertised as 3702s;
-        // the percentage-based tolerance retried that healthy EOF forever.
-        // Bound rounding allowance to three seconds and 2% for short clips.
-        var tolerance = Math.Min(duration * 0.02, 3.0);
-        return position >= duration - tolerance;
     }
 
     private void WireMpvEvents()
@@ -7277,7 +7272,7 @@ public partial class PlayerService : IDisposable
         var transportPosition = !_transportHasFirstOutput && _transportStartPosition is { } start ? start : mediaPosition;
         // A completed book reloads inside decoded audio, so a failure before
         // first output belongs to the load, not to the end of the book.
-        if (!directTransport && !(_completedAudiobook != null && !_transportHasFirstOutput) && IsAtMediaEnd(transportPosition, mediaDuration))
+        if (!directTransport && !(_completedAudiobook != null && !_transportHasFirstOutput) && PlaybackTimeline.IsAtMediaEnd(transportPosition, mediaDuration))
             return;
 
         if (_switchingContent)

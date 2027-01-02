@@ -96,7 +96,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                 && start.GetProperty("allow_alternate_versions").GetBoolean() && Math.Abs(start.GetProperty("start_position").GetDouble() - Channel) < 12, "The start does not say what it should: " + start);
             Require(server.Started.IsEmpty && service.IsLiveTv && service.State == PlayerState.Expanded && service.Title == "Movie Night", "The channel was opened as something else.");
             Require(state.AtLive, "A channel that was just joined is behind.");
-            Require(!(bool)Call(service, "IsPrematureEnd", 7195d, 7200d)! && (bool)Call(service, "IsPrematureEnd", 7189d, 7200d)!,
+            Require(!(bool)Call(service, "IsPrematureEnd", 7195d, 7200d, false)! && (bool)Call(service, "IsPrematureEnd", 7189d, 7200d, false)!,
                 "A scheduled ending did not use the channel's ten-second tolerance.");
             Program.Log($"PASS: a scheduled channel's film is joined {Channel - Position:0.0} s behind the channel, under its cover, with a start that says it is a channel's; Exit and the card stay where they were.");
         }
@@ -508,7 +508,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             await Until(() => service.State == PlayerState.Idle && !service.IsLiveTv, "Exit did not leave the channel.");
             await Until(() => server.Playing == 0, "Exit did not stop the program.");
             Require(server.SubtitleOffsetMs == 300, "Exit discarded the subtitle offset.");
-            Require((bool)Call(service, "IsPrematureEnd", 7195d, 7200d)!, "A library title inherited the channel's EOF tolerance.");
+            Require((bool)Call(service, "IsPrematureEnd", 7195d, 7200d, false)!, "A library title inherited the channel's EOF tolerance.");
             var state = await screen.QueryAsync();
             Require(!state.On && !state.Scheduled, "The channel's controls outlived it.");
             var calls = server.Calls.Count;
