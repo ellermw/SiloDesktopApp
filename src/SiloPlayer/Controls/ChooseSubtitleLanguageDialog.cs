@@ -73,13 +73,9 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
         };
         _use.Click += (_, _) => UseCode();
         cancel.Click += (_, _) => StopEntering();
-        var entryRow = new Grid { ColumnSpacing = 8 };
-        entryRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        entryRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        entryRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(_use, 1); Grid.SetColumn(cancel, 2);
-        entryRow.Children.Add(_code); entryRow.Children.Add(_use); entryRow.Children.Add(cancel);
-        _entry = new StackPanel { Spacing = 4, Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed, Children = { entryRow, _codeNote } };
+        // The native text box and both buttons can exceed the dialog width even in English.
+        var actions = new WrapPanel { HorizontalSpacing = 8, Children = { _use, cancel } };
+        _entry = new StackPanel { Spacing = 4, Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed, Children = { _code, _codeNote, actions } };
         _inputs.Add(_code); _inputs.Add(cancel);
         ShowCode();
 

@@ -116,7 +116,15 @@ internal static partial class SubtitlePreferencesNativeFixture
         var use = Descendants<Button>(dialog).Single(button => AutomationProperties.GetAutomationId(button) == "SubtitleLanguageUse");
         code.Text = "not a language"; await WaitAsync(() => !use.IsEnabled);
         code.Text = "es-MX"; await WaitAsync(() => use.IsEnabled);
-        if (Descendants<Border>(dialog).FirstOrDefault(border => border.Name == "BackgroundElement") is { } entry) await CaptureAsync(entry, "device-subtitles-prompt-code.png");
+        var entry = Descendants<Border>(dialog).First(border => border.Name == "BackgroundElement");
+        await CaptureAsync(entry, "device-subtitles-prompt-code.png");
+        var cancel = Descendants<Button>(dialog).Single(button => AutomationProperties.GetAutomationId(button) == "SubtitleLanguageCancelCode");
+        foreach (var action in new[] { use, cancel })
+        {
+            var corner = action.TransformToVisual(entry).TransformPoint(new Windows.Foundation.Point());
+            Require(action.ActualWidth > 0 && corner.X >= 0 && corner.X + action.ActualWidth <= entry.ActualWidth &&
+                corner.Y >= 0 && corner.Y + action.ActualHeight <= entry.ActualHeight, "the whole code action fits inside the prompt");
+        }
         new ButtonAutomationPeer(use).Invoke();
         await closed.WaitAsync(TimeSpan.FromSeconds(5));
         await WaitAsync(() => SelectedTag(FindBehaviorCombo(host)) == "always");
