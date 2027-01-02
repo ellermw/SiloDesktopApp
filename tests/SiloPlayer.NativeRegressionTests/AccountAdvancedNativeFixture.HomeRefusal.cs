@@ -51,15 +51,16 @@ internal static partial class AccountAdvancedNativeFixture
             var save = Buttons(form).Single(button => Equals(button.Content, "Add row"));
             var cancel = Buttons(form).Single(button => Equals(button.Content, "Cancel"));
             var back = Buttons(form).Single(button => button.Content?.ToString()?.EndsWith("All rows") == true);
+            var scroller = sheet.Children.OfType<ScrollViewer>().Single();
             name.Text = "Star films";
             form.UpdateLayout();
             Windows.Foundation.Rect Bounds(FrameworkElement element) => element.TransformToVisual(form).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
-            var before = (Sheet: Bounds(sheet), Save: Bounds(save), Cancel: Bounds(cancel), Name: Bounds(name), Error: error.ActualHeight);
+            var before = (Sheet: Bounds(sheet), Save: Bounds(save), Cancel: Bounds(cancel), Name: Bounds(name), Scroller: Bounds(scroller));
             void Unmoved(string state)
             {
                 form.UpdateLayout();
-                Program.Log($"TRACE refused row {state}: sheet={Bounds(sheet)}, save={Bounds(save)}, name={Bounds(name)}, error={error.ActualHeight}");
-                Check(Bounds(sheet) == before.Sheet && Bounds(save) == before.Save && Bounds(cancel) == before.Cancel && Bounds(name) == before.Name,
+                Program.Log($"TRACE refused row {state}: sheet={Bounds(sheet)}, save={Bounds(save)}, name={Bounds(name)}, scroller={Bounds(scroller)}");
+                Check(Bounds(sheet) == before.Sheet && Bounds(save) == before.Save && Bounds(cancel) == before.Cancel && Bounds(name) == before.Name && Bounds(scroller) == before.Scroller,
                     "The row form moved or changed size " + state);
             }
 
