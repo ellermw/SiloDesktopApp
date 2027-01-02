@@ -565,7 +565,10 @@ internal static partial class AdminUsersNativeFixture
             var outer = new Frame(); window.Content = outer; navigation.Frame = outer;
             Check(((Microsoft.UI.Xaml.Markup.IXamlMetadataProvider)Application.Current).GetXamlType(typeof(AdminUsersPage)) != null, "Users has generated WinUI navigation activation metadata");
             Check(AdminShellPage.CanOpen(new(AdminRoute.Users)), "U1 registration opens the real Users leaf");
-            Check(AdminShellPage.Open(new(AdminRoute.Users)), "Users enters the real Admin shell");
+            var entry = subtitlePreferencesOnly
+                ? new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "preferences" }) { Segments = ["2"] }
+                : new AdminRouteRequest(AdminRoute.Users);
+            Check(AdminShellPage.Open(entry), "Users enters the real Admin shell");
             await SettledAsync(() => outer.Content is AdminShellPage);
             var shell = (AdminShellPage)outer.Content;
             var inner = (Frame)Field(shell, "_frame")!;

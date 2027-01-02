@@ -77,10 +77,12 @@ internal static partial class AdminUsersNativeFixture
 
     private static async Task CheckSubtitlePreferencesAsync(Window window, AdminUsersPage users, AdminShellPage shell, Server server)
     {
-        var request = new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string> { ["tab"] = "preferences" }) { Segments = ["2"] };
-        Check(AdminShellPage.Open(request), "Admin Preferences opens through the real Users route");
+        Check(shell.CurrentRequest.Get("tab") == "preferences", "Admin Preferences opens through the real Users route");
         Button? Edit(string key) => FindButton(users, "Edit · " + key);
-        await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "preferences" && Edit(Mode) != null);
+        await SettledAsync(() => Ready(users));
+        await Task.Delay(300);
+        await CaptureAsync(shell, "admin-user-subtitle-preferences.png");
+        await SettledAsync(() => Edit(Mode) != null);
         var rowIds = Descendants(users).OfType<Border>().Select(AutomationProperties.GetAutomationId)
             .Where(id => id.StartsWith("UserPreference_", StringComparison.Ordinal)).ToArray();
         Check(rowIds.SequenceEqual(new[] { Mode, Language, Fallback, Forced }.Select(key => "UserPreference_" + key)),
@@ -108,6 +110,8 @@ internal static partial class AdminUsersNativeFixture
         }
         var editor = await OpenEdit(Mode);
         SelectMode(editor, "always");
+        await SettledAsync(() => editor.IsLoaded && Texts(editor).Contains(AppStrings.Get("settings.subtitles.chooseLanguageTitle")));
+        await CaptureAsync(editor, "admin-user-subtitle-prompt.png");
         Check(Texts(editor).Contains(AppStrings.Get("settings.subtitles.chooseLanguageTitle")) && !editor.IsPrimaryButtonEnabled,
             "Always on prompts for a language and cannot save an empty choice");
         await InvokeAsync(DialogButton(window, "CloseButton"));
@@ -129,9 +133,12 @@ internal static partial class AdminUsersNativeFixture
         var fallback = ControlWithId<ComboBox>(editor, "SettingValue");
         fallback.SelectedItem = fallback.Items.OfType<ComboBoxItem>().Single(item => (string)item.Content == AppStrings.Get("web.settings.languageSelect.otherChoice"));
         var code = ControlWithId<TextBox>(editor, "SubtitleLanguageCode");
+        await SettledAsync(() => code.IsLoaded && code.FocusState != FocusState.Unfocused);
         code.Text = "invalid code";
+        await SettledAsync(() => !editor.IsPrimaryButtonEnabled);
         Check(!editor.IsPrimaryButtonEnabled, "The fallback editor rejects an invalid custom language");
         code.Text = "yue-Hant";
+        await SettledAsync(() => editor.IsPrimaryButtonEnabled);
         await InvokeAsync(DialogButton(window, "PrimaryButton"));
         await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
         Check(server.SubtitleWrites.TryDequeue(out var custom) && custom.Text("value") == "yue-Hant",
