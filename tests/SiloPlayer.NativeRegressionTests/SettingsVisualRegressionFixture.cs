@@ -16,6 +16,67 @@ using System.Net;
 
 internal static class SettingsVisualRegressionFixture
 {
+    internal static async Task RunSubtitleSelectionAsync(StackPanel parent)
+    {
+        const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
+        var services = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var previous = (IServiceProvider)services.GetValue(null)!;
+        using var requests = new HttpClient(new SettingsDataHandler());
+        var client = new SiloApiClient(requests);
+        client.SetBaseUrl("https://subtitle-selection.invalid");
+        var wire = new SettingsDataHandler { Revision = 40 };
+        using var fixture = new Services(previous, new RequestsApi(client), wire);
+        services.SetValue(null, fixture);
+        SettingsPage? page = null;
+        try
+        {
+            page = new SettingsPage { Width = 960, Height = 800 };
+            parent.Children.Add(page);
+            await Until(() => page.IsLoaded);
+            typeof(SettingsPage).GetMethod("ShowSettingsDetail", instance)!.Invoke(page, [page.FindName("SubtitlesTab")]);
+            var load = typeof(SettingsViewModel).GetMethod("LoadContractPlaybackAsync", instance)!;
+            var sync = typeof(SettingsPage).GetMethod("SyncProfileSubtitleChoices", instance)!;
+            async Task Read(CancellationToken cancellation = default)
+            {
+                await (Task)load.Invoke(page.ViewModel, [true, cancellation])!;
+                sync.Invoke(page, null);
+            }
+            ContentDialog? Prompt() => (ContentDialog?)typeof(SettingsPage).GetField("_subtitleLanguagePrompt", instance)!.GetValue(page);
+            var mode = (ComboBox)page.FindName("SubtitleModeComboBox");
+            var fallback = (ComboBox)page.FindName("SubtitleFallbackComboBox");
+            var row = (FrameworkElement)page.FindName("SubtitleFallbackRow");
+            await Read();
+            if (row.Visibility != Visibility.Visible || fallback.IsEnabled || !mode.IsEnabled ||
+                ((FrameworkElement)page.FindName("SubtitleLanguageNote")).Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Missing language must leave the fallback visible but unused.");
+            Program.Log("PASS: revision 40 offers the fallback and explains the missing preferred language.");
+            try { await Read(new CancellationToken(true)); }
+            catch (OperationCanceledException) { }
+            sync.Invoke(page, null);
+            if (row.Visibility != Visibility.Visible || !mode.IsEnabled)
+                throw new InvalidOperationException("An interrupted refresh lost the loaded selection.");
+            var writes = wire.Writes;
+            mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().Single(item => item.Tag as string == "always");
+            await Until(() => Prompt() is { IsLoaded: true });
+            Prompt()!.Hide();
+            await Until(() => Prompt() == null && mode.IsEnabled);
+            if (wire.Writes != writes || mode.SelectedItem is not ComboBoxItem { Tag: "auto" })
+                throw new InvalidOperationException("Cancel changed the stored or displayed mode.");
+            Program.Log("PASS: a cancelled refresh keeps the chooser usable and cancelling Always on sends no write.");
+            wire.Revision = 39;
+            var reads = wire.FallbackReads;
+            await Read();
+            if (row.Visibility != Visibility.Collapsed || wire.FallbackReads != reads || reads == 0)
+                throw new InvalidOperationException("Fallback capability gate did not follow the server revision.");
+            Program.Log("PASS: revision 39 hides fallback without sending the key.");
+        }
+        finally
+        {
+            if (page != null) parent.Children.Remove(page);
+            services.SetValue(null, previous);
+        }
+    }
+
     internal static async Task RunAsync(StackPanel parent, Window window)
     {
         parent.RequestedTheme = ElementTheme.Dark;
@@ -173,10 +234,10 @@ internal static class SettingsVisualRegressionFixture
         private readonly IServiceProvider _fallback;
         private readonly HttpClient _http;
         private readonly Dictionary<Type, object> _services;
-        public Services(IServiceProvider fallback, RequestsApi requests)
+        public Services(IServiceProvider fallback, RequestsApi requests, SettingsDataHandler? handler = null)
         {
             _fallback = fallback;
-            _http = new HttpClient(new SettingsDataHandler());
+            _http = new HttpClient(handler ?? new SettingsDataHandler());
             var apiClient = new SiloApiClient(_http); apiClient.SetBaseUrl("https://settings-visual-fixture.invalid");
             var auth = (AuthService)fallback.GetService(typeof(AuthService))!; apiClient.SetProfile(auth.SelectedProfileId);
             var local = (SettingsService)fallback.GetService(typeof(SettingsService))!;
@@ -197,11 +258,15 @@ internal static class SettingsVisualRegressionFixture
     }
     private sealed class SettingsDataHandler : HttpMessageHandler
     {
+        internal int Revision = 17, Writes, FallbackReads;
         private readonly HttpMessageInvoker _fallback = new((HttpMessageHandler)Activator.CreateInstance(typeof(AccountCoverageNativeFixture).GetNestedType("Wire", BindingFlags.NonPublic)!, nonPublic: true)!);
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (request.RequestUri!.AbsolutePath == "/api/v2/settings/contract/capabilities")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { api_version = 1, manifest_revision = 17, supports_batched_effective = true, supports_idempotent_writes = true, supports_device_rename = true, client_families = new[] { "desktop", "web" } })) });
+            if (request.Method == HttpMethod.Put || request.Method == HttpMethod.Delete || request.Method == HttpMethod.Patch)
+                Interlocked.Increment(ref Writes);
+            if (request.RequestUri!.Query.Contains("subtitle_fallback_language")) Interlocked.Increment(ref FallbackReads);
+            if (request.RequestUri.AbsolutePath == "/api/v2/settings/contract/capabilities")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { api_version = 1, manifest_revision = Revision, supports_batched_effective = true, supports_idempotent_writes = true, supports_device_rename = true, client_families = new[] { "desktop", "web" } })) });
             return _fallback.SendAsync(request, ct);
         }
         protected override void Dispose(bool disposing) { if (disposing) _fallback.Dispose(); base.Dispose(disposing); }
