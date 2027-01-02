@@ -210,6 +210,11 @@ internal static class ProfileMenuNavigationNativeFixture
                     throw new InvalidOperationException("Settings sidebar must keep profile management reachable regardless of switch policy.");
             }
             await Limits(1, 1, false, false);
+            // Opening the menu reads the household again; the item must not come and go under the pointer.
+            var reread = (Task)typeof(MainWindow).GetMethod("LoadProfileNameAsync", Instance)!.Invoke(window, ["first", shellKey, CancellationToken.None])!;
+            if (((Button)root.FindName("ProfileSwitchButton")).Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Reading the household again offered Switch Profile before it had an answer.");
+            await reread;
             wire.FailProfiles = true;
             await (Task)typeof(MainWindow).GetMethod("LoadProfileNameAsync", Instance)!.Invoke(window, ["first", shellKey, CancellationToken.None])!;
             if (((Button)root.FindName("ProfileSwitchButton")).Visibility != Visibility.Visible || !((Button)root.FindName("SettingsSidebarProfile")).IsEnabled)
