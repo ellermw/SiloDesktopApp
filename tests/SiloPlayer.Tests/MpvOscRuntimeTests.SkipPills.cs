@@ -221,15 +221,17 @@ public sealed partial class MpvOscRuntimeTests
             """);
     }
 
-    [Fact]
-    public void AutomaticIntroWaitsForItsOwnLandingAfterTheScrubKeyframe()
+    [Theory]
+    [InlineData(80, 76)]
+    [InlineData(62, 57)]
+    public void AutomaticIntroWaitsForItsOwnLandingAfterTheScrubKeyframe(int origin, int keyframe)
     {
-        VerifySkipPills("""
+        VerifySkipPills($$"""
             local s = osc_test_state
-            s.intro_mode, s.intro_start, s.intro_end, s.time_pos = 'always', 60, 95, 80
+            s.intro_mode, s.intro_start, s.intro_end, s.time_pos = 'always', 60, 95, {{origin}}
             osc_test_check()
             local pending = assert(s.marker_prompts.pending)
-            s.time_pos = 76; osc_test_check()
+            s.time_pos = {{keyframe}}; osc_test_check()
             assert(s.marker_prompts.pending == pending and not s.skip_visible)
             s.time_pos = 95; osc_test_check()
             assert(s.marker_prompts.resolved[pending.prompt.key] and not s.marker_prompts.pending)

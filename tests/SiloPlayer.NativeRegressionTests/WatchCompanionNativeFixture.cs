@@ -189,6 +189,24 @@ internal static class WatchCompanionNativeFixture
         await stage.SeekAsync(180);
         var output = Get(stage.Service, "_nativeOutputOwner")!;
         await Until(() => Get(output, "CompanionLanding") == null, "The viewer seek did not confirm its decoded frame.");
+
+        // Queue the automatic skip on the same event turn, before the fractional scrub can land.
+        void ScrubIntoMarker()
+        {
+            player.PlaybackRestarted -= ScrubIntoMarker;
+            stage.Service.RequestUserSeek(200.1234, forceResume: true);
+            Call(stage.Service, "RequestSeek", 240d, false, PlaybackStartTrigger.Automatic, null);
+        }
+        player.PlaybackRestarted += ScrubIntoMarker;
+        try
+        {
+            player.Seek(90);
+            await Until(() => stage.Service.UserSeekPosition >= 242 && Get(output, "CompanionLanding") == null,
+                "Playback did not advance past the automatic skip.");
+            Require(Get(stage.Session, "EffectivePosition") is double position && position >= 241,
+                "Watch Companion stayed at the scrub target after the automatic skip.");
+        }
+        finally { player.PlaybackRestarted -= ScrubIntoMarker; }
     }
 
     // -- The tabs: places equal from the first moment to the loaded one --

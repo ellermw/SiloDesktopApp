@@ -5660,10 +5660,11 @@ function state.settle_marker_skip(pos, now)
                 target = prompt.first, remaining = state.marker_prompts.duration }
         end
         prompts.pending = nil
-    elseif now - pending.at >= 5 or (jumped and prompt.first and (pos < prompt.first or pos > pending.target + 3)) then
+    elseif now - pending.at >= 5 or (jumped and prompt.first
+        and (pos > pending.target + 3 or (not pending.automatic and pos < prompt.first))) then
         prompts.pending = nil
     else
-        -- The scrub that triggered this skip may finish first. Consume its
+        -- The triggering scrub may land before the marker starts. Consume its
         -- movement, but keep waiting for the queued skip. If playback simply
         -- continued after a seek event, allow a manual retry in the meantime.
         if landed then
