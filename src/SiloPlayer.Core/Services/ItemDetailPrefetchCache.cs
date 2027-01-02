@@ -484,6 +484,22 @@ public sealed class ItemDetailPrefetchCache
         return removed;
     }
 
+    /// <summary>Drops cached details after a library-wide metadata refresh.</summary>
+    public void InvalidateAllCached()
+    {
+        List<CancellationTokenSource>? cancel = null;
+        lock (_sync)
+        {
+            EnsureCurrentContext(ref cancel);
+            foreach (var entry in _entries.Values.ToList())
+            {
+                RemoveEntryLocked(entry, ref cancel);
+                _invalidatedAt[entry.Key.ContentId] = ++_sequence;
+            }
+        }
+        CancelAll(cancel);
+    }
+
     public void Clear()
     {
         List<CancellationTokenSource>? cancel = null;

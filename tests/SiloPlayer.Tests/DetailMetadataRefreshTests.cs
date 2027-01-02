@@ -68,6 +68,36 @@ public sealed class DetailMetadataRefreshTests
     }
 
     [Fact]
+    public void LibraryRefreshDropsAllDetailsAndCoalescesBothEvents() => OnThreadPool(() =>
+    {
+        var reads = 0;
+        var cache = new ItemDetailPrefetchCache((string id, CancellationToken ct) =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult(new MediaItemDetail { ContentId = id });
+        });
+        cache.GetAsync("movie-1", CancellationToken.None).GetAwaiter().GetResult();
+        cache.GetAsync("movie-2", CancellationToken.None).GetAwaiter().GetResult();
+        var delay = new ManualDelay();
+        var hub = new DetailMetadataChangeHub(cache, delay.Delay);
+        var first = new ReloadRecorder();
+        var second = new ReloadRecorder();
+        using var open1 = hub.Watch("movie-1", () => true, first.Reload);
+        using var open2 = hub.Watch("movie-2", () => true, second.Reload);
+
+        Assert.True(Send(hub, "catalog", "catalog.item.changed", """{"library_id":"3","content_id":"","change":"metadata_updated"}"""));
+        Assert.True(Send(hub, "catalog", "metadata.updated", """{"library_id":"3","content_id":""}"""));
+        cache.GetAsync("movie-1", CancellationToken.None).GetAwaiter().GetResult();
+        cache.GetAsync("movie-2", CancellationToken.None).GetAwaiter().GetResult();
+        Assert.Equal(4, reads);
+        Assert.Equal(2, delay.Pending);
+        delay.ReleaseNext();
+        delay.ReleaseNext();
+        Assert.Equal(1, first.Calls);
+        Assert.Equal(1, second.Calls);
+    });
+
+    [Fact]
     public async Task UnrelatedEventsLeaveTheCacheAndOpenPageAlone()
     {
         var reads = 0;

@@ -65,8 +65,26 @@ public sealed class DetailMetadataChangeHub
     /// <summary>Handles one realtime event. The payload is read before returning; nothing keeps it.</summary>
     public bool Receive(string channel, string eventName, JsonElement data)
     {
-        if (ChangedItemId(channel, eventName, data) is not { } contentId) return false;
-        NotifyItemChanged(contentId);
+        if (ChangedItemId(channel, eventName, data) is { } contentId)
+        {
+            NotifyItemChanged(contentId);
+            return true;
+        }
+        if (!string.Equals(channel, "catalog", StringComparison.OrdinalIgnoreCase)
+            || data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("library_id", out var libraryId)
+            || (libraryId.ValueKind != JsonValueKind.Number &&
+                (libraryId.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(libraryId.GetString())))
+            || (data.TryGetProperty("content_id", out var id) &&
+                (id.ValueKind != JsonValueKind.String || !string.IsNullOrWhiteSpace(id.GetString())))
+            || !(eventName == "metadata.updated" ||
+                (eventName == "catalog.item.changed" && data.TryGetProperty("change", out var change)
+                    && change.ValueKind == JsonValueKind.String && change.GetString() == "metadata_updated"))) return false;
+
+        _cache?.InvalidateAllCached();
+        DetailMetadataWatch[] watches;
+        lock (_gate) watches = _watches.ToArray();
+        foreach (var watch in watches) watch.Signal();
         return true;
     }
 
