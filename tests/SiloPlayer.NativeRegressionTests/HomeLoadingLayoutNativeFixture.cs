@@ -194,11 +194,11 @@ internal static class HomeLoadingLayoutNativeFixture
             foreach (var said in Announced(VisualTreeHelper.GetChild(element, i))) yield return said;
     }
 
-    // The placeholder's line grows with the profile's text size as the heading does.
+    // The placeholder's line grows with the profile's text size as the heading does. The loaded title is short: one that wraps is a line higher.
     private static async Task HeadingTextSizeAsync(Grid root, double factor, List<string> failures)
     {
-        var loading = HomeRow(root.ActualWidth, new() { Id = "size-loading", Title = "Because You Watched", SectionType = "because_you_watched" });
-        var loaded = HomeRow(root.ActualWidth, new() { Id = "size-loaded", Title = "Because You Watched Dune", SectionType = "because_you_watched",
+        var loading = HomeRow(root.ActualWidth, new() { Id = "size-loading", Title = "Seasonal Picks", SectionType = "seasonal_themed" });
+        var loaded = HomeRow(root.ActualWidth, new() { Id = "size-loaded", Title = "Spooky Season", SectionType = "seasonal_themed",
             LoadCompleted = true, Items = new([Item("movie", "A film at a larger text size")]) });
         var column = new StackPanel();
         foreach (var row in new[] { loading, loaded })
