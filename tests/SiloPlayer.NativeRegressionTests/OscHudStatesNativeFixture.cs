@@ -436,7 +436,7 @@ internal static partial class OscHudStatesNativeFixture
             GenerateClip(clip, 48, 900);
             foreach (var width in new[] { 1440, 640 })
             {
-                owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, width, width * 9 / 16));
+                owner.AppWindow.ResizeClient(new SizeInt32(width, width * 9 / 16));
                 video.SynchronizePosition();
                 await LoadClip(clip);
                 player.SendScriptMessage("osc-set-intro-mode", "ask");
