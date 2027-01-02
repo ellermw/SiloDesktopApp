@@ -16,8 +16,9 @@ namespace SiloPlayer.Views;
 // "Not in library": the person's titles outside the library (official PersonDetail and PersonMissingTitles, #6929).
 public sealed partial class PersonDetailPage
 {
-    // A card's title, type, year and roles under its poster.
-    private const double MissingCaptionHeight = 76;
+    // A card's title, type, year and roles under its poster, at the viewer's text size. Every card and loading card takes
+    // the same slot, so rows do not move when titles arrive.
+    private static double MissingCaptionHeight => Math.Ceiling(76 * (App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1));
 
     private PersonMissingTitlesSession? _missing;
     private RequestFeatureStatus _missingFeatures = new();
@@ -224,13 +225,13 @@ public sealed partial class PersonDetailPage
             detailLine: title.RolesText);
     }
 
-    // The same boxes as a card: its poster, then the title and type lines.
+    // A card's own size and places: its poster, then a bar on the title line and one on the type line.
     private static FrameworkElement BuildMissingPlaceholder(double width)
     {
-        var card = new StackPanel { Width = width };
+        var card = new StackPanel { Width = width, Height = width * 1.5 + MissingCaptionHeight };
         card.Children.Add(new SkeletonBox { Height = width * 1.5, CornerRadius = new CornerRadius(16) });
-        card.Children.Add(new SkeletonBox { Width = width * .75, Height = 16, Margin = new Thickness(4, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(4) });
-        card.Children.Add(new SkeletonBox { Width = width * .5, Height = 12, Margin = new Thickness(4, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(4) });
+        card.Children.Add(new SkeletonBox { Width = width * .75, Height = 16, Margin = new Thickness(4, 14, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(4) });
+        card.Children.Add(new SkeletonBox { Width = width * .5, Height = 12, Margin = new Thickness(4, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(4) });
         AutomationProperties.SetAccessibilityView(card, AccessibilityView.Raw);
         return card;
     }
