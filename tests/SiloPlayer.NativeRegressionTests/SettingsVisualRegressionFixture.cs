@@ -35,7 +35,7 @@ internal static class SettingsVisualRegressionFixture
             await Until(() => page.IsLoaded);
             typeof(SettingsPage).GetMethod("ShowSettingsDetail", instance)!.Invoke(page, [page.FindName("SubtitlesTab")]);
             var load = typeof(SettingsViewModel).GetMethod("LoadContractPlaybackAsync", instance)!;
-            var sync = typeof(SettingsPage).GetMethod("SyncProfileSubtitleChoices", instance)!;
+            var sync = typeof(SettingsPage).GetMethod("SyncComboBoxes", instance)!;
             async Task Read(CancellationToken cancellation = default)
             {
                 await (Task)load.Invoke(page.ViewModel, [true, cancellation])!;
