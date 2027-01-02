@@ -1,5 +1,6 @@
 using System.Net;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 
@@ -132,18 +133,67 @@ public sealed class HomeScopedSaveTests
         Assert.Equal(["x1", "shared", "x3", "x4"], HomeSectionWritePolicy.KeepUnlisted(stored, [], []).Select(row => row.Id));
     }
 
+    // ---------- a refused save (official #6150) ----------
+
+    private static ApiException Problem(int status, string? type, string? detail = null, params ApiFieldError[] errors)
+        => new(type ?? "unknown", detail ?? "The request did not pass validation.", status)
+        { ProblemType = type, ProblemDetail = detail, FieldErrors = errors };
+
     [Fact]
-    public void OnlyTheScopedSaveRefusalsAreShownAsTheOrdinarySaveFailedText()
+    public void AProblemThatSendingAgainCannotFixIsARefusalAndNothingElseIs()
     {
-        static ApiException Problem(int status, string location, string code) => new("validation_failed", "The request did not pass validation", status)
-        { FieldErrors = [new ApiFieldError(location, code, "English detail")] };
-        Assert.True(HomeSectionWritePolicy.IsScopedSaveRefusal(Problem(422, "body.overrides", "duplicate")));
-        Assert.True(HomeSectionWritePolicy.IsScopedSaveRefusal(Problem(422, "body.overrides", "out_of_range")));
-        Assert.True(HomeSectionWritePolicy.IsScopedSaveRefusal(Problem(422, "body.listed_ids", "duplicate")));
-        Assert.True(HomeSectionWritePolicy.IsScopedSaveRefusal(Problem(422, "body.overrides[2].id", "required")));
-        Assert.False(HomeSectionWritePolicy.IsScopedSaveRefusal(Problem(422, "body.overrides[0].title", "too_long")));
-        Assert.False(HomeSectionWritePolicy.IsScopedSaveRefusal(Problem(400, "body.overrides", "duplicate")));
-        Assert.False(HomeSectionWritePolicy.IsScopedSaveRefusal(new HttpRequestException("down")));
+        Assert.True(HomeSectionWritePolicy.IsSaveRefusal(Problem(422, "validation_failed")));
+        Assert.True(HomeSectionWritePolicy.IsSaveRefusal(Problem(403, "permission_denied")));
+        Assert.True(HomeSectionWritePolicy.IsSaveRefusal(Problem(409, "conflict")));
+        // These may succeed or may already have landed, so the row is not offered again.
+        Assert.False(HomeSectionWritePolicy.IsSaveRefusal(Problem(429, "rate_limited")));
+        Assert.False(HomeSectionWritePolicy.IsSaveRefusal(Problem(500, "internal_error")));
+        Assert.False(HomeSectionWritePolicy.IsSaveRefusal(Problem(503, "dependency_unavailable")));
+        Assert.False(HomeSectionWritePolicy.IsSaveRefusal(Problem(422, null)));   // not a problem document
+        Assert.False(HomeSectionWritePolicy.IsSaveRefusal(new HttpRequestException("down")));
+        Assert.False(HomeSectionWritePolicy.IsSaveRefusal(new TaskCanceledException()));
+    }
+
+    [Fact]
+    public void ARefusalGivesTheWebsReason()
+    {
+        // The first field error, whatever its code: the row rules, and the scoped-save refusals too (the web shows theirs).
+        Assert.Equal("title is blank", HomeSectionWritePolicy.SaveRefusalReason(Problem(422, "validation_failed", errors:
+            [new("body.overrides", "invalid", "  title is blank "), new("body.overrides", "invalid", "second")])));
+        Assert.Equal("A write reuses the id of a saved row.", HomeSectionWritePolicy.SaveRefusalReason(Problem(422, "validation_failed", errors:
+            [new("body.overrides", "duplicate", "A write reuses the id of a saved row.")])));
+        // A permission denial says why in its detail.
+        Assert.Equal("Custom rows are off for this profile.", HomeSectionWritePolicy.SaveRefusalReason(Problem(403, "permission_denied", "Custom rows are off for this profile.")));
+        // Anything else has no reason to show: the ordinary save-failed text.
+        Assert.Null(HomeSectionWritePolicy.SaveRefusalReason(Problem(422, "validation_failed")));
+        Assert.Null(HomeSectionWritePolicy.SaveRefusalReason(Problem(422, "validation_failed", errors: [new("body.overrides", "invalid", " ")])));
+        Assert.Null(HomeSectionWritePolicy.SaveRefusalReason(Problem(409, "conflict", "Changed elsewhere.")));
+        Assert.Null(HomeSectionWritePolicy.SaveRefusalReason(new HttpRequestException("down")));
+    }
+
+    [Fact]
+    public void TranslatedInterfaceKeepsDistinctReasonsForTheSameFieldCode()
+    {
+        using var locale = AppStrings.UseForCurrentFlow(new LocaleService().Create(AppLocaleResolution.Resolve("de", [], "en-US")));
+        Assert.Equal("de", AppStrings.Language);
+        foreach (var detail in new[] { "title is blank", "rule has no value" })
+        {
+            var error = Problem(422, "validation_failed", errors: [new("body.overrides", "invalid", detail)]);
+            Assert.Equal(detail, HomeSectionWritePolicy.SaveRefusalReason(error));
+        }
+    }
+
+    [Fact]
+    public async Task TheServersRefusalOfARowReachesTheEditorWithItsReason()
+    {
+        var (_, api, wire) = Setup(_ => Json(HttpStatusCode.UnprocessableEntity,
+            """{"type":"https://silo.example/docs/api/v2/problems/validation_failed","title":"Validation failed","status":422,"detail":"The request did not pass validation.","errors":[{"location":"body.overrides","code":"invalid","detail":"title is blank"}]}"""));
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => api.UpdateProfileSectionsAsync(new SaveOverridesRequest { Scope = "home", Overrides = [] }));
+
+        Assert.True(HomeSectionWritePolicy.IsSaveRefusal(error));
+        Assert.Equal("title is blank", HomeSectionWritePolicy.SaveRefusalReason(error));
+        Assert.Single(wire.Requests, request => request.Method == HttpMethod.Put);
     }
 
     // ---------- the request and the capability read ----------

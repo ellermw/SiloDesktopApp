@@ -158,12 +158,8 @@ public sealed partial class SettingsPage
         var catalog = await LoadAllowedRecipeCatalogAsync();
         if (!Current()) return;
         var draft = new SettingsSectionEntry { SectionType = "collection", IsCustom = true, Title = args.Name, ItemLimit = 20, Config = new() { [args.ServerCollection ? "library_collection_id" : "user_collection_id"] = args.CollectionId } };
-        var configured = await SiloPlayer.Views.Dialogs.RecipeGalleryDialog.ShowEditorAsync(XamlRoot, catalog, draft, CurrentHomePageLabel());
-        if (configured == null || !Current()) return;
-        ViewModel.AddHomeSection(new SettingsSectionEntry
-        { Id = Guid.NewGuid().ToString(), SectionType = configured.SectionType, Title = configured.Title, Featured = configured.Featured, ItemLimit = configured.ItemLimit,
-          Hidden = false, IsCustom = true, Customized = true, Position = ViewModel.HomeSections.Count, Config = configured.Config });
-        await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
+        await SiloPlayer.Views.Dialogs.RecipeGalleryDialog.ShowEditorAsync(XamlRoot, catalog, draft, CurrentHomePageLabel(),
+            async row => Current() ? await AddHomeRowAsync(row) : null);
     }
     private bool _layoutTransferBusy;
     private bool _layoutTransferActive = true;

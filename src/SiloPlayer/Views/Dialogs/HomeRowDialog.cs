@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Input;
@@ -7,7 +8,11 @@ namespace SiloPlayer.Views.Dialogs;
 /// <summary>Current Home rows form: centered at desktop widths and full height below 1024px.</summary>
 public static class HomeRowDialog
 {
-    public static async Task<bool> ShowAsync(XamlRoot root, Func<string> title, FrameworkElement content, Func<string> saveLabel, Func<string?> validate, CancellationToken cancellationToken = default, Action<Button>? saveButton = null)
+    /// <summary>
+    /// True when the form was saved. With <paramref name="submit"/> the form waits for the server (official #6150): a null
+    /// answer closes it, a refusal keeps it open with its draft and shows the text.
+    /// </summary>
+    public static async Task<bool> ShowAsync(XamlRoot root, Func<string> title, FrameworkElement content, Func<string> saveLabel, Func<string?> validate, CancellationToken cancellationToken = default, Action<Button>? saveButton = null, Func<Task<string?>>? submit = null)
     {
         var completion = new TaskCompletionSource<bool>();
         var popup = new Popup { XamlRoot = root, IsLightDismissEnabled = false };
@@ -17,15 +22,59 @@ public static class HomeRowDialog
         var header = new TextBlock { Text = title(), FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         sheet.Children.Add(header);
         var scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }); Grid.SetRow(scroller, 1); sheet.Children.Add(scroller);
-        var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        // Reserve the refusal viewport before submitting. Long reasons scroll without moving the editor or its buttons.
+        var error = new TextBlock { Name = "HomeRowFormError", TextWrapping = TextWrapping.Wrap };
+        var errorScroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
+        {
+            Content = error, MinHeight = submit == null ? 20 : 48, MaxHeight = 48,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
+        void ShowError(string message)
+        {
+            error.Text = message;
+            errorScroller.ChangeView(null, 0, null, true);
+        }
         var save = new Button { Content = saveLabel(), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         saveButton?.Invoke(save);
         using var locale = SiloPlayer.Services.AppLocalization.Register(sheet, () => { header.Text = title(); save.Content = saveLabel(); });
         var cancel = SiloPlayer.Helpers.CollectionText.KeyedContent(new Button { Content = "Cancel", Style = (Style)Application.Current.Resources["SecondaryButtonStyle"] }, "common.cancel");
-        var footer = new StackPanel { Spacing = 8, Children = { error, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, save } } } }; Grid.SetRow(footer, 2); sheet.Children.Add(footer);
+        var footer = new StackPanel { Spacing = 8, Children = { errorScroller, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, save } } } }; Grid.SetRow(footer, 2); sheet.Children.Add(footer);
         void Close(bool result) { popup.IsOpen = false; completion.TrySetResult(result); }
         cancel.Click += (_, _) => Close(false);
-        save.Click += (_, _) => { var message = validate(); if (message == null) Close(true); else error.Text = message; };
+        var saving = false;
+        async Task SubmitAsync(Func<Task<string?>> send)
+        {
+            saving = true;
+            // A disabled button hands its focus on, which could scroll the form: Cancel holds it meanwhile.
+            var held = ReferenceEquals(FocusManager.GetFocusedElement(root), save);
+            if (held) cancel.Focus(FocusState.Programmatic);
+            save.IsEnabled = false;
+            scroller.IsEnabled = false;
+            try
+            {
+                var refusal = await send();
+                if (refusal == null) Close(true);
+                // Closed while saving: the refusal is still said.
+                else if (completion.Task.IsCompleted) App.Services.GetRequiredService<SiloPlayer.Services.ToastService>().Error(refusal);
+                else
+                {
+                    ShowError(refusal);
+                    scroller.IsEnabled = true;
+                    save.IsEnabled = true;
+                    if (held && ReferenceEquals(FocusManager.GetFocusedElement(root), cancel)) save.Focus(FocusState.Programmatic);
+                }
+            }
+            catch (Exception ex) { completion.TrySetException(ex); popup.IsOpen = false; }
+            finally { saving = false; }
+        }
+        save.Click += async (_, _) =>
+        {
+            if (saving || completion.Task.IsCompleted) return;
+            var message = validate();
+            if (message != null) ShowError(message);
+            else if (submit == null) Close(true);
+            else await SubmitAsync(submit);
+        };
         overlay.Tapped += (_, args) => { if (ReferenceEquals(args.OriginalSource, overlay)) Close(false); };
         var escape = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };
         escape.Invoked += (_, args) => { Close(false); args.Handled = true; }; sheet.KeyboardAccelerators.Add(escape);

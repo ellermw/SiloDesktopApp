@@ -3601,34 +3601,37 @@ _webhookPlexAuthCts?.Cancel();
             if (!Current()) return;
             // Official: the On Now kind is offered on Home while Live TV is on.
             if (ViewModel.HomeOnNowOffered && scope == "home") catalog = RecipeGalleryDialog.WithOnNowKind(catalog);
-            var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel(), Current);
+            // A section row is saved while its form is still open, so a refused one stays there (official #6150).
+            var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel(), Current,
+                async row => Current() ? await AddHomeRowAsync(row) : null);
             if (selected is null || !Current()) return;
             if (selected.SectionType == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind)
-            {
                 await ViewModel.AddHomeOnNowRowAsync(selected.Title, RecipeGalleryDialog.OnNowSourceOf(selected.Config), selected.ItemLimit);
-                return;
-            }
-
-            ViewModel.AddHomeSection(new SettingsSectionEntry
-            {
-                Id = Guid.NewGuid().ToString(),
-                SectionType = selected.SectionType,
-                Title = selected.Title,
-                Featured = selected.Featured,
-                ItemLimit = selected.ItemLimit,
-                Hidden = false,
-                IsCustom = true,
-                Customized = true,
-                Position = ViewModel.HomeSections.Count,
-                Config = selected.Config,
-            });
-            await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
         }
         catch (Exception ex)
         {
             if (Current()) App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not add row: {ex.DisplayMessage()}");
         }
         finally { if (ReferenceEquals(_homeSectionAddOwner, ownsEditor)) _homeSectionAddOwner = null; }
+    }
+
+    /// <summary>Adds the row a form describes and saves. The text is the server's refusal, null otherwise.</summary>
+    private Task<string?> AddHomeRowAsync(RecipeConfigurationResult row)
+    {
+        ViewModel.AddHomeSection(new SettingsSectionEntry
+        {
+            Id = Guid.NewGuid().ToString(),
+            SectionType = row.SectionType,
+            Title = row.Title,
+            Featured = row.Featured,
+            ItemLimit = row.ItemLimit,
+            Hidden = false,
+            IsCustom = true,
+            Customized = true,
+            Position = ViewModel.HomeSections.Count,
+            Config = row.Config,
+        });
+        return ViewModel.SaveHomeRowAsync(null);
     }
 
     private void HomeSectionsAddCustom_Click(object sender, RoutedEventArgs e)
@@ -3650,20 +3653,22 @@ _webhookPlexAuthCts?.Cancel();
             App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not load section editor: {ex.DisplayMessage()}");
             return;
         }
-        var configured = await RecipeGalleryDialog.ShowEditorAsync(XamlRoot, catalog, section, CurrentHomePageLabel());
-        if (configured is null || !_layoutTransferActive || !api.IsCurrentContext(context) || ViewModel.SelectedScope != scope || !ViewModel.CanEditHomeSections) return;
-        section = ViewModel.HomeSections.FirstOrDefault(row => row.Id == original.Id)!;
-        if (section == null) { App.Services.GetRequiredService<ToastService>().Error("This row was removed while you were editing it."); return; }
-        // Apply only fields changed in this dialog, preserving newer row toggles or reads.
-        if (section.IsCustom && configured.SectionType != original.SectionType) section.SectionType = configured.SectionType;
-        if (configured.Title != original.Title) section.Title = configured.Title;
-        if (configured.Featured != original.Featured) section.Featured = configured.Featured;
-        if (configured.ItemLimit != original.ItemLimit) section.ItemLimit = configured.ItemLimit;
-        if (section.IsCustom && !HomeSectionWritePolicy.EqualConfig(configured.Config, original.Config)) section.Config = configured.Config;
-        section.Customized = true;
-        ViewModel.TakeHeroFor(section);
-        RebuildHomeSectionItems();
-        await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id);
+        await RecipeGalleryDialog.ShowEditorAsync(XamlRoot, catalog, section, CurrentHomePageLabel(), async configured =>
+        {
+            if (!_layoutTransferActive || !api.IsCurrentContext(context) || ViewModel.SelectedScope != scope || !ViewModel.CanEditHomeSections) return null;
+            var row = ViewModel.HomeSections.FirstOrDefault(candidate => candidate.Id == original.Id);
+            if (row == null) { App.Services.GetRequiredService<ToastService>().Error("This row was removed while you were editing it."); return null; }
+            // Apply only fields changed in this dialog, preserving newer row toggles or reads.
+            if (row.IsCustom && configured.SectionType != original.SectionType) row.SectionType = configured.SectionType;
+            if (configured.Title != original.Title) row.Title = configured.Title;
+            if (configured.Featured != original.Featured) row.Featured = configured.Featured;
+            if (configured.ItemLimit != original.ItemLimit) row.ItemLimit = configured.ItemLimit;
+            if (row.IsCustom && !HomeSectionWritePolicy.EqualConfig(configured.Config, original.Config)) row.Config = configured.Config;
+            row.Customized = true;
+            ViewModel.TakeHeroFor(row);
+            RebuildHomeSectionItems();
+            return await ViewModel.SaveHomeRowAsync(row.Id);
+        });
     }
 
     // B57: Confirm before destructive reset of all section customizations.
