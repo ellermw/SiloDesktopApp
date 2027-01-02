@@ -27,6 +27,7 @@ public sealed partial class AdminTvCollectionsPage
 
     private CollectionMove? _move;
     private DispatcherTimer? _moveTimer;
+    private long _touchPressed;
 
     internal void WireCollectionGrip(AdminTvCollectionListRowView view)
     {
@@ -44,6 +45,7 @@ public sealed partial class AdminTvCollectionsPage
             var point = args.GetCurrentPoint(_scroll);
             if (args.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !point.Properties.IsLeftButtonPressed) return;
             if (!BeginCollectionMove(view, args.Pointer.PointerId, point.Position)) return;
+            _touchPressed = args.Pointer.PointerDeviceType == PointerDeviceType.Touch ? Environment.TickCount64 : 0;
             args.Handled = true;
             grip.Focus(FocusState.Pointer);
             if (!grip.CapturePointer(args.Pointer)) EndCollectionMove();
@@ -56,6 +58,12 @@ public sealed partial class AdminTvCollectionsPage
             if (!move.Lifted)
             {
                 if (Math.Abs(point.Y - move.Start.Y) + Math.Abs(point.X - move.Start.X) < 5) return;
+                if (_touchPressed != 0 && Environment.TickCount64 - _touchPressed < 200)
+                {
+                    EndCollectionMove();
+                    return;
+                }
+                view.Opacity = .65;
                 move.Lifted = true;
                 if (_moveTimer == null)
                 {
@@ -87,9 +95,9 @@ public sealed partial class AdminTvCollectionsPage
             !_collections.IsWhole || !view.Grip.IsEnabled) return false;
         var views = _collections.Rows.ToArray();
         int from = Array.IndexOf(views, view);
-        if (from < 0 || views.Length != rows.Count) return false;
+        if (from < 0 || views.Length != rows.Count || !_list.BeginMove(rows)) return false;
         _move = new(rows, views, from, pointer, start);
-        _list.HoldsNews = true;
+        if (pointer == null) view.Opacity = .65;
         return true;
     }
 
@@ -163,10 +171,29 @@ public sealed partial class AdminTvCollectionsPage
         if (_move is not { } move) return;
         _move = null;
         _moveTimer?.Stop();
+        move.Views[move.From].Opacity = 1;
         move.Views[move.Over].Target.Visibility = Visibility.Collapsed;
         if (move.Pointer != null) move.Views[move.From].Grip.ReleasePointerCaptures();
         if (_list == null) return;
-        if (drop && move.Lifted) _ = _list.MoveAsync(move.Rows, move.From, move.Over);
-        _list.HoldsNews = false;
+        if (drop && move.Lifted && move.From != move.Over)
+            _ = SaveCollectionMoveAsync(_list, move);
+        else _list.CancelMove();
+    }
+
+    private async Task SaveCollectionMoveAsync(AdminTvCollectionsController list, CollectionMove move)
+    {
+        var owner = list.Owner;
+        var id = move.Rows[move.From].Id;
+        await list.MoveAsync(move.Rows, move.From, move.Over);
+        if (move.Pointer != null || !_active || _list != list || owner is not { IsCurrent: true }) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!_active || _list != list || !owner.IsCurrent || _move != null || list.Creating != null || list.SavingOrder) return;
+            var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot);
+            if (focused is Control control && control != move.Views[move.From].Grip && control is not Page) return;
+            var target = _collections.Rows.FirstOrDefault(row =>
+                Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(row.Grip) == "TvCollectionMove_" + id);
+            target?.Grip.Focus(FocusState.Keyboard);
+        });
     }
 }

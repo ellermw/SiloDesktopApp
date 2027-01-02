@@ -222,7 +222,8 @@ internal static partial class AdminTvCollectionsNativeFixture
                     Check(Math.Abs(loaded - row) < 1.5, $"{width}: a row is as high as its placeholder ({row} -> {loaded})");
                     Check(Tree(panel).OfType<Button>().All(view => view.ActualWidth <= panel.ActualWidth), width + ": no row is wider than the list");
                     var texts = Texts(page);
-                    Check(new[] { "8 channels", "Granted profiles only", "2 profiles granted", "Group missing", "Source deleted", "Synced from Local", "By channel number", "By name", "Manual order", "0 channels" }.All(texts.Contains),
+                    var guideLabel = panel.ActualWidth >= 768 ? "Granted profiles only" : "Guide filter for granted profiles only";
+                    Check(new[] { "8 channels", guideLabel, "2 profiles granted", "0 profiles granted", "Group missing", "Source deleted", "Synced from Local", "By channel number", "By name", "Manual order", "0 channels" }.All(texts.Contains),
                         width + ": every collection says how much it holds, who sees it, its order and its sync");
                     await CaptureAsync(root, $"admin-tv-collections-list-{width}.png");
                     var grip = Find<FrameworkElement>(page, "TvCollectionMove_c1")!;

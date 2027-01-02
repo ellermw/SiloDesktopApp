@@ -20,6 +20,8 @@ public sealed partial class AdminTvCollectionsPage
     private AdminTvCollectionPool<AdminTvCollectionListRowView> _collections = null!;
     private Border _collectionsPanel = null!, _none = null!;
     private Button _new = null!;
+    private Grid _columnNames = null!;
+    private bool WideList => _collectionsPanel.ActualWidth >= 768;
 
     private void BuildList()
     {
@@ -32,8 +34,18 @@ public sealed partial class AdminTvCollectionsPage
         _listFailed = new("TvCollectionsFailed", _touch, () => _ = _list?.RetryAsync(), Text.T("collections.loadFailed"));
         _content.Children.Add(_listFailed.Root);
 
-        _collections = new(() => new AdminTvCollectionListRowView(this, Go), () => _window >= TvUi.Wide ? 64 : 112);
-        _collectionsPanel = Kit.Named(Kit.Panel(_collections.Root, Kit.Radius2Xl, 0), "TvCollectionsList", Text.T("nav.collections"));
+        _collections = new(() => new AdminTvCollectionListRowView(this, Go), () => WideList ? 64 : 132);
+        _columnNames = new Grid { ColumnSpacing = 16, Padding = new(84, 12, 48, 12) };
+        string[] labels = ["access.card.collection", "nav.channels", "collections.filter.title", "builder.grants.held", "collections.field.order"];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            _columnNames.ColumnDefinitions.Add(new() { Width = new(AdminTvCollectionListRowView.Shares[i], GridUnitType.Star) });
+            var heading = Kit.Text(Text.T(labels[i]), 12, muted: true, medium: true);
+            Grid.SetColumn(heading, i);
+            _columnNames.Children.Add(heading);
+        }
+        _collectionsPanel = Kit.Named(Kit.Panel(new StackPanel { Children = { _columnNames, _collections.Root } }, Kit.Radius2Xl, 0), "TvCollectionsList", Text.T("nav.collections"));
+        _collectionsPanel.SizeChanged += (sender, _) => { if (sender == _collectionsPanel) FitList(_window); };
         _content.Children.Add(_collectionsPanel);
 
         var mark = Kit.Decorative(Kit.Icon("list-video", 32, Kit.Muted));
@@ -57,7 +69,8 @@ public sealed partial class AdminTvCollectionsPage
 
     private void FitList(double window)
     {
-        foreach (var row in _collections.Rows) row.Fit(window);
+        Kit.Show(_columnNames, WideList);
+        foreach (var row in _collections.Rows) row.Fit(WideList);
     }
 
     private void DrawList(AdminTvCollectionsController list)
@@ -72,9 +85,10 @@ public sealed partial class AdminTvCollectionsPage
         var count = rows?.Count ?? (list.IsLoading ? s_lastRows : 0);
         _collections.Show(count, (view, at) =>
         {
-            view.Show(rows?[at], first: at == 0);
             view.Grip.IsEnabled = rows is { Count: > 1 } && !list.SavingOrder;
-            view.Fit(_window);
+            view.Grip.Opacity = rows == null ? 0 : view.Grip.IsEnabled ? 1 : .4;
+            view.Show(rows?[at], first: at == 0);
+            view.Fit(WideList);
         });
         _new.IsEnabled = list.Owner is { IsCurrent: true } && !list.SavingOrder;
         IsDrawn = !list.IsLoading;
@@ -92,8 +106,8 @@ internal sealed class AdminTvCollectionListRowView : Grid
         Background = Ui.Brush("AccentBrush") };
     private readonly Button _open = new();
     private const double Bar = 12;
-    private readonly Border _line;
-    private readonly Grid _mark = new() { Width = 40, Height = 40, CornerRadius = new(Kit.RadiusXl), VerticalAlignment = VerticalAlignment.Center };
+    internal static readonly double[] Shares = [2, 1, 1.4, 1.2, 1];
+    private readonly Grid _mark = new() { Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center };
     private readonly Viewbox _own = Kit.Icon("layers", 20, Kit.Muted), _synced = Kit.Icon("link-2", 20, Kit.Muted);
     private readonly TextBlock _name = TvUi.FromContent(Kit.Text("", wrap: false));
     private readonly TextBlock _sync = TvUi.FromContent(Kit.Text("", 12, muted: true, wrap: false));
@@ -102,7 +116,7 @@ internal sealed class AdminTvCollectionListRowView : Grid
     private readonly TextBlock _visibility = Kit.Text("", muted: true), _granted = Kit.Text("", muted: true);
     private readonly Viewbox _arrow = Kit.Icon("chevron-right", 16, Kit.Muted);
     private readonly Grid _columns = new(), _whole = new() { ColumnSpacing = 12, MinHeight = 64, Padding = new(20, 12, 20, 12) };
-    private readonly Border _markBar = AdminSettingsUi.Skeleton(40, 40);
+    private readonly Border _markBar = AdminSettingsUi.Skeleton(20, 20);
     private readonly FrameworkElement[] _cells;
     private readonly Border[] _bars;
     private AdminTvCollectionListRow? _row;
@@ -123,15 +137,15 @@ internal sealed class AdminTvCollectionListRowView : Grid
         _name.FontWeight = FontWeights.SemiBold;
         TvUi.Tabular(_channels);
         _own.HorizontalAlignment = _synced.HorizontalAlignment = HorizontalAlignment.Center;
-        _mark.Background = Ui.Brush("MutedBrush");
+        BorderBrush = Kit.Line;
         _mark.Children.Add(_own);
         _mark.Children.Add(_synced);
         _mark.Children.Add(_markBar);
         Kit.Decorative(_mark);
         _syncTag = new Border { Child = _sync, Padding = new(8, 1, 8, 1), CornerRadius = new(Kit.RadiusMd), BorderThickness = new(1), VerticalAlignment = VerticalAlignment.Center };
         var name = new LogsWrapPanel { Spacing = 8, RowSpacing = 4, CenterItemsVertically = true, Children = { _name, _syncTag } };
-        var seen = new LogsWrapPanel { Spacing = 8, RowSpacing = 0, CenterItemsVertically = true, Children = { _visibility, _granted } };
-        _cells = [name, _channels, seen, _order];
+        _granted.FontSize = _order.FontSize = 12;
+        _cells = [name, _channels, _visibility, _granted, _order];
         _bars = new Border[_cells.Length];
         for (var at = 0; at < _cells.Length; at++)
         {
@@ -149,24 +163,22 @@ internal sealed class AdminTvCollectionListRowView : Grid
         _whole.Children.Add(_columns);
         Grid.SetColumn(_arrow, 2);
         _whole.Children.Add(_arrow);
-        // The line between two rows goes from edge to edge.
-        _line = TvUi.Divided(_whole);
-        _open.Content = _line;
+        _open.Content = _whole;
         _open.Click += (_, _) => { if (_row != null) open(_row.Href); };
     }
 
-    internal void Fit(double window)
+    internal void Fit(bool wide)
     {
-        var wide = window >= TvUi.Wide;
-        var side = window >= TvUi.Small ? 20d : 16d;
-        if (_whole.Padding.Left != side) _whole.Padding = new(side, 12, side, 12);
         if (_wide == wide) return;
         _wide = wide;
+        _whole.Padding = new(wide ? 16 : 8, 12, wide ? 20 : 12, 12);
+        _whole.MinHeight = wide ? 64 : 132;
+        if (_row != null) SetVisibilityLabel(_row);
         _columns.ColumnDefinitions.Clear();
         _columns.RowDefinitions.Clear();
         _columns.ColumnSpacing = wide ? 16 : 0;
         _columns.RowSpacing = wide ? 0 : 2;
-        double[] shares = [2, 1, 1.5, 1];
+        var shares = Shares;
         for (var at = 0; at < shares.Length; at++)
         {
             if (wide) _columns.ColumnDefinitions.Add(new() { Width = new(shares[at], GridUnitType.Star) });
@@ -180,7 +192,7 @@ internal sealed class AdminTvCollectionListRowView : Grid
     internal void Show(AdminTvCollectionListRow? row, bool first)
     {
         var top = first ? 0d : 1d;
-        if (_line.BorderThickness.Top != top) _line.BorderThickness = new(0, top, 0, 0);
+        if (BorderThickness.Top != top) BorderThickness = new(0, top, 0, 0);
         if (row == null)
         {
             if (_waits) return;
@@ -201,7 +213,7 @@ internal sealed class AdminTvCollectionListRowView : Grid
         _sync.Foreground = row.SyncIsMissing ? Ui.Solid(Ui.Destructive) : Kit.Muted;
         _syncTag.BorderBrush = row.SyncIsMissing ? Ui.Solid(Ui.Destructive, .4) : Kit.Line;
         Kit.SetText(_channels, row.Channels);
-        Kit.SetText(_visibility, row.Visibility);
+        SetVisibilityLabel(row);
         TvUi.ShowPart(_granted, row.Granted != null);
         Kit.SetText(_granted, row.Granted ?? "");
         Kit.SetText(_order, row.Order);
@@ -212,13 +224,17 @@ internal sealed class AdminTvCollectionListRowView : Grid
         AutomationProperties.SetHelpText(_open, string.Join(Text.Separator, new[] { row.Sync, row.Channels, row.Visibility, row.Granted, row.Order }.OfType<string>()));
     }
 
+    private void SetVisibilityLabel(AdminTvCollectionListRow row) =>
+        Kit.SetText(_visibility, _wide == true ? row.Visibility : Text.T(row.Visibility == Text.T("collections.filter.show")
+            ? "collections.filter.shown" : "collections.filter.limited"));
+
     private void Wait(bool waits)
     {
-        Grip.Opacity = waits ? 0 : 1;
         IsHitTestVisible = _open.IsTabStop = !waits;
         foreach (var cell in _cells) Kit.Show(cell, !waits);
         foreach (var bar in _bars.Append(_markBar)) Kit.Show(bar, waits);
         _own.Opacity = _synced.Opacity = _arrow.Opacity = waits ? 0 : 1;
-        AutomationProperties.SetAccessibilityView(this, waits ? AccessibilityView.Raw : AccessibilityView.Content);
+        AutomationProperties.SetAccessibilityView(_open, waits ? AccessibilityView.Raw : AccessibilityView.Content);
+        AutomationProperties.SetAccessibilityView(Grip, waits ? AccessibilityView.Raw : AccessibilityView.Content);
     }
 }

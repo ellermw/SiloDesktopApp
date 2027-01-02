@@ -212,6 +212,7 @@ public sealed partial class AdminTvCollectionsPage : Page, IAdminGutterScrollPag
     private void OnRetired()
     {
         if (!_active) return;
+        EndCollectionMove();
         CancelDrag();
         _menu?.Hide();
         CloseDialog();
@@ -238,7 +239,7 @@ public sealed partial class AdminTvCollectionsPage : Page, IAdminGutterScrollPag
 
     /// <summary>A save, a reload or a delete is on its way: leaving would cut it off, so the page stays until it is answered, without a question.</summary>
     private bool Stays => _editor is { Owner: { IsCurrent: true } } editor && (editor.IsBusy || editor.IsDeleting)
-        || _list is { Owner: { IsCurrent: true }, Creating.IsWorking: true } or { Owner.IsCurrent: true, SavingOrder: true };
+        || _list is { Owner: { IsCurrent: true }, Creating.IsWorking: true } or { Owner.IsCurrent: true, WritingOrder: true };
 
     public bool RequiresLeaveConfirmation => Stays || _leave.RequiresConfirmation;
 
