@@ -49,16 +49,16 @@ public sealed partial class PersonDetailPage
         _discoveryRevoked = false;
         if (_missingRequests == null) return;
         _missingOwner = _missingRequests.CaptureDiscoveryOwner();
-        _missingRequests.StatusChanged += MissingAuthorityChanged;
-        App.Services.GetRequiredService<AuthService>().ProfileChanged += MissingAuthorityChanged;
+        _missingRequests.StatusChanged += MissingStatusChanged;
+        App.Services.GetRequiredService<AuthService>().ProfileChanged += MissingProfileChanged;
     }
 
     private void StopObservingMissingAuthority()
     {
         if (_missingRequests != null)
         {
-            _missingRequests.StatusChanged -= MissingAuthorityChanged;
-            App.Services.GetRequiredService<AuthService>().ProfileChanged -= MissingAuthorityChanged;
+            _missingRequests.StatusChanged -= MissingStatusChanged;
+            App.Services.GetRequiredService<AuthService>().ProfileChanged -= MissingProfileChanged;
         }
         CancelMissingReads();
     }
@@ -70,13 +70,17 @@ public sealed partial class PersonDetailPage
         _missingReads = null;
     }
 
-    private void MissingAuthorityChanged()
+    // Profile refreshes also fire on window activation. Only a status change needs to update mounted cards.
+    private void MissingProfileChanged() => QueueMissingAuthorityCheck(statusChanged: false);
+    private void MissingStatusChanged() => QueueMissingAuthorityCheck(statusChanged: true);
+
+    private void QueueMissingAuthorityCheck(bool statusChanged)
     {
         var visit = _visit;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_isActive || visit != _visit || _missingRequests == null) return;
-            if (!HasMissingDiscovery) ApplyFilmographyView();
+            if (!_discoveryRevoked && !HasMissingDiscovery) ApplyFilmographyView();
             if (!_missingRequests.DiscoveryAllowed) return;
             if (_discoveryRevoked)
             {
@@ -87,7 +91,7 @@ public sealed partial class PersonDetailPage
                 _discoveryRevoked = false;
                 _ = ReadMissingCapabilityAsync(visit);
             }
-            else if (ShowsMissingList) _ = ReadMissingFeaturesAsync(_missingRequests, retained: true);
+            else if (statusChanged && ShowsMissingList) _ = ReadMissingFeaturesAsync(_missingRequests);
         });
     }
 
@@ -218,31 +222,30 @@ public sealed partial class PersonDetailPage
             session.Refused += MissingTitles_Refused;
             MissingRepeater.ItemsSource = session.Slots;
         }
-        var retained = _missing.Key == key || people.MissingTitles.Find(people.CaptureMissingTitlesOwner(), key) != null;
-        var features = requests == null ? Task.CompletedTask : ReadMissingFeaturesAsync(requests, retained);
+        var features = requests == null ? Task.CompletedTask : ReadMissingFeaturesAsync(requests);
         if (!ShowsMissingList || !HasMissingDiscovery) return;
-        await Task.WhenAll(_missing.ShowAsync(key), features);
-        QueueMissingFootCheck();
-    }
-
-    // What the cards may offer: the watchlist bookmark, and whether requests are open to this viewer.
-    private async Task ReadMissingFeaturesAsync(RequestsApi requests, bool retained = false)
-    {
-        if (_missingReads == null) return;
-        var ct = _missingReads.Token;
-        var read = ++_featureRead;
-        var status = requests.GetStatusAsync(ct);
-        if (!status.IsCompleted)
+        if (!features.IsCompleted)
         {
-            // Withhold cached cards, not their rows: collapsing the list clamps the scroll offset on Back.
-            _maskMissingTitles = retained;
+            // Withhold cached cards only when showing a list, never during a background status check.
+            // Keep their rows so the scroll offset on Back is not clamped.
+            _maskMissingTitles = _missing.Key == key || people.MissingTitles.Find(people.CaptureMissingTitlesOwner(), key) != null;
             _missingFeatures = null;
             _missingStatusFailed = false;
             UpdateMissingNotice();
             RebuildMissingCards();
         }
+        await Task.WhenAll(_missing.ShowAsync(key), features);
+        QueueMissingFootCheck();
+    }
+
+    // What the cards may offer: the watchlist bookmark, and whether requests are open to this viewer.
+    private async Task ReadMissingFeaturesAsync(RequestsApi requests)
+    {
+        if (_missingReads == null) return;
+        var ct = _missingReads.Token;
+        var read = ++_featureRead;
         RequestFeatureStatus? features;
-        try { features = await status; }
+        try { features = await requests.GetStatusAsync(ct); }
         catch (Exception) { features = null; }
         if (ct.IsCancellationRequested || read != _featureRead) return;
         if (!HasMissingDiscovery) { ApplyFilmographyView(); return; }

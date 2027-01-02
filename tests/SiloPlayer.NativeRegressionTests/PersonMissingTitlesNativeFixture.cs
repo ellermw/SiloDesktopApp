@@ -356,7 +356,18 @@ internal static class PersonMissingTitlesNativeFixture
             wire.Refuse = false;
             await Open("ada-profile");
             Show(true);
-            await Until(() => Card(0) is Grid, "profile titles");
+            await Until(() => Card(0) is Grid && HasAction(0, "Request Missing 1"), "profile titles");
+            var mounted = Card(0);
+            clock.Advance();
+            wire.StatusGate = Gate();
+            var profileReads = wire.StatusReads;
+            auth.RefreshSelectedProfile(new() { Id = "fixture", Name = "Fixture", IsPrimary = true });
+            var dispatched = Gate();
+            Check(Page().DispatcherQueue.TryEnqueue(() => dispatched.TrySetResult()), "Could not queue the profile check.");
+            await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(ReferenceEquals(mounted, Card(0)) && wire.StatusReads == profileReads,
+                "Refreshing an identical profile after status expiry must keep the card mounted without another status read.");
+            wire.StatusGate.TrySetResult(); wire.StatusGate = null;
             auth.RefreshSelectedProfile(new() { Id = "fixture", Name = "Fixture", IsPrimary = true, RequestsAllowed = false });
             await Until(() => Visible("LibraryFilmography") && Switch().Opacity == 0 && Slots() == 0, "profile discovery revoked");
             auth.RefreshSelectedProfile(new() { Id = "fixture", Name = "Fixture", IsPrimary = true, RequestsAllowed = true });

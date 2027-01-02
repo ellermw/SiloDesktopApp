@@ -180,11 +180,17 @@ public sealed class PersonMissingTitlesSession(PeopleApi people, Func<long> requ
         Error = MoreError = null;
         IsLoading = true;
         Publish();
-        var list = new PersonMissingList { RequestRevision = requestRevision() };
+        var list = new PersonMissingList();
         try
         {
-            var response = await people.GetMissingTitlesAsync(key.PersonId, key.MediaType, null, ct);
-            if (!IsCurrent(generation)) return;
+            // A write can finish before this filter is cached. Never publish its pre-write snapshot.
+            PersonMissingTitlesResponse response;
+            do
+            {
+                list.RequestRevision = requestRevision();
+                response = await people.GetMissingTitlesAsync(key.PersonId, key.MediaType, null, ct);
+                if (!IsCurrent(generation)) return;
+            } while (list.RequestRevision != requestRevision());
             Append(list, response, null, null);
             list.ReadAt = people.MissingTitles.Now;
             _list = list;

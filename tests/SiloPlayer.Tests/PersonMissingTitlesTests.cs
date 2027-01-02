@@ -393,6 +393,35 @@ public sealed class PersonMissingTitlesTests
     }
 
     [Fact]
+    public async Task RequestConfirmedDuringFirstReadNeverPublishesTheOldOffer()
+    {
+        using var wire = new Wire(); var session = wire.Session();
+        wire.Enqueue(Page([1], null));
+        await session.ShowAsync(All);
+
+        wire.Hold = true;
+        wire.Enqueue(Page([1], null));
+        wire.Enqueue("""
+            {"tmdb_linked":true,"items":[{"media_type":"movie","tmdb_id":1,"title":"Title 1",
+            "request":{"requestable":false,"status":"pending"}}],"page":{"has_more":false}}
+            """);
+        var offers = new List<bool>();
+        session.Changed += () => offers.AddRange(session.Slots.OfType<PersonMissingTitle>().Select(item => item.Request.Requestable));
+        var movies = session.ShowAsync(All with { MediaType = "movie" });
+        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        wire.Revision++;
+        wire.Release.TrySetResult();
+        await movies;
+
+        Assert.Equal(3, wire.Paths.Count);
+        Assert.Equal(wire.Paths[1], wire.Paths[2]);
+        Assert.DoesNotContain(true, offers);
+        var movie = Assert.IsType<PersonMissingTitle>(Assert.Single(session.Slots));
+        Assert.Equal("pending", movie.Request.Status);
+        Assert.False(movie.Request.Requestable);
+    }
+
+    [Fact]
     public async Task LaterRequestMakesTheListStaleAndAFailedRereadKeepsIt()
     {
         using var wire = new Wire(); var session = wire.Session();
