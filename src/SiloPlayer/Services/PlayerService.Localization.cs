@@ -79,6 +79,7 @@ public partial class PlayerService
                 PublishPlaybackHudPreferences(mpv);
                 SendTitleToOsc();
                 SendMediaInfoToOsc();
+                PublishOscQuality(labelsOnly: true);
                 SendSubtitleSyncState();
                 RefreshCompanionText();
                 if (_markersEdited) QueueMarkerEditor();

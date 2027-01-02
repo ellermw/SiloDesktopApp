@@ -81,7 +81,7 @@ internal static class PlaybackQualityMenuModel
     /// </summary>
     internal static string SourceFileLabel(FileVersion file, bool hasEditions)
     {
-        var quality = string.Join(" ", new[] { file.Resolution, file.CodecVideo?.ToUpperInvariant(), file.Hdr ? "HDR" : null }
+        var quality = string.Join(" ", new[] { file.Resolution?.Trim(), file.CodecVideo?.Trim().ToUpperInvariant(), file.Hdr ? "HDR" : null }
             .Where(part => !string.IsNullOrEmpty(part)));
         string? edition = null;
         if (hasEditions)

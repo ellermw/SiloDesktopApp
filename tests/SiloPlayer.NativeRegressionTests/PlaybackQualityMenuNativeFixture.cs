@@ -68,6 +68,14 @@ internal static class PlaybackQualityMenuNativeFixture
             await File.WriteAllTextAsync(observed, script + """
 
                 mp.register_script_message('quality-fixture-query',function(id,kind)
+                    if kind=='sources' then
+                        local versions=state.quality_info.versions
+                        mp.commandv('script-message','silo-quality-fixture-state',id,require('mp.utils').format_json({
+                            standard=versions[1].label,part=versions[3].label,drawn=state.quality_menu_overlay.data,
+                            legacy=state.quality_menu_visible and not state.native_quality_scope,
+                            switching=state.quality_switching,focus=state.keyboard_menu_index,active=state.active_quality}))
+                        return
+                    end
                     compute_layout()
                     local r=state.layout[kind=='stats' and 'btn_stats' or 'btn_quality'] or {}
                     mp.commandv('script-message','silo-quality-fixture-state',id,require('mp.utils').format_json({x=r.cx or 0,y=r.cy or 0,w=r.w or 0,legacy=state.quality_menu_visible or false,pending=state.native_menu_request~=nil,touch=state.touch_input or false}))
@@ -76,6 +84,8 @@ internal static class PlaybackQualityMenuNativeFixture
                     state.native_quality_scope=nil
                     show_osc()
                     state.quality_menu_visible=true
+                    state.keyboard_menu_kind,state.keyboard_menu_index='quality',3
+                    state.quality_switching=true
                     render_quality_menu()
                     mp.commandv('script-message','silo-quality-fixture-hud-list')
                 end)
@@ -988,7 +998,23 @@ internal static class PlaybackQualityMenuNativeFixture
             var path = Path.Combine(Program.ResultDirectory, "sources-hud-list.png");
             Command(mpv, "screenshot-to-file", path, "window");
             await Until(() => System.IO.File.Exists(path), "The HUD source list was not captured.");
-            Program.Log("PASS: the HUD's own source list is drawn with the same names.");
+            var english = await Query("sources");
+            Require(english.GetProperty("part").GetString() == expected[2].Title &&
+                english.GetProperty("drawn").GetString()!.Contains("Standard"), "The HUD did not start with English source labels.");
+            try
+            {
+                locales.Apply(Locale("ar"));
+                var arabic = await Query("sources");
+                var part = IssueText.VersionChoiceLabel(EditionNames.Isolated("Extended Cut", true), "1080p HEVC", 72, 2, 2);
+                Require(arabic.GetProperty("part").GetString() == part && arabic.GetProperty("standard").GetString()!.Contains('\u200F') &&
+                    arabic.GetProperty("drawn").GetString()!.Contains("\u200F\u202AExtended"),
+                    "The open HUD did not refresh and redraw its source labels in Arabic.");
+                Require(arabic.GetProperty("legacy").GetBoolean() && arabic.GetProperty("switching").GetBoolean() &&
+                    arabic.GetProperty("focus").GetInt32() == 3 && arabic.GetProperty("active").GetString() == english.GetProperty("active").GetString(),
+                    "Relocalizing the HUD changed menu ownership, focus or quality switch state.");
+            }
+            finally { locales.Apply(Locale("en")); }
+            Program.Log("PASS: the open HUD source list follows the interface language without changing playback.");
         }
 
         async Task DeliverOutgoingFileLoadedAsync()
@@ -1006,11 +1032,11 @@ internal static class PlaybackQualityMenuNativeFixture
             }
             finally { mpv.FileLoaded -= Loaded; }
         }
-        async Task<JsonElement> Query()
+        async Task<JsonElement> Query(string kind = "quality")
         {
             var id = Guid.NewGuid().ToString("N"); var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             queries[id] = reply;
-            try { mpv.SendScriptMessage("quality-fixture-query", id, "quality"); return await reply.Task.WaitAsync(TimeSpan.FromSeconds(4)); }
+            try { mpv.SendScriptMessage("quality-fixture-query", id, kind); return await reply.Task.WaitAsync(TimeSpan.FromSeconds(4)); }
             finally { queries.TryRemove(id, out _); }
         }
         void SelectLastQuality(object menu)

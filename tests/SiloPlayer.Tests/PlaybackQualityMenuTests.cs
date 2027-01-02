@@ -112,6 +112,26 @@ public sealed class PlaybackQualityMenuTests
         Assert.Equal(["IMAX Enhanced", "Standard"], SourceTitles(named, new FileVersion { FileId = 15 }));
     }
 
+    [Theory]
+    [InlineData(null, null, "Version 12")]
+    [InlineData(null, 2, "Version 12 · Part 2")]
+    [InlineData("Extended Cut", null, "Extended Cut")]
+    [InlineData("Extended Cut", 2, "Extended Cut · Part 2")]
+    public void BlankQualityComponentsLeaveNoEmptySeparators(string? edition, int? part, string expected)
+    {
+        var file = Source(12, raw: edition, part: part);
+        file.Resolution = "   ";
+        file.CodecVideo = "\t ";
+        Assert.Equal(expected, SourceTitles(file, Source(13))[0]);
+    }
+
+    [Fact]
+    public void SourceQualityTrimsEachComponent()
+    {
+        var file = new FileVersion { FileId = 12, Resolution = " 1080p ", CodecVideo = " hevc " };
+        Assert.Equal("1080p HEVC", SourceTitles(file, Source(13))[0]);
+    }
+
     [Fact]
     public void RightToLeftEditionNameCannotTakeTheResolutionDigitsToItsSide()
     {

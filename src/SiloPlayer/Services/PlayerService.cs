@@ -9937,7 +9937,9 @@ public partial class PlayerService : IDisposable
         }
     }
 
-    private void SendQualityInfoToOsc()
+    private void SendQualityInfoToOsc() => PublishOscQuality(labelsOnly: false);
+
+    private void PublishOscQuality(bool labelsOnly)
     {
         if (_mpv == null || _playbackManager?.WatchDetail == null || _playbackManager.CurrentSession == null) return;
 
@@ -9952,6 +9954,13 @@ public partial class PlayerService : IDisposable
             ["label"] = PlaybackQualityMenuModel.SourceFileLabel(v, hasEditions),
             ["resolution"] = v.Resolution ?? ""
         }).ToArray();
+
+        // A locale change is not a switch acknowledgement or a new native menu scope.
+        if (labelsOnly)
+        {
+            _mpv.SendScriptMessage("osc-set-quality-info", JsonSerializer.Serialize(new { versions }), "labels");
+            return;
+        }
 
         var info = new Dictionary<string, object?>
         {
