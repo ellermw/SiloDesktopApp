@@ -114,8 +114,10 @@ i18n.text_default = {
     ["web.markers.kind.preview"] = "Preview",
     ["introSkip.pill.skip"] = "Skip Intro",
     ["introSkip.pill.undo"] = "Watch Intro",
+    ["introSkip.pill.undoCaption"] = "Intro skipped",
     ["marker.skipRecap"] = "Skip Recap",
     ["marker.skipCredits"] = "Skip Credits",
+    ["web.player.skip.preview"] = "Skip Preview",
     ["web.player.nextEpisode.seasonEpisode"] = "Season {season} · Episode {episode}",
     ["web.player.nextEpisode.playNow"] = "Play Next Up",
     ["web.player.upNext.heading"] = "Up next",
@@ -253,6 +255,7 @@ end
 i18n.skip_keys = {
     ["Skip Intro"] = "introSkip.pill.skip", ["Watch Intro"] = "introSkip.pill.undo",
     ["Skip Recap"] = "marker.skipRecap", ["Skip Credits"] = "marker.skipCredits",
+    ["Skip Preview"] = "web.player.skip.preview",
 }
 function i18n.skip_text(label)
     local key = i18n.skip_keys[label]
@@ -5194,9 +5197,8 @@ local function update_skip_button_rect()
     local btn_h = math.floor(36 * sc)
     local btn_x = W - btn_w - math.floor(24 * sc)
     local btn_y = H - math.floor(96 * sc) - btn_h
-    -- Every marker action (Skip Intro, Watch Intro, Skip Recap, Skip Credits)
-    -- sits on the Next Episode line: clear of the native seek bar's taller
-    -- pointer target, whether or not the HUD is showing.
+    -- Every marker action sits on the Next Episode line: clear of the native
+    -- seek bar's taller pointer target, whether or not the HUD is showing.
     compute_layout()
     if state.layout.seek_bar then
         btn_y = math.min(btn_y, state.layout.seek_bar.y - math.floor(12 * sc) - btn_h)
@@ -5564,11 +5566,30 @@ render_skip_button = function()
         ass_escape_text(truncate_display_text(i18n.skip_text(state.skip_label), r.w - math.floor(16 * sc), fs)),
         fs, config.text_color, "00", 1.0, 5, nil, true, bolder_weight.label)
 
-    local kind = state.skip_label == "Skip Recap" and "recap"
-        or state.skip_label == "Skip Credits" and "credits" or "intro"
+    local details_y = r.y - 8 * sc
+    if state.skip_label == "Watch Intro" then
+        -- Reserve a line above the button for the confirmation. Its width is
+        -- independent of the action and its space stays clear of provenance.
+        local caption = T("introSkip.pill.undoCaption")
+        local caption_fs = math.floor(12 * sc)
+        local padding = math.floor(12 * sc)
+        local bottom = r.y - math.floor(6 * sc)
+        local top = bottom - math.floor(24 * sc)
+        local right = r.x + r.w
+        local width = math.min(right, math.ceil(i18n.units(caption) * caption_fs * state.hud_font_scale * 0.65) + 2 * padding)
+        if top >= 0 and width > 2 * padding then
+            draw_rounded_rect(ass, right - width, top, right, bottom, math.floor((bottom - top) / 2), "171717", "33", 1.0)
+            draw_text(ass, right - width / 2, (top + bottom) / 2,
+                ass_escape_text(truncate_display_text(caption, width - 2 * padding, caption_fs * state.hud_font_scale)),
+                caption_fs, config.text_color, "20", 1.0, 5)
+            details_y = top - 8 * sc
+        end
+    end
+
+    local kind = state.skip_offer and state.skip_offer.kind or "intro"
     local details = state.marker_details and state.marker_details[kind]
     if type(details) == "string" and details ~= "" then
-        draw_text(ass, r.x + r.w, r.y - 8 * sc, ass_escape_text(truncate_chars(details, 90)),
+        draw_text(ass, r.x + r.w, details_y, ass_escape_text(truncate_chars(details, 90)),
             math.floor(12 * sc), config.text_color, "40", 1.0, 3, nil, true)
     end
 
@@ -5739,7 +5760,7 @@ check_skip_markers = function()
         return
     end
 
-    local intro, recap, credits
+    local intro, recap, credits, preview
     if not state.intro_mode_pending and state.intro_mode ~= "never" and pos >= state.intro_start and pos < state.intro_end then
         intro = state.marker_offer("intro", state.intro_start, state.intro_end, "Skip Intro")
     end
@@ -5749,8 +5770,11 @@ check_skip_markers = function()
     if credits_marker_is_plausible() and pos >= state.credits_start and pos < state.credits_end then
         credits = state.marker_offer("credits", state.credits_start, state.credits_end, "Skip Credits")
     end
+    if pos >= state.preview_start and pos < state.preview_end then
+        preview = state.marker_offer("preview", state.preview_start, state.preview_end, "Skip Preview")
+    end
     if not state.intro_mode_pending then prompts.offers.intro = intro end
-    prompts.offers.recap, prompts.offers.credits = recap, credits
+    prompts.offers.recap, prompts.offers.credits, prompts.offers.preview = recap, credits, preview
 
     local blocked = state.osc_disabled or state.post_roll_active or state.playback_loading
         or state.playback_failure_visible or state.next_ep_countdown_active
@@ -5787,7 +5811,8 @@ check_skip_markers = function()
     if not shown then shown, remaining = intro_offer, intro_remaining end
     local recap_offer, recap_remaining = state.visible_marker_offer(recap, now, playing, covered or shown or recap == auto_pending)
     local credits_offer, credits_remaining = state.visible_marker_offer(credits, now, playing, covered or shown or recap or credits == auto_pending)
-    if not shown then shown, remaining = recap_offer or credits_offer, recap_remaining or credits_remaining end
+    local preview_offer, preview_remaining = state.visible_marker_offer(preview, now, playing, covered or shown or recap or credits)
+    if not shown then shown, remaining = recap_offer or credits_offer or preview_offer, recap_remaining or credits_remaining or preview_remaining end
     state.show_skip_offer(shown, remaining)
 end
 
@@ -7832,7 +7857,7 @@ local function observe_properties()
                 -- segments take precedence over the singular fallback per kind.
                 local live = {}
                 if not reset_prompts and (not prompts.pending or prompts.pending.prompt) then
-                    for _, kind in ipairs({"intro", "recap", "credits"}) do
+                    for _, kind in ipairs({"intro", "recap", "credits", "preview"}) do
                         local represented = false
                         for _, segment in ipairs(after) do
                             if segment.kind == kind then

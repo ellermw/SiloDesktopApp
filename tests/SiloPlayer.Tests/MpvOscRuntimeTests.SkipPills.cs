@@ -6,6 +6,7 @@ public sealed partial class MpvOscRuntimeTests
     [InlineData("intro", "ask", "Skip Intro")]
     [InlineData("recap", "never", "Skip Recap")]
     [InlineData("credits", "always", "Skip Credits")]
+    [InlineData("preview", "never", "Skip Preview")]
     public void MarkerOfferExpiresAfterTenSecondsAndTimedEscapeResolvesTheRange(string kind, string mode, string label)
     {
         VerifySkipPills($$"""
@@ -39,6 +40,38 @@ public sealed partial class MpvOscRuntimeTests
             handlers['osc-set-markers']('{"content_id":"episode","file_id":1,"reset_auto_skip":true,"{{kind}}_start":60,"{{kind}}_end":95}')
             osc_test_check()
             assert(s.skip_timed, 'A new playback retained marker resolution')
+            """);
+    }
+
+    [Fact]
+    public void PreviewWaitsBehindRecapAndCreditsAndKeepsItsClockAcrossMarkerRefreshes()
+    {
+        VerifySkipPills("""
+            local s = osc_test_state
+            local utils = require('mp.utils')
+            local data = { content_id='episode', file_id=1, recap_start=20, recap_end=45,
+                credits_start=30, credits_end=70, marker_segments={{kind='preview', start_seconds=5, end_seconds=85}} }
+            local function publish() handlers['osc-set-markers'](utils.format_json(data)) end
+            s.duration, s.time_pos = 100, 8
+            osc_test_check()
+            assert(not s.skip_visible, 'A title without a preview marker offered a skip')
+            publish(); osc_test_check()
+            assert(s.skip_timed and s.skip_label == 'Skip Preview' and s.skip_target == 85)
+            clock = 102; s.time_pos = 35; osc_test_check()
+            assert(s.skip_label == 'Skip Recap', 'Preview or credits took priority over recap')
+            clock = 104; s.time_pos = 45; osc_test_check()
+            assert(s.skip_label == 'Skip Credits', 'Preview took priority over credits')
+            data.load_generation, data.intro_end = 2, 3
+            clock = 110; publish(); osc_test_check()
+            clock = 120; s.time_pos = 70; osc_test_check()
+            assert(s.skip_label == 'Skip Preview' and math.abs(s.skip_progress - .2) < .001, 'Covered preview lost its remaining time')
+            keys['silo-menu-activate']()
+            assert(sent[#sent][1] == 'silo-seek-absolute' and sent[#sent][2] == '85' and sent[#sent][4] == 'viewer')
+            data.recap_end = 46; publish(); osc_test_check()
+            assert(s.marker_prompts.pending and s.skip_visible, 'Marker refresh discarded a pending preview seek')
+            s.time_pos = 85; osc_test_check()
+            s.time_pos = 74; osc_test_check()
+            assert(not s.skip_visible, 'A confirmed preview skip came back')
             """);
     }
 
@@ -95,15 +128,18 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Theory]
-    [InlineData("silo-play-pause-space")]
-    [InlineData("silo-menu-activate")]
-    [InlineData("osc-controller-activate")]
-    public void RootActivationSkipsOnlyWhenTheTimedPillOwnsTheInput(string binding)
+    [InlineData("silo-play-pause-space", "recap", "skip_recap")]
+    [InlineData("silo-menu-activate", "recap", "skip_recap")]
+    [InlineData("osc-controller-activate", "recap", "skip_recap")]
+    [InlineData("silo-play-pause-space", "preview", "viewer")]
+    [InlineData("silo-menu-activate", "preview", "viewer")]
+    [InlineData("osc-controller-activate", "preview", "viewer")]
+    public void RootActivationSkipsOnlyWhenTheTimedPillOwnsTheInput(string binding, string kind, string intent)
     {
         VerifySkipPills($$"""
             local s = osc_test_state
             local activate = keys['{{binding}}'] or handlers['{{binding}}']
-            s.recap_start, s.recap_end, s.time_pos = 0, 40, 5
+            s['{{kind}}_start'], s['{{kind}}_end'], s.time_pos = 0, 40, 5
             osc_test_check()
             s.controller_focus_name = 'btn_play'
             activate()
@@ -115,7 +151,7 @@ public sealed partial class MpvOscRuntimeTests
             s.native_menu_request = nil
             activate()
             local msg = sent[#sent]
-            assert(msg[1] == 'silo-seek-absolute' and msg[2] == '40' and msg[4] == 'skip_recap', 'Root activation did not skip')
+            assert(msg[1] == 'silo-seek-absolute' and msg[2] == '40' and msg[4] == '{{intent}}', 'Root activation did not skip')
             assert(s.skip_visible, 'An unconfirmed seek retired the pill')
             s.time_pos = 40; osc_test_check()
             s.time_pos = 5; osc_test_check()

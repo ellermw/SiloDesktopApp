@@ -424,6 +424,7 @@ internal static partial class OscHudStatesNativeFixture
                     pressed=state.pressed_control or '',focus=state.controller_focus_name or '',target=state.target_alpha,
                     skip=state.skip_visible,timed=state.skip_timed == true,progress=state.skip_progress or 0,
                     label=state.skip_visible and state.skip_label or '',nextAvailable=state.next_ep_available,
+                    undoCaption=state.skip_overlay ~= nil and state.skip_overlay.data:find('Intro skipped', 1, true) ~= nil,
                     outputWidth=state.osd_width,outputHeight=state.osd_height}))
             end)
             mp.commandv('script-message', 'silo-hud-fixture-ready')
@@ -478,6 +479,30 @@ internal static partial class OscHudStatesNativeFixture
                 player.Seek(15);
                 await WaitForSkip(p => Math.Abs(player.Position - 15) < .3 && !p.Skip);
                 Program.Log($"PASS: {width}px timed recap fill, timed credits with a next episode, and untimed intro with controls shown and stable bounds.");
+
+                await LoadClip(clip);
+                player.SendScriptMessage("osc-set-next-episode", "false");
+                player.SendScriptMessage("osc-set-markers", """{"content_id":"preview-fixture","preview_start":0,"preview_end":30}""");
+                var preview = await WaitForSkip(p => p is { Timed: true, Label: "Skip Preview", UndoCaption: false } && p.OutputWidth == width);
+                player.Play();
+                var filledPreview = await WaitForSkip(p => p is { Timed: true, Label: "Skip Preview" } && p.Progress >= .25);
+                Require(SameBounds(preview, filledPreview), "The preview fill moved or resized the pill.");
+                await Capture($"{width}-preview-timed.png");
+
+                await LoadClip(clip);
+                var seekBarBeforeUndo = await Query("seek_bar");
+                seeks = intents.Count(value => value == "silo-seek-absolute");
+                player.SendScriptMessage("osc-set-intro-mode", "always");
+                player.SendScriptMessage("osc-set-markers", """{"content_id":"undo-fixture","intro_start":0,"intro_end":20}""");
+                await Until(() => intents.Count(value => value == "silo-seek-absolute") == seeks + 1);
+                player.Seek(20);
+                var undo = await WaitForSkip(p => p is { Timed: true, Label: "Watch Intro", UndoCaption: true });
+                player.Play();
+                var filledUndo = await WaitForSkip(p => p is { Timed: true, Label: "Watch Intro", UndoCaption: true } && p.Progress >= .25);
+                Require(SameBounds(undo, filledUndo) && undo.X + undo.W == preview.X + preview.W && undo.Y == preview.Y
+                    && SameBounds(seekBarBeforeUndo, await Query("seek_bar")), "The undo caption moved the action or transport bounds.");
+                await Capture($"{width}-watch-intro-caption.png");
+                Program.Log($"PASS: {width}px timed Skip Preview and Watch Intro with a separate Intro skipped caption and stable bounds.");
             }
             return;
 
@@ -672,7 +697,7 @@ internal static partial class OscHudStatesNativeFixture
     }
 
     private sealed record Frame(int Width, int Height, byte[] Pixels);
-    private sealed record Probe(double X, double Y, double W, double H, double Alpha, string Pressed, int OutputWidth, int OutputHeight, string Focus, double Target, bool Skip, bool Timed, double Progress, string Label, bool NextAvailable);
+    private sealed record Probe(double X, double Y, double W, double H, double Alpha, string Pressed, int OutputWidth, int OutputHeight, string Focus, double Target, bool Skip, bool Timed, double Progress, string Label, bool NextAvailable, bool UndoCaption);
     private static void Set(object target, string name, object? value) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(target, value);
     private sealed class FixtureWire : HttpMessageHandler
     {
