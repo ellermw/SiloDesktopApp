@@ -85,9 +85,11 @@ public sealed partial class AdminTvCollectionsPage
         var problem = TvUi.Problem("TvCollectionsCreateError");
         var choices = fromGroup
             ? new[] { Choice("live.groupCollection.link", "live.groupCollection.linkHelp", true), Choice("live.groupCollection.copy", "live.groupCollection.copyHelp", false) }
-            : [Choice("collections.create.visibility.everyone", "collections.create.visibility.everyoneHelp", true), Choice("collections.create.visibility.grantedOnly", "collections.create.visibility.grantedOnlyHelp", false)];
-        var how = Kit.Named(new StackPanel { Spacing = 8, Children = { Kit.Text(Text.T(fromGroup ? "live.groupCollection.how" : "collections.create.visibility.legend"), medium: true), choices[0], choices[1] } },
-            "TvCollectionsCreateChoices", Text.T(fromGroup ? "live.groupCollection.how" : "collections.create.visibility.legend"));
+            : [Choice("collections.filter.show", "collections.filter.showHelp", true), Choice("collections.create.visibility.grantedOnly", "collections.filter.grantedHelp", false)];
+        var legend = Text.T(fromGroup ? "live.groupCollection.how" : "collections.filter.title");
+        var how = Kit.Named(new StackPanel { Spacing = 8, Children = { Kit.Text(legend, medium: true), choices[0], choices[1] } },
+            "TvCollectionsCreateChoices", legend);
+        if (!fromGroup) how.Children.Insert(1, Kit.Text(Text.T("collections.filter.help"), 12, muted: true));
         var cancel = CancelButton("TvCollectionsCreateCancel", () => _list?.CloseCreating());
         var submit = _touch.Add(Kit.Action(creating.SubmitLabel, "TvCollectionsCreateSubmit", style: "AccentButtonStyle", height: 36));
         submit.Click += (_, _) => _ = creating.SubmitAsync();

@@ -12,6 +12,19 @@ namespace SiloPlayer.Core.Api;
 /// </summary>
 public partial class SiloApiClient
 {
+    internal Task<(string[] Ids, string? Validator)> ReadTvCollectionOrderAsync(MonitorAuthorityLease lease, string path, CancellationToken ct) =>
+        AdminLibraryWithinDeadlineAsync(lease, ct, async token =>
+        {
+            using var response = await AdminTvChannelsExchangeAsync(lease, HttpMethod.Get, path, null, null, false, token).ConfigureAwait(false);
+            var bytes = await AdminLibraryReadBoundedAsync(response.Content, lease, AdminLibraryJsonLimit, token).ConfigureAwait(false);
+            lease.ThrowIfRetired();
+            using var document = JsonDocument.Parse(bytes);
+            var ids = document.RootElement.GetProperty("collection_ids").EnumerateArray()
+                .Select(id => id.GetString() ?? throw new InvalidDataException("Missing collection id.")).ToArray();
+            var tag = response.Headers.ETag;
+            return (ids, tag is { IsWeak: false } && tag.Tag != "*" ? tag.Tag : null);
+        }, TimeSpan.FromSeconds(30));
+
     /// <param name="mayRefresh">A request that writes nothing may refresh an expired access token and be sent again.</param>
     internal Task<T> AdminTvChannelsSendAsync<T>(MonitorAuthorityLease lease, HttpMethod method, string path, JsonObject? body = null,
         string? ifMatch = null, bool mayRefresh = false, int seconds = 30, CancellationToken ct = default) =>

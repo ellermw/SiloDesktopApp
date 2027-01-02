@@ -479,6 +479,11 @@ public partial class App : Application
                 provider.GetRequiredService<AuthService>());
             provider.GetRequiredService<PlaybackApi>().SubtitlePreferenceChanged +=
                 preferenceId => cache.InvalidateUserState([preferenceId], [preferenceId]);
+            provider.GetRequiredService<SettingsApi>().LocalProfileSettingChanged += key =>
+            {
+                if (key is SubtitleSelectionSettings.LanguageKey or SubtitleSelectionSettings.ModeKey
+                    or SubtitleSelectionSettings.FallbackKey or SubtitleSelectionSettings.ForcedKey) cache.Clear();
+            };
             DetailCacheInvalidation.Attach(cache,
                 isCurrentIdentity: provider.GetRequiredService<SiloApiClient>().IsCurrentIdentityContext);
             return cache;

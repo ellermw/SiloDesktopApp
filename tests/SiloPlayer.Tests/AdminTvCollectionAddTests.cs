@@ -319,6 +319,86 @@ public sealed class AdminTvCollectionAddTests
 
     // --- The list, and a new collection --------------------------------------------------------------
 
+    private const string OrderUrl = "/api/v2/admin/tv/collection-order";
+
+    private static HttpResponseMessage OrderResponse()
+    {
+        var response = AdminMonitorKit.Json("""{"collection_ids":["3","4"]}""");
+        response.Headers.ETag = new("\"order\"");
+        return response;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PickupSurvivesRefreshAndOrderIsGuarded(bool conflict) => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Collections.Add(new() { Id = "4", Name = "Desk" });
+        var list = bench.List;
+        list.Toast += toast => bench.Toasts.Add(toast.Message);
+        list.Open();
+        await Until(() => list.Rows?.Count == 2, "list before move");
+        var shown = list.Rows!;
+        Assert.True(list.BeginMove(shown));
+        await list.RetryAsync();
+        Assert.Same(shown, list.Rows);
+        bench.Server.Intercept = asked => asked.Op switch
+        {
+            "GET " + OrderUrl => OrderResponse(),
+            "PUT " + OrderUrl => conflict ? AdminTvServer.Problem(412, "precondition_failed", "Order changed")
+                : AdminMonitorKit.Json("""{"collection_ids":["4","3"]}"""),
+            "GET /api/v2/admin/tv/collections" when !conflict => AdminTvServer.Problem(500, "internal_error", "Read failed"),
+            _ => null,
+        };
+        await list.MoveAsync(shown, 0, 1);
+        Assert.False(list.SavingOrder || list.WritingOrder || list.HoldsNews);
+        Assert.Single(bench.Server.Of("PUT " + OrderUrl));
+        Assert.Equal(conflict ? "3" : "4", list.Rows![0].Id);
+        Assert.Equal(!conflict, list.Failed);
+        if (conflict) Assert.Contains("The collection list changed. Review the latest order and try again.", bench.Toasts);
+    });
+
+    [Fact]
+    public void OrderConflictIsReportedBeforeLeavingDuringReload() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Collections.Add(new() { Id = "4", Name = "Desk" });
+        var list = bench.List;
+        list.Toast += toast => bench.Toasts.Add(toast.Message);
+        list.Open();
+        await Until(() => list.Rows?.Count == 2, "list before move");
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Hold = asked => asked.Op == "GET " + Server.Tv + "/collections" ? hold.Task : null;
+        bench.Server.Intercept = asked => asked.Op == "GET " + OrderUrl
+            ? AdminMonitorKit.Json("""{"collection_ids":["3","4","5"]}""") : null;
+        var moving = list.MoveAsync(list.Rows!, 0, 1);
+        await Until(() => bench.Server.Of("GET " + Server.Tv + "/collections").Count() == 2, "conflict reload");
+        Assert.True(list.SavingOrder && !list.WritingOrder);
+        Assert.Contains("The collection list changed. Review the latest order and try again.", bench.Toasts);
+        Assert.Empty(bench.Server.Writes);
+        list.Suspend();
+        hold.TrySetResult();
+        await moving;
+    });
+
+    [Fact]
+    public void SwitchingProfileDuringOrderReadPreventsTheWrite() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
+    {
+        bench.Server.Collections.Add(new() { Id = "4", Name = "Desk" });
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.Server.Hold = asked => asked.Op == "GET " + OrderUrl ? hold.Task : null;
+        bench.Server.Intercept = asked => asked.Op == "GET " + OrderUrl ? OrderResponse() : null;
+        var list = bench.List;
+        list.Open();
+        await Until(() => list.Rows?.Count == 2, "list before move");
+        var moving = list.MoveAsync(list.Rows!, 0, 1);
+        await Until(() => bench.Server.Of("GET " + OrderUrl).Any(), "order check");
+        bench.Kit.Auth.SelectProfile("p2", null, new SiloPlayer.Core.Models.Auth.Profile { Id = "p2", Name = "Other" });
+        hold.TrySetResult();
+        await moving;
+        Assert.Empty(bench.Server.Writes);
+        Assert.Null(list.Rows);
+    });
+
     [Fact]
     public void TheListSaysWhatEachCollectionIs() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
     {
@@ -330,8 +410,8 @@ public sealed class AdminTvCollectionAddTests
         Assert.True(bench.List.IsLoading);
         await Until(() => bench.List.Rows != null, "the list");
         var rows = bench.List.Rows!;
-        Assert.Equal(new AdminTvCollectionListRow("3", "Newsroom", true, "Synced from News", false, "2 channels", "Visible to everyone", "1 profile granted", "Manual order"), rows[0]);
-        Assert.Equal(new AdminTvCollectionListRow("4", "Desk", false, null, false, "1 channel", "Granted profiles only", null, "By name"), rows[1]);
+        Assert.Equal(new AdminTvCollectionListRow("3", "Newsroom", true, "Synced from News", false, "2 channels", "Show by default", "1 profile granted", "Manual order"), rows[0]);
+        Assert.Equal(new AdminTvCollectionListRow("4", "Desk", false, null, false, "1 channel", "Granted profiles only", "0 profiles granted", "By name"), rows[1]);
         Assert.Equal(("Group missing", true), (rows[2].Sync, rows[2].SyncIsMissing));
         Assert.Equal("2 synced groups", rows[3].Sync);
         Assert.Equal("/admin/live/collections/3", rows[0].Href);

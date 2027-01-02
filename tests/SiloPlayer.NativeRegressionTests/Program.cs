@@ -1851,6 +1851,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await TaskbarIdentityNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-selection")
+            {
+                await SettingsVisualRegressionFixture.RunSubtitleSelectionAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "settings-visual-regressions")
             {
                 await SettingsVisualRegressionFixture.RunAsync(parent, _window);

@@ -60,6 +60,26 @@ public sealed class AdminTvCollectionsApi(SiloApiClient client)
         throw new InvalidDataException("Invalid collection list continuation.");
     }
 
+    /// <summary>Only reorder the exact list shown at pickup. A concurrent move to the same position needs no write.</summary>
+    public async Task<bool> ReorderAsync(MonitorAuthorityLease lease, IReadOnlyList<string> before, IReadOnlyList<string> after,
+        CancellationToken ct = default)
+    {
+        const string path = Root + "/collection-order";
+        var original = before.ToArray();
+        var next = after.ToArray();
+        if (original.Length == 0 || original.Length != next.Length || original.Any(string.IsNullOrWhiteSpace) ||
+            original.Distinct().Count() != original.Length || !original.ToHashSet(StringComparer.Ordinal).SetEquals(next))
+            throw new ArgumentException("Expected a permutation of the visible collections.", nameof(after));
+        var (ids, validator) = await client.ReadTvCollectionOrderAsync(lease, path, ct).ConfigureAwait(false);
+        if (ids.SequenceEqual(next)) return true;
+        if (!ids.SequenceEqual(original)) return false;
+        if (validator == null) throw new InvalidDataException("Expected a strong collection order validator.");
+        await SendAsync<System.Text.Json.JsonElement>(lease, HttpMethod.Put, path,
+            new JsonObject { ["collection_ids"] = new JsonArray(next.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()) },
+            validator, ct: ct).ConfigureAwait(false);
+        return true;
+    }
+
     public Task<AdminTvCollectionRecord> GetAsync(MonitorAuthorityLease lease, string id, CancellationToken ct = default) =>
         SendAsync<AdminTvCollectionRecord>(lease, HttpMethod.Get, Collection(id), ct: ct);
 
