@@ -555,7 +555,7 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
                 var link = new Hyperlink { Foreground = U.Brush("PrimaryTextBrush") };
                 link.Inlines.Add(new Run { Text = see });
                 // Inspect the same enabled accounts that were counted, without navigating away from the draft.
-                var accounts = new ListView { MaxHeight = 200, SelectionMode = ListViewSelectionMode.None, ItemsSource = counts.EnabledAccounts };
+                var accounts = new ListView { MaxHeight = 200, SelectionMode = ListViewSelectionMode.None, ItemContainerTransitions = new(), ItemsSource = counts.EnabledAccounts };
                 AutomationProperties.SetAutomationId(accounts, "LiveTvEnabledAccounts");
                 AutomationProperties.SetName(accounts, T("web.admin.shell.nav.page.users.label"));
                 link.Click += (_, _) =>
