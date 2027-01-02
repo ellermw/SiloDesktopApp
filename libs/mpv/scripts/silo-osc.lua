@@ -5576,11 +5576,14 @@ render_skip_button = function()
         local bottom = r.y - math.floor(6 * sc)
         local top = bottom - math.floor(24 * sc)
         local right = r.x + r.w
-        local width = math.min(right, math.ceil(i18n.units(caption) * caption_fs * state.hud_font_scale * 0.65) + 2 * padding)
+        local width = math.min(right, math.ceil(i18n.units(caption) * caption_fs * 0.58) + 2 * padding)
         if top >= 0 and width > 2 * padding then
-            draw_rounded_rect(ass, right - width, top, right, bottom, math.floor((bottom - top) / 2), "171717", "33", 1.0)
+            local caption_radius = math.floor((bottom - top) / 2)
+            draw_rounded_rect(ass, right - width, top, right, bottom, caption_radius, "FFFFFF", "E0", 1.0)
+            draw_rounded_rect(ass, right - width + 1, top + 1, right - 1, bottom - 1,
+                caption_radius - 1, "101013", "12", 1.0)
             draw_text(ass, right - width / 2, (top + bottom) / 2,
-                ass_escape_text(truncate_display_text(caption, width - 2 * padding, caption_fs * state.hud_font_scale)),
+                ass_escape_text(truncate_display_text(caption, width - 2 * padding, caption_fs)),
                 caption_fs, config.text_color, "20", 1.0, 5)
             details_y = top - 8 * sc
         end
