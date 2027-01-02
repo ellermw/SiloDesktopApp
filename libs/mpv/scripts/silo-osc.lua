@@ -533,7 +533,7 @@ local state = {
     skip_visible    = false,
     skip_label      = "",
     skip_target     = 0,
-    marker_prompts  = { duration = 10, pause_grace = 1.5, offers = {}, resolved = {}, attempted = {}, seek_serial = 0 },
+    marker_prompts  = { duration = 10, pause_grace = 1.5, offers = {}, resolved = {}, attempted = {} },
     skip_overlay    = nil,
     skip_rect       = nil,
     skip_hovered    = false,
@@ -5483,10 +5483,6 @@ local function update_next_episode_button_rect()
     -- Clear the whole seek pointer target, not just the thin visible rail.
     local btn_y = state.layout.seek_bar.y - math.floor(12 * sc) - btn_h
 
-    if state.skip_visible then
-        btn_y = btn_y - (btn_h + 12)
-    end
-
     state.next_ep_rect = { x = btn_x, y = btn_y, w = btn_w, h = btn_h }
     return state.next_ep_rect
 end
@@ -5638,7 +5634,7 @@ function state.request_marker_skip(prompt, automatic)
     local at = mp.get_time()
     local target = state.duration > 0 and math.min(state.duration, prompt.target) or prompt.target
     prompts.pending = { prompt = prompt, target = target, automatic = automatic, at = at, origin = state.time_pos,
-        last_position = state.time_pos, last_at = at, seek_serial = prompts.seek_serial }
+        last_position = state.time_pos, last_at = at }
     local intent = prompt.label == "Skip Intro" and "skip_intro" or prompt.kind == "recap" and "skip_recap" or nil
     seek_and_resume(prompt.target, "absolute+keyframes", automatic, intent)
 end
@@ -5646,15 +5642,15 @@ end
 function state.settle_marker_skip(pos, now)
     local prompts = state.marker_prompts
     local pending = prompts.pending
-    if not pending then return end
+    if not pending or state.transport_reloading or prompts.awaiting_position then return end
     local prompt = pending.prompt
     local speed = mp.get_property_number("speed", 1)
-    -- A room can refuse the request, and playback can walk past the marker
-    -- on its own. Look for a seek or a discontinuity (e.g. a transport replan)
-    -- and for movement toward the requested landing.
+    -- A seek event can precede its position update. Judge only the first
+    -- movement: playback after an unrelated seek is not a marker landing.
     local jumped = math.abs(pos - pending.last_position) > (now - pending.last_at) * speed + 0.25
+    local landed = jumped or (pending.seek and pos ~= pending.last_position)
     local moved = (pos - pending.origin) * (pending.target > pending.origin and 1 or -1)
-    if (jumped or prompts.seek_serial ~= pending.seek_serial) and moved > 0
+    if landed and moved > 0
         and math.abs(pos - pending.target) < math.min(3, math.abs(pending.target - pending.origin) / 2) then
         prompts.resolved[prompt.key] = true
         if prompt == prompts.undo then
@@ -5664,19 +5660,22 @@ function state.settle_marker_skip(pos, now)
                 target = prompt.first, remaining = state.marker_prompts.duration }
         end
         prompts.pending = nil
-    elseif now - pending.at >= 5 or (prompt.first and jumped
-        and (pos < prompt.first or pos > pending.target + 3)) then
+    elseif landed or now - pending.at >= 5 then
         prompts.pending = nil
     else
         pending.last_position, pending.last_at = pos, now
     end
 end
 
+function state.marker_key(kind, first, last)
+    return table.concat({state.marker_content_id or "", state.marker_file_id or "", kind, first, last}, ":")
+end
+
 function state.marker_offer(kind, first, last, label)
     local prompts = state.marker_prompts
     local prompt = prompts.offers[kind]
     if prompt and prompt.first == first and prompt.target == last then return prompt end
-    local key = table.concat({state.marker_content_id or "", state.marker_file_id or "", kind, first, last}, ":")
+    local key = state.marker_key(kind, first, last)
     return { kind = kind, key = key, first = first, target = last, label = label, remaining = state.marker_prompts.duration }
 end
 
@@ -5692,7 +5691,10 @@ end
 check_skip_markers = function()
     local pos, now = state.time_pos, mp.get_time()
     if pos < 0 then return end
+    -- The new offset can be published while time-pos still belongs to the
+    -- outgoing file. Don't project ranges or settle seeks on that timeline.
     local prompts = state.marker_prompts
+    if state.transport_reloading or prompts.awaiting_position then return end
     state.settle_marker_skip(pos, now)
 
     -- Project only the active structured ranges. Kinds absent from this
@@ -5719,7 +5721,7 @@ check_skip_markers = function()
     end
 
     local intro, recap, credits
-    if state.intro_mode ~= "never" and pos >= state.intro_start and pos < state.intro_end then
+    if not state.intro_mode_pending and state.intro_mode ~= "never" and pos >= state.intro_start and pos < state.intro_end then
         intro = state.marker_offer("intro", state.intro_start, state.intro_end, "Skip Intro")
     end
     if pos >= state.recap_start and pos < state.recap_end then
@@ -5728,7 +5730,8 @@ check_skip_markers = function()
     if credits_marker_is_plausible() and pos >= state.credits_start and pos < state.credits_end then
         credits = state.marker_offer("credits", state.credits_start, state.credits_end, "Skip Credits")
     end
-    prompts.offers.intro, prompts.offers.recap, prompts.offers.credits = intro, recap, credits
+    if not state.intro_mode_pending then prompts.offers.intro = intro end
+    prompts.offers.recap, prompts.offers.credits = recap, credits
 
     local blocked = state.osc_disabled or state.post_roll_active or state.playback_loading
         or state.playback_failure_visible or state.next_ep_countdown_active
@@ -5756,7 +5759,7 @@ check_skip_markers = function()
 
     local auto_pending = prompts.pending and prompts.pending.automatic and prompts.pending.prompt
     local shown, remaining
-    if prompts.undo then
+    if prompts.undo and not state.intro_mode_pending then
         remaining = state.update_skip_clock(prompts.undo, now, playing, covered)
         if prompts.undo.remaining == 0 then prompts.undo = nil end
         if not covered then shown = prompts.undo end
@@ -7524,6 +7527,11 @@ end
 
 local function observe_properties()
     mp.observe_property("time-pos", "number", function(_, val)
+        -- The zero fallback for a missing raw position isn't a landing at
+        -- the replacement transport's offset, even if its spinner retires.
+        if state.transport_reloading or state.marker_prompts.awaiting_position then
+            state.marker_prompts.awaiting_position = val == nil
+        end
         state.raw_time_pos = val or 0
         update_media_timeline()
         -- A credits seek can land after Next Up has covered the OSC and stopped its ticks.
@@ -7774,7 +7782,8 @@ local function observe_properties()
                 or state.marker_load_generation ~= tonumber(data.load_generation)
                 or state.marker_play_generation ~= tonumber(data.play_generation)
             if owner_changed then state.auto_play_next = nil; state.next_up_hidden = false end
-            local changed = content_changed or state.marker_file_id ~= tonumber(data.file_id)
+            local reset_prompts = content_changed or state.marker_file_id ~= tonumber(data.file_id) or data.reset_auto_skip == true
+            local changed = reset_prompts
             -- check_skip_markers projects the singular state ranges onto the
             -- active segment. Compare payloads, not that mutable projection.
             local previous_ranges, incoming_ranges = state.marker_payload_ranges or {}, {}
@@ -7793,10 +7802,32 @@ local function observe_properties()
                 if not old or old.kind ~= segment.kind or old.start_seconds ~= segment.start_seconds
                     or old.end_seconds ~= segment.end_seconds then changed = true end
             end
-            if changed or data.reset_auto_skip == true then
+            if changed then
                 local prompts = state.marker_prompts
-                prompts.offers, prompts.pending, prompts.undo = {}, nil, nil
-                state.show_skip_offer(nil)
+                -- Keep only actions owned by a surviving range. Structured
+                -- segments take precedence over the singular fallback per kind.
+                local live = {}
+                if not reset_prompts and (not prompts.pending or prompts.pending.prompt) then
+                    for _, kind in ipairs({"intro", "recap", "credits"}) do
+                        local represented = false
+                        for _, segment in ipairs(after) do
+                            if segment.kind == kind then
+                                represented = true
+                                local a, b = tonumber(segment.start_seconds), tonumber(segment.end_seconds)
+                                if a and b and b > a then live[state.marker_key(kind, a, b)] = true end
+                            end
+                        end
+                        if not represented then
+                            live[state.marker_key(kind, incoming_ranges[kind .. "_start"], incoming_ranges[kind .. "_end"])] = true
+                        end
+                    end
+                end
+                for kind, offer in pairs(prompts.offers) do
+                    if not live[offer.key] then prompts.offers[kind] = nil end
+                end
+                if prompts.pending and not live[prompts.pending.prompt and prompts.pending.prompt.key] then prompts.pending = nil end
+                if prompts.undo and not live[prompts.undo.key] then prompts.undo = nil end
+                if state.skip_offer and not live[state.skip_offer.key] then state.show_skip_offer(nil) end
             end
             if owner_changed then state.marker_details = {}; state.marker_details_generation = -1 end
             local reset_auto_skip = data.reset_auto_skip == true
@@ -7889,12 +7920,22 @@ local function observe_properties()
         return not play_generation or (tonumber(play_generation) == (tonumber(state.marker_play_generation) or 0)
             and tonumber(load_generation) == (tonumber(state.marker_load_generation) or 0))
     end
+    -- FILE_LOADED refreshes settings even on same-file transport changes.
+    -- Suspend the intro clock without treating that refresh as a viewer edit.
+    mp.register_script_message("osc-suspend-intro-mode", function()
+        state.intro_mode_pending = true
+        local prompts, now = state.marker_prompts, mp.get_time()
+        if prompts.offers.intro then state.update_skip_clock(prompts.offers.intro, now, false, true) end
+        if prompts.undo then state.update_skip_clock(prompts.undo, now, false, true) end
+        if state.skip_offer and state.skip_offer.kind == "intro" then state.show_skip_offer(nil) end
+    end)
     mp.register_script_message("osc-set-intro-mode", function(mode, play_generation, load_generation)
         if not owns_marker_preferences(play_generation, load_generation) then return end
+        state.intro_mode_pending = false
         if mode ~= "always" and mode ~= "ask" and mode ~= "never" then mode = "ask" end
         -- Settings can arrive during a seek or undo. Preserve a same-mode
         -- refresh and retire the previous intro action and clock together.
-        if state.intro_mode == mode then return end
+        if state.intro_mode == mode then request_tick(); return end
         state.intro_mode = mode
         local prompts = state.marker_prompts
         prompts.offers.intro, prompts.undo = nil, nil
@@ -8028,7 +8069,10 @@ local function observe_properties()
 
     mp.register_script_message("osc-set-transport-reloading", function(value)
         state.transport_reloading = (value == "true" or value == "1")
+        local now, pending = mp.get_time(), state.marker_prompts.pending
         if state.transport_reloading then
+            if pending then pending.reload_at = pending.reload_at or now end
+            state.pause_skip_offers(now)
             state.playback_loading = false
             state.playback_buffering = false
             state.playback_buffering_requested = false
@@ -8037,6 +8081,10 @@ local function observe_properties()
                 state.playback_buffering_timer = nil
             end
         else
+            if pending and pending.reload_at then
+                pending.at = pending.at + (now - pending.reload_at)
+                pending.reload_at = nil
+            end
             state.transport_reload_paused = nil
         end
         state.playback_spinner_frame = -1
@@ -11105,11 +11153,14 @@ local function init()
     end)
 
     mp.register_event("seek", function()
-        state.marker_prompts.seek_serial = state.marker_prompts.seek_serial + 1
+        local pending = state.marker_prompts.pending
+        if pending then pending.seek = true end
     end)
 
     -- Show OSC briefly on file load
     mp.register_event("file-loaded", function()
+        local pending = state.marker_prompts.pending
+        if pending and pending.reload_at then pending.seek = true end
         -- Going from channel to channel by keyboard keeps its place.
         local kept_focus = state.live_tv.on and state.controller_focus_name or nil
         dismiss_transport_menus_for_fade()

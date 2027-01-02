@@ -31,7 +31,7 @@ public partial class PlayerService
         {
             ++_autoSkipSettingsRevision;
             _autoSkipSettings = new();
-            _mpv?.SendScriptMessage("osc-set-intro-mode", "never");
+            _mpv?.SendScriptMessage("osc-suspend-intro-mode");
             _mpv?.SendScriptMessage("osc-set-auto-skip", "false", "false", "false");
         }
     }
