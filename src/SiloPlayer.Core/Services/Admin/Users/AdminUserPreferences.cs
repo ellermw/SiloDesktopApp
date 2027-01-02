@@ -35,7 +35,7 @@ public static class AdminUserPreferences
     }
     public static bool Supports(JsonObject definition, AdminUserSettingIdentity identity) => definition.Text("persistence") == "remote" &&
         definition["allowed_scopes"] is JsonArray scopes && scopes.Any(scope => scope?.GetValue<string>() == identity.Scope);
-    public static string Inherited(JsonObject definition, AdminUserSettingIdentity identity, IEnumerable<JsonObject> rows)
+    public static string Inherited(JsonObject definition, AdminUserSettingIdentity identity, IEnumerable<JsonObject> rows, Func<JsonNode?, string>? format = null)
     {
         var order = (definition["resolution_order"] as JsonArray ?? []).Select(node => node!.GetValue<string>()).ToArray();
         var index = Array.IndexOf(order, identity.Scope);
@@ -46,10 +46,10 @@ public static class AdminUserPreferences
             var candidates = rows.Where(row => row.Text("key") == definition.Text("key") && row.Text("scope") == scope &&
                 (scope == "account" || row.Text("profile_id") == identity.ProfileId)).ToList();
             if (scope is "profile" or "account" && candidates.Count > 0)
-                return scope + ": " + (candidates[0]["value"]?.Display() ?? "null (explicit)") + (varies.Count > 0 ? " · may vary by " + string.Join(", ", varies) : "");
+                return scope + ": " + (format?.Invoke(candidates[0]["value"]) ?? candidates[0]["value"]?.Display() ?? "null (explicit)") + (varies.Count > 0 ? " · may vary by " + string.Join(", ", varies) : "");
             if (candidates.Count > 0) varies.Add(scope);
         }
-        return "Default: " + (definition["default_value"]?.Display() ?? "null") + (varies.Count > 0 ? " · may vary by " + string.Join(", ", varies) : "");
+        return "Default: " + (format?.Invoke(definition["default_value"]) ?? definition["default_value"]?.Display() ?? "null") + (varies.Count > 0 ? " · may vary by " + string.Join(", ", varies) : "");
     }
     private static string Part(string? value) => Uri.EscapeDataString(value ?? "").Replace(".", "%2E", StringComparison.Ordinal);
     public static string LevelId(AdminUserSettingIdentity identity) => identity.Scope switch

@@ -38,9 +38,9 @@ internal sealed class AdminUsersSettingForm
         _nullable = types.Contains("null");
         _type = types.First(type => type != "null");
         _enum = _definition["enum"] is JsonArray;
-        var label = definition.Text("label", definition.Text("key"));
+        var label = AdminUsersPage.PreferenceLabel(definition);
         var stack = new StackPanel { Spacing = 12 };
-        if (definition.Text("description").Length > 0) stack.Children.Add(Text(definition.Text("description"), 14, true));
+        if (AdminUsersPage.PreferenceDescription(definition) is { Length: > 0 } description) stack.Children.Add(Text(description, 14, true));
         var wire = definition["value_schema"] as JsonObject;
         if (_enum || _type == "boolean" && _nullable)
         {

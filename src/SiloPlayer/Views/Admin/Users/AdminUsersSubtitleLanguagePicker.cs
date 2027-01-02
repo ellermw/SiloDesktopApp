@@ -45,7 +45,10 @@ internal sealed class AdminUsersSubtitleLanguagePicker
         _choice = Select(label, choices, current ?? "", value =>
         {
             codeField.Visibility = value == Other ? Visibility.Visible : Visibility.Collapsed;
-            if (value == Other) _code.Focus(FocusState.Programmatic);
+            if (value == Other) _code.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_code.IsLoaded && codeField.Visibility == Visibility.Visible) _code.Focus(FocusState.Programmatic);
+            });
             Changed?.Invoke();
         });
         if (!allowNone && current == null) _choice.SelectedIndex = -1;

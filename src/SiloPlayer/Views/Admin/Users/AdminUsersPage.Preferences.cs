@@ -104,11 +104,19 @@ public sealed partial class AdminUsersPage
             .ToList();
     }
 
-    private static string PreferenceLabel(JsonObject definition)
+    internal static string PreferenceLabel(JsonObject definition)
     {
         var key = definition.Text("key");
         var label = definition.Text("label", key);
         return AdminUserSubtitlePreferences.Includes(key) ? AppStrings.Get("settingsManifest." + key + ".label", fallback: label) : label;
+    }
+
+    internal static string PreferenceDescription(JsonObject definition)
+    {
+        var key = definition.Text("key");
+        var description = definition.Text("description");
+        return AdminUserSubtitlePreferences.Includes(key)
+            ? AppStrings.Get("settingsManifest." + key + ".description", fallback: description) : description;
     }
 
     private static string SettingValue(JsonNode? value)
@@ -259,23 +267,30 @@ public sealed partial class AdminUsersPage
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var copy = new StackPanel { Spacing = 2 };
         var name = Medium(label, 14); name.IsTextSelectionEnabled = true; copy.Children.Add(name);
-        if (definition.Text("description").Length > 0) copy.Children.Add(Text(definition.Text("description"), 12, true));
-        copy.Children.Add(Text(T("admin.native.users.prefs.afterReset", ("value", AdminUserPreferences.Inherited(definition, identity, Rows("settings")))), 12, true));
+        if (PreferenceDescription(definition) is { Length: > 0 } description) copy.Children.Add(Text(description, 12, true));
+        string Display(JsonNode? value)
+        {
+            var code = value is JsonValue scalar && scalar.TryGetValue<string>(out var tag) ? tag : null;
+            return key switch
+            {
+                AdminUserSubtitlePreferences.Language or AdminUserSubtitlePreferences.Fallback => !string.IsNullOrEmpty(code)
+                    ? AdminUsersSubtitleLanguagePicker.LanguageName(code) : AppStrings.Get("settingsManifest." + key + ".unsetLabel"),
+                AdminUserSubtitlePreferences.Mode => AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + code, fallback: SettingValue(value)),
+                _ => SettingValue(value),
+            };
+        }
+        var inherited = AdminUserPreferences.Inherited(definition, identity, Rows("settings"),
+            key is AdminUserSubtitlePreferences.Language or AdminUserSubtitlePreferences.Fallback or AdminUserSubtitlePreferences.Mode ? Display : null);
+        copy.Children.Add(Text(T("admin.native.users.prefs.afterReset", ("value", inherited)), 12, true));
         if (needsLanguage)
         {
-            var note = Text(AppStrings.Get("settings.subtitles.chooseLanguageNote"), 12);
-            note.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Amber500);
+            var note = Text(AppStrings.Get("settings.subtitles.chooseLanguageNote"), 13);
+            note.Foreground = AdminMonitorUi.Solid(AdminMonitorUi.Amber300, .9);
             copy.Children.Add(note);
         }
         grid.Children.Add(copy);
         var side = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var display = key switch
-        {
-            AdminUserSubtitlePreferences.Language or AdminUserSubtitlePreferences.Fallback => row.Text("value") is { Length: > 0 } code
-                ? AdminUsersSubtitleLanguagePicker.LanguageName(code) : AppStrings.Get("settingsManifest." + key + ".unsetLabel"),
-            AdminUserSubtitlePreferences.Mode => AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + row.Text("value"), fallback: SettingValue(row["value"])),
-            _ => SettingValue(row["value"]),
-        };
+        var display = Display(row["value"]);
         var value = Mono(display, 12); value.MaxWidth = 224; value.TextTrimming = TextTrimming.CharacterEllipsis; value.TextWrapping = TextWrapping.NoWrap; value.VerticalAlignment = VerticalAlignment.Center;
         if (unused) value.Opacity = 0.6;
         ToolTipService.SetToolTip(value, display);
@@ -498,7 +513,7 @@ public sealed partial class AdminUsersPage
         // The submit guard compares with the collection the admin saw, including a row removed elsewhere.
         var baselines = state.Baselines.ToArray();
         var definition = (Document("manifest")?["definitions"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(item => item.Text("key") == row.Text("key"));
-        var setting = definition?.Text("label", row.Text("key")) ?? row.Text("key");
+        var setting = definition == null ? row.Text("key") : PreferenceLabel(definition);
         var place = identity.Scope == "account" ? T("admin.native.users.prefs.placeAccount") : T("admin.native.users.prefs.placeLevel", ("level", LevelName(identity)), ("profile", LevelProfile(identity)));
         await ConfirmAsync(new(T("web.admin.users.detail.preferences.removal.titleDefault"), T("web.admin.users.detail.preferences.removal.toDefault", ("setting", setting), ("place", place)),
             T("web.admin.users.detail.preferences.removal.confirmDefault")), new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: row.Text("key"), Readbacks: baselines), expectedGeneration: generation);
