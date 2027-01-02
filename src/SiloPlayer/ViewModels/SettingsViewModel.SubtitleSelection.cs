@@ -1,0 +1,163 @@
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
+using static SiloPlayer.Core.Api.SubtitleSelectionSettings;
+
+namespace SiloPlayer.ViewModels;
+
+public partial class SettingsViewModel
+{
+    private SettingsRequestContext? _subtitleSelectionOwner;
+    private SettingsContractCapabilities? _subtitleSelectionCapabilities;
+    private Dictionary<string, ContractEffectiveSettingEntry> _subtitleSelectionEntries = [];
+
+    public string? SubtitleFallbackLanguage { get; private set; }
+    public bool SubtitleSelectionBusy { get; private set; }
+    internal bool SubtitleLanguageKnown { get; private set; }
+    internal bool CanEditSubtitleSelection => !IsLoading && !SubtitleSelectionBusy &&
+        _subtitleSelectionOwner is { } owner && _settingsApi.IsCurrentSettingsContext(owner);
+
+    internal IReadOnlyList<string> SubtitleSuggestions(string key) =>
+        _subtitleSelectionEntries.TryGetValue(key, out var entry) ? entry.SuggestedValues : [];
+
+    private Task<ContractEffectiveSettingEntry?> ReadProfileFallbackAsync(
+        SettingsRequestContext owner, SettingsContractCapabilities capabilities, CancellationToken ct) =>
+        ReadOptionalSubtitleFallbackAsync(
+            () => _settingsApi.GetProfileSubtitleFallbackAsync(owner.Request, capabilities, ct), ct);
+
+    private void ApplySubtitleSelection(SettingsRequestContext owner, SettingsContractCapabilities capabilities,
+        Dictionary<string, ContractEffectiveSettingEntry> resolved, ContractEffectiveSettingEntry? fallback)
+    {
+        if (!_settingsApi.IsCurrentSettingsContext(owner)) return;
+        _subtitleSelectionOwner = owner;
+        _subtitleSelectionCapabilities = capabilities;
+        _subtitleSelectionEntries = resolved.Where(pair => pair.Key is LanguageKey or ModeKey or ForcedKey)
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        if (fallback != null) _subtitleSelectionEntries[FallbackKey] = fallback;
+        SubtitleFallbackLanguage = fallback == null ? null : ReadSubtitleTag(fallback);
+        SubtitleLanguageKnown = resolved.ContainsKey(LanguageKey);
+    }
+
+    private static string ReadSubtitleTag(ContractEffectiveSettingEntry entry) =>
+        entry.Value.ValueKind == System.Text.Json.JsonValueKind.String ? entry.Value.GetString() ?? "" : "";
+
+    private static async Task<T?> ReadOptionalSubtitleFallbackAsync<T>(Func<Task<T?>> read, CancellationToken ct) where T : class
+    {
+        try { return await read(); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { return null; }
+        catch (ApiException) { return null; }
+        catch (HttpRequestException) { return null; }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    internal async Task<bool> ChangeProfileSubtitleModeAsync(string mode,
+        Func<IReadOnlyList<string>, Func<string, Task<bool>>, Task> choose)
+    {
+        if (mode == SubtitleMode || SubtitleSelectionBusy || _subtitleSelectionOwner is not { } owner ||
+            !_settingsApi.IsCurrentSettingsContext(owner)) return false;
+        SubtitleSelectionBusy = true;
+        try
+        {
+            var language = mode == "always" ? await SubtitleLanguageBeyondDeviceAsync(owner) : null;
+            if (!_settingsApi.IsCurrentSettingsContext(owner)) return false;
+            if (mode == "always" && string.IsNullOrEmpty(language))
+            {
+                await choose(SubtitleSuggestions(LanguageKey), selected => SaveProfileSubtitleSelectionAsync(owner, ModeKey, mode, selected));
+                return true;
+            }
+            return await SaveProfileSubtitleSelectionAsync(owner, ModeKey, mode);
+        }
+        finally { SubtitleSelectionBusy = false; }
+    }
+
+    internal async Task ChangeProfileSubtitleLanguageAsync(string key, string value)
+    {
+        if (SubtitleSelectionBusy || _subtitleSelectionOwner is not { } owner) return;
+        if (key == FallbackKey && (SubtitleFallbackLanguage is null || !SupportsFallback(_subtitleSelectionCapabilities))) return;
+        SubtitleSelectionBusy = true;
+        try { await SaveProfileSubtitleSelectionAsync(owner, key, value); }
+        finally { SubtitleSelectionBusy = false; }
+    }
+
+    private bool DeviceSubtitleOverride(string key, SettingsRequestContext owner) =>
+        _subtitleSelectionEntries.TryGetValue(key, out var entry) && entry.Source == "profile_device" &&
+        (string.IsNullOrEmpty(entry.DeviceId) || entry.DeviceId == owner.DeviceId);
+
+    private async Task<string?> SubtitleLanguageBeyondDeviceAsync(SettingsRequestContext owner)
+    {
+        if (!SubtitleLanguageKnown) return null;
+        if (!DeviceSubtitleOverride(LanguageKey, owner) || string.IsNullOrEmpty(SubtitleLanguage)) return SubtitleLanguage;
+        var stored = await ReadOptionalSubtitleFallbackAsync(
+            async () => await _settingsApi.GetContractStoredSettingAsync(owner.Request, LanguageKey, "profile"), default);
+        return stored == null ? null : ReadSubtitleTag(stored);
+    }
+
+    internal Task<string?> LibrarySubtitleLanguageBeyondDeviceAsync(LibraryCardViewModel card, SettingsRequestContext owner)
+    {
+        if (!card.PlaybackPreferencesKnown || card.SubtitleLanguage == "none") return Task.FromResult<string?>(null);
+        return card.SubtitleLanguage.Length == 0 ? SubtitleLanguageBeyondDeviceAsync(owner) :
+            Task.FromResult<string?>(card.SubtitleLanguage);
+    }
+
+    private async Task<bool> SaveProfileSubtitleSelectionAsync(SettingsRequestContext owner, string key, string value,
+        string? chosenLanguage = null)
+    {
+        if (!_settingsApi.IsCurrentSettingsContext(owner)) return false;
+        try
+        {
+            if (chosenLanguage != null)
+                await _settingsApi.SaveAlwaysOnSubtitlesAsync(owner, _subtitleSelectionCapabilities, chosenLanguage, libraryId: null,
+                    DeviceSubtitleOverride(LanguageKey, owner), DeviceSubtitleOverride(ModeKey, owner));
+            else
+                await _settingsApi.SaveProfileDefaultAsync(owner.Request, key, value.Length == 0 ? null : value,
+                    DeviceSubtitleOverride(key, owner));
+            if (!_settingsApi.IsCurrentSettingsContext(owner)) return false;
+            if (chosenLanguage != null) Apply(LanguageKey, chosenLanguage);
+            Apply(key, value);
+            _settingsApi.NotifyLocalizedSettingChanged(key);
+            ShowStatus("Setting saved");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (_settingsApi.IsCurrentSettingsContext(owner))
+            {
+                ShowError(AppStrings.Get("web.settings.subtitleAppearance.subtitleSettingSaveFailed") + ": " + ex.DisplayMessage());
+                // A lost reply or failed override clear can follow a committed
+                // value. Refresh all subtitle choices before another edit.
+                if (!SettingSaveReconciler.IsDefinitiveRejection(ex) || chosenLanguage == null)
+                {
+                    try
+                    {
+                        var resolved = await _settingsApi.GetContractEffectiveSettingsAsync(owner.Request, [LanguageKey, ModeKey]);
+                        if (!_settingsApi.IsCurrentSettingsContext(owner)) return false;
+                        var entries = resolved.Settings.ToDictionary(entry => entry.Key);
+                        SubtitleLanguage = ReadNullableString(entries, LanguageKey);
+                        SubtitleMode = ReadString(entries, ModeKey, "auto");
+                        var caps = _subtitleSelectionCapabilities;
+                        if (caps != null)
+                            ApplySubtitleSelection(owner, caps, entries, await ReadProfileFallbackAsync(owner, caps, default));
+                    }
+                    catch (Exception) { /* The error above already gives the user the failure. */ }
+                    if (_settingsApi.IsCurrentSettingsContext(owner)) _settingsApi.NotifyLocalizedSettingChanged(key);
+                }
+            }
+            return false;
+        }
+
+        void Apply(string setting, string selection)
+        {
+            if (setting == LanguageKey)
+            {
+                SubtitleLanguage = selection;
+                SubtitleLanguageKnown = true;
+            }
+            else if (setting == ModeKey) SubtitleMode = selection;
+            else SubtitleFallbackLanguage = selection;
+            // Keep suggestions while recording the scope that now owns the row.
+            if (_subtitleSelectionEntries.TryGetValue(setting, out var entry)) entry.Source = "profile";
+        }
+    }
+}

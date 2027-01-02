@@ -111,16 +111,11 @@ public sealed partial class SettingsPage : Page
         return rows.ToArray();
     }
 
-    // Language options for subtitles (includes "None")
-    private static (string Tag, string Label)[] SubtitleLanguageOptions =>
-        [("", L("web.settings.library.profileDefault", "Profile default")), ("none", L("settingsManifest.playback.subtitle_language.unsetLabel", "None")),
-         .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))];
-
     private static (string Tag, string Label)[] SubtitleModeOptions =>
     [
         ("", L("web.settings.library.profileDefault", "Profile default")),
         ("auto", L("settingsManifest.playback.subtitle_mode.option.auto", "Auto")),
-        ("always", L("settingsManifest.playback.subtitle_mode.option.always", "Always")),
+        ("always", L("settingsManifest.playback.subtitle_mode.option.always", "Always on")),
         ("off", L("settingsManifest.playback.subtitle_mode.option.off", "Off")),
     ];
 
@@ -487,6 +482,7 @@ public sealed partial class SettingsPage : Page
             tag => PlaybackAudioLanguage.PickerValue(tag, ViewModel.AudioLanguageRevision));
         PopulateMetadataLanguageCombo();
         PopulateLanguageCombo(SubtitleLanguageComboBox, L("settingsManifest.playback.subtitle_language.unsetLabel", "None"));
+        PopulateLanguageCombo(SubtitleFallbackComboBox, L("settingsManifest.playback.subtitle_fallback_language.unsetLabel", "None"));
     }
 
     private void PopulateMetadataLanguageCombo()
@@ -681,8 +677,7 @@ _webhookPlexAuthCts?.Cancel();
         MeteredBitrateComboBox.IsEnabled = ViewModel.MeteredQualitySupported;
         SelectComboBoxByTag(MeteredQualityComboBox, ViewModel.MeteredQuality);
         SelectComboBoxByTag(MeteredBitrateComboBox, ViewModel.MeteredBitrate);
-        SelectComboBoxByTag(SubtitleLanguageComboBox, ViewModel.SubtitleLanguage);
-        SelectComboBoxByTag(SubtitleModeComboBox, ViewModel.SubtitleMode);
+        SyncProfileSubtitleChoices();
         SelectComboBoxByTag(NextUpModeComboBox, ViewModel.NextUpMode);
         BuildNextUpPromptChoices();
 
@@ -3017,20 +3012,7 @@ _webhookPlexAuthCts?.Cancel();
         var spokenLanguageIndex = expandPanel.Children.Count;
         expandPanel.Children.Add(SpokenLanguageRow());
 
-        // --- Subtitle language dropdown ---
-        expandPanel.Children.Add(BuildDropdownRow(
-            L("web.settings.library.subtitleLanguage", "Subtitle language"), SubtitleLanguageOptions, vm.SubtitleLanguage,
-            (tag) => vm.SubtitleLanguage = tag, languages: true));
-
-        // --- Subtitle behavior dropdown ---
-        expandPanel.Children.Add(BuildDropdownRow(
-            L("web.settings.library.subtitleBehavior", "Subtitle behavior"), SubtitleModeOptions, vm.SubtitleMode,
-            (tag) => vm.SubtitleMode = tag));
-
-        // --- Forced subtitles dropdown ---
-        expandPanel.Children.Add(BuildDropdownRow(
-            L("web.settings.library.forcedSubtitles", "Forced subtitles"), ForcedSubtitleOptions, vm.ForcedSubtitles,
-            (tag) => vm.ForcedSubtitles = tag));
+        AddLibrarySubtitleRows(expandPanel, vm);
 
         // --- Reset button ---
         var resetButton = new Button
@@ -3040,6 +3022,7 @@ _webhookPlexAuthCts?.Cancel();
             Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"],
             FontSize = 12,
             Margin = new Thickness(0, 4, 0, 0),
+            Visibility = vm.HasCustomOverrides ? Visibility.Visible : Visibility.Collapsed,
         };
         resetButton.Click += (s, e) => vm.ResetToDefaultsCommand.Execute(null);
 
@@ -3047,13 +3030,16 @@ _webhookPlexAuthCts?.Cancel();
         {
             if (e.PropertyName == nameof(LibraryCardViewModel.AudioLanguageRevision))
                 expandPanel.Children[spokenLanguageIndex] = SpokenLanguageRow();
-            else if (e.PropertyName is nameof(LibraryCardViewModel.AudioLanguage)
-                or nameof(LibraryCardViewModel.SubtitleLanguage)
-                or nameof(LibraryCardViewModel.SubtitleMode)
-                or nameof(LibraryCardViewModel.ForcedSubtitles))
+            else if (e.PropertyName == nameof(LibraryCardViewModel.AudioLanguage))
             {
-                SyncExpandPanelCombos(expandPanel, vm);
+                var combo = ((StackPanel)expandPanel.Children[spokenLanguageIndex]).Children.OfType<ComboBox>().Single();
+                var previous = _suppressEvents;
+                _suppressEvents = true;
+                try { SelectComboBoxByTag(combo, vm.AudioLanguage); }
+                finally { _suppressEvents = previous; }
             }
+            else if (e.PropertyName == nameof(LibraryCardViewModel.HasCustomOverrides))
+                resetButton.Visibility = vm.HasCustomOverrides ? Visibility.Visible : Visibility.Collapsed;
         };
 
         expandPanel.Children.Add(resetButton);
@@ -3080,6 +3066,7 @@ _webhookPlexAuthCts?.Cancel();
         });
 
         var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 300 };
+        AutomationProperties.SetName(combo, label);
         if (languages) ConfigureLanguageCombo(combo,
             options.Any(item => item.Tag == PlaybackAudioLanguage.Original) ? PlaybackAudioLanguage.LibraryTag : null);
         foreach (var (tag, lbl) in options)
@@ -3094,7 +3081,7 @@ _webhookPlexAuthCts?.Cancel();
 
         combo.SelectionChanged += (s, e) =>
         {
-            if (!ready) return;
+            if (!ready || _suppressEvents) return;
             if (combo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
             {
                 onChanged(tag);
@@ -3103,27 +3090,6 @@ _webhookPlexAuthCts?.Cancel();
 
         row.Children.Add(combo);
         return row;
-    }
-
-    private static void SyncExpandPanelCombos(StackPanel expandPanel, LibraryCardViewModel vm)
-    {
-        string[] values = [vm.AudioLanguage, vm.SubtitleLanguage, vm.SubtitleMode, vm.ForcedSubtitles];
-        int idx = 0;
-        foreach (var child in expandPanel.Children)
-        {
-            if (child is StackPanel rowPanel && idx < values.Length)
-            {
-                foreach (var rowChild in rowPanel.Children)
-                {
-                    if (rowChild is ComboBox combo)
-                    {
-                        SelectComboBoxByTag(combo, values[idx]);
-                        break;
-                    }
-                }
-                idx++;
-            }
-        }
     }
 
     // ===== ComboBox change handlers =====
@@ -3185,27 +3151,6 @@ _webhookPlexAuthCts?.Cancel();
         {
             ViewModel.PreferredMetadataLanguage = value;
             _ = ViewModel.SavePreferredMetadataLanguageCommand.ExecuteAsync(null);
-        }
-    }
-
-    private void SubtitleLanguageComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressEvents) return;
-        if (SubtitleLanguageComboBox.SelectedItem is ComboBoxItem item && item.Tag is string val)
-        {
-            ViewModel.SubtitleLanguage = val;
-            _ = ViewModel.SaveSubtitleLanguageCommand.ExecuteAsync(null);
-        }
-    }
-
-    private void SubtitleModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_refreshingInlineChoices) return;
-        if (_suppressEvents) return;
-        if (SubtitleModeComboBox.SelectedItem is ComboBoxItem item && item.Tag is string val)
-        {
-            ViewModel.SubtitleMode = val;
-            _ = ViewModel.SaveSubtitleModeCommand.ExecuteAsync(null);
         }
     }
 
