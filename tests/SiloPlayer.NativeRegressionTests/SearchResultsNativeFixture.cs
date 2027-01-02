@@ -213,10 +213,25 @@ internal static class SearchResultsNativeFixture
             "Ctrl+K can start a fresh search for the words already on screen");
         await Until(() => model.SortsByRelevance && Answered("burning") && model.HasRequestResults);
         page = (SearchPage)frame.Content;
+
+        async Task LeaveDuringRequestAsync(string button, int target)
+        {
+            wire.HoldRequestPage = target;
+            Invoke((Button)page.FindName(button));
+            await Until(() => wire.HoldRequestPage == 0 && model.IsOutsideLoading);
+            Check(model.OutsideRequestedPage == target && model.OutsidePage != target, $"{button} is pending at departure");
+            navigation.NavigateImmediately(typeof(Page));
+            await Until(() => frame.Content is Page { IsLoaded: true } and not SearchPage && navigation.CanGoBack);
+            navigation.GoBackImmediately();
+            await Until(() => ReferenceEquals(frame.Content, page) && page.IsLoaded && !model.IsOutsideLoading && model.OutsidePage == target
+                && Text(page, "RequestPageText") == $"Page {target} of 9");
+            Check(model.OutsideRequestedPage == target && model.OutsideLibraryResults.FirstOrDefault()?.TmdbId == target * 100 + 1,
+                $"Back resumes {button} and shows page {target}'s cards");
+        }
+
         Invoke((Button)page.FindName("ViewRequestsButton"));
         await Until(() => Visible(page, "RequestResultsSection"));
-        Invoke((Button)page.FindName("RequestNextButton"));
-        await Until(() => Text(page, "RequestPageText") == "Page 2 of 9");
+        await LeaveDuringRequestAsync("RequestNextButton", 2);
         navigation.NavigateImmediately(typeof(SearchPage), "heat");
         await Until(() => Answered("heat"));
         navigation.GoBackImmediately();
@@ -224,6 +239,8 @@ internal static class SearchResultsNativeFixture
         page = (SearchPage)frame.Content;
         box = (TextBox)page.FindName("SearchBox");
         Check(Visible(page, "RequestResultsSection") && wire.LastRequestPage == 2, "Back restores the request view and page");
+        await LeaveDuringRequestAsync("ViewOverviewButton", 1);
+        Check(Visible(page, "RequestOverviewSection"), "Back restores the first request page in the overview");
 
         var clear = (Button)page.FindName("ClearQueryButton");
         await Until(() => clear.IsLoaded && clear.Visibility == Visibility.Visible && box.Text == "burning");
@@ -315,7 +332,8 @@ internal static class SearchResultsNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal string LastCatalogQuery = ""; internal int CatalogReads; internal int LastRequestPage; internal int FailRequestPage;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        internal volatile int HoldRequestPage;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.Host != "search-results-native.invalid") throw new InvalidOperationException("Fixture attempted external network.");
             var path = request.RequestUri.AbsolutePath; var query = Uri.UnescapeDataString(request.RequestUri.Query);
@@ -346,6 +364,11 @@ internal static class SearchResultsNativeFixture
             {
                 var page = int.Parse(System.Text.RegularExpressions.Regex.Match(request.RequestUri.Query, "page=(\\d+)").Groups[1].Value);
                 LastRequestPage = page;
+                if (page == HoldRequestPage)
+                {
+                    HoldRequestPage = 0;
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
                 if (FailRequestPage == page) { status = HttpStatusCode.BadGateway; body = "{\"message\":\"upstream\"}"; }
                 else if (empty) body = "{\"page\":1,\"total_pages\":0,\"total_results\":0,\"results\":[]}";
                 else
@@ -359,7 +382,7 @@ internal static class SearchResultsNativeFixture
                         })
                     });
             }
-            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
+            return new HttpResponseMessage(status) { Content = new StringContent(body) };
         }
         private static readonly string[] Titles = ["Heat", "Heat Wave", "Burning Heat", "Heat of the Night", "Dead Heat", "Heat Lightning", "White Heat", "Some Like It Hot", "Heat Vision", "Body Heat"];
         private static readonly string[] People = ["Al Pacino", "Robert De Niro", "Val Kilmer", "Natalie Portman"];

@@ -469,7 +469,8 @@ public sealed partial class SearchPage : Page
     {
         var items = ViewModel.OutsideLibraryResults.Count;
         var pageError = ViewModel.OutsideError != null;
-        var page = Math.Max(1, ViewModel.OutsideRequestedPage);
+        // While paging, the visible cards still belong to the last published page.
+        var page = pageError ? ViewModel.OutsideRequestedPage : ViewModel.OutsidePage;
         var totalPages = pageError ? 0 : ViewModel.OutsideTotalPages;
         var loading = ViewModel.IsOutsideLoading;
 

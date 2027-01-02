@@ -54,7 +54,9 @@ public partial class SearchViewModel : ObservableObject
     public Task RefreshRetainedOutsideAsync()
     {
         if (!OutsideDiscoveryAllowed) { RetireOutsideDiscovery(); return Task.CompletedTask; }
-        if (OutsideDiscoveryOwner is { } owner && _requestsApi.IsCurrentDiscoveryOwner(owner)) return Task.CompletedTask;
+        // Discovery can still be current when leaving cancelled a page change. Failures wait for Retry.
+        if (OutsideDiscoveryOwner is { } owner && _requestsApi.IsCurrentDiscoveryOwner(owner)
+            && (OutsideRequestedPage == OutsidePage || OutsideError != null || IsOutsideLoading)) return Task.CompletedTask;
         return SetOutsidePageAsync(OutsideRequestedPage);
     }
     public void RetireOutsideDiscovery()
