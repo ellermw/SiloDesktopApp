@@ -1008,7 +1008,8 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("credits_end = MarkerTimingFor(\"credits\")?.End", service);
         Assert.Contains("InvokeSubscribersSafely(MarkersChanged", service);
         Assert.Contains("mp.register_script_message(\"osc-set-markers\"", osc);
-        Assert.Contains("if segment.kind == kind and a and b and b > a and pos >= a and pos < b then", osc);
+        Assert.Contains("if segment.kind == kind then", osc);
+        Assert.Contains("if a and b and b > a and pos >= a and pos < b then", osc);
     }
 
     [Fact]
@@ -1026,12 +1027,12 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("profile?.AutoSkipCredits == true", service);
         Assert.Contains("PublishAutoSkipSettings(mpv, ReadAutoSkipSettings(settings, fallback), play, file);", service);
         Assert.Contains("ReadBool(AutoSkipCreditsSettingKey, fallback.Credits)", settings);
-        Assert.Contains("if state.intro_mode == \"always\" and not state.intro_prompt_resolved and not state.intro_auto_skipped", osc);
-        Assert.Contains("seek_and_resume(state.intro_end, \"absolute+keyframes\", true)", osc);
-        Assert.Contains("if state.auto_skip_credits and not state.credits_auto_skipped", osc);
-        Assert.Contains("and credits_marker_is_plausible()", osc);
-        Assert.Contains("if not state.skip_visible and (not state.next_ep_available or state.next_up_hidden) and credits_marker_is_plausible() then", osc);
-        Assert.Contains("seek_and_resume(state.credits_end, \"absolute+keyframes\", true)", osc);
+        Assert.Contains("if not state.ask_intro() and intro and not prompts.attempted[intro.key] and not prompts.resolved[intro.key]", osc);
+        Assert.Contains("state.request_marker_skip(automatic, true)", osc);
+        Assert.Contains("elseif state.auto_skip_credits and credits and not prompts.attempted[credits.key]", osc);
+        Assert.Contains("if credits_marker_is_plausible() and pos >= state.credits_start and pos < state.credits_end then", osc);
+        Assert.Contains("state.marker_offer(\"credits\", state.credits_start, state.credits_end, \"Skip Credits\")", osc);
+        Assert.Contains("seek_and_resume(prompt.target, \"absolute+keyframes\", automatic, intent)", osc);
     }
 
     [Fact]
@@ -1044,8 +1045,8 @@ public sealed class PlayerServiceSourceTests
 
         Assert.Contains("playback.auto_skip_recap", service);
         Assert.Contains("recap_end = MarkerTimingFor(\"recap\")?.End", service);
-        Assert.Contains("if state.auto_skip_recap and not state.recap_auto_skipped", osc);
-        Assert.Contains("seek_and_resume(state.recap_end, \"absolute+keyframes\", true)", osc);
+        Assert.Contains("elseif not state.watch_party and state.auto_skip_recap and recap", osc);
+        Assert.Contains("state.marker_offer(\"recap\", state.recap_start, state.recap_end, \"Skip Recap\")", osc);
         var bitmapStart = service.IndexOf("private static bool IsUnsupportedBitmapSubtitle(", StringComparison.Ordinal);
         var bitmapEnd = service.IndexOf("private static bool IsTranslatableSubtitleSource(", bitmapStart, StringComparison.Ordinal);
         Assert.True(bitmapStart >= 0 && bitmapEnd > bitmapStart);

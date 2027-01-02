@@ -760,6 +760,22 @@ public partial class PlayerService : IDisposable
             _stillWatching.RecordViewerInteraction();
             landing = NoteCompanionSeek(seconds);
         }
+        else if (trigger == PlaybackStartTrigger.Automatic && !IsWatchTogetherPlayback && _mpv is { } player)
+        {
+            // Take the unfinished scrub before SeekCore chooses a local seek,
+            // deferred copy seek or reload. Both callbacks get the same frame or refusal.
+            if (_nativeOutputOwner is { } output)
+                landing = Interlocked.Exchange(ref output.CompanionLanding, null);
+            // A fast marker seek can decode well before its target. Report the
+            // actual frame from this seek (or its replacement load), not progress.
+            landing += position =>
+            {
+                if (position is { } at)
+                    player.SendScriptMessage("osc-marker-seek-landed",
+                        seconds.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        at.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            };
+        }
         if (IsWatchTogetherPlayback)
         {
             if (trigger == PlaybackStartTrigger.Viewer || !_roomPartyUpgrades)

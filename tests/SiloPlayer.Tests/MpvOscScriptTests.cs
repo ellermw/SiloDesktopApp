@@ -355,11 +355,11 @@ public sealed class MpvOscScriptTests
         var script = File.ReadAllText(FindOscScriptPath());
 
         Assert.Contains("if pos < 0 then return end", script);
-        Assert.Contains("state.skip_label = \"Skip Intro\"", script);
-        Assert.Contains("state.skip_label = \"Skip Recap\"", script);
-        Assert.Contains("state.skip_target = state.recap_end", script);
-        Assert.Contains("state.skip_label ~= previous_label", script);
-        Assert.Contains("state.skip_target ~= previous_target", script);
+        Assert.Contains("state.marker_offer(\"intro\", state.intro_start, state.intro_end, \"Skip Intro\")", script);
+        Assert.Contains("state.marker_offer(\"recap\", state.recap_start, state.recap_end, \"Skip Recap\")", script);
+        Assert.Contains("state.skip_label, state.skip_target = prompt.label, prompt.target", script);
+        Assert.Contains("previous ~= prompt or was_timed ~= state.skip_timed", script);
+        Assert.Contains("state.skip_fill_pixels", script);
         Assert.Contains("math.floor(24 * sc)", script);
         Assert.Contains("local btn_h = math.floor(36 * sc)", script);
         Assert.Contains("border-white/40 over bg-black/70", script);
@@ -372,12 +372,12 @@ public sealed class MpvOscScriptTests
         var script = File.ReadAllText(FindOscScriptPath());
 
         Assert.Contains("osc-set-auto-skip", script);
-        Assert.Contains("state.intro_mode == \"always\" and not state.intro_prompt_resolved", script);
-        Assert.Contains("state.auto_skip_recap and not state.recap_auto_skipped", script);
-        Assert.Contains("state.auto_skip_credits and not state.credits_auto_skipped", script);
+        Assert.Contains("not state.ask_intro() and intro and not prompts.attempted[intro.key] and not prompts.resolved[intro.key]", script);
+        Assert.Contains("not state.watch_party and state.auto_skip_recap and recap", script);
+        Assert.Contains("state.auto_skip_credits and credits and not prompts.attempted[credits.key]", script);
         Assert.Contains("local can_manage_timeline = state.watch_party == nil or", script);
         Assert.Contains("(state.watch_party.is_host == true and state.watch_party.party_upgrades ~= true)", script);
-        Assert.Contains("seek_and_resume(state.intro_end", script);
+        Assert.Contains("state.request_marker_skip(automatic, true)", script);
         Assert.Contains("data.reset_auto_skip == true", script);
         Assert.Contains("state.marker_content_id ~= incoming_content_id", script);
         Assert.Contains("if reset_auto_skip then", script);
