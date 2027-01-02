@@ -114,8 +114,10 @@ i18n.text_default = {
     ["web.markers.kind.preview"] = "Preview",
     ["introSkip.pill.skip"] = "Skip Intro",
     ["introSkip.pill.undo"] = "Watch Intro",
+    ["introSkip.pill.undoCaption"] = "Intro skipped",
     ["marker.skipRecap"] = "Skip Recap",
     ["marker.skipCredits"] = "Skip Credits",
+    ["web.player.skip.preview"] = "Skip Preview",
     ["web.player.nextEpisode.seasonEpisode"] = "Season {season} · Episode {episode}",
     ["web.player.nextEpisode.playNow"] = "Play Next Up",
     ["web.player.upNext.heading"] = "Up next",
@@ -253,6 +255,7 @@ end
 i18n.skip_keys = {
     ["Skip Intro"] = "introSkip.pill.skip", ["Watch Intro"] = "introSkip.pill.undo",
     ["Skip Recap"] = "marker.skipRecap", ["Skip Credits"] = "marker.skipCredits",
+    ["Skip Preview"] = "web.player.skip.preview",
 }
 function i18n.skip_text(label)
     local key = i18n.skip_keys[label]
@@ -5194,9 +5197,8 @@ local function update_skip_button_rect()
     local btn_h = math.floor(36 * sc)
     local btn_x = W - btn_w - math.floor(24 * sc)
     local btn_y = H - math.floor(96 * sc) - btn_h
-    -- Every marker action (Skip Intro, Watch Intro, Skip Recap, Skip Credits)
-    -- sits on the Next Episode line: clear of the native seek bar's taller
-    -- pointer target, whether or not the HUD is showing.
+    -- Every marker action sits on the Next Episode line: clear of the native
+    -- seek bar's taller pointer target, whether or not the HUD is showing.
     compute_layout()
     if state.layout.seek_bar then
         btn_y = math.min(btn_y, state.layout.seek_bar.y - math.floor(12 * sc) - btn_h)
@@ -5564,11 +5566,33 @@ render_skip_button = function()
         ass_escape_text(truncate_display_text(i18n.skip_text(state.skip_label), r.w - math.floor(16 * sc), fs)),
         fs, config.text_color, "00", 1.0, 5, nil, true, bolder_weight.label)
 
-    local kind = state.skip_label == "Skip Recap" and "recap"
-        or state.skip_label == "Skip Credits" and "credits" or "intro"
+    local details_y = r.y - 8 * sc
+    if state.skip_label == "Watch Intro" then
+        -- Reserve a line above the button for the confirmation. Its width is
+        -- independent of the action and its space stays clear of provenance.
+        local caption = T("introSkip.pill.undoCaption")
+        local caption_fs = math.floor(12 * sc)
+        local padding = math.floor(12 * sc)
+        local bottom = r.y - math.floor(6 * sc)
+        local top = bottom - math.floor(24 * sc)
+        local right = r.x + r.w
+        local width = math.min(right, math.ceil(i18n.units(caption) * caption_fs * 0.58) + 2 * padding)
+        if top >= 0 and width > 2 * padding then
+            local caption_radius = math.floor((bottom - top) / 2)
+            draw_rounded_rect(ass, right - width, top, right, bottom, caption_radius, "FFFFFF", "E0", 1.0)
+            draw_rounded_rect(ass, right - width + 1, top + 1, right - 1, bottom - 1,
+                caption_radius - 1, "101013", "12", 1.0)
+            draw_text(ass, right - width / 2, (top + bottom) / 2,
+                ass_escape_text(truncate_display_text(caption, width - 2 * padding, caption_fs)),
+                caption_fs, config.text_color, "20", 1.0, 5)
+            details_y = top - 8 * sc
+        end
+    end
+
+    local kind = state.skip_offer and state.skip_offer.kind or "intro"
     local details = state.marker_details and state.marker_details[kind]
     if type(details) == "string" and details ~= "" then
-        draw_text(ass, r.x + r.w, r.y - 8 * sc, ass_escape_text(truncate_chars(details, 90)),
+        draw_text(ass, r.x + r.w, details_y, ass_escape_text(truncate_chars(details, 90)),
             math.floor(12 * sc), config.text_color, "40", 1.0, 3, nil, true)
     end
 
@@ -5638,9 +5662,15 @@ function state.pause_skip_offers(now)
     state.show_skip_offer(nil)
 end
 
+function state.automatic_intro_pending()
+    local pending = state.marker_prompts.pending
+    return pending and pending.automatic and pending.prompt.kind == "intro"
+end
+
 function state.request_marker_skip(prompt, automatic)
     local prompts = state.marker_prompts
     local pending = prompts.pending
+    if prompt.kind ~= "intro" and state.automatic_intro_pending() then return end
     if pending and pending.prompt == prompt and not pending.retry then return end
     local at = mp.get_time()
     local target = state.duration > 0 and math.min(state.duration, prompt.target) or prompt.target
@@ -5686,6 +5716,15 @@ function state.settle_marker_skip(pos, now)
     end
 end
 
+function state.valid_marker_range(first, last)
+    return first and last and first >= 0 and last > first and last < math.huge
+end
+
+function state.in_preview(pos)
+    return state.valid_marker_range(state.preview_start, state.preview_end)
+        and pos >= state.preview_start and pos < state.preview_end
+end
+
 function state.marker_key(kind, first, last)
     return table.concat({state.marker_content_id or "", state.marker_file_id or "", kind, first, last}, ":")
 end
@@ -5724,22 +5763,24 @@ check_skip_markers = function()
             for _, segment in ipairs(state.marker_segments) do
                 if segment.kind == kind then
                     local a, b = tonumber(segment.start_seconds), tonumber(segment.end_seconds)
-                    first, last = 0, 0
-                    if a and b and b > a and pos >= a and pos < b then first, last = a, b; break end
+                    if state.valid_marker_range(a, b) then
+                        first, last = 0, 0
+                        if pos >= a and pos < b then first, last = a, b; break end
+                    end
                 end
             end
             if first then state[kind .. "_start"], state[kind .. "_end"] = first, last end
         end
     end
 
-    -- The compact Next Episode fallback owns this slot only outside credits.
+    -- The compact Next Episode fallback shares the credits and preview slot.
     check_next_episode_button()
     if state.party_countdown or state.watch_party and state.watch_party.can_seek == false then
         state.pause_skip_offers(now)
         return
     end
 
-    local intro, recap, credits
+    local intro, recap, credits, preview
     if not state.intro_mode_pending and state.intro_mode ~= "never" and pos >= state.intro_start and pos < state.intro_end then
         intro = state.marker_offer("intro", state.intro_start, state.intro_end, "Skip Intro")
     end
@@ -5749,8 +5790,11 @@ check_skip_markers = function()
     if credits_marker_is_plausible() and pos >= state.credits_start and pos < state.credits_end then
         credits = state.marker_offer("credits", state.credits_start, state.credits_end, "Skip Credits")
     end
+    if state.in_preview(pos) then
+        preview = state.marker_offer("preview", state.preview_start, state.preview_end, "Skip Preview")
+    end
     if not state.intro_mode_pending then prompts.offers.intro = intro end
-    prompts.offers.recap, prompts.offers.credits = recap, credits
+    prompts.offers.recap, prompts.offers.credits, prompts.offers.preview = recap, credits, preview
 
     local blocked = state.osc_disabled or state.post_roll_active or state.playback_loading
         or state.playback_failure_visible or state.next_ep_countdown_active
@@ -5785,19 +5829,18 @@ check_skip_markers = function()
     end
     local intro_offer, intro_remaining = state.visible_marker_offer(intro, now, playing, covered or shown or intro == auto_pending)
     if not shown then shown, remaining = intro_offer, intro_remaining end
-    local recap_offer, recap_remaining = state.visible_marker_offer(recap, now, playing, covered or shown or recap == auto_pending)
-    local credits_offer, credits_remaining = state.visible_marker_offer(credits, now, playing, covered or shown or recap or credits == auto_pending)
-    if not shown then shown, remaining = recap_offer or credits_offer, recap_remaining or credits_remaining end
+    local lower_covered = covered or shown or state.automatic_intro_pending()
+    local recap_offer, recap_remaining = state.visible_marker_offer(recap, now, playing, lower_covered or recap == auto_pending)
+    local credits_offer, credits_remaining = state.visible_marker_offer(credits, now, playing, lower_covered or recap or credits == auto_pending)
+    local preview_offer, preview_remaining = state.visible_marker_offer(preview, now, playing, lower_covered or recap or credits)
+    if not shown then shown, remaining = recap_offer or credits_offer or preview_offer, recap_remaining or credits_remaining or preview_remaining end
     state.show_skip_offer(shown, remaining)
 end
 
 -- Decide whether the Next Episode button should be visible right now.
 -- Called every tick. Rules:
 --   1. Host has flagged next_ep_available (AutoDetectNextEpisode ran)
---   2. Current position is either inside a plausible credits marker range OR
---      in the final 5% of total duration. Bogus early credits markers are
---      ignored so the button cannot appear while there is still substantial
---      episode runtime left.
+--   2. Current position is in the final 5% and outside credits and previews.
 check_next_episode_button = function()
     local was_visible = state.next_ep_visible
     state.next_ep_visible = false
@@ -5821,8 +5864,8 @@ check_next_episode_button = function()
 
     -- Credits belong to Skip Credits (the 10-second Up next card at the credits
     -- marker is gone, silo-server #4502). Keep this compact button only as a
-    -- final-five-percent fallback when no credits region is active.
-    if near_end and not in_credits then
+    -- final-five-percent fallback outside both skippable end regions.
+    if near_end and not in_credits and not state.in_preview(pos) then
         state.next_ep_visible = true
     end
 
@@ -7811,10 +7854,14 @@ local function observe_properties()
             -- check_skip_markers projects the singular state ranges onto the
             -- active segment. Compare payloads, not that mutable projection.
             local previous_ranges, incoming_ranges = state.marker_payload_ranges or {}, {}
+            -- A preview can start at zero, so a missing start must not be
+            -- filled in when only an end was supplied.
+            local complete_preview = tonumber(data.preview_start) ~= nil and tonumber(data.preview_end) ~= nil
             for _, kind in ipairs({"intro", "recap", "credits", "preview"}) do
                 for _, edge in ipairs({"_start", "_end"}) do
                     local key = kind .. edge
                     incoming_ranges[key] = tonumber(data[key]) or 0
+                    if kind == "preview" and not complete_preview then incoming_ranges[key] = 0 end
                     if (previous_ranges[key] or 0) ~= incoming_ranges[key] then changed = true end
                 end
             end
@@ -7832,17 +7879,20 @@ local function observe_properties()
                 -- segments take precedence over the singular fallback per kind.
                 local live = {}
                 if not reset_prompts and (not prompts.pending or prompts.pending.prompt) then
-                    for _, kind in ipairs({"intro", "recap", "credits"}) do
+                    for _, kind in ipairs({"intro", "recap", "credits", "preview"}) do
                         local represented = false
                         for _, segment in ipairs(after) do
                             if segment.kind == kind then
-                                represented = true
                                 local a, b = tonumber(segment.start_seconds), tonumber(segment.end_seconds)
-                                if a and b and b > a then live[state.marker_key(kind, a, b)] = true end
+                                if state.valid_marker_range(a, b) then
+                                    represented = true
+                                    live[state.marker_key(kind, a, b)] = true
+                                end
                             end
                         end
                         if not represented then
-                            live[state.marker_key(kind, incoming_ranges[kind .. "_start"], incoming_ranges[kind .. "_end"])] = true
+                            local a, b = incoming_ranges[kind .. "_start"], incoming_ranges[kind .. "_end"]
+                            if state.valid_marker_range(a, b) then live[state.marker_key(kind, a, b)] = true end
                         end
                     end
                 end
@@ -7867,8 +7917,8 @@ local function observe_properties()
             state.recap_end = tonumber(data.recap_end) or 0
             state.credits_start = tonumber(data.credits_start) or 0
             state.credits_end = tonumber(data.credits_end) or 0
-            state.preview_start = tonumber(data.preview_start) or 0
-            state.preview_end = tonumber(data.preview_end) or 0
+            state.preview_start = incoming_ranges.preview_start
+            state.preview_end = incoming_ranges.preview_end
             if reset_auto_skip then
                 state.marker_prompts.resolved = {}
                 state.marker_prompts.attempted = {}
@@ -7977,7 +8027,7 @@ local function observe_properties()
 
     -- Host tells us whether a next episode is queued. When "true", the
     -- Next Episode button becomes eligible to show in the last 5% of the
-    -- current episode when playback is outside the credits marker range.
+    -- current episode when playback is outside credits and preview ranges.
     mp.register_script_message("osc-set-next-episode", function(available)
         state.next_ep_available = (available == "true" or available == "1")
         if not state.next_ep_available and state.next_ep_visible then

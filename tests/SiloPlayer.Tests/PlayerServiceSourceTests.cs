@@ -1009,7 +1009,8 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("InvokeSubscribersSafely(MarkersChanged", service);
         Assert.Contains("mp.register_script_message(\"osc-set-markers\"", osc);
         Assert.Contains("if segment.kind == kind then", osc);
-        Assert.Contains("if a and b and b > a and pos >= a and pos < b then", osc);
+        Assert.Matches(@"function state\.valid_marker_range\(first, last\)\s+return first and last and first >= 0 and last > first and last < math\.huge\s+end", osc);
+        Assert.Matches(@"if state\.valid_marker_range\(a, b\) then\s+first, last = 0, 0\s+if pos >= a and pos < b then first, last = a, b; break end", osc);
     }
 
     [Fact]
