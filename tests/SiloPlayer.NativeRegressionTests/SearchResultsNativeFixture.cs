@@ -225,7 +225,17 @@ internal static class SearchResultsNativeFixture
         box = (TextBox)page.FindName("SearchBox");
         Check(Visible(page, "RequestResultsSection") && wire.LastRequestPage == 2, "Back restores the request view and page");
 
-        Invoke((Button)page.FindName("ClearQueryButton")); await Until(() => Visible(page, "EmptyState"));
+        var clear = (Button)page.FindName("ClearQueryButton");
+        await Until(() => clear.IsLoaded && clear.Visibility == Visibility.Visible && box.Text == "burning");
+        var clicked = false;
+        clear.Click += (_, _) => clicked = true;
+        Invoke(clear);
+        try { await Until(() => Visible(page, "EmptyState")); }
+        catch
+        {
+            Program.Log($"Clear search: clicked={clicked}, text={box.Text}, query={model.Query}, results={model.Results.Count}, active={ReferenceEquals(frame.Content, page)}");
+            throw;
+        }
         Check(box.Text.Length == 0 && !Visible(page, "ClearQueryButton") && model.Results.Count == 0, "Clear search empties the page at once");
         await LeaveAsync(frame, page);
     }
@@ -235,7 +245,7 @@ internal static class SearchResultsNativeFixture
     {
         frame.Width = 1440; frame.Height = 6000;
         navigation.NavigateImmediately(typeof(SearchPage), "tall"); await Until(() => frame.Content is SearchPage && model.LibraryResultsKnown && model.Results.Count == 60);
-        var page = (SearchPage)frame.Content; await Task.Delay(300);
+        var page = (SearchPage)frame.Content; await Until(() => page.IsLoaded); await Task.Delay(300);
         Check(model.Results.Count == 60, "the overview reads only the first page however tall it is");
         Invoke((Button)page.FindName("ViewLibraryButton"));
         var scroll = (ScrollViewer)page.FindName("ResultsScroll");
@@ -244,6 +254,7 @@ internal static class SearchResultsNativeFixture
         navigation.NavigateImmediately(typeof(SearchPage), "tallrepeat");
         await Until(() => model.Query == "tallrepeat" && model.LibraryResultsKnown && model.Results.Count == 60);
         page = (SearchPage)frame.Content;
+        await Until(() => page.IsLoaded && Visible(page, "ViewLibraryButton"));
         var reads = wire.CatalogReads;
         Invoke((Button)page.FindName("ViewLibraryButton"));
         await Until(() => wire.CatalogReads > reads && !model.IsLoadingMore);

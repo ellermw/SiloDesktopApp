@@ -537,7 +537,6 @@
                 <TextBox
                     x:Name="SearchBox"
                     PlaceholderText="Search movies, series..."
-                    TextChanged="SearchBox_TextChanged"
                     KeyDown="SearchBox_KeyDown"
                     helpers:OwnClearButton.ReplacesBuiltIn="True"
                     Height="56"

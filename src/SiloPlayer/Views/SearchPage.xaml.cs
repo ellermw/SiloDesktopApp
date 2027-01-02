@@ -71,6 +71,17 @@ public sealed partial class SearchPage : Page
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         this.InitializeComponent();
         ImeCompositionGuard.Attach(SearchBox);
+        // A TextChanged notification can be lost when WinUI reattaches the cached editor.
+        // Observe the actual value and finish layout after the native edit, once per dispatcher turn.
+        SearchBox.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) =>
+        {
+            if (!_isNavigated || _textUpdateQueued) return;
+            _textUpdateQueued = DispatcherQueue.TryEnqueue(() =>
+            {
+                _textUpdateQueued = false;
+                if (_isNavigated) SearchBox_TextChanged(SearchBox);
+            });
+        });
         SiloPlayer.Services.AppLocalization.Register(this, () => { RefreshInlineChoices(); ViewModel.RefreshLocalization(); _railKey = null; UpdateResultsState(); UpdateActiveResultFilters(); });
         CatalogToolbarChoices.Apply(ResultTypeCombo, ResultSortCombo, ResultOrderCombo);
         _catalogApi = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>();
@@ -844,20 +855,17 @@ public sealed partial class SearchPage : Page
 
     private DispatcherTimer? _searchDebounce;
 
-    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (sender is not TextBox textBox)
-            return;
+    private bool _textUpdateQueued;
 
+    private void SearchBox_TextChanged(TextBox textBox)
+    {
         // The page also sets the text itself, for a search it has already started.
         var edited = textBox.Text != ViewModel.Query;
         ViewModel.Query = textBox.Text;
         ClearQueryButton.Visibility = Show(textBox.Text.Length > 0);
-        if (edited)
-        {
-            _visit.Query = textBox.Text;
-            _view = SearchView.Overview;
-        }
+        if (!edited) return;
+        _visit.Query = textBox.Text;
+        _view = SearchView.Overview;
 
         if (string.IsNullOrWhiteSpace(ViewModel.Query))
         {
@@ -880,7 +888,6 @@ public sealed partial class SearchPage : Page
         var focusState = textBox.FocusState;
         ShowResultsShellForCurrentQuery();
         RestoreSearchFocus(focusState);
-        if (!edited) return;
 
         // Match the current WebUI's 100ms live-search navigation debounce.
         _searchDebounce?.Stop();
@@ -897,6 +904,7 @@ public sealed partial class SearchPage : Page
         // Focus first: the button goes away with the text.
         SearchBox.Focus(FocusState.Programmatic);
         SearchBox.Text = "";
+        SearchBox_TextChanged(SearchBox);
     }
 
     private async void RunTypingSearch(object? sender, object e)
@@ -1148,6 +1156,7 @@ public sealed partial class SearchPage : Page
 
     protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
     {
+        if (_textUpdateQueued && _isNavigated) SearchBox_TextChanged(SearchBox);
         _retainedOffset = ResultsScroll.VerticalOffset;
         base.OnNavigatingFrom(e);
     }

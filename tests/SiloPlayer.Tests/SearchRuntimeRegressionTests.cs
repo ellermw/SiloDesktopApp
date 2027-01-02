@@ -254,6 +254,8 @@ public sealed class SearchRuntimeRegressionTests
     public void TextThePageSetsItselfIsNotSearchedAgainAsTyping()
     {
         var source = ReadRepoFile("src", "SiloPlayer", "Views", "SearchPage.xaml.cs");
+        Assert.Contains("SearchBox.RegisterPropertyChangedCallback(TextBox.TextProperty", source);
+        Assert.Contains("if (_isNavigated) SearchBox_TextChanged(SearchBox);", source);
         var handler = Slice(source, "private void SearchBox_TextChanged", "private async void RunTypingSearch");
         var compared = handler.IndexOf("var edited = textBox.Text != ViewModel.Query;", StringComparison.Ordinal);
         var assigned = handler.IndexOf("ViewModel.Query = textBox.Text;", StringComparison.Ordinal);
