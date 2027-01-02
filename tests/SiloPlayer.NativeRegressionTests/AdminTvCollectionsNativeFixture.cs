@@ -807,7 +807,9 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await Task.Delay(500);
                     Program.Log($"INFO: {width}: held at {Bounds(Part<FrameworkElement>("_grantsTitle"), page).Y}, offset {Scroll().VerticalOffset}, first of the new {Find<CheckBox>(page, "TvCollectionGranted_7_p7b")?.ActualHeight}");
                     await ScrollToAsync(Part<FrameworkElement>("_grantsTitle"), under);
-                    await Until(() => Find<CheckBox>(page, "TvCollectionGranted_7_p7a") is { ActualHeight: > 0 }, "their ticks among those that hold it");
+                    // A view that the list reuses keeps its id while it is hidden: the one on screen is looked for.
+                    await Until(() => Tree(page).OfType<CheckBox>().Any(box => box.ActualHeight > 0 && AutomationProperties.GetAutomationId(box) == "TvCollectionGranted_7_p7a"), "their ticks among those that hold it");
+                    Program.Log($"INFO: {width}: views with that id: {string.Join(", ", Tree(page).OfType<CheckBox>().Where(box => AutomationProperties.GetAutomationId(box) == "TvCollectionGranted_7_p7a").Select(box => box.ActualHeight))}");
                     await Task.Delay(300);
                     await ScrollToAsync(permissions, under);
                     await CaptureAsync(root, $"admin-tv-collections-permissions-granted-{width}.png");
