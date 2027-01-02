@@ -67,7 +67,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
     }
     private async Task Load(MonitorAuthorityLease owner, bool preserveDraft)
     {
-        var effective = _store.GetEffectiveAsync(owner); var restart = _store.GetRestartKeysAsync(owner); var status = _store.GetSensitiveStatusAsync(owner);
+        var effective = _store.GetEffectiveAsync(owner); var restart = _store.GetRestartKeysAsync(owner); var status = _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict);
         LoggingRestartKeys restartKeys = new(); AdminSettingsSensitiveStatus? sensitive = null;
         try { restartKeys = await restart.ConfigureAwait(false); } catch { }
         try { sensitive = await status.ConfigureAwait(false); } catch { }
@@ -87,7 +87,13 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                     (draft, subtitleConflict) = NewProfileSubtitles.Rebase(_form.GetPersisted(key), _form.Get(key), latest);
                     subtitleConflict = draft != latest && (subtitleConflict || _state.SubtitleConflict);
                 }
-                if (_form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft); else _form = new(Keys, [], snapshot.Values, snapshot.ETag);
+                if (_form == null) _form = new(Keys, [], snapshot.Values, snapshot.ETag);
+                else if (!_form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, sensitive, _state.Conflict, draft != null ? key : null))
+                {
+                    draft = null;
+                    subtitleConflict = false;
+                }
+                _form.ApplyConfigured(sensitive?.Configured);
                 _form.ApplyEnvironment(environment);
                 // A reload can replace a supporting server with an older node. Never send a hidden draft.
                 if (draft != null) _form.Set(key, draft);
@@ -185,7 +191,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                 if (_lifetime.IsCurrent(owner)) _store.Invalidate();
             }
             catch (OperationCanceledException) when (!owner.IsCurrent) { }
-            catch (AdminSettingsConflictException) { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." }; }); }
+            catch (AdminSettingsConflictException) { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Conflict = true, Error = AdminSettingsForm.ConflictMessage }; }); }
             catch (AdminSettingsOutcomeUnknownException) { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, OutcomeUnknown = true, Error = "The save outcome is unknown. Reload and review before saving again." }; }); }
             catch { Update(owner, () => { _form?.EndSave(intent); _state = _state with { Saving = false, Error = "The server refused these settings. Review permissions and values." }; }); }
         }

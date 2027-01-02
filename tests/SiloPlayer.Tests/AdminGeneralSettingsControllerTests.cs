@@ -274,7 +274,9 @@ public sealed class AdminGeneralSettingsControllerTests
         Assert.Single(kit.Http.Requests.Where(r => r.StartsWith("PUT")));
         await controller.ReloadAsync(true);
         Assert.False(controller.State.Conflict);
-        Assert.Contains("redis.url", controller.State.DirtyKeys);
+        Assert.Empty(controller.State.DirtyKeys);
+        Assert.Equal("", controller.State.Values["redis.url"]);
+        Assert.Single(kit.Http.Requests.Where(r => r.StartsWith("PUT")));
     }
 
     [Fact]
