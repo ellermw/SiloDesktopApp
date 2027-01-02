@@ -45,7 +45,7 @@ public sealed partial class SettingsPage
             if (!combo.Items.OfType<ComboBoxItem>().Any(item =>
                 string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase)))
                 combo.Items.Add(new ComboBoxItem { Tag = tag, Content = SubtitleLanguageLabel(tag) });
-        if (SubtitleAutoSelect.IsConcreteLanguage(value))
+        if (!string.IsNullOrEmpty(value) && value != "none")
         {
             var choice = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
                 string.Equals(item.Tag as string, value, StringComparison.OrdinalIgnoreCase));
@@ -55,6 +55,8 @@ public sealed partial class SettingsPage
                 combo.Items.Add(choice);
             }
             else if (Equals(choice.Content, value)) choice.Content = SubtitleLanguageLabel(value);
+            // Show stored undetermined tags without offering them as new choices.
+            choice.IsEnabled = SubtitleAutoSelect.IsConcreteLanguage(value);
             combo.SelectedItem = choice;
         }
         else SelectComboBoxByTag(combo, value);
@@ -224,7 +226,7 @@ public sealed partial class SettingsPage
             modeOptions, card.SubtitleMode, value => changeMode?.Invoke(value));
         var languageRow = BuildDropdownRow(L("web.settings.library.subtitleLanguage", "Subtitle language"),
             Languages(nameNone), card.SubtitleLanguage,
-            tag => card.SubtitleLanguage = tag, languages: true);
+            tag => card.SubtitleLanguage = tag, subtitles: true);
         var note = new TextBlock
         {
             Text = L("settings.subtitles.chooseLanguageNote", "Choose a preferred subtitle language. Without one, only forced subtitles can appear."),
@@ -236,7 +238,7 @@ public sealed partial class SettingsPage
         var fallbackRow = BuildDropdownRow(
             L("settingsManifest.playback.subtitle_fallback_language.label", "Fallback subtitle language"),
             Languages(fallbackNone), card.SubtitleFallbackLanguage,
-            tag => { if (card.FallbackAvailable) card.SubtitleFallbackLanguage = tag; }, languages: true);
+            tag => { if (card.FallbackAvailable) card.SubtitleFallbackLanguage = tag; }, subtitles: true);
         var forcedRow = BuildDropdownRow(L("web.settings.library.forcedSubtitles", "Forced subtitles"),
             forcedOptions, card.ForcedSubtitles, tag => card.ForcedSubtitles = tag);
         panel.Children.Add(modeRow);

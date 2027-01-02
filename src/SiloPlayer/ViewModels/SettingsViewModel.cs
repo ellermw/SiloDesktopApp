@@ -301,7 +301,7 @@ public partial class LibraryCardViewModel : ObservableObject
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(AudioLanguage))
         {
-            var language = AudioLanguage == "none" ? PlaybackAudioLanguage.UnsetLabel(AudioLanguageRevision) : GetLanguageName(AudioLanguage);
+            var language = AudioLanguage == "none" ? PlaybackAudioLanguage.UnsetLabel(AudioLanguageRevision) : GetLanguageName(AudioLanguage, spoken: true);
             parts.Add(AppStrings.Get("web.settings.library.summary.audio", new Dictionary<string, object?> { ["language"] = language }, $"Audio: {language}"));
         }
         if (!string.IsNullOrEmpty(SubtitleLanguage))
@@ -332,14 +332,14 @@ public partial class LibraryCardViewModel : ObservableObject
         _ => char.ToUpper(mode[0]) + mode[1..],
     };
 
-    private static string GetLanguageName(string code)
+    private static string GetLanguageName(string code, bool spoken = false)
     {
         return code.Trim().ToLowerInvariant() switch
         {
             "" => AppStrings.Get("web.settings.library.profileDefault"),
             "original" or PlaybackAudioLanguage.Original => PlaybackAudioLanguage.OriginalLabel,
             "none" => AppStrings.Get("settingsManifest.playback.subtitle_language.unsetLabel"),
-            _ => SubtitleLanguageLabel(code),
+            _ => spoken ? MediaLanguageCatalog.Label(code) : SubtitleLanguageLabel(code),
         };
     }
 

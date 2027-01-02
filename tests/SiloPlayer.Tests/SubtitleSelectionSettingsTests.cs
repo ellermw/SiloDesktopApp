@@ -60,6 +60,32 @@ public sealed class SubtitleSelectionSettingsTests
     }
 
     [Fact]
+    public async Task StoredUndeterminedFallbackRemainsAvailableButCannotBeSavedAgain()
+    {
+        using var server = new SettingsServer();
+        server.Responses.Enqueue("""{"items":[{"key":"playback.subtitle_fallback_language","value":"und","source":"profile"}]}""");
+        server.Responses.Enqueue("""
+            {"items":[
+                {"context_id":"7","settings":[{"key":"playback.subtitle_fallback_language","value":"und","source":"profile"}]},
+                {"context_id":"9","settings":[{"key":"playback.subtitle_fallback_language","value":"und-Latn","source":"profile_library"}]}
+            ]}
+            """);
+        using var http = new HttpClient(server);
+        var (_, api) = Connect(http);
+        var caps = CurrentCapabilities();
+        var context = api.CaptureContext();
+        var profile = await api.GetProfileSubtitleFallbackAsync(context, caps);
+        Assert.Equal("und", profile!.Value.GetString());
+        var resolved = await api.GetLibrarySubtitleFallbacksAsync(context, caps, [7, 9]);
+        Assert.Equal("", LibraryChoice(resolved[7]));
+        Assert.Equal("und-Latn", LibraryChoice(resolved[9]));
+        foreach (var tag in new[] { "und", "und-Latn" })
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                api.SaveLibrarySubtitleFallbackAsync(api.CaptureIdentityContext(), 7, tag, caps));
+        Assert.Equal(2, server.Requests.Count);
+    }
+
+    [Fact]
     public async Task InvalidOptionalEntriesDoNotDiscardOtherContexts()
     {
         using var server = new SettingsServer();

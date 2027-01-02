@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
@@ -26,7 +28,7 @@ internal static class SettingsVisualRegressionFixture
         client.SetBaseUrl("https://subtitle-selection.invalid");
         using var auth = new AuthService(client, new AuthApi(client));
         auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Primary", IsPrimary = true });
-        var wire = new SettingsDataHandler { Revision = 40 };
+        var wire = new SettingsDataHandler { Revision = 40, BatchedWrites = true };
         using var fixture = new Services(previous, new RequestsApi(client), wire, auth);
         services.SetValue(null, fixture);
         SettingsPage? page = null;
@@ -73,6 +75,37 @@ internal static class SettingsVisualRegressionFixture
             static HttpResponseMessage Reply(string json, HttpStatusCode status = HttpStatusCode.OK) =>
                 new(status) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
 
+            mode.SelectedItem = Choice(mode, "always");
+            await Until(() => Prompt() is { IsLoaded: true });
+            var prompt = Prompt()!;
+            var options = (StackPanel)((ScrollViewer)((StackPanel)prompt.Content).Children[0]).Content;
+            var english = options.Children.OfType<Button>().Single(button => Equals(button.Content, "English"));
+            var batch = wire.NextWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            ((IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(english).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Until(() => wire.NextWrite == null);
+            // Mirror OnNavigatedFrom: invalidate the visit, then dismiss the still-saving prompt.
+            var visit = typeof(SettingsPage).GetField("_settingsVisit", instance)!;
+            visit.SetValue(page, (long)visit.GetValue(page)! + 1);
+            prompt.Hide();
+            await Until(() => Prompt() == null);
+            wire.BatchedWrites = false;
+            var returning = wire.NextEffectiveRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reload = Read();
+            if (!page.ViewModel.SubtitleSelectionBusy || wire.NextEffectiveRead == null || reload.IsCompleted)
+                throw new InvalidOperationException("Dismissing the prompt let the section read race the Always on save.");
+            batch.SetResult(Reply("{}"));
+            await Until(() => wire.NextEffectiveRead == null);
+            if (page.ViewModel.SubtitleSelectionBusy || page.ViewModel.SubtitleMode != "always" || page.ViewModel.SubtitleLanguage != "en")
+                throw new InvalidOperationException("The section read started before the prompt save was applied.");
+            returning.SetResult(Reply("""
+                {"items":[{"key":"playback.subtitle_language","value":"en","source":"profile"},
+                    {"key":"playback.subtitle_mode","value":"always","source":"profile"}]}
+                """));
+            await reload;
+            if (!mode.IsEnabled || page.ViewModel.SubtitleMode != "always" || page.ViewModel.SubtitleLanguage != "en")
+                throw new InvalidOperationException("Returning to Subtitles lost the prompted selection.");
+            await Read();
+
             mode.SelectedItem = Choice(mode, "off");
             await Until(() => mode.IsEnabled && page.ViewModel.SubtitleMode == "off");
             var api = (SettingsApi)fixture.GetService(typeof(SettingsApi))!;
@@ -106,6 +139,7 @@ internal static class SettingsVisualRegressionFixture
             preferred.SelectedItem = Choice(preferred, "en");
             await Until(() => wire.NextWrite == null);
             var get = wire.NextEffectiveRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextFallbackRead = Reply("""{"items":[{"key":"playback.subtitle_fallback_language","value":"und","source":"profile"}]}""");
             var refresh = Read();
             if (wire.NextEffectiveRead == null || refresh.IsCompleted)
                 throw new InvalidOperationException("The section read raced a pending subtitle PUT.");
@@ -118,6 +152,9 @@ internal static class SettingsVisualRegressionFixture
             await refresh;
             if (!fallback.IsEnabled || page.ViewModel.SubtitleLanguage != "en")
                 throw new InvalidOperationException("A refresh lost the saved profile language.");
+            if (row.Visibility != Visibility.Visible || page.ViewModel.SubtitleFallbackLanguage != "und" ||
+                !libraryFallback.IsEnabled || !card.IsAllDefaults)
+                throw new InvalidOperationException("An undetermined fallback blocked profile or inherited library edits.");
             fallback.SelectedItem = Choice(fallback, "fr");
             await Until(() => fallback.IsEnabled && page.ViewModel.SubtitleFallbackLanguage == "fr");
             var toggle = (ToggleSwitch)page.FindName("ForcedSubtitlesToggle");
@@ -405,6 +442,8 @@ internal static class SettingsVisualRegressionFixture
     private sealed class SettingsDataHandler : HttpMessageHandler
     {
         internal int Revision = 17, Writes, FallbackReads;
+        internal bool BatchedWrites;
+        internal HttpResponseMessage? NextFallbackRead;
         internal TaskCompletionSource<HttpResponseMessage>? NextWrite, NextEffectiveRead, NextLibraryRead;
         private readonly HttpMessageInvoker _fallback = new((HttpMessageHandler)Activator.CreateInstance(typeof(AccountCoverageNativeFixture).GetNestedType("Wire", BindingFlags.NonPublic)!, nonPublic: true)!);
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -421,12 +460,16 @@ internal static class SettingsVisualRegressionFixture
                     Interlocked.Increment(ref FallbackReads);
                     if (Interlocked.Exchange(ref NextLibraryRead, null) is { } library) return library.Task.WaitAsync(ct);
                 }
-                else if (request.RequestUri.Query.Contains("subtitle_fallback_language")) Interlocked.Increment(ref FallbackReads);
+                else if (request.RequestUri.Query.Contains("subtitle_fallback_language"))
+                {
+                    Interlocked.Increment(ref FallbackReads);
+                    if (Interlocked.Exchange(ref NextFallbackRead, null) is { } fallback) return Task.FromResult(fallback);
+                }
                 else if (request.RequestUri.Query.Contains("playback.subtitle_language") &&
                     Interlocked.Exchange(ref NextEffectiveRead, null) is { } effective) return effective.Task.WaitAsync(ct);
             }
             if (request.RequestUri.AbsolutePath == "/api/v2/settings/contract/capabilities")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { api_version = 1, manifest_revision = Revision, supports_batched_effective = true, supports_idempotent_writes = true, supports_device_rename = true, client_families = new[] { "desktop", "web" } })) });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { api_version = 1, manifest_revision = Revision, supports_batched_effective = true, supports_batched_writes = BatchedWrites, supports_idempotent_writes = true, supports_device_rename = true, client_families = new[] { "desktop", "web" } })) });
             return _fallback.SendAsync(request, ct);
         }
         protected override void Dispose(bool disposing) { if (disposing) _fallback.Dispose(); base.Dispose(disposing); }

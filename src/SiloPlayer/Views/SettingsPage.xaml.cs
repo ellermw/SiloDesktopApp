@@ -481,8 +481,8 @@ public sealed partial class SettingsPage : Page
         PopulateLanguageCombo(SpokenLanguageComboBox, PlaybackAudioLanguage.UnsetLabel(ViewModel.AudioLanguageRevision),
             tag => PlaybackAudioLanguage.PickerValue(tag, ViewModel.AudioLanguageRevision));
         PopulateMetadataLanguageCombo();
-        PopulateLanguageCombo(SubtitleLanguageComboBox, L("settingsManifest.playback.subtitle_language.unsetLabel", "None"));
-        PopulateLanguageCombo(SubtitleFallbackComboBox, L("settingsManifest.playback.subtitle_fallback_language.unsetLabel", "None"));
+        PopulateLanguageCombo(SubtitleLanguageComboBox, L("settingsManifest.playback.subtitle_language.unsetLabel", "None"), subtitles: true);
+        PopulateLanguageCombo(SubtitleFallbackComboBox, L("settingsManifest.playback.subtitle_fallback_language.unsetLabel", "None"), subtitles: true);
     }
 
     private void PopulateMetadataLanguageCombo()
@@ -496,18 +496,18 @@ public sealed partial class SettingsPage : Page
         ConfigureLanguageCombo(MetadataLanguageComboBox);
     }
 
-    private static void PopulateLanguageCombo(ComboBox combo, string emptyLabel, Func<string, string>? pickerValue = null)
+    private static void PopulateLanguageCombo(ComboBox combo, string emptyLabel, Func<string, string>? pickerValue = null, bool subtitles = false)
     {
         combo.Items.Clear();
         combo.Items.Add(new ComboBoxItem { Content = emptyLabel, Tag = "" });
         foreach (var language in MediaLanguageCatalog.All)
             combo.Items.Add(new ComboBoxItem { Content = language.Label, Tag = language.Code });
         combo.SelectedIndex = 0;
-        ConfigureLanguageCombo(combo, pickerValue);
+        ConfigureLanguageCombo(combo, pickerValue, subtitles);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ComboBox, object> ConfiguredLanguageCombos = new();
-    private static void ConfigureLanguageCombo(ComboBox combo, Func<string, string>? pickerValue = null)
+    private static void ConfigureLanguageCombo(ComboBox combo, Func<string, string>? pickerValue = null, bool subtitles = false)
     {
         if (!ConfiguredLanguageCombos.TryAdd(combo, new object())) return;
         combo.IsEditable = true;
@@ -516,7 +516,7 @@ public sealed partial class SettingsPage : Page
         {
             args.Handled = true;
             var tag = args.Text.Trim();
-            if (!MediaLanguageCatalog.IsLanguageTag(tag))
+            if (subtitles ? !SubtitleAutoSelect.IsConcreteLanguage(tag) : !MediaLanguageCatalog.IsLanguageTag(tag))
             {
                 App.Services.GetRequiredService<ToastService>().Error("Enter a valid language tag, such as pt-BR or zh-Hant."); // desktop-only free-form tag input: no catalog key
                 if (combo.SelectedItem is ComboBoxItem selected) combo.Text = selected.Content?.ToString() ?? "";
@@ -3059,7 +3059,8 @@ _webhookPlexAuthCts?.Cancel();
         textBlock.Text = isExpanded ? "\u25BC " + L("web.settings.library.hideOverrides", "Hide playback overrides") : "\u25B6 " + L("web.settings.library.editOverrides", "Edit playback overrides");
     }
 
-    private StackPanel BuildDropdownRow(string label, (string Tag, string Label)[] options, string currentValue, Action<string> onChanged, bool languages = false)
+    private StackPanel BuildDropdownRow(string label, (string Tag, string Label)[] options, string currentValue, Action<string> onChanged,
+        bool languages = false, bool subtitles = false)
     {
         var row = new StackPanel { Spacing = 4 };
         row.Children.Add(new TextBlock
@@ -3072,7 +3073,8 @@ _webhookPlexAuthCts?.Cancel();
 
         var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 300 };
         AutomationProperties.SetName(combo, label);
-        if (languages) ConfigureLanguageCombo(combo,
+        if (subtitles) ConfigureLanguageCombo(combo, subtitles: true);
+        else if (languages) ConfigureLanguageCombo(combo,
             options.Any(item => item.Tag == PlaybackAudioLanguage.Original) ? PlaybackAudioLanguage.LibraryTag : null);
         foreach (var (tag, lbl) in options)
         {

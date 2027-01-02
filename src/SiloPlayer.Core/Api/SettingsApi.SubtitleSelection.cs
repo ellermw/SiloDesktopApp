@@ -59,10 +59,11 @@ public partial class SettingsApi
         [JsonPropertyName("settings")] public List<ContractEffectiveSettingEntry> Settings { get; set; } = [];
     }
 
+    // A stored tag such as "und" still identifies an editable setting, not a missing response.
     private static bool ValidSubtitleFallback(ContractEffectiveSettingEntry? entry) =>
         entry is { Key: SubtitleSelectionSettings.FallbackKey } && !string.IsNullOrWhiteSpace(entry.Source) &&
         (entry.Value.ValueKind == JsonValueKind.Null || entry.Value.ValueKind == JsonValueKind.String &&
-            SubtitleAutoSelect.IsConcreteLanguage(entry.Value.GetString()));
+            entry.Value.GetString() is { } tag && MediaLanguageCatalog.IsLanguageTag(tag));
 
     public async Task<ContractEffectiveSettingEntry?> GetProfileSubtitleFallbackAsync(
         ApiRequestContext context, SettingsContractCapabilities? capabilities, CancellationToken ct = default)
@@ -101,6 +102,8 @@ public partial class SettingsApi
     {
         if (!SubtitleSelectionSettings.SupportsFallback(capabilities))
             throw new InvalidOperationException("The server does not support a fallback subtitle language.");
+        if (choice is not ("" or "none") && !SubtitleAutoSelect.IsConcreteLanguage(choice))
+            throw new ArgumentException("Choose a fallback subtitle language.", nameof(choice));
         var path = $"/api/v2/settings/values/{SubtitleSelectionSettings.FallbackKey}?scope=profile_library&library_id={libraryId}";
         if (choice.Length == 0)
         {

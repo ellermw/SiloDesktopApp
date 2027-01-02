@@ -89,11 +89,20 @@ public partial class SettingsViewModel
             if (mode == "always" && !SubtitleAutoSelect.IsConcreteLanguage(language))
             {
                 var identity = _settingsApi.CaptureSettingsIdentityContext();
-                await choose(SubtitleSuggestions(LanguageKey), selected =>
-                    _settingsApi.CaptureSettingsContext(identity) is { } current &&
-                    current.Request.AccessGeneration == owner.Request.AccessGeneration
-                        ? SaveProfileSubtitleSelectionAsync(current, ModeKey, mode, selected)
-                        : Task.FromResult(false));
+                Task<bool>? promptSave = null;
+                try
+                {
+                    await choose(SubtitleSuggestions(LanguageKey), selected => promptSave =
+                        _settingsApi.CaptureSettingsContext(identity) is { } current &&
+                        current.Request.AccessGeneration == owner.Request.AccessGeneration
+                            ? SaveProfileSubtitleSelectionAsync(current, ModeKey, mode, selected)
+                            : Task.FromResult(false));
+                }
+                finally
+                {
+                    // Navigation can dismiss the prompt before its choice finishes saving.
+                    if (promptSave != null) await promptSave;
+                }
                 return true;
             }
             return await SaveProfileSubtitleSelectionAsync(owner, ModeKey, mode);
@@ -104,6 +113,8 @@ public partial class SettingsViewModel
     internal async Task ChangeProfileSubtitleChoiceAsync(string key, object value)
     {
         if (!CanEditSubtitleSelection || _subtitleSelectionOwner is not { } owner) return;
+        if (key is LanguageKey or FallbackKey &&
+            (value is not string tag || tag.Length != 0 && !SubtitleAutoSelect.IsConcreteLanguage(tag))) return;
         if (key == FallbackKey && (SubtitleFallbackLanguage is null || !SupportsFallback(_subtitleSelectionCapabilities))) return;
         _subtitleEdit = new(TaskCreationOptions.RunContinuationsAsynchronously);
         try { await SaveProfileSubtitleSelectionAsync(owner, key, value); }
