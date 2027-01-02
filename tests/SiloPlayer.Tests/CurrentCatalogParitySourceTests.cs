@@ -101,7 +101,8 @@ public sealed class CurrentCatalogParitySourceTests
         Assert.Contains("_searchDebounce.Tick += RunTypingSearch;", code);
         Assert.Contains("layout.MinItemWidth = _catalogCardWidth;", code);
         Assert.Contains("SearchLoadingGridLayout", code);
-        Assert.Contains("public void CancelPendingSearch()", viewModel);
+        Assert.Contains("public void CancelPendingSearch(bool retainingResults = false)", viewModel);
+        Assert.Contains("ViewModel.CancelPendingSearch(retainingResults: true);", code);
         Assert.Contains("Results.Clear();", viewModel);
         Assert.Contains("IsCurrentSearchOwner(searchCts, querySnapshot)", viewModel);
     }
