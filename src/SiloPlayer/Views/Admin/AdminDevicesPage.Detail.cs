@@ -9,6 +9,7 @@ using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 
@@ -33,7 +34,23 @@ public sealed partial class AdminDevicesPage
     // twice, and the button says so instead of looking pressable.
     private bool _subtitleBusy;
     private readonly List<(Button Button, bool Enabled)> _subtitleButtons = [];
-    private void SetSubtitleBusy(bool busy) { _subtitleBusy = busy; foreach (var (button, enabled) in _subtitleButtons) ShowSubtitleButton(button, enabled); }
+    private DeviceOverrideCountObservation? _deferredSubtitleRefresh;
+    private bool DeferDetailRefresh()
+    {
+        if (!_subtitleBusy) return false;
+        _deferredSubtitleRefresh = _deviceCountObservation;
+        return true;
+    }
+    private void SetSubtitleBusy(bool busy)
+    {
+        _subtitleBusy = busy;
+        foreach (var (button, enabled) in _subtitleButtons) ShowSubtitleButton(button, enabled);
+        if (!busy && _deferredSubtitleRefresh is { } observation)
+        {
+            _deferredSubtitleRefresh = null;
+            if (ReferenceEquals(observation, _deviceCountObservation)) observation.RequestRefresh();
+        }
+    }
     private void ShowSubtitleButton(Button button, bool enabled)
     {
         button.IsEnabled = enabled && !_subtitleBusy;
@@ -671,6 +688,8 @@ public sealed partial class AdminDevicesPage
     /// <summary>After a confirmed write the device, the account's values and the fleet are read again, so every pane shows what the server now holds.</summary>
     private async Task RefreshAfterWriteAsync(MonitorAuthorityLease? owner, Action? rendered = null)
     {
+        // This full read covers earlier invalidations, but not ones arriving while it runs.
+        _deferredSubtitleRefresh = null;
         var user = _device.Text("user_id"); var device = _device.Text("device_id"); var revision = ++_detailRevision;
         var detail = await Session.ReadAsync("device", lease => _api.GetDeviceAsync(lease, user, device));
         if (!Session.IsCurrent(owner) || revision != _detailRevision) return;

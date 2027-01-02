@@ -38,16 +38,18 @@ public static class DeviceSubtitleSettings
 /// </summary>
 public readonly record struct DeviceSubtitleSelection(string? Mode, string? Language)
 {
+    private bool KnownMissingLanguage => Language != null && !SubtitleAutoSelect.IsConcreteLanguageTag(Language);
+
     /// <summary>Nothing would use the setting: a subtitle language while subtitles are Off, or a fallback with no preferred language.</summary>
     public bool Unused(string key) => key switch
     {
         DeviceSubtitleSettings.LanguageKey => Mode == "off",
-        DeviceSubtitleSettings.FallbackKey => Mode == "off" || Language == "",
+        DeviceSubtitleSettings.FallbackKey => Mode == "off" || KnownMissingLanguage,
         _ => false,
     };
 
     /// <summary>Always on has nothing to choose subtitles by until a language is set.</summary>
-    public bool NeedsLanguageFor(string mode) => mode == DeviceSubtitleSettings.AlwaysOn && Language == "";
+    public bool NeedsLanguageFor(string mode) => mode == DeviceSubtitleSettings.AlwaysOn && KnownMissingLanguage;
 
-    public bool LacksLanguage => (Mode is "auto" or DeviceSubtitleSettings.AlwaysOn) && Language == "";
+    public bool LacksLanguage => (Mode is "auto" or DeviceSubtitleSettings.AlwaysOn) && KnownMissingLanguage;
 }

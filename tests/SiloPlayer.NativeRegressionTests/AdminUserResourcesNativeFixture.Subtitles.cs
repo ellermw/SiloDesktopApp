@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -72,8 +74,6 @@ internal static partial class AdminUserResourcesNativeFixture
                 c.Window.AppWindow.ResizeClient(new(width, 900)); await Until(() => Math.Abs(c.Frame.ActualWidth - width) < 1, $"device width is {width}px");
                 await ShowRowsAsync($"admin-device-subtitles-none-{width}.png");
             }
-            c.Window.AppWindow.ResizeClient(new(1440, 900)); await Task.Delay(200);
-
             var dialog = await PickAlwaysOnAsync("picking Always on opens the prompt");
             Check(((TextBlock)dialog.Title).Text == "Choose a subtitle language" && Shown(mode) == "auto", "the behavior stays as it was while the prompt is open");
             Check(!All(dialog).OfType<Button>().Any(x => Equals(x.Tag, "")), "the prompt offers no None");
@@ -85,6 +85,8 @@ internal static partial class AdminUserResourcesNativeFixture
             s.Fail("PUT", ValuesPath + "batch", 422, ProblemBody("That language is not allowed."));
             Click(Choice(dialog, "ja"));
             await Until(() => HasText(c.Devices, "That language is not allowed.") && Choice(dialog, "fr").IsEnabled, "a refused save is reported by the page");
+            await Until(() => Find<TextBlock>(dialog, "SubtitleLanguageSaveError") is { Visibility: Visibility.Visible, ActualHeight: > 0 } error &&
+                error.Text.Contains("That language is not allowed.", StringComparison.Ordinal), "the active prompt shows the refusal above the scrolled page");
             Check(Dialog(c.Frame) == dialog && s.Count("PUT", ValuesPath) == 1, "the prompt stays open and nothing is repeated");
             Click(Choice(dialog, "fr"));
             await Until(() => Dialog(c.Frame) == null && !c.Devices.Session.Busy && Has(c.Devices, "DeviceReset_" + language), "the choice is stored");
@@ -93,7 +95,30 @@ internal static partial class AdminUserResourcesNativeFixture
                 entries.All(x => x!["scope"]!.GetValue<string>() == "profile_device" && x["profile_id"]!.GetValue<string>() == "p7" && x["device_id"]!.GetValue<string>() == "desktop"),
                 "one request stores both for this profile on this device");
             await Until(() => Shown(mode) == "always" && Shown(language) == "fr" && Select(fallback).IsEnabled && !Has(c.Devices, noteId), "the rows show the stored choice and the fallback applies");
+            c.Window.AppWindow.ResizeClient(new(1440, 900)); await Task.Delay(200);
             await ShowRowsAsync("admin-device-subtitles-always.png");
+        });
+
+        await ScenarioAsync(c, "devices: cancelling the language chooser drains a settled device change", async () =>
+        {
+            s.Reset(); s.Revision = 40; Store(language, "profile", "UND");
+            await c.OpenAsync(devicePath, "Device detail (inherited UND)");
+            await Until(() => Has(c.Devices, noteId) && !Select(fallback).IsEnabled, "inherited UND needs a language");
+            var dialog = await PickAlwaysOnAsync("Always on asks rather than using UND");
+            var fleetReads = s.Count("GET", "/admin/devices");
+            var valueReads = s.Count("GET", "/settings/values");
+            Store(language, "profile_device", "fr");
+            s.Devices[0]!["override_count"] = 4;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var observation = c.Devices.GetType().GetField("_deviceCountObservation", flags)!.GetValue(c.Devices)!;
+            observation.GetType().GetMethod("OnEvent", flags)!.Invoke(observation,
+                ["user_settings", "user_settings.changed", JsonSerializer.SerializeToElement(new { scope = "profile_device" })]);
+            await Until(() => s.Count("GET", "/admin/devices") > fleetReads, "the event settled while the prompt was open");
+            Check(s.Count("GET", "/settings/values") == valueReads, "no detail refresh replaces the editor's rows");
+            dialog.Hide(); await GoneAsync(c, "the chooser was cancelled");
+            await Until(() => s.Count("GET", "/settings/values") > valueReads && Shown(language) == "fr" &&
+                HasText(Find<FrameworkElement>(c.Devices, "DeviceSettingsScope_overrides"), "  4"), "one event updates the override count and language after cancellation");
+            Check(s.Count("PUT", ValuesPath) == 0, "cancelling the stale prompt sent nothing");
         });
 
         await ScenarioAsync(c, "devices: a stored None is the device's own choice, and Off dims both languages but not Reset", async () =>

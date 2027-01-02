@@ -11,7 +11,7 @@ public partial class SettingsApi
     public async Task SaveDeviceAlwaysOnSubtitlesAsync(ApiRequestContext context, UserDevice device, string language,
         CancellationToken ct = default)
     {
-        if (!MediaLanguageCatalog.IsLanguageTag(language)) throw new ArgumentException("Choose a subtitle language.", nameof(language));
+        if (!SubtitleAutoSelect.IsConcreteLanguageTag(language)) throw new ArgumentException("Choose a subtitle language.", nameof(language));
         if (string.IsNullOrWhiteSpace(device.DeviceId)) throw new ArgumentException("A device is required.", nameof(device));
         ThrowIfChanged();
         var profileId = string.IsNullOrWhiteSpace(device.ProfileId) ? context.ProfileId : device.ProfileId;

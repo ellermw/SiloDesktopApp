@@ -83,6 +83,12 @@ public static class SubtitleAutoSelect
         return n;
     }
 
+    /// <summary>A selectable tag must name a language playback can use, not a sentinel such as und.</summary>
+    public static bool IsConcreteLanguageTag(string? language) => ConcreteLanguageTag(language) != null;
+
+    internal static string? ConcreteLanguageTag(string? language) =>
+        language != null && MediaLanguageCatalog.IsLanguageTag(language) ? CanonicalLanguageTag(language) : null;
+
     private static string? CanonicalLanguageTag(string? language)
     {
         var tag = AppLanguageMatcher.Canonicalize(NormalizeConcreteLanguage(language));

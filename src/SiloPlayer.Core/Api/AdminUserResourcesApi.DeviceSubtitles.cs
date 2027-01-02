@@ -16,7 +16,8 @@ public sealed partial class AdminUserResourcesApi
     public async Task SetDeviceAlwaysOnSubtitlesAsync(MonitorAuthorityLease owner, string userId, string profileId, string deviceId,
         string language, bool supportsBatch, Action<JsonElement> stored, CancellationToken ct = default)
     {
-        if (!MediaLanguageCatalog.IsLanguageTag(language)) throw new ArgumentException("Choose a subtitle language.", nameof(language));
+        var requestedLanguage = SubtitleAutoSelect.ConcreteLanguageTag(language)
+            ?? throw new ArgumentException("Choose a subtitle language.", nameof(language));
         _ = Segment(profileId); _ = Segment(deviceId, 128);
         (string Key, string Value)[] writes =
             [(DeviceSubtitleSettings.LanguageKey, language), (DeviceSubtitleSettings.ModeKey, DeviceSubtitleSettings.AlwaysOn)];
@@ -25,11 +26,23 @@ public sealed partial class AdminUserResourcesApi
             ["key"] = write.Key, ["scope"] = "profile_device", ["profile_id"] = profileId, ["device_id"] = deviceId, ["value"] = write.Value,
         }).ToArray();
 
+        bool ConfirmsValue(JsonElement row, string key)
+        {
+            if (row.Member("value") is not { ValueKind: JsonValueKind.String } value) return false;
+            var text = value.GetString();
+            return key == DeviceSubtitleSettings.ModeKey ? text == DeviceSubtitleSettings.AlwaysOn
+                : SubtitleAutoSelect.ConcreteLanguageTag(text) == requestedLanguage;
+        }
+
         // The callback renders the page, so both paths resume on the caller's context.
         if (!supportsBatch)
         {
             foreach (var (key, value) in writes)
-                stored(await SetDeviceSettingAsync(owner, userId, profileId, deviceId, key, JsonSerializer.SerializeToElement(value), ct));
+            {
+                var row = await SetDeviceSettingAsync(owner, userId, profileId, deviceId, key, JsonSerializer.SerializeToElement(value), ct);
+                if (!ConfirmsValue(row, key)) throw new AdminResourceOutcomeUnknownException();
+                stored(row);
+            }
             return;
         }
 
@@ -37,7 +50,7 @@ public sealed partial class AdminUserResourcesApi
             new Dictionary<string, object?> { ["entries"] = entries }, ct: ct);
         var items = response.Body.Member("items") is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray().ToArray() : [];
         var confirmed = writes.Select(write => items.FirstOrDefault(row => row.ValueKind == JsonValueKind.Object &&
-            row.Text("key") == write.Key && AdminDevicePresentation.MatchesOverride(row, profileId, deviceId) && row.Member("value") != null)).ToArray();
+            row.Text("key") == write.Key && AdminDevicePresentation.MatchesOverride(row, profileId, deviceId) && ConfirmsValue(row, write.Key))).ToArray();
         if (items.Length != writes.Length || confirmed.Any(row => row.ValueKind != JsonValueKind.Object))
             throw new AdminResourceOutcomeUnknownException();
         foreach (var row in confirmed) stored(row);

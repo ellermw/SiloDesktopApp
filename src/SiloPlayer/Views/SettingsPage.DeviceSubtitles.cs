@@ -40,16 +40,9 @@ public sealed partial class SettingsPage
     {
         bool Current() => generation == _deviceDetailGeneration && api.IsCurrentContext(context);
         if (!Current() || XamlRoot == null) return false;
-        var reconcile = false;
-        var dialog = new ChooseSubtitleLanguageDialog(suggestions, async language =>
-        {
-            try { await api.SaveDeviceAlwaysOnSubtitlesAsync(context, device, language); }
-            catch (Exception error) when (!SettingSaveReconciler.IsDefinitiveRejection(error))
-            {
-                reconcile = true;
-                throw;
-            }
-        }, () => !reconcile && Current(), L("web.settings.device.saveFailed", "Couldn't save"))
+        var dialog = new ChooseSubtitleLanguageDialog(suggestions,
+            language => api.SaveDeviceAlwaysOnSubtitlesAsync(context, device, language), Current,
+            () => L("web.settings.device.saveFailed", "Couldn't save"), error => !SettingSaveReconciler.IsDefinitiveRejection(error))
         {
             XamlRoot = XamlRoot,
         };

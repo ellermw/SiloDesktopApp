@@ -52,9 +52,10 @@ public sealed partial class AdminDevicesPage
         try
         {
             await _host.CustomDialogAsync(() => !Current() ? null : new ChooseSubtitleLanguageDialog([],
-                    language => WriteAlwaysOnAsync(owner, revision, profile, user, device, language),
+                    language => WriteAlwaysOnAsync(owner, revision, profile, user, device, language), Current,
+                    () => Session.Error ?? AppStrings.Get("web.settings.device.saveFailed", fallback: "Couldn't save"),
                     // A write that may have reached the server locks the page until it is reloaded, so the prompt does not stay over it.
-                    () => Current() && !Session.NeedsReview)
+                    _ => Session.NeedsReview)
                 {
                     XamlRoot = XamlRoot,
                 },

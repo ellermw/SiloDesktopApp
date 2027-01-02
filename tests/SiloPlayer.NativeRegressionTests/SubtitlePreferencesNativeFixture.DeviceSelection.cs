@@ -2,13 +2,16 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Services;
 using SiloPlayer.Views;
 
 /// <summary>Official 592fda18: Your Devices subtitle behavior, language and fallback, with the language prompt for Always on.</summary>
@@ -29,6 +32,8 @@ internal static partial class SubtitlePreferencesNativeFixture
                 {
                     if (revision < 40) await CheckOlderDeviceSelectionAsync(page, host, store);
                     else await CheckCurrentDeviceSelectionAsync(page, host, store);
+                    await CheckUnconfirmedSelectionAsync(page, host, store, revision >= 40,
+                        ((IServiceProvider)services.GetValue(null)!).GetRequiredService<ToastService>());
                 }
                 finally { ((Panel)page.Parent).Children.Remove(host); server.Respond = null; }
             });
@@ -84,6 +89,35 @@ internal static partial class SubtitlePreferencesNativeFixture
         Program.Log("PASS: device subtitle selection revision 39: no fallback row, read or write; the language is stored before Always on.");
     }
 
+    private static async Task CheckUnconfirmedSelectionAsync(SettingsPage page, StackPanel host, SelectionStore store, bool batch, ToastService toasts)
+    {
+        store.Device.Clear();
+        store.Profile[DeviceLanguageKey] = JsonValue.Create("und");
+        await LoadBrightnessDeviceAsync(page, host, 1440);
+        Require(HasLanguageNote(host), "an inherited und still needs a preferred language");
+        var before = BehaviorCombo(host);
+        var writes = store.Writes.Count;
+        var reads = store.DeviceReads;
+        var container = new ToastContainer();
+        toasts.Register(container, page.DispatcherQueue);
+        var parent = (Panel)page.Parent;
+        parent.Children.Add(container);
+        try
+        {
+            var (dialog, closed) = await PickAlwaysOnAsync(page, host);
+            store.FailNextPut = batch ? "batch" : DeviceModeKey;
+            Choose(dialog, "ja");
+            await closed.WaitAsync(TimeSpan.FromSeconds(5));
+            var message = AppStrings.Get("web.settings.device.saveFailed", fallback: "Couldn't save");
+            await WaitAsync(() => Descendants<TextBlock>(container).Any(text => text.Text == message));
+            await WaitAsync(() => store.DeviceReads > reads && FindBehaviorCombo(host) is { } current && current != before && SelectedTag(current) == "auto");
+            Require(!dialog.Saved && store.Writes.Count == writes + (batch ? 1 : 2), "an uncertain save closes with an error and is not replayed");
+            Require(batch ? HasLanguageNote(host) : SelectedTag(LanguageCombos(host)[0]) == "ja",
+                "the re-read shows unchanged batch values or only the language stored on the older server");
+        }
+        finally { toasts.Unregister(); parent.Children.Remove(container); }
+    }
+
     private static async Task CheckCurrentDeviceSelectionAsync(SettingsPage page, StackPanel host, SelectionStore store)
     {
         await LoadBrightnessDeviceAsync(page, host, 1440);
@@ -115,6 +149,11 @@ internal static partial class SubtitlePreferencesNativeFixture
         var code = Descendants<TextBox>(dialog).Single(box => AutomationProperties.GetAutomationId(box) == "SubtitleLanguageCode");
         var use = Descendants<Button>(dialog).Single(button => AutomationProperties.GetAutomationId(button) == "SubtitleLanguageUse");
         code.Text = "not a language"; await WaitAsync(() => !use.IsEnabled);
+        foreach (var tag in new[] { "und", "UND" })
+        {
+            code.Text = "ja"; await WaitAsync(() => use.IsEnabled);
+            code.Text = tag; await WaitAsync(() => !use.IsEnabled);
+        }
         code.Text = "es-MX"; await WaitAsync(() => use.IsEnabled);
         var entry = Descendants<Border>(dialog).First(border => border.Name == "BackgroundElement");
         await CaptureAsync(entry, "device-subtitles-prompt-code.png");
@@ -151,6 +190,8 @@ internal static partial class SubtitlePreferencesNativeFixture
         public readonly Dictionary<string, JsonNode?> Profile = [], Device = [];
         public readonly List<string> Writes = [];
         public bool RefuseNext, AskedForFallback;
+        public string? FailNextPut;
+        public int DeviceReads;
         private static readonly Dictionary<string, string> Defaults = new()
         {
             [DeviceModeKey] = "\"auto\"", [DeviceLanguageKey] = "null", [DeviceFallbackKey] = "null", [DeviceForcedKey] = "true",
@@ -166,6 +207,7 @@ internal static partial class SubtitlePreferencesNativeFixture
             if (uri.AbsolutePath.EndsWith("/values/effective"))
             {
                 if (!uri.Query.Contains("device_id=")) return null;
+                DeviceReads++;
                 var items = new JsonArray();
                 foreach (var key in Defaults.Keys.Where(key => uri.Query.Contains("keys=" + key)))
                 {
@@ -181,6 +223,7 @@ internal static partial class SubtitlePreferencesNativeFixture
                 : [new JsonObject { ["key"] = name, ["value"] = JsonNode.Parse(body)!["value"]?.DeepClone() }];
             Writes.Add((name == "batch" ? "BATCH " : "PUT ") + string.Join(", ", entries.Select(entry => entry["key"]!.GetValue<string>() + " " + (entry["value"]?.ToJsonString() ?? "null"))));
             if (RefuseNext) { RefuseNext = false; return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("{}") }; }
+            if (name == FailNextPut) { FailNextPut = null; return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }; }
             foreach (var entry in entries) Device[entry["key"]!.GetValue<string>()] = entry["value"]?.DeepClone();
             return Json("""{"items":[]}""");
         }

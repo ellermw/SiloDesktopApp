@@ -20,7 +20,9 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
 {
     private readonly Func<string, Task> _save;
     private readonly Func<bool> _isCurrent;
-    private readonly string? _saveError;
+    private readonly Func<string> _saveError;
+    private readonly Func<Exception, bool> _closeAfterError;
+    private readonly TextBlock _error;
     private readonly List<Control> _inputs = [];
     private readonly Button _other, _use;
     private readonly StackPanel _entry;
@@ -33,9 +35,9 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
     public bool Saved { get; private set; }
 
     public ChooseSubtitleLanguageDialog(IEnumerable<string> suggestedLanguages, Func<string, Task> save, Func<bool> isCurrent,
-        string? saveError = null)
+        Func<string> saveError, Func<Exception, bool> closeAfterError)
     {
-        _save = save; _isCurrent = isCurrent; _saveError = saveError;
+        _save = save; _isCurrent = isCurrent; _saveError = saveError; _closeAfterError = closeAfterError;
         Title = new TextBlock
         {
             Text = AppStrings.Get("settings.subtitles.chooseLanguageTitle", fallback: "Choose a subtitle language"),
@@ -79,7 +81,10 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
         _inputs.Add(_code); _inputs.Add(cancel);
         ShowCode();
 
-        Content = new StackPanel { Children = { scroll, _entry } };
+        _error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush("ErrorLabelBrush"), Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(_error, "SubtitleLanguageSaveError");
+        AutomationProperties.SetLiveSetting(_error, AutomationLiveSetting.Assertive);
+        Content = new StackPanel { Children = { _error, scroll, _entry } };
         EditorDialogPresentation.Configure(this, 384, new Thickness(24));
         var close = EditorDialogPresentation.CornerClose(this);
         _inputs.Add(close);
@@ -104,7 +109,7 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
     /// <summary>The named languages, then any the server suggests that the list lacks. There is no None: Always on needs one.</summary>
     private static IEnumerable<(string Tag, string Label)> Languages(IEnumerable<string> suggested) =>
         MediaLanguageCatalog.All.Select(language => (Tag: language.Code, language.Label))
-            .Concat(suggested.Where(MediaLanguageCatalog.IsLanguageTag).Select(tag => (Tag: tag, Label: Name(tag))))
+            .Concat(suggested.Where(SubtitleAutoSelect.IsConcreteLanguageTag).Select(tag => (Tag: tag, Label: Name(tag))))
             .DistinctBy(language => language.Tag, StringComparer.OrdinalIgnoreCase)
             .DistinctBy(language => language.Label, StringComparer.Ordinal);
 
@@ -149,7 +154,7 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
 
     private void ShowCode()
     {
-        var valid = MediaLanguageCatalog.IsLanguageTag(Code);
+        var valid = SubtitleAutoSelect.IsConcreteLanguageTag(Code);
         var invalid = Code.Length > 0 && !valid;
         _use.IsEnabled = valid && !_pending;
         AutomationProperties.SetLiveSetting(_codeNote, invalid ? AutomationLiveSetting.Assertive : AutomationLiveSetting.Off);
@@ -161,7 +166,7 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
 
     private void UseCode()
     {
-        if (MediaLanguageCatalog.IsLanguageTag(Code)) _ = ChooseAsync(Code);
+        if (SubtitleAutoSelect.IsConcreteLanguageTag(Code)) _ = ChooseAsync(Code);
     }
 
     private async Task ChooseAsync(string language)
@@ -169,6 +174,7 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
         if (_pending) return;
         // The device, profile or account this was opened for is gone: nothing may be written for it.
         if (!_isCurrent()) { Hide(); return; }
+        _error.Visibility = Visibility.Collapsed;
         SetPending(true);
         Attempted = true;
         try
@@ -182,8 +188,17 @@ public sealed class ChooseSubtitleLanguageDialog : ContentDialog
         {
             SetPending(false);
             if (!_isCurrent()) { Hide(); return; }
-            if (_saveError != null)
-                App.Services.GetRequiredService<ToastService>().Error(ex, ex is ApiException api ? ApiProblemText.Display(api, _saveError) : _saveError);
+            var message = _saveError();
+            if (_closeAfterError(ex))
+            {
+                App.Services.GetRequiredService<ToastService>().Error(ex, message);
+                Hide();
+                return;
+            }
+            _error.Text = ex is ApiException api ? ApiProblemText.Display(api, message) : message;
+            _error.Visibility = Visibility.Visible;
+            _error.StartBringIntoView();
+            FrameworkElementAutomationPeer.CreatePeerForElement(_error)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
     }
 

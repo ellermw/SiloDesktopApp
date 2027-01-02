@@ -64,6 +64,8 @@ public sealed class DeviceSubtitleSettingsTests
     [InlineData("off", "", true, true, false, true)]
     [InlineData("auto", "en", false, false, false, false)]
     [InlineData("auto", "", false, true, true, true)]
+    [InlineData("auto", "und", false, true, true, true)]
+    [InlineData("always", "UND", false, true, true, true)]
     [InlineData("always", "en", false, false, false, false)]
     [InlineData("always", "", false, true, true, true)]
     // What is not known neither dims a control nor asks anything.
@@ -158,14 +160,31 @@ public sealed class DeviceSubtitleSettingsTests
         $$"""{"key":"{{key}}","scope":"profile_device","profile_id":"p7","device_id":"{{device}}","value":"{{value}}","is_set":true}""";
 
     private static async Task<(List<string> Requests, List<string> Bodies, List<JsonElement> Stored, Exception? Error)> AdminSaveAsync(
-        bool supportsBatch, Func<string, HttpResponseMessage> respond)
+        bool supportsBatch, Func<string, HttpResponseMessage> respond, string language = "ja")
     {
         using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var lease = authority.Capture();
         kit.Http.Respond = (request, _) => Task.FromResult(respond(request.RequestUri!.AbsolutePath));
         var stored = new List<JsonElement>();
         var error = await Record.ExceptionAsync(() => new AdminUserResourcesApi(kit.Client)
-            .SetDeviceAlwaysOnSubtitlesAsync(lease, "7", "p7", "desk", "ja", supportsBatch, stored.Add));
+            .SetDeviceAlwaysOnSubtitlesAsync(lease, "7", "p7", "desk", language, supportsBatch, stored.Add));
         return (kit.Http.Requests.ToList(), kit.Http.Bodies.ToList(), stored, error);
+    }
+
+    [Theory]
+    [InlineData("und")]
+    [InlineData("UND")]
+    public async Task AnUndeterminedLanguageCannotEnableAlwaysOn(string language)
+    {
+        var playback = new SubtitleAutoSelect.Options("always", [new(7, "en", "embedded", false)], language, "ja", null, false, FallbackLanguage: "en");
+        Assert.Null(SubtitleAutoSelect.Resolve(playback));
+        Assert.Equal(7, SubtitleAutoSelect.Resolve(playback with { PreferredLanguage = "en" }));
+
+        using var wire = new Wire { Batched = true };
+        await Assert.ThrowsAsync<ArgumentException>(() => wire.SaveAsync(language));
+        Assert.Empty(wire.Writes);
+        var admin = await AdminSaveAsync(true, _ => AdminMonitorKit.Json("{}"), language);
+        Assert.IsType<ArgumentException>(admin.Error);
+        Assert.Empty(admin.Requests);
     }
 
     [Fact]
@@ -220,6 +239,43 @@ public sealed class DeviceSubtitleSettingsTests
             Assert.Equal([AdminBatch], answer.Requests);
             Assert.Empty(answer.Stored);
         }
+    }
+
+    [Fact]
+    public async Task AdminConfirmationPreservesTheRequestedRegionAfterCanonicalization()
+    {
+        var answer = await AdminSaveAsync(true, _ => AdminMonitorKit.Json(
+            $$"""{"items":[{{Row(Mode, "always")}},{{Row(Language, "pt-BR")}}]}"""), "PT_br");
+        Assert.Null(answer.Error);
+        Assert.Equal([Language, Mode], answer.Stored.Select(row => row.Text("key")));
+    }
+
+    [Theory]
+    [InlineData(Language, "null")]
+    [InlineData(Language, "\"\"")]
+    [InlineData(Language, "42")]
+    [InlineData(Language, "\"und\"")]
+    [InlineData(Language, "\"fr\"")]
+    [InlineData(Language, "\"ja-JP\"")]
+    [InlineData(Mode, "null")]
+    [InlineData(Mode, "\"\"")]
+    [InlineData(Mode, "true")]
+    [InlineData(Mode, "\"off\"")]
+    public async Task ContradictoryAdminValuesNeverConfirmOrAdvanceAWrite(string key, string json)
+    {
+        var wrong = Row(key, "placeholder").Replace("\"placeholder\"", json);
+        var language = key == Language ? wrong : Row(Language, "ja");
+        var mode = key == Mode ? wrong : Row(Mode, "always");
+        var batch = await AdminSaveAsync(true, _ => AdminMonitorKit.Json($$"""{"items":[{{language}},{{mode}}]}"""));
+        Assert.IsType<AdminResourceOutcomeUnknownException>(batch.Error);
+        Assert.Equal([AdminBatch], batch.Requests);
+        Assert.Empty(batch.Stored);
+
+        var legacy = await AdminSaveAsync(false, path => AdminMonitorKit.Json(path.EndsWith(Language, StringComparison.Ordinal) ? language : mode));
+        Assert.IsType<AdminResourceOutcomeUnknownException>(legacy.Error);
+        Assert.Equal(key == Language ? 1 : 2, legacy.Requests.Count);
+        if (key == Language) Assert.Empty(legacy.Stored);
+        else Assert.Equal(Language, Assert.Single(legacy.Stored).Text("key"));
     }
 
     [Fact]
