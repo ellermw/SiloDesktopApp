@@ -152,7 +152,8 @@ internal static partial class AccountAdvancedNativeFixture
             vm.AddHomeSection(new SettingsSectionEntry { Id = "home-refused", Title = "Refused hero", SectionType = "recently_added", Featured = true, ItemLimit = 20, IsCustom = true, Customized = true });
             var refusal = await vm.SaveHomeRowAsync(null);
             Check(refusal == RefusedText && vm.HomeSections.Select(row => row.Id).SequenceEqual(["home-fixture", "home-second"])
-                && vm.HomeSections[0].Featured && !vm.HomeSections[1].Featured, "A refused hero row kept the banner or its place: " + refusal);
+                && vm.HomeSections[0].Featured && !vm.HomeSections[1].Featured, "A refused hero row kept the banner or its place: " + refusal
+                    + " rows=" + string.Join(",", vm.HomeSections.Select(row => $"{row.Id}:{row.Featured}")));
             Program.Log("PASS a refused hero row leaves the page's hero as it was");
         }
         finally
