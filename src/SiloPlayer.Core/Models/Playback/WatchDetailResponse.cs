@@ -44,7 +44,7 @@ public class WatchDetailResponse
     public string? BackdropThumbhash { get; set; }
 }
 
-public class FileVersion
+public class FileVersion : IJsonOnDeserialized
 {
     public List<PlaybackMarkerSegment>? MarkerSegments { get; set; }
     public int FileId { get; set; }
@@ -82,13 +82,26 @@ public class FileVersion
     public TimeRange? Preview { get; set; }
     /// <summary>Seek-bar previews are published for this file (read them with getWatchTrickplay).</summary>
     public bool TrickplayAvailable { get; set; }
+
+    // Drop malformed watch ranges before the player projects them into numeric
+    // OSC fields. An omitted start is not an explicit start at zero.
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (Intro is { HasValidBounds: false }) Intro = null;
+        if (Credits is { HasValidBounds: false }) Credits = null;
+        if (Recap is { HasValidBounds: false }) Recap = null;
+        if (Preview is { HasValidBounds: false }) Preview = null;
+        MarkerSegments?.RemoveAll(segment => segment is null || !segment.HasValidBounds);
+    }
 }
 
 public sealed class PlaybackMarkerSegment
 {
+    private double? _start, _end;
+    internal bool HasValidBounds => TimeRange.ValidBounds(_start, _end);
     [JsonPropertyName("kind")] public string Kind { get; set; } = "";
-    [JsonPropertyName("start_seconds")] public double StartSeconds { get; set; }
-    [JsonPropertyName("end_seconds")] public double EndSeconds { get; set; }
+    [JsonPropertyName("start_seconds")] public double StartSeconds { get => _start ?? 0; set => _start = value; }
+    [JsonPropertyName("end_seconds")] public double EndSeconds { get => _end ?? 0; set => _end = value; }
 }
 
 public class PlaybackVariant
@@ -208,8 +221,11 @@ public class WatchUserData
 
 public class TimeRange
 {
-    public double Start { get; set; }
-    public double End { get; set; }
+    private double? _start, _end;
+    internal static bool ValidBounds(double? start, double? end) => start >= 0 && end > start && end < double.PositiveInfinity;
+    internal bool HasValidBounds => ValidBounds(_start, _end);
+    public double Start { get => _start ?? 0; set => _start = value; }
+    public double End { get => _end ?? 0; set => _end = value; }
     // Current watch responses use *_seconds; realtime/older payloads use
     // start/end. Set-only aliases retain compatibility without duplicate writes.
     [JsonPropertyName("start_seconds")] public double WireStart { set => Start = value; }

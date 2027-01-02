@@ -98,6 +98,7 @@ internal static class MarkerDetailsNativeFixture
             using (var payload = JsonDocument.Parse("""{"file_id":8,"intro":{"start":15,"end":40,"provider":null,"confidence":null,"algorithm":null}}"""))
                 Call(player, "ApplyRealtimeMarkersUpdated", payload.RootElement);
             Expect(player.GetMarkerDetailsLabel("intro") == "Edited", "Nested-only multipart file receives its live marker update");
+            detail.Versions.AddRange((await playback.GetWatchDetailAsync("multipart")).Versions);
             await VerifyActiveFileTimingAsync(player, manager, detail);
             Set(player, "_playbackManager", null);
 
@@ -166,6 +167,9 @@ internal static class MarkerDetailsNativeFixture
                 local data = utils.parse_json(json)
                 mp.set_property_native('user-data/marker-fallback', data)
                 local segments = data.marker_segments
+                mp.set_property_bool('user-data/marker-preview-bounds', type(segments) == 'table'
+                    and #segments == 1 and segments[1].kind == 'preview'
+                    and segments[1].start_seconds == 0 and segments[1].end_seconds == 20)
                 mp.set_property_bool('user-data/marker-segments-contiguous', type(segments) == 'table'
                     and #segments == 2 and type(segments[1]) == 'table' and type(segments[2]) == 'table'
                     and segments[1].start_seconds == 5 and segments[1].end_seconds == 30
@@ -224,6 +228,17 @@ internal static class MarkerDetailsNativeFixture
             await Until(() => mpv.GetPropertyFlag("user-data/marker-segments-contiguous"));
             typeof(PlayerService).GetProperty("Position")!.SetValue(player, 45d);
             Check(player.ActiveIntro?.End == 50, "Native marker evaluation must skip null watch segments and reach later occurrences");
+
+            foreach (var fileId in new[] { 9, 10 })
+            {
+                typeof(PlaybackManager).GetProperty("CurrentSession")!.SetValue(manager, new PlaybackStartResponse { MediaFileId = fileId });
+                Call(player, "SendMarkersToOsc");
+                await Until(() => mpv.GetPropertyDouble("user-data/marker-fallback/file_id") == fileId);
+                Check(mpv.GetPropertyDouble("user-data/marker-fallback/preview_start") == 0 &&
+                    mpv.GetPropertyDouble("user-data/marker-fallback/preview_end") == (fileId == 9 ? 0 : 85),
+                    "Watch preview must distinguish a missing start from an explicit zero");
+                if (fileId == 9) await Until(() => mpv.GetPropertyFlag("user-data/marker-preview-bounds"));
+            }
         }
         finally { Set(player, "_mpv", null); }
     }
@@ -377,6 +392,13 @@ internal static class MarkerDetailsNativeFixture
         {
             Check(request.RequestUri!.Host == "marker-details.invalid", "Unexpected fixture origin");
             var path = request.RequestUri.AbsolutePath;
+            if (path.EndsWith("/watch/multipart")) return Json("""
+                {"content_id":"multipart","versions":[
+                  {"file_id":9,"preview":{"end_seconds":85},"marker_segments":[
+                    {"kind":"preview","end_seconds":85},{"kind":"preview","start_seconds":5},
+                    {"kind":"preview","start_seconds":0,"end_seconds":20}]},
+                  {"file_id":10,"preview":{"start_seconds":0,"end_seconds":85}}]}
+                """);
             if (path.EndsWith("/libraries") && HeldLibraries is { } libraries)
             { LibraryReadHeld = true; await libraries.Task; }
             if (path.EndsWith("/capabilities")) return Json("""{"api_version":1,"manifest_revision":24,"supports_batched_effective":true,"supports_idempotent_writes":true}""");

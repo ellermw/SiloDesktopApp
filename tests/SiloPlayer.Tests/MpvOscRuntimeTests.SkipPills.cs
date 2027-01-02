@@ -79,6 +79,63 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Fact]
+    public void PreviewTakesTheCompactNextEpisodeSlotUntilItsEnd()
+    {
+        VerifySkipPills("""
+            local s = osc_test_state
+            s.duration, s.next_ep_available, s.visible = 1200, true, true
+            s.credits_start, s.credits_end = 1100, 1150
+            s.preview_start, s.preview_end = 1150, 1180
+            s.time_pos = 1150; osc_test_check()
+            assert(s.skip_timed and s.skip_label == 'Skip Preview' and not s.next_ep_visible)
+            handlers['osc-set-post-roll']('true'); osc_test_check()
+            assert(not s.skip_visible, 'Preview covered host post-roll')
+            handlers['osc-set-post-roll']('false'); osc_test_check()
+            assert(s.skip_timed and not s.next_ep_visible)
+            keys['silo-play-pause-space']()
+            assert(sent[#sent][1] == 'silo-seek-absolute' and tonumber(sent[#sent][2]) == 1180)
+            s.time_pos = 1180; osc_test_check()
+            assert(not s.skip_visible and s.next_ep_visible, 'Next Episode did not return after the preview')
+            """);
+    }
+
+    [Fact]
+    public void InvalidPreviewCannotHideALaterOverlappingOccurrence()
+    {
+        VerifySkipPills("""
+            local s = osc_test_state
+            handlers['osc-set-markers']([[{"marker_segments":[
+                {"kind":"preview","start_seconds":-1,"end_seconds":30},
+                {"kind":"preview","start_seconds":5,"end_seconds":20}]}]])
+            s.time_pos = 10; osc_test_check()
+            assert(s.skip_timed and s.skip_label == 'Skip Preview' and s.skip_target == 20)
+            s.time_pos = 20; osc_test_check()
+            assert(not s.skip_visible, 'Invalid preview survived the valid occurrence')
+            """);
+    }
+
+    [Fact]
+    public void PreviewWaitsForAutomaticIntroLandingAndUndoExpiry()
+    {
+        VerifySkipPills("""
+            local s = osc_test_state
+            s.intro_mode, s.intro_start, s.intro_end = 'always', 0, 20
+            s.preview_start, s.preview_end, s.time_pos = 0, 40, 5
+            osc_test_check()
+            local pending = assert(s.marker_prompts.pending)
+            assert(pending.automatic and pending.prompt.kind == 'intro' and not s.skip_visible)
+            keys['silo-play-pause-space']()
+            assert(sent[#sent][1] == 'silo-pause-toggle' and s.marker_prompts.pending == pending)
+            s.request_marker_skip(s.marker_prompts.offers.preview, false)
+            assert(s.marker_prompts.pending == pending, 'A stale preview request replaced the intro seek')
+            clock = 101; s.time_pos = 20; osc_test_check()
+            assert(s.marker_prompts.resolved[pending.prompt.key] and s.skip_timed and s.skip_label == 'Watch Intro')
+            clock = 111; s.time_pos = 30; osc_test_check()
+            assert(not s.marker_prompts.undo and s.skip_timed and s.skip_label == 'Skip Preview' and s.skip_progress == 0)
+            """);
+    }
+
+    [Fact]
     public void SkipOfferCountsShortRebuffersButRestoresThePauseEdgeForASustainedPause()
     {
         VerifySkipPills("""
