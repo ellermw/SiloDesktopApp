@@ -32,11 +32,24 @@ public sealed class NewProfileSubtitles
     {
         var values = Parse(raw);
         if (values == null) return "Review the subtitle defaults or reset them.";
-        foreach (var key in new[] { LanguageKey, FallbackKey })
-            if (values[key] is { } language && !MediaLanguageCatalog.IsLanguageTag(language.GetValue<string>()))
-                return "Choose a valid subtitle language or clear the language before saving.";
+        if (values[LanguageKey] is { } language && !MediaLanguageCatalog.IsLanguageTag(language.GetValue<string>()))
+            return "Choose a valid preferred subtitle language or clear it before saving.";
+        if (values[FallbackKey] is { } fallback && !MediaLanguageCatalog.IsLanguageTag(fallback.GetValue<string>()))
+            return "Choose a valid fallback subtitle language or clear it before saving.";
         return null;
     }
+
+    // Omit the field rather than sending an explicit None without confirmed support.
+    public string WithoutFallback()
+    {
+        var next = _values.DeepClone().AsObject();
+        next.Remove(FallbackKey);
+        return SerializeEdit(next);
+    }
+
+    internal static bool HasFallbackEdit(string baseline, string draft) =>
+        Parse(draft) is { } next && next.ContainsKey(FallbackKey) &&
+        (Parse(baseline) is not { } saved || !Same(saved, next, FallbackKey));
 
     // The JSON is an object encoded as one string in the revision-checked settings write.
     // Preserve omitted fields and sparse appearance properties on each edit.
@@ -55,6 +68,11 @@ public sealed class NewProfileSubtitles
         var next = _values.DeepClone().AsObject();
         next[key] = value;
         if (alwaysOn) next[ModeKey] = "always";
+        return SerializeEdit(next);
+    }
+
+    private static string SerializeEdit(JsonObject next)
+    {
         // The picker shows a legacy empty string as None. Leave an omitted language omitted.
         if (next[LanguageKey]?.GetValue<string>() == "") next[LanguageKey] = null;
         if (next[FallbackKey]?.GetValue<string>() == "") next[FallbackKey] = null;
@@ -67,6 +85,9 @@ public sealed class NewProfileSubtitles
         style[property] = value;
         return Change(StyleKey, style);
     }
+
+    private static bool Same(JsonObject a, JsonObject b, string key) =>
+        a.ContainsKey(key) == b.ContainsKey(key) && JsonNode.DeepEquals(a[key], b[key]);
 
     // Replay only local changes on the fresh snapshot. A missing language and explicit null differ.
     internal static (string Draft, bool Conflict) Rebase(string baseline, string draft, string latest)
@@ -84,9 +105,6 @@ public sealed class NewProfileSubtitles
         var conflict = false;
         Merge(original, local, merged, appearance: false);
         return (JsonNode.DeepEquals(merged, server) ? latest : merged.ToJsonString(), conflict);
-
-        static bool Same(JsonObject a, JsonObject b, string key) =>
-            a.ContainsKey(key) == b.ContainsKey(key) && JsonNode.DeepEquals(a[key], b[key]);
 
         void Merge(JsonObject before, JsonObject edited, JsonObject target, bool appearance)
         {

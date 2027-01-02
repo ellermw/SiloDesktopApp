@@ -44,7 +44,7 @@ public sealed partial class AdminPlaybackSettingsPage : Page, IAdminGutterScroll
     private async Task Activate()
     {
         if (_active) return; _active = true;
-        _controller = new(App.Services.GetRequiredService<AdminServerSettingsApi>(), App.Services.GetRequiredService<AdminServerSettingsStore>(), _authority, false);
+        _controller = new(App.Services.GetRequiredService<AdminServerSettingsApi>(), App.Services.GetRequiredService<AdminServerSettingsStore>(), _authority, false, App.Services.GetService<SettingsApi>());
         _panel = new(_controller, false, this); _body.Children.Add(_panel); _root.Children.Add(_panel.SaveBar); _panel.RunTask += RunTask; _panel.RefreshSupport += RefreshSupport; _panel.ReviewSupport += ReviewSupport;
         var controller = _controller;
         _leave = new(() => controller.State.Owner, () => controller.State.DirtyKeys.Count > 0, controller.Discard);
@@ -75,7 +75,12 @@ public sealed partial class AdminPlaybackSettingsPage : Page, IAdminGutterScroll
         return false;
     }
     // Only the admin's own Refresh, and only one that read the task list, is the review that releases an unconfirmed run. A failed, superseded or setting-triggered read leaves it locked.
-    private async Task ReviewSupport() { if (await RefreshSupport() && _active) _panel?.ReviewTaskOutcomes(); }
+    private async Task ReviewSupport()
+    {
+        var subtitles = _controller?.RefreshSubtitleSupportAsync() ?? Task.CompletedTask;
+        if (await RefreshSupport() && _active) _panel?.ReviewTaskOutcomes();
+        await subtitles;
+    }
     private void WindowActivated(object sender, WindowActivatedEventArgs args) => _focused = args.WindowActivationState != WindowActivationState.Deactivated;
     private void WindowVisible(object sender, WindowVisibilityChangedEventArgs args) => _visible = args.Visible;
     private async Task RefreshTasks()
