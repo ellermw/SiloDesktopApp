@@ -55,7 +55,7 @@ internal static partial class AdminUserResourcesNativeFixture
             Click(Choice(dialog, "ja"));
             await Until(() => Dialog(c.Frame) == null && !c.Devices.Session.Busy && Has(c.Devices, "DeviceReset_" + mode), "the older server stored the choice");
             var puts = s.Calls.Where(x => x.Method == "PUT" && x.Path.StartsWith(ValuesPath, StringComparison.Ordinal)).Select(x => x.Path[ValuesPath.Length..]).ToArray();
-            Check(puts.SequenceEqual(["batch", language, mode]), "the language is stored before Always on: " + string.Join(", ", puts));
+            Check(puts.SequenceEqual([language, mode]), "an older server receives only the language then Always on: " + string.Join(", ", puts));
             Check(s.Calls.All(x => x.Method == "GET" || !(x.Path + x.Query + x.Body).Contains(fallback, StringComparison.Ordinal)), "the older server is never sent the fallback key");
         });
 

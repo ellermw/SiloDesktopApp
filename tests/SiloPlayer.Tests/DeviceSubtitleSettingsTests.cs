@@ -124,19 +124,18 @@ public sealed class DeviceSubtitleSettingsTests
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.NotFound, 3)]
-    [InlineData(HttpStatusCode.MethodNotAllowed, 3)]
-    [InlineData(HttpStatusCode.NotImplemented, 3)]
+    [InlineData(HttpStatusCode.NotFound, 1)]
+    [InlineData(HttpStatusCode.MethodNotAllowed, 1)]
+    [InlineData(HttpStatusCode.NotImplemented, 1)]
     // A refusal of the values or an unknown outcome is reported, never sent again another way.
     [InlineData(HttpStatusCode.UnprocessableEntity, 1)]
     [InlineData(HttpStatusCode.Forbidden, 1)]
     [InlineData(HttpStatusCode.InternalServerError, 1)]
-    public async Task OnlyAMissingBatchRouteFallsBackToTwoWrites(HttpStatusCode status, int writes)
+    public async Task AnAdvertisedBatchIsNeverRetriedAsPartialWrites(HttpStatusCode status, int writes)
     {
         using var wire = new Wire { Batched = true, Fail = line => line.EndsWith("/batch") ? status : null };
         await wire.Api.GetContractCapabilitiesAsync();
-        if (writes == 1) await Assert.ThrowsAnyAsync<Exception>(() => wire.SaveAsync("ja"));
-        else await wire.SaveAsync("ja");
+        await Assert.ThrowsAnyAsync<Exception>(() => wire.SaveAsync("ja"));
         Assert.Equal(writes, wire.Writes.Count);
     }
 
@@ -159,20 +158,20 @@ public sealed class DeviceSubtitleSettingsTests
         $$"""{"key":"{{key}}","scope":"profile_device","profile_id":"p7","device_id":"{{device}}","value":"{{value}}","is_set":true}""";
 
     private static async Task<(List<string> Requests, List<string> Bodies, List<JsonElement> Stored, Exception? Error)> AdminSaveAsync(
-        int revision, Func<string, HttpResponseMessage> respond)
+        bool supportsBatch, Func<string, HttpResponseMessage> respond)
     {
         using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var lease = authority.Capture();
         kit.Http.Respond = (request, _) => Task.FromResult(respond(request.RequestUri!.AbsolutePath));
         var stored = new List<JsonElement>();
         var error = await Record.ExceptionAsync(() => new AdminUserResourcesApi(kit.Client)
-            .SetDeviceAlwaysOnSubtitlesAsync(lease, "7", "p7", "desk", "ja", revision, stored.Add));
+            .SetDeviceAlwaysOnSubtitlesAsync(lease, "7", "p7", "desk", "ja", supportsBatch, stored.Add));
         return (kit.Http.Requests.ToList(), kit.Http.Bodies.ToList(), stored, error);
     }
 
     [Fact]
     public async Task AnAdministratorStoresBothInOneRequest()
     {
-        var (requests, bodies, stored, error) = await AdminSaveAsync(40, _ =>
+        var (requests, bodies, stored, error) = await AdminSaveAsync(true, _ =>
             AdminMonitorKit.Json($$"""{"items":[{{Row(Language, "ja")}},{{Row(Mode, "always")}}]}"""));
         Assert.Null(error);
         Assert.Equal([AdminBatch], requests);
@@ -181,19 +180,18 @@ public sealed class DeviceSubtitleSettingsTests
     }
 
     [Theory]
-    [InlineData(39, 400, true)]
-    [InlineData(39, 404, true)]
-    [InlineData(39, 422, true)]
-    [InlineData(40, 405, true)]
-    [InlineData(40, 400, false)]
-    [InlineData(40, 422, false)]
-    [InlineData(39, 403, false)]
-    public async Task AnAdministratorsOlderServerGetsTheLanguageFirst(int revision, int status, bool twoWrites)
+    [InlineData(false, 404)]
+    [InlineData(true, 404)]
+    [InlineData(true, 405)]
+    [InlineData(true, 400)]
+    [InlineData(true, 422)]
+    [InlineData(true, 403)]
+    public async Task AdminWritePathIsSelectedBeforeSending(bool supportsBatch, int status)
     {
-        var (requests, _, stored, error) = await AdminSaveAsync(revision, path =>
+        var (requests, _, stored, error) = await AdminSaveAsync(supportsBatch, path =>
             path.EndsWith("/batch", StringComparison.Ordinal) ? AdminMonitorKit.Json("{}", (HttpStatusCode)status)
             : AdminMonitorKit.Json(path.EndsWith(Language, StringComparison.Ordinal) ? Row(Language, "ja") : Row(Mode, "always")));
-        if (!twoWrites)
+        if (supportsBatch)
         {
             Assert.IsType<ApiException>(error);
             Assert.Equal([AdminBatch], requests);
@@ -201,7 +199,7 @@ public sealed class DeviceSubtitleSettingsTests
             return;
         }
         Assert.Null(error);
-        Assert.Equal([AdminBatch,
+        Assert.Equal([
             $"PUT /api/v2/admin/users/7/settings/values/{Language}?scope=profile_device&profile_id=p7&device_id=desk",
             $"PUT /api/v2/admin/users/7/settings/values/{Mode}?scope=profile_device&profile_id=p7&device_id=desk"], requests);
         Assert.Equal([Language, Mode], stored.Select(row => row.Text("key")));
@@ -210,14 +208,14 @@ public sealed class DeviceSubtitleSettingsTests
     [Fact]
     public async Task AnUnconfirmedAdministratorWriteIsNeverSentAgain()
     {
-        var failed = await AdminSaveAsync(39, _ => AdminMonitorKit.Json("{}", HttpStatusCode.InternalServerError));
+        var failed = await AdminSaveAsync(true, _ => AdminMonitorKit.Json("{}", HttpStatusCode.InternalServerError));
         Assert.IsType<AdminResourceOutcomeUnknownException>(failed.Error);
         Assert.Equal([AdminBatch], failed.Requests);
 
         // An answer for another device, or for only one of the two, does not confirm the write.
         foreach (var items in new[] { Row(Language, "ja"), Row(Language, "ja") + "," + Row(Mode, "always", "other"), "" })
         {
-            var answer = await AdminSaveAsync(40, _ => AdminMonitorKit.Json($$"""{"items":[{{items}}]}"""));
+            var answer = await AdminSaveAsync(true, _ => AdminMonitorKit.Json($$"""{"items":[{{items}}]}"""));
             Assert.IsType<AdminResourceOutcomeUnknownException>(answer.Error);
             Assert.Equal([AdminBatch], answer.Requests);
             Assert.Empty(answer.Stored);
@@ -227,7 +225,7 @@ public sealed class DeviceSubtitleSettingsTests
     [Fact]
     public async Task ARefusedBehaviorStillReportsTheLanguageThatWasStored()
     {
-        var (_, _, stored, error) = await AdminSaveAsync(39, path =>
+        var (_, _, stored, error) = await AdminSaveAsync(false, path =>
             path.EndsWith("/batch", StringComparison.Ordinal) ? AdminMonitorKit.Json("{}", HttpStatusCode.NotFound)
             : path.EndsWith(Language, StringComparison.Ordinal) ? AdminMonitorKit.Json(Row(Language, "ja"))
             : AdminMonitorKit.Json("{}", HttpStatusCode.UnprocessableEntity));

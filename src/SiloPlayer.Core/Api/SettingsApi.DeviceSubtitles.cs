@@ -28,14 +28,9 @@ public partial class SettingsApi
                 ["device_id"] = device.DeviceId,
                 ["value"] = write.Value,
             }).ToArray();
-            try
-            {
-                await client.SendNoContentRequestAsync(context, HttpMethod.Put, "/api/v2/settings/values/batch",
-                    new Dictionary<string, object?> { ["entries"] = entries }, ct);
-                return;
-            }
-            // The route is missing or cannot be atomic, so nothing was stored.
-            catch (ApiException ex) when (ex.StatusCode is 404 or 405 or 501) { }
+            await client.SendNoContentRequestAsync(context, HttpMethod.Put, "/api/v2/settings/values/batch",
+                new Dictionary<string, object?> { ["entries"] = entries }, ct);
+            return;
         }
 
         foreach (var (key, value) in writes)

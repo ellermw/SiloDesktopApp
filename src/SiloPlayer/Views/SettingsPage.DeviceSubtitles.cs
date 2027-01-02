@@ -40,18 +40,24 @@ public sealed partial class SettingsPage
     {
         bool Current() => generation == _deviceDetailGeneration && api.IsCurrentContext(context);
         if (!Current() || XamlRoot == null) return false;
+        var reconcile = false;
         var dialog = new ChooseSubtitleLanguageDialog(suggestions, async language =>
         {
-            changeWrites(1);
             try { await api.SaveDeviceAlwaysOnSubtitlesAsync(context, device, language); }
-            finally { changeWrites(-1); }
-        }, Current, L("web.settings.device.saveFailed", "Couldn't save"))
+            catch (Exception error) when (!SettingSaveReconciler.IsDefinitiveRejection(error))
+            {
+                reconcile = true;
+                throw;
+            }
+        }, () => !reconcile && Current(), L("web.settings.device.saveFailed", "Couldn't save"))
         {
             XamlRoot = XamlRoot,
         };
         // WinUI refuses a second dialog while another is open. Nothing was asked then, and nothing is written.
+        changeWrites(1);
         try { await dialog.ShowAsync(); }
         catch (System.Runtime.InteropServices.COMException) { return false; }
+        finally { changeWrites(-1); }
         // Even a failed save may have reached the server, so show what it holds.
         return dialog.Attempted && Current();
     }

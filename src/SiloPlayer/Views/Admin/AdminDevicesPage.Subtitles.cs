@@ -73,7 +73,11 @@ public sealed partial class AdminDevicesPage
     {
         if (!TargetCurrent(owner, revision, profile)) throw new MonitorAuthorityRetiredException();
         // The page reports a refusal and the prompt stays open, as the official one does.
-        if (!await Session.WriteAsync(lease => _api.SetDeviceAlwaysOnSubtitlesAsync(lease, user, profile, device, language, _contractRevision ?? 0,
+        var capabilities = await Session.ReadAsync("subtitle-writes", lease => _api.GroupCapabilitiesAsync(lease));
+        if (!TargetCurrent(owner, revision, profile)) throw new MonitorAuthorityRetiredException();
+        if (capabilities.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException(Session.Error ?? "Could not check subtitle settings support.");
+        if (!await Session.WriteAsync(lease => _api.SetDeviceAlwaysOnSubtitlesAsync(lease, user, profile, device, language, capabilities.Flag("settings_batch"),
                 stored => ApplyOverrideChange(owner, user, rows => AdminDevicePresentation.UpsertOverride(rows, stored)))))
             throw new InvalidOperationException(Session.Error ?? "The subtitle language was not saved.");
     }

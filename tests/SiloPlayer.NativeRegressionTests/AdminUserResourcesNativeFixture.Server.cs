@@ -198,7 +198,7 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         if (Is("GET", "libraries")) return Json(Page(Clone2(_libraries)));
         if (Is("GET", "admin", "settings", "effective")) return Json(Obj("""{"download.enabled":"false","download.transcode_enabled":"true"}"""), etag: "\"settings-1\"");
         if (Is("GET", "admin", "request-settings")) return Json(Obj("""{"requests_enabled":true,"global_max_requests":10,"global_window_days":7,"global_auto_approval_enabled":false}"""));
-        if (Is("GET", "admin", "users", "capabilities")) return Json(Obj("""{"access_groups":true}"""));
+        if (Is("GET", "admin", "users", "capabilities")) return Json(new JsonObject { ["access_groups"] = true, ["settings_batch"] = Revision >= 40 });
         if (Is("GET", "admin", "users"))
         {
             var offset = int.TryParse(q["cursor"], out var start) ? start : 0;
