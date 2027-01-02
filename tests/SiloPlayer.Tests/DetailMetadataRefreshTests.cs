@@ -98,6 +98,117 @@ public sealed class DetailMetadataRefreshTests
     });
 
     [Fact]
+    public async Task LibraryRefreshKeepsUnrelatedScopesButIncludesKnownSharedItems()
+    {
+        var cache = new ItemDetailPrefetchCache((string id, int? library, CancellationToken ct) =>
+            Task.FromResult(new MediaItemDetail { ContentId = id }));
+        Task<MediaItemDetail> Get(string id, int? library) => cache.GetAsync(id, library, CancellationToken.None);
+        var matching = await Get("movie-3", 3);
+        var unrelated = await Get("movie-7", 7);
+        var unscoped = await Get("movie-7", null);
+        await Get("shared", 3);
+        var shared = await Get("shared", 7);
+        var delay = new ManualDelay();
+        var hub = new DetailMetadataChangeHub(cache, delay.Delay);
+        var reloads = new ReloadRecorder();
+        var other = new ReloadRecorder();
+        using var first = hub.Watch("movie-3", () => true, reloads.Reload, 3);
+        using var second = hub.Watch("movie-7", () => true, other.Reload, 7);
+        using var third = hub.Watch("movie-7", () => true, reloads.Reload);
+        using var fourth = hub.Watch("shared", () => true, reloads.Reload, 7);
+
+        Assert.True(Send(hub, "catalog", "metadata.updated", """{"library_id":"3","content_id":""}"""));
+        Assert.NotSame(matching, await Get("movie-3", 3));
+        Assert.Same(unrelated, await Get("movie-7", 7));
+        Assert.NotSame(unscoped, await Get("movie-7", null));
+        Assert.NotSame(shared, await Get("shared", 7));
+        OnThreadPool(() => { while (delay.Pending > 0) delay.ReleaseNext(); });
+        Assert.Equal(3, reloads.Calls);
+        Assert.Equal(0, other.Calls);
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(false, 3)]
+    [InlineData(false, 7)]
+    public async Task EvictedForegroundReadStillObservesRelevantRefresh(bool global, int? library)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = new TaskCompletionSource<MediaItemDetail>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var cache = new ItemDetailPrefetchCache((string id, int? scope, CancellationToken ct) =>
+        {
+            if (id == "movie-1" && Interlocked.Increment(ref reads) == 1)
+            {
+                started.SetResult();
+                return blocked.Task;
+            }
+            return Task.FromResult(new MediaItemDetail { ContentId = id, Title = "New" });
+        }, capacity: 1);
+        var pending = cache.GetAsync("movie-1", library, CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await cache.GetAsync("movie-2", 3, CancellationToken.None);
+        if (global) cache.InvalidateAllCached();
+        else Assert.True(Send(new DetailMetadataChangeHub(cache), "catalog", "metadata.updated", """{"library_id":3}"""));
+        blocked.SetResult(new() { ContentId = "movie-1", Title = "Old" });
+
+        Assert.Equal(library == 7 ? "Old" : "New", (await pending).Title);
+        Assert.Equal(library == 7 ? 1 : 2, reads);
+    }
+
+    [Theory]
+    [InlineData("series-1", "episode-1", true)]
+    [InlineData("season-1", "series-1", false)]
+    public async Task RefreshDuringPreparedReadReachesDestinationAfterVisitSwitch(string from, string to, bool cached)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = new TaskCompletionSource<MediaItemDetail>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<MediaItemDetail> Get(string id, int? library, CancellationToken ct)
+        {
+            started.SetResult();
+            return blocked.Task;
+        }
+        var cache = new ItemDetailPrefetchCache(Get);
+        var delay = new ManualDelay();
+        var hub = new DetailMetadataChangeHub(cache, delay.Delay);
+        var previous = new ReloadRecorder();
+        var destination = new ReloadRecorder();
+        using var visit = hub.Watch(from, () => true, previous.Reload, 3);
+        using var metadata = cache.TrackMetadataRead(to, 3);
+        var pending = cached ? cache.GetSnapshotAsync(to, 3, CancellationToken.None) : Get(to, 3, CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(Send(hub, "catalog", "metadata.updated", """{"library_id":3}"""));
+        blocked.SetResult(new() { ContentId = to, Title = "Old" });
+        var prepared = await pending;
+        visit.Dispose();
+        using var next = hub.Watch(prepared.ContentId, () => true, destination.Reload, 3, metadata);
+
+        Assert.Equal(1, delay.Pending);
+        OnThreadPool(delay.ReleaseNext);
+        Assert.Equal(0, previous.Calls);
+        Assert.Equal(1, destination.Calls);
+    }
+
+    [Theory]
+    [InlineData("metadata.updated", """{"library_id":"\uD800"}""")]
+    [InlineData("metadata.updated", """{"library_id":"bad"}""")]
+    [InlineData("metadata.updated", """{"library_id":0}""")]
+    [InlineData("metadata.updated", """{"library_id":-1}""")]
+    [InlineData("metadata.updated", """{"library_id":3.5}""")]
+    [InlineData("metadata.updated", """{"library_id":3,"content_id":"\uD800"}""")]
+    [InlineData("catalog.item.changed", """{"library_id":3,"change":"\uD800"}""")]
+    [InlineData("catalog.library.changed", """{"library_id":"\uD800"}""")]
+    public void MalformedCatalogEventDoesNotThrowOrSignal(string eventName, string json)
+    {
+        var delay = new ManualDelay();
+        var hub = new DetailMetadataChangeHub(null, delay.Delay);
+        using var watch = hub.Watch("movie-1", () => true, new ReloadRecorder().Reload);
+        Assert.False(Send(hub, "catalog", eventName, json));
+        Assert.Equal(0, delay.Pending);
+    }
+
+    [Fact]
     public async Task UnrelatedEventsLeaveTheCacheAndOpenPageAlone()
     {
         var reads = 0;
@@ -204,6 +315,28 @@ public sealed class DetailMetadataRefreshTests
         Assert.Equal(new[] { true, true }, reloads.Structural);
         Assert.False(watch.IsHeld);
         watch.Resume();
+        Assert.Equal(0, delay.Pending);
+    });
+
+    [Fact]
+    public void ResumeBeforeOutstandingHoldCompletesSchedulesOneRetry() => OnThreadPool(() =>
+    {
+        var delay = new ManualDelay();
+        var hub = new DetailMetadataChangeHub(null, delay.Delay);
+        var outstanding = new TaskCompletionSource<bool>();
+        var reloads = new ReloadRecorder { Next = () => outstanding.Task };
+        using var watch = hub.Watch("movie-1", () => true, reloads.Reload);
+        watch.Signal(structural: true);
+        delay.ReleaseNext();
+        watch.Resume();
+        Assert.Equal(0, delay.Pending);
+        reloads.Next = () => Task.FromResult(false);
+        outstanding.SetResult(false);
+
+        Assert.Equal(1, delay.Pending);
+        delay.ReleaseNext();
+        Assert.Equal(new[] { true, true }, reloads.Structural);
+        Assert.True(watch.IsHeld);
         Assert.Equal(0, delay.Pending);
     });
 
@@ -609,7 +742,15 @@ public sealed class DetailMetadataRefreshTests
             Assert.Contains($"\"{key}\":", english);
         }
         Assert.Contains("api.GetJobAsync(identity, receipt.Id, token)", flow);
-        Assert.Contains("BeginServerMetadataWatch(contentId);", page);
+        Assert.Contains("BeginServerMetadataWatch(contentId, libraryId, preparedMetadata);", page);
+        Assert.Contains("DispatchServerMetadataReloadAsync(watch, structural, token), libraryId, preparedRead)", refresh);
+        var series = Read("src", "SiloPlayer", "Views", "ItemDetailPage.SeriesNavigation.cs");
+        Assert.InRange(series.IndexOf("cache.TrackMetadataRead(contentId, library)", StringComparison.Ordinal), 1,
+            series.IndexOf("await cache.GetSnapshotAsync(contentId, library, read.Token)", StringComparison.Ordinal));
+        Assert.Contains("preparedMetadata: preparedMetadata", series);
+        Assert.InRange(page.IndexOf("TrackMetadataRead(ViewModel.Item.SeriesId, libraryId)", StringComparison.Ordinal), 1,
+            page.IndexOf("await ResolveSeriesRouteAsync(", StringComparison.Ordinal));
+        Assert.Contains("preparedMetadata: parentMetadata", page);
         Assert.Contains("EndServerMetadataWatch();", page);
         Assert.Contains("Subscribe(\"notifications\", \"user_settings\", \"user_state\", \"catalog\")", shell);
         Assert.Contains("GetService<DetailMetadataChangeHub>()?.Receive(channel, eventName, data)", shell);

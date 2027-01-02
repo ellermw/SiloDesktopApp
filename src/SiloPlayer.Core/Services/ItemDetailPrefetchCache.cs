@@ -40,6 +40,7 @@ public sealed class ItemDetailPrefetchCache
 
     private readonly object _sync = new();
     private readonly Dictionary<Key, Entry> _entries = new();
+    private readonly HashSet<MetadataRead> _metadataReads = [];
     private readonly Func<string, int?, CancellationToken, Task<MediaItemDetail>> _fetch;
     private readonly bool _supportsLibraryScope;
     private readonly Func<string> _contextKey;
@@ -248,6 +249,36 @@ public sealed class ItemDetailPrefetchCache
     /// <summary>True when library-scoped detail is read through this cache.</summary>
     public bool SupportsLibraryScope => _supportsLibraryScope;
 
+    // Keep a mark only for the lifetime of a read, even if capacity or TTL
+    // evicts its entry, or a prepared route reads directly from the API.
+    public sealed class MetadataRead : IDisposable
+    {
+        private readonly ItemDetailPrefetchCache _cache;
+        internal readonly string ContentId;
+        internal readonly int? LibraryId;
+        internal volatile bool Invalidated;
+
+        internal MetadataRead(ItemDetailPrefetchCache cache, string contentId, int? libraryId)
+        {
+            _cache = cache;
+            ContentId = contentId;
+            LibraryId = libraryId;
+        }
+
+        public void Dispose()
+        {
+            lock (_cache._sync) _cache._metadataReads.Remove(this);
+        }
+    }
+
+    /// <summary>Track changes from before a prepared GET until its destination watch takes over.</summary>
+    public MetadataRead TrackMetadataRead(string contentId, int? libraryId)
+    {
+        var read = new MetadataRead(this, contentId, libraryId);
+        lock (_sync) _metadataReads.Add(read);
+        return read;
+    }
+
     /// <summary>Cumulative request counters for request-count and concurrency diagnosis.</summary>
     public DetailPrefetchCounters Counters
     {
@@ -320,17 +351,19 @@ public sealed class ItemDetailPrefetchCache
             cancellationToken.ThrowIfCancellationRequested();
             long observed;
             Entry entry;
+            using var read = new MetadataRead(this, contentId, libraryId);
             List<CancellationTokenSource>? cancel = null;
             lock (_sync)
             {
                 entry = AcquireLocked(key, speculative: false, ref cancel);
                 observed = _sequence;
+                _metadataReads.Add(read);
             }
             CancelAll(cancel);
             var detail = await AwaitConsumerAsync(entry, cancellationToken).ConfigureAwait(false);
             lock (_sync)
             {
-                if (!RemovedSince(contentId, observed)) return detail;
+                if (!read.Invalidated && !RemovedSince(contentId, observed)) return detail;
             }
             if (attempt >= MaxReadAttempts) throw new UserStateChangedException(contentId);
         }
@@ -473,6 +506,8 @@ public sealed class ItemDetailPrefetchCache
         lock (_sync)
         {
             EnsureCurrentContext(ref cancel);
+            foreach (var read in _metadataReads)
+                if (read.ContentId == contentId) read.Invalidated = true;
             foreach (var entry in _entries.Values.Where(candidate => candidate.Key.ContentId == contentId).ToList())
             {
                 RemoveEntryLocked(entry, ref cancel);
@@ -484,18 +519,34 @@ public sealed class ItemDetailPrefetchCache
         return removed;
     }
 
-    /// <summary>Drops cached details after a library-wide metadata refresh.</summary>
-    public void InvalidateAllCached()
+    /// <summary>Include other scopes of items known to be in the refreshed library.</summary>
+    internal void InvalidateLibrary(int libraryId, HashSet<string> knownItems)
     {
         List<CancellationTokenSource>? cancel = null;
         lock (_sync)
         {
             EnsureCurrentContext(ref cancel);
-            foreach (var entry in _entries.Values.ToList())
-            {
+            foreach (var key in _entries.Keys)
+                if (key.LibraryId == libraryId) knownItems.Add(key.ContentId);
+            foreach (var read in _metadataReads)
+                if (read.LibraryId == libraryId) knownItems.Add(read.ContentId);
+
+            foreach (var read in _metadataReads)
+                if (read.LibraryId == null || knownItems.Contains(read.ContentId)) read.Invalidated = true;
+            foreach (var entry in _entries.Values.Where(e => e.Key.LibraryId == null || knownItems.Contains(e.Key.ContentId)).ToArray())
                 RemoveEntryLocked(entry, ref cancel);
-                _invalidatedAt[entry.Key.ContentId] = ++_sequence;
-            }
+        }
+        CancelAll(cancel);
+    }
+
+    /// <summary>Invalidate all detail scopes, including outstanding foreground and prepared reads.</summary>
+    public void InvalidateAllCached()
+    {
+        List<CancellationTokenSource>? cancel = null;
+        lock (_sync)
+        {
+            foreach (var read in _metadataReads) read.Invalidated = true;
+            ClearLocked(ref cancel);
         }
         CancelAll(cancel);
     }

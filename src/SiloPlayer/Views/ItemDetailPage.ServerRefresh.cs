@@ -26,7 +26,7 @@ public sealed partial class ItemDetailPage
     // outlives the visit can never land on another item or a later visit.
     private DetailMetadataWatch? _serverMetadataWatch;
 
-    private void BeginServerMetadataWatch(string contentId)
+    private void BeginServerMetadataWatch(string contentId, int? libraryId, ItemDetailPrefetchCache.MetadataRead? preparedRead)
     {
         EndServerMetadataWatch();
         if (App.Services.GetService<DetailMetadataChangeHub>() is not { } hub) return;
@@ -36,7 +36,7 @@ public sealed partial class ItemDetailPage
         // The pump waits a coalescing window before its first reload, so the
         // watch is assigned before the reload callback can run.
         watch = hub.Watch(contentId, () => catalog.IsCurrentIdentityContext(identity),
-            (structural, token) => DispatchServerMetadataReloadAsync(watch, structural, token));
+            (structural, token) => DispatchServerMetadataReloadAsync(watch, structural, token), libraryId, preparedRead);
         _serverMetadataWatch = watch;
     }
 

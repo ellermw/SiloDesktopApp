@@ -58,8 +58,15 @@ public sealed class DetailMetadataChangeHub
         if (!string.Equals(channel, "catalog", StringComparison.OrdinalIgnoreCase) || !ItemEvents.Contains(eventName)
             || data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("content_id", out var id)
             || id.ValueKind != JsonValueKind.String) return null;
-        var contentId = id.GetString();
+        var contentId = ReadString(id);
         return string.IsNullOrWhiteSpace(contentId) ? null : contentId;
+    }
+
+    private static string? ReadString(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.String) return null;
+        try { return value.GetString(); }
+        catch (InvalidOperationException) { return null; } // Escaped lone surrogate.
     }
 
     /// <summary>Handles one realtime event. The payload is read before returning; nothing keeps it.</summary>
@@ -70,20 +77,23 @@ public sealed class DetailMetadataChangeHub
             NotifyItemChanged(contentId);
             return true;
         }
-        if (!string.Equals(channel, "catalog", StringComparison.OrdinalIgnoreCase)
+        if (eventName is not ("metadata.updated" or "catalog.item.changed")
+            || !string.Equals(channel, "catalog", StringComparison.OrdinalIgnoreCase)
             || data.ValueKind != JsonValueKind.Object
-            || !data.TryGetProperty("library_id", out var libraryId)
-            || (libraryId.ValueKind != JsonValueKind.Number &&
-                (libraryId.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(libraryId.GetString())))
-            || (data.TryGetProperty("content_id", out var id) &&
-                (id.ValueKind != JsonValueKind.String || !string.IsNullOrWhiteSpace(id.GetString())))
-            || !(eventName == "metadata.updated" ||
-                (eventName == "catalog.item.changed" && data.TryGetProperty("change", out var change)
-                    && change.ValueKind == JsonValueKind.String && change.GetString() == "metadata_updated"))) return false;
+            || (eventName == "catalog.item.changed" &&
+                (!data.TryGetProperty("change", out var change) || ReadString(change) != "metadata_updated"))
+            || (data.TryGetProperty("content_id", out var id) && ReadString(id) == null)
+            || CatalogEventScope.LibraryId(data) is not { } libraryId) return false;
 
-        _cache?.InvalidateAllCached();
+        // An explicit route or cache key in this library identifies a shared
+        // item across scopes. An unscoped read alone doesn't prove membership.
+        HashSet<string> knownItems;
+        lock (_gate) knownItems = _watches.Where(w => w.LibraryId == libraryId)
+            .Select(w => w.ContentId).ToHashSet(StringComparer.Ordinal);
+        _cache?.InvalidateLibrary(libraryId, knownItems);
         DetailMetadataWatch[] watches;
-        lock (_gate) watches = _watches.ToArray();
+        lock (_gate) watches = _watches.Where(w => w.LibraryId == null || w.LibraryId == libraryId
+            || knownItems.Contains(w.ContentId)).ToArray();
         foreach (var watch in watches) watch.Signal();
         return true;
     }
@@ -107,11 +117,16 @@ public sealed class DetailMetadataChangeHub
     public DetailMetadataWatch Watch(
         string contentId,
         Func<bool> isIdentityCurrent,
-        Func<bool, CancellationToken, Task<bool>> reload)
+        Func<bool, CancellationToken, Task<bool>> reload,
+        int? libraryId = null,
+        ItemDetailPrefetchCache.MetadataRead? preparedRead = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contentId);
-        var watch = new DetailMetadataWatch(this, contentId, isIdentityCurrent, reload);
+        var watch = new DetailMetadataWatch(this, contentId, isIdentityCurrent, reload, libraryId);
         lock (_gate) _watches.Add(watch);
+        // Register first: a racing change either marked the prepared GET or
+        // will see this watch. The coalescing window absorbs any overlap.
+        if (preparedRead?.Invalidated == true) watch.Signal();
         return watch;
     }
 
@@ -131,20 +146,24 @@ public sealed class DetailMetadataWatch : IDisposable
     // Cancelled, never disposed: a pump may still read its token after Dispose.
     private readonly CancellationTokenSource _lifetime = new();
     private bool _pending, _pendingStructural, _pumping, _held, _disposed, _retired;
+    private long _resumeGeneration;
 
     internal DetailMetadataWatch(
         DetailMetadataChangeHub hub,
         string contentId,
         Func<bool> isIdentityCurrent,
-        Func<bool, CancellationToken, Task<bool>> reload)
+        Func<bool, CancellationToken, Task<bool>> reload,
+        int? libraryId)
     {
         _hub = hub;
         ContentId = contentId;
+        LibraryId = libraryId;
         _isIdentityCurrent = isIdentityCurrent ?? throw new ArgumentNullException(nameof(isIdentityCurrent));
         _reload = reload ?? throw new ArgumentNullException(nameof(reload));
     }
 
     public string ContentId { get; }
+    public int? LibraryId { get; }
 
     /// <summary>False once the visit ended or its identity changed.</summary>
     public bool IsActive { get { lock (_gate) return !_disposed && !_retired; } }
@@ -172,7 +191,9 @@ public sealed class DetailMetadataWatch : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed || _retired || !_held || !_pending || _pumping) return;
+            if (_disposed || _retired) return;
+            ++_resumeGeneration;
+            if (!_held || !_pending || _pumping) return;
             _held = false;
             _pumping = true;
         }
@@ -202,9 +223,11 @@ public sealed class DetailMetadataWatch : IDisposable
             {
                 await _hub.Delay(_hub.CoalesceWindow, token).ConfigureAwait(false);
                 bool structural;
+                long resumeGeneration;
                 lock (_gate)
                 {
                     if (_disposed || _retired) { _pumping = false; return; }
+                    resumeGeneration = _resumeGeneration;
                     structural = _pendingStructural;
                     _pending = false;
                     _pendingStructural = false;
@@ -232,8 +255,11 @@ public sealed class DetailMetadataWatch : IDisposable
                     if (_disposed || _retired) { _pumping = false; return; }
                     if (!applied)
                     {
+                        // The UI may have released the hold before this continuation ran.
+                        var retry = _pending || resumeGeneration != _resumeGeneration;
                         _pending = true;
                         _pendingStructural |= structural;
+                        if (retry) continue;
                         _held = true;
                         _pumping = false;
                         return;
