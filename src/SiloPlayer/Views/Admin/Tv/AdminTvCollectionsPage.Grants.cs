@@ -13,14 +13,13 @@ using Ui = SiloPlayer.Controls.AdminMonitorUi;
 namespace SiloPlayer.Views.Admin.Tv;
 
 /// <summary>
-/// "Who can see it": everyone or chosen profiles, the profiles that hold the collection and every account to grant more (WebUI
-/// <c>CollectionGrantsPanel.tsx</c>), and below them who may watch it (<c>.Reach.cs</c>). It opens on demand, and reads what only it shows then.
+/// "Profile permissions": the profiles that hold the collection and every account to grant more (WebUI <c>CollectionGrantsPanel.tsx</c>). The panel
+/// is the last of the page, after "Who has access" (<c>.Reach.cs</c>). It opens on demand, and reads what only it shows then.
 /// </summary>
 public sealed partial class AdminTvCollectionsPage
 {
-    private AdminTvCollectionSection _who = null!;
-    private Border _whoPanel = null!;
-    private AdminTvCollectionRadioCards _visibility = null!;
+    private AdminTvCollectionSection _permissions = null!;
+    private Border _permissionsPanel = null!;
     private TextBlock _grantsTitle = null!, _grantsNone = null!, _grantsLoading = null!, _accountsNone = null!, _accountsFailed = null!;
     private AdminTvCollectionRetry _grantsFailed = null!;
     private Grid _grantColumns = null!;
@@ -30,13 +29,9 @@ public sealed partial class AdminTvCollectionsPage
     private Border _accountsFrame = null!, _accountsBar = null!;
     private bool? _grantsBeside;
 
-    private void BuildWho()
+    private void BuildPermissions()
     {
         _grantsBeside = null;
-        _visibility = new("TvCollectionWho", Text.T("collections.filter.title"),
-            ("everyone", Text.T("collections.filter.show"), Text.T("collections.filter.showHelp")),
-            ("chosen", Text.T("collections.create.visibility.grantedOnly"), Text.T("collections.filter.grantedHelp")), everyone => _editor?.SetDefaultVisible(everyone));
-
         _grantsTitle = Kit.Polite(Kit.Named(TvUi.Heading("", 14, AutomationHeadingLevel.Level3), "TvCollectionGrantsTitle"));
         var help = Kit.Text(Text.T("collections.profileHelp"), 13, muted: true);
         _grantsFailed = new("TvCollectionGrantsFailed", _touch, () => _ = _editor?.RetryGrantsAsync(), Text.T("builder.grants.loadFailed"));
@@ -60,17 +55,14 @@ public sealed partial class AdminTvCollectionsPage
 
         _grantColumns = new Grid { ColumnSpacing = 24, RowSpacing = 24, Children = { held, accounts } };
         var grants = new StackPanel { Spacing = 16, Children = { new StackPanel { Spacing = 4, Children = { _grantsTitle, help } }, _grantsFailed.Root, _grantsLoading, _grantColumns } };
-        BuildReach();
-        _who = new(Text.T("collections.who.title"), "TvCollectionWhoSection", 16, new StackPanel { Spacing = 20, Children = {
-            new StackPanel { Spacing = 8, Children = { Kit.Text(Text.T("collections.filter.title"), medium: true), Kit.Text(Text.T("collections.filter.help"), 12, muted: true), _visibility } },
-            grants, _reachPanel } })
+        _permissions = new(Text.T("collections.profilePermissions"), "TvCollectionPermissions", 16, grants)
         {
             // It is drawn at once: it does not open on what it had before.
-            Opened = () => { _editor?.OpenWho(); Draw(); },
+            Opened = () => { _editor?.OpenPermissions(); Draw(); },
         };
-        _whoPanel = Kit.Named(Kit.Panel(_who.Root, Kit.Radius2Xl, 20), "TvCollectionWhoPanel", Text.T("collections.who.title"));
-        Kit.Show(_whoPanel, false);
-        _editorParts.Children.Add(_whoPanel);
+        _permissionsPanel = Kit.Named(Kit.Panel(_permissions.Root, Kit.Radius2Xl, 20), "TvCollectionPermissionsPanel", Text.T("collections.profilePermissions"));
+        Kit.Show(_permissionsPanel, false);
+        _editorParts.Children.Add(_permissionsPanel);
 
         static StackPanel Column(string title, string id, params FrameworkElement[] parts)
         {
@@ -82,12 +74,11 @@ public sealed partial class AdminTvCollectionsPage
         }
     }
 
-    private void FitWho(double window)
+    private void FitPermissions(double window)
     {
-        _whoPanel.Padding = new(window >= TvUi.Small ? 20 : 16);
-        _who.Fit(window);
+        _permissionsPanel.Padding = new(window >= TvUi.Small ? 20 : 16);
+        _permissions.Fit(window);
         _reach.Fit(window);
-        _visibility.SetBeside(window >= TvUi.Small);
         var beside = window >= TvUi.Wide;
         if (_grantsBeside == beside) return;
         _grantsBeside = beside;
@@ -102,20 +93,18 @@ public sealed partial class AdminTvCollectionsPage
         }
     }
 
-    private void DrawWho(AdminTvCollectionEditorController editor)
+    private void DrawPermissions(AdminTvCollectionEditorController editor)
     {
-        _who.Show(editor.WhoSummary);
-        if (!_who.IsOpen) return;
-        // After the page was made again under it, it is asked for again.
-        if (editor.Reach == null) editor.OpenWho();
-        _visibility.Show(editor.Details.DefaultVisible, editor.CanEdit);
+        _permissions.Show(editor.PermissionsSummary);
+        if (!_permissions.IsOpen) return;
+        // After the page was made again under it, the accounts are asked for again.
+        if (editor.Accounts == null && !editor.AccountsFailed) editor.OpenPermissions();
         AdminSettingsUi.UpdateLiveText(_grantsTitle, editor.GrantsTitle);
         _grantsFailed.Show(editor.GrantsFailed);
         Kit.Show(_grantsLoading, editor.GrantsLoading);
         var known = !editor.GrantsFailed && !editor.GrantsLoading;
         Kit.Show(_grantColumns, known);
         if (known) DrawGrants(editor);
-        DrawReach(editor);
     }
 
     private void DrawGrants(AdminTvCollectionEditorController editor)

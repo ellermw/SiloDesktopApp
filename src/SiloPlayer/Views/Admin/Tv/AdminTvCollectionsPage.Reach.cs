@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Documents;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services.Admin;
@@ -42,15 +43,22 @@ public sealed partial class AdminTvCollectionsPage
         {
             Spacing = 12, Children = { _reachEveryone, Kit.Text(Text.T("access.reach.limits"), muted: true), _reachEmpty, _reachFrame, _reachChannels, _reachMoreFailed, _reachMore },
         };
-        _reach = new(Text.T("access.reach.title"), "TvCollectionReach", 14, new StackPanel { Padding = new(4, 0, 4, 0), Children = { _reachBar, _reachFailed.Root, _reachShown } }) { Opened = Draw };
+        _reach = new(Text.T("access.reach.title"), "TvCollectionReach", 14, new StackPanel { Padding = new(4, 0, 4, 0), Children = { _reachBar, _reachFailed.Root, _reachShown } }, AutomationHeadingLevel.Level2)
+        {
+            // It is drawn at once: it does not open on what it had before.
+            Opened = () => { _editor?.OpenReach(); Draw(); },
+        };
         _reachPanel = Kit.Named(Kit.Panel(_reach.Root, Kit.Radius2Xl, 16), "TvCollectionReachPanel", Text.T("access.reach.title"));
+        Kit.Show(_reachPanel, false);
+        _editorParts.Children.Add(_reachPanel);
     }
 
     private void DrawReach(AdminTvCollectionEditorController editor)
     {
-        if (editor.Reach is not { } reach) return;
-        _reach.Show(reach.Summary ?? "");
-        if (!_reach.IsOpen) return;
+        // After the page was made again under it, it is asked for again.
+        if (_reach.IsOpen && editor.Reach == null) editor.OpenReach();
+        _reach.Show(editor.Reach?.Summary ?? "");
+        if (!_reach.IsOpen || editor.Reach is not { } reach) return;
         Kit.Show(_reachBar, reach.IsLoading);
         _reachFailed.Show(reach.Failed);
         var shown = !reach.IsLoading && !reach.Failed;

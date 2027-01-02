@@ -196,9 +196,7 @@ public static class AdminTvChannelPageText
         ["channels.status.notBuilt"] = "Schedule not built yet",
         ["channels.status.nothingScheduled"] = "Nothing scheduled",
         ["collections.card.channels"] = "{count, plural, one {{count_text} channel} other {{count_text} channels}}",
-        ["collections.card.grantedOnly"] = "Granted profiles only",
         ["collections.card.syncedGroup"] = "Synced from {group}",
-        ["collections.card.visible"] = "Visible to everyone",
         ["conflict.channel"] = "This channel was modified elsewhere, so your changes weren’t saved. Reload to continue; your edits are preserved.",
         ["conflict.logoRemoved"] = "Logo removed, but the channel couldn’t be reloaded. Reload to continue editing.",
         ["conflict.reloaded.kept"] = "Unsaved edits kept: {fields}.",
@@ -221,6 +219,8 @@ public static class AdminTvChannelPageText
 
     public static string T(string key, params (string Name, object? Value)[] values)
     {
+        // The guide filter's wording is the collections pages' own.
+        if (key.StartsWith("collections.filter.", StringComparison.Ordinal)) return AdminTvCollectionsText.T(key, values);
         var args = values.ToDictionary(value => value.Name, value => value.Value, StringComparer.Ordinal);
         return English.TryGetValue(key, out var pattern) ? AdminText.Format(pattern, args) : AppStrings.Get(key, args, fallback: key);
     }

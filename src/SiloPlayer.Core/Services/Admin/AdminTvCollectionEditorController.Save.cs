@@ -270,7 +270,7 @@ public sealed partial class AdminTvCollectionEditorController
             return get(draft);
         }
 
-        Details = new(Rebased("collections.field.name", form => form.Name.Trim()), Rebased("collections.field.defaultVisible", form => form.DefaultVisible),
+        Details = new(Rebased("collections.field.name", form => form.Name.Trim()), Rebased("collections.filter.title", form => form.DefaultVisible),
             Rebased("collections.field.order", form => form.Order));
         var (mine, before, theirs) = (Contents, AdminTvCollectionContents.Of(previous), AdminTvCollectionContents.Of(latest));
         var list = Text.T("collections.contents.title");

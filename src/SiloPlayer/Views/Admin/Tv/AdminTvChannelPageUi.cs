@@ -592,14 +592,17 @@ internal sealed class AdminTvChannelPageEnds : Panel
         var width = double.IsFinite(available.Width) ? available.Width : _start.DesiredSize.Width + gap + _end.DesiredSize.Width;
         _under = gap > 0 && _start.DesiredSize.Width + gap + _end.DesiredSize.Width > width + LayoutTolerance.Fit;
         if (_under && _end.DesiredSize.Width > width) _end.Measure(new(width, double.PositiveInfinity));
-        _start.Measure(new(Math.Max(0, _under ? width : width - gap - _end.DesiredSize.Width), double.PositiveInfinity));
+        var room = _under ? width : width - gap - _end.DesiredSize.Width;
+        // A start that stays beside keeps all it needs: a text given a fraction less than its width is cut short.
+        if (!_under && gap > 0) room = Math.Max(room, _start.DesiredSize.Width);
+        _start.Measure(new(Math.Max(0, room), double.PositiveInfinity));
         return new(width, _under ? _start.DesiredSize.Height + _rowGap + _end.DesiredSize.Height : Math.Max(_start.DesiredSize.Height, _end.DesiredSize.Height));
     }
 
     protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size final)
     {
         var (start, end) = (_start.DesiredSize, _end.DesiredSize);
-        var room = _under ? final.Width : Math.Max(0, final.Width - end.Width - (end.Width > 0 ? _gap : 0));
+        var room = _under ? final.Width : Math.Max(end.Width > 0 ? start.Width : 0, final.Width - end.Width - (end.Width > 0 ? _gap : 0));
         double Top(double height) => _middle && !_under ? Math.Max(0, (final.Height - height) / 2) : 0;
         _start.Arrange(new(0, Top(start.Height), room, start.Height));
         _end.Arrange(new(_under ? 0 : Math.Max(0, final.Width - end.Width), _under ? start.Height + _rowGap : Top(end.Height), Math.Min(final.Width, end.Width), end.Height));

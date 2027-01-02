@@ -237,6 +237,20 @@ public sealed class AdminTvCollectionSaveTests
     });
 
     [Fact]
+    public void AReloadNamesTheGuideFilterByItsTitle() => AdminTvCollectionBench.Run(Server.WithOwn(1), async bench =>
+    {
+        await bench.OpenAsync();
+        var page = bench.Page;
+        page.SetDefaultVisible(false);
+        bench.Server.The.Name = "Theirs";
+        bench.Server.The.Revision++;
+        await bench.SaveAsync();
+        await page.ReloadAsync();
+        await bench.SettleAsync();
+        Assert.Equal("Unsaved edits kept: Guide filter.", page.Reloaded!.Kept);
+    });
+
+    [Fact]
     public void RestoringAShelvedGroupDeductsOwnAndLeftOutChannelsOnlyOnce() => AdminTvCollectionBench.Run(Server.WithGroup(), async bench =>
     {
         bench.Server.Lineup.Add(new("3", "Charlie", "3", "src-1", "News"));

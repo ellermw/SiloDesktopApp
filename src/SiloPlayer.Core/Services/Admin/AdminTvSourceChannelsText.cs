@@ -147,7 +147,7 @@ public static class AdminTvSourceChannelsText
 
     public static string T(string key, params (string Name, object? Value)[] values) => English.TryGetValue(key, out var pattern)
         ? AdminText.Format(pattern, values.ToDictionary(value => value.Name, value => value.Value, StringComparer.Ordinal))
-        : key.StartsWith("collections.filter.", StringComparison.Ordinal) ? AdminTvCollectionsText.T(key, values)
+        : key.StartsWith("collections.filter.", StringComparison.Ordinal) || key == "collections.create.visibility.grantedOnly" ? AdminTvCollectionsText.T(key, values)
         : AdminTvChannelsText.T(key, values);
 
     /// <summary>A message with a count, printed in the interface's digits.</summary>

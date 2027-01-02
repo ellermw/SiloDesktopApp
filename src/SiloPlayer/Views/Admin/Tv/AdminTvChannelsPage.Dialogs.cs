@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
+using GuideText = SiloPlayer.Core.Services.Admin.AdminTvCollectionsText;
 using Presentation = SiloPlayer.Core.Services.Admin.AdminTvChannelsPresentation;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelsText;
 using Ui = SiloPlayer.Controls.AdminMonitorUi;
@@ -404,9 +405,13 @@ public sealed partial class AdminTvChannelsPage
             _ = controller.SubmitCollectAsync();
         };
         var nameProblem = Problem("TvChannelsNewCollectionNameError");
-        var everyone = Choice("everyone", true);
-        var granted = Choice("grantedOnly", false);
-        var visibility = new StackPanel { Spacing = 8, Children = { AdminTvChannelsUi.Text(Text.T("collections.create.visibility.legend"), medium: true), everyone, granted } };
+        var everyone = Choice("collections.filter.show", "collections.filter.showHelp", "everyone", true);
+        var granted = Choice("collections.create.visibility.grantedOnly", "collections.filter.grantedHelp", "grantedOnly", false);
+        var legend = GuideText.T("collections.filter.title");
+        var visibility = AdminTvChannelsUi.Named(new StackPanel
+        {
+            Spacing = 8, Children = { AdminTvChannelsUi.Text(legend, medium: true), AdminTvChannelsUi.Text(GuideText.T("collections.filter.help"), 12, muted: true), everyone, granted },
+        }, "TvChannelsVisibility", legend);
         var fields = new StackPanel { Spacing = 16, Children = { Field(Text.T("collections.field.name"), name), nameProblem, visibility } };
 
         var problem = Problem("TvChannelsCollectError");
@@ -462,14 +467,15 @@ public sealed partial class AdminTvChannelsPage
             },
         };
 
-        RadioButton Choice(string key, bool value)
+        // The guide filter's wording is the collections pages' own (WebUI GuideFilterField.tsx).
+        RadioButton Choice(string labelKey, string helpKey, string id, bool value)
         {
-            var label = AdminTvChannelsUi.Text(Text.T("collections.create.visibility." + key), medium: true);
-            var help = AdminTvChannelsUi.Text(Text.T("collections.create.visibility." + key + "Help"), 12, muted: true);
+            var label = AdminTvChannelsUi.Text(GuideText.T(labelKey), medium: true);
+            var help = AdminTvChannelsUi.Text(GuideText.T(helpKey), 12, muted: true);
             var choice = new RadioButton { Content = new StackPanel { Children = { label, help } }, GroupName = "TvChannelsVisibility", MinWidth = 0, Padding = new(8, 6, 0, 0), VerticalContentAlignment = VerticalAlignment.Top };
             AutomationProperties.SetHelpText(choice, help.Text);
             choice.Click += (_, _) => controller.SetNewCollectionVisibility(value);
-            return AdminTvChannelsUi.Named(choice, "TvChannelsVisibility_" + key, label.Text);
+            return AdminTvChannelsUi.Named(choice, "TvChannelsVisibility_" + id, label.Text);
         }
     }
 }

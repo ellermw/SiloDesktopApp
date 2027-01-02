@@ -4,8 +4,8 @@ using Text = SiloPlayer.Core.Services.Admin.AdminTvCollectionsText;
 
 namespace SiloPlayer.Core.Services.Admin;
 
-// "Who can see it" (WebUI CollectionGrantsPanel): the profiles that hold the collection, by account, and every account to grant more. Nothing is
-// written until the page saves.
+// "Profile permissions" (WebUI CollectionGrantsPanel): the profiles that hold the collection, by account, and every account to grant more. Nothing is
+// written until the page saves. "Who has access" (WebUI TvWhoCanWatch) is read here too.
 public sealed partial class AdminTvCollectionEditorController
 {
     private readonly AdminTvCollectionRead _readingGrants = new();
@@ -29,11 +29,10 @@ public sealed partial class AdminTvCollectionEditorController
     /// <summary>A child profile sees the collections granted to it, so it gets what joins them later too.</summary>
     public int ChildProfiles => Grants.Count(profile => profile.IsChild);
 
-    /// <summary>What is said beside "Who can see it" while the section is closed.</summary>
-    public string WhoSummary => string.Join(Text.Separator, new[]
+    /// <summary>What is said beside "Profile permissions" while it is closed: how many hold it once that was read, whatever the guide filter says.</summary>
+    public string PermissionsSummary => string.Join(Text.Separator, new[]
     {
-        Text.T(Details.DefaultVisible ? "collections.create.visibility.everyone" : "collections.who.chosen"),
-        _storedGrants != null && !Details.DefaultVisible ? Text.Counted("collections.granted.profiles", Grants.Count) : null,
+        _storedGrants != null ? Text.Counted("collections.granted.profiles", Grants.Count) : null,
         ChildProfiles > 0 ? Text.Counted("collections.who.children", ChildProfiles) : null,
     }.OfType<string>());
 
@@ -89,15 +88,22 @@ public sealed partial class AdminTvCollectionEditorController
         Raise();
     }
 
-    /// <summary>Who may watch it, once "Who can see it" was opened.</summary>
+    /// <summary>"Profile permissions" is opened: every account to grant more is read the first time.</summary>
+    public void OpenPermissions()
+    {
+        if (Record == null || Owner is not { IsCurrent: true } || _accounts != null || _readingAccounts.IsRunning) return;
+        _ = ReadAccountsAsync();
+        Raise();
+    }
+
+    /// <summary>Who may watch it, once "Who has access" was opened.</summary>
     public AdminTvCollectionReach? Reach { get; private set; }
 
-    /// <summary>"Who can see it" is opened: what only it shows is read the first time.</summary>
-    public void OpenWho()
+    /// <summary>"Who has access" is opened: it is read the first time.</summary>
+    public void OpenReach()
     {
-        if (Record is not { } record || Owner is not { IsCurrent: true }) return;
-        Reach ??= new(this, record.Id);
-        if (_accounts == null && !_readingAccounts.IsRunning) _ = ReadAccountsAsync();
+        if (Reach != null || Record is not { } record || Owner is not { IsCurrent: true }) return;
+        Reach = new(this, record.Id);
         Raise();
     }
 

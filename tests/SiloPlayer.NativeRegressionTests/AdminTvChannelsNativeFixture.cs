@@ -442,6 +442,8 @@ internal static partial class AdminTvChannelsNativeFixture
                 await Click(Find<Button>(dialog, "TvChannelsNewCollection"), reveal: false);
                 await Until(() => IsShown(Find<TextBox>(dialog, "TvChannelsNewCollectionName")), "the fields of a new collection");
                 await Task.Delay(400);
+                Check(new[] { "Guide filter", "Show by default", "Granted profiles only" }.All(Texts(dialog).Contains) && !Texts(dialog).Contains("Visibility")
+                    && Find<RadioButton>(dialog, "TvChannelsVisibility_everyone") is { IsChecked: true }, "a new one is asked for its guide filter");
                 await CaptureAsync(Ground(dialog), "admin-tv-channels-collect-new.png");
                 Find<TextBox>(dialog, "TvChannelsNewCollectionName")!.Text = "Late night";
                 await Until(() => Controller().Collecting is { Name: "Late night" } && Find<Button>(dialog, "TvChannelsCollectSubmit")!.IsEnabled, "a name");
@@ -586,6 +588,15 @@ internal static partial class AdminTvChannelsNativeFixture
                     Find<Button>(page, "TvChannelsArrange")!.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .2 });
                     await Task.Delay(300);
                     await CaptureAsync(root, $"admin-tv-channels-chosen-{width}.png");
+                    await Click(Find<Button>(page, "TvChannelsCollect"));
+                    var collect = await DialogAsync(root, "TvChannelsCollectDialog");
+                    await Click(Find<Button>(collect, "TvChannelsNewCollection"), reveal: false);
+                    await Until(() => IsShown(Find<TextBox>(collect, "TvChannelsNewCollectionName")), "the fields of a new collection");
+                    await Task.Delay(400);
+                    Check(Ground(collect).ActualWidth <= root.ActualWidth, width + ": the new collection fits the window");
+                    await CaptureAsync(Ground(collect), $"admin-tv-channels-collect-new-{width}.png");
+                    await Click(Find<Button>(collect, "TvChannelsCollectCancel"), reveal: false);
+                    await Until(() => OpenDialog(root) == null, "the question closed");
                     await Click(Find<Button>(page, "TvChannelsMove"));
                     await Until(() => Drawn() && IsShown(Find<Border>(page, "TvChannelsPlacingBar")) && Find<Button>(page, "TvChannelPlace_ch-1") != null, "places to pick");
                     await Task.Delay(300);
