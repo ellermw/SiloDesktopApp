@@ -28,6 +28,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
     private TextBlock? _languageNote;
     private MonitorAuthorityLease? _subtitleOwner;
     private bool _fallbackSupported;
+    private bool _retrySupport;
     private TextBlock? _subtitleError;
     private Action<AdminPlaybackSettingsState, bool>? _subtitleReview;
     private string? _renderedSubtitles;
@@ -58,9 +59,11 @@ internal sealed partial class AdminPlaybackSettingsPanel
         _subtitleReview!(state, locked);
         locked |= state.SubtitleConflict;
         var data = Defaults.Read(raw);
-        if (current && state.Owner is { } owner && !ReferenceEquals(owner, _subtitleOwner))
+        if (_retrySupport && state.Loading) _subtitleOwner = null;
+        if (current && !state.Loading && state.Owner is { } owner && !ReferenceEquals(owner, _subtitleOwner))
         {
             _subtitleOwner = owner;
+            _retrySupport = false;
             _fallbackSupported = false;
             _ = ReadSubtitleSupportAsync(owner);
         }
@@ -74,6 +77,8 @@ internal sealed partial class AdminPlaybackSettingsPanel
         {
             var applicable = property switch
             {
+                "language" => data.Mode != "off",
+                "fallback" => _fallbackSupported && data.Mode != "off" && data.Language.Length > 0,
                 "textOutlineColor" => appearance.TextOutline || appearance.BackgroundStyle == "outline",
                 "backgroundOpacity" or "backgroundColor" => appearance.BackgroundStyle == "box",
                 _ => true,
@@ -97,7 +102,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
         if (App.Services.GetService<SettingsApi>() is not { } api) return;
         SettingsContractCapabilities caps;
         try { caps = await api.GetContractCapabilitiesAsync(owner.Token); }
-        catch (Exception) { return; }
+        catch (Exception) { if (ReferenceEquals(owner, _subtitleOwner)) _retrySupport = true; return; }
         if (caps is not { ApiVersion: 1, Revision: >= 40, SupportsBatchedEffective: true }) return;
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -150,6 +155,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
             (data, _) => data.Language, (data, value) => data.WithLanguage(value));
         group.Add(_subtitleLanguage);
         _languageNote = U.Text(AppStrings.Get("settings.subtitles.chooseLanguageNote"), 13, true);
+        _languageNote.Foreground = (Brush)Application.Current.Resources["WarningBrush"];
         group.Add(_languageNote);
         _subtitleFallback = SubtitleSelect("fallback", AppStrings.Get("settingsManifest.playback.subtitle_fallback_language.label"),
             AppStrings.Get("settingsManifest.playback.subtitle_fallback_language.description"),
@@ -245,7 +251,15 @@ internal sealed partial class AdminPlaybackSettingsPanel
             if (name == "mode" && tag == "always" &&
                 Defaults.Read(_controller.State.Values.GetValueOrDefault(Defaults.Key, "")).Language.Length == 0)
             {
-                _ = ChooseLanguageAsync();
+                var owner = _controller.State.Owner;
+                DispatcherQueue.TryEnqueue(async () =>
+                {
+                    if (owner?.IsCurrent != true || !ReferenceEquals(owner, _controller.State.Owner) ||
+                        combo.SelectedItem is not ComboBoxItem { Tag: "always" }) return;
+                    combo.IsDropDownOpen = false;
+                    await ChooseLanguageAsync();
+                    if (!_disposed && owner.IsCurrent && combo.IsEnabled) combo.Focus(FocusState.Programmatic);
+                });
                 return;
             }
             EditSubtitles(data => change(data, tag));
@@ -293,10 +307,9 @@ internal sealed partial class AdminPlaybackSettingsPanel
         _renderedSubtitles = null;
         Render();
         var title = AppStrings.Get("settings.subtitles.chooseLanguageTitle");
-        var choices = new ListView { IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.None, MaxHeight = 320 };
+        var list = new StackPanel { Spacing = 2 };
+        var choices = new ScrollViewer { Content = list, MaxHeight = 320 };
         AutomationProperties.SetName(choices, title);
-        foreach (var language in MediaLanguageCatalog.All)
-            choices.Items.Add(new ListViewItem { Content = language.Label, Tag = language.Code });
         var other = U.Action(AppStrings.Get("web.settings.languageSelect.otherChoice"), SubtitleId + "other");
         var code = new TextBox { PlaceholderText = AppStrings.Get("web.settings.languageSelect.codePlaceholder"), Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(code, AppStrings.Get("web.settings.languageSelect.codeLabel"));
@@ -307,18 +320,33 @@ internal sealed partial class AdminPlaybackSettingsPanel
             Content = new StackPanel { Spacing = 8, Children = { choices, other, code, problem } },
         };
         string? choice = null;
-        choices.ItemClick += (_, args) =>
+        foreach (var language in MediaLanguageCatalog.All)
         {
-            if (args.ClickedItem is not ListViewItem { Tag: string tag }) return;
-            choice = tag;
-            dialog.Hide();
-        };
+            var button = U.Action(language.Label, SubtitleId + "choice_" + language.Code);
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+            button.Style = (Style)Application.Current.Resources["GhostButtonStyle"];
+            button.Click += (_, _) => { choice = language.Code; dialog.Hide(); };
+            list.Children.Add(button);
+        }
         other.Click += (_, _) =>
         {
             other.Visibility = choices.Visibility = Visibility.Collapsed;
             code.Visibility = Visibility.Visible;
             dialog.PrimaryButtonText = AppStrings.Get("web.settings.languageSelect.use");
+            dialog.DefaultButton = ContentDialogButton.Primary;
             code.Focus(FocusState.Programmatic);
+        };
+        code.KeyDown += (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Escape) return;
+            args.Handled = true;
+            dialog.DefaultButton = ContentDialogButton.None;
+            dialog.PrimaryButtonText = "";
+            code.Visibility = Visibility.Collapsed;
+            problem.Text = "";
+            other.Visibility = choices.Visibility = Visibility.Visible;
+            other.Focus(FocusState.Programmatic);
         };
         dialog.PrimaryButtonClick += (_, args) =>
         {

@@ -45,18 +45,16 @@ public sealed class NewProfileSubtitles
     public string WithAlwaysOn(string language)
     {
         if (!MediaLanguageCatalog.IsLanguageTag(language)) throw new ArgumentException("Invalid language.", nameof(language));
-        var next = _values.DeepClone().AsObject();
-        next[LanguageKey] = language;
-        next[ModeKey] = "always";
-        return next.ToJsonString();
+        return Change(LanguageKey, language, alwaysOn: true);
     }
     public string WithMode(string mode) => Change(ModeKey, mode);
     public string WithForced(bool forced) => Change(ForcedKey, forced);
 
-    private string Change(string key, JsonNode? value)
+    private string Change(string key, JsonNode? value, bool alwaysOn = false)
     {
         var next = _values.DeepClone().AsObject();
         next[key] = value;
+        if (alwaysOn) next[ModeKey] = "always";
         // The picker shows a legacy empty string as None. Leave an omitted language omitted.
         if (next[LanguageKey]?.GetValue<string>() == "") next[LanguageKey] = null;
         if (next[FallbackKey]?.GetValue<string>() == "") next[FallbackKey] = null;

@@ -45,7 +45,8 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         await Task.Delay(350);
         await Capture(outer, "new-profile-subtitles-1440.png");
         Choose("language", "");
-        await Until(() => NewProfileSubtitles.Read(controller.State.Values[key]).Language == "", "preferred language cleared");
+        await Until(() => NewProfileSubtitles.Read(controller.State.Values[key]).Language == "" &&
+            !Pick("fallback").IsEnabled, "clearing the preferred language disables the fallback");
         var panel = Field(page, "_panel")!;
         var before = controller.State.Values[key];
         Choose("mode", "always");
@@ -57,6 +58,16 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         Choose("mode", "always");
         await Until(() => Field(panel, "_dialog") is ContentDialog { IsLoaded: true }, "Always can be retried");
         var prompt = (ContentDialog)Field(panel, "_dialog")!;
+        Invoke(Find<Button>(prompt, prefix + "choice_en"));
+        await Until(() => Field(panel, "_dialog") == null && Pick("fallback").IsEnabled &&
+            NewProfileSubtitles.Read(controller.State.Values[key]) is { Mode: "always", Language: "en" },
+            "a listed language and Always on are staged together");
+        Choose("mode", "auto");
+        Choose("language", "");
+        await Until(() => !Pick("fallback").IsEnabled, "clearing a listed language returns to no preference");
+        Choose("mode", "always");
+        await Until(() => Field(panel, "_dialog") is ContentDialog { IsLoaded: true }, "Always accepts a custom language");
+        prompt = (ContentDialog)Field(panel, "_dialog")!;
         Invoke(Find<Button>(prompt, prefix + "other"));
         await Until(() => All(prompt).OfType<TextBox>().Any(Shown), "custom language entry is available");
         All(prompt).OfType<TextBox>().First(Shown).Text = "zh-Hant";
