@@ -95,7 +95,8 @@ internal static partial class AdminUsersNativeFixture
         internal bool FailContinuation;
         internal int DirectoryContinuations;
         internal int RowDeletes, MissingRowReads;
-        internal bool RemovedRow, StaleDirectory;
+        internal bool RemovedRow, StaleDirectory, LoseRowDeleteResponse;
+        internal TaskCompletionSource? HoldPostDeleteReview;
         internal bool MoreGroups;
         internal string? InvitationRows;
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
@@ -368,7 +369,8 @@ internal static partial class AdminUsersNativeFixture
                 Check(request.Headers.IfMatch.Single().ToString() == "\"account-8\"", "row delete used the selected account validator");
                 RowDeletes++;
                 RemovedRow = true;
-                throw new HttpRequestException("Lost synthetic delete response.");
+                if (LoseRowDeleteResponse) throw new HttpRequestException("Lost synthetic delete response.");
+                return new(HttpStatusCode.NoContent);
             }
             if (request.Method != HttpMethod.Get)
             {
@@ -452,6 +454,8 @@ internal static partial class AdminUsersNativeFixture
                 return Json(new JsonObject { ["items"] = new JsonArray(new JsonObject { ["id"] = index.ToString() }),
                     ["page"] = new JsonObject { ["has_more"] = true, ["next_cursor"] = (index + 1).ToString() } }.ToJsonString());
             }
+            if (path == "/api/v2/admin/users/capabilities" && RemovedRow && HoldPostDeleteReview is { } review)
+                await review.Task.WaitAsync(token);
             if (path == "/api/v2/admin/users/capabilities" && UsersCapabilityUnavailable) return Json("""{"available":false,"state":"unavailable"}""");
             if (path == "/api/v2/admin/users/capabilities" && SiloAppDevicesSupported)
             {
@@ -1666,6 +1670,7 @@ internal static partial class AdminUsersNativeFixture
 
             // A different account can be changed, whether or not the directory already reflects deletion.
             Search().Text = "zed.remote";
+            server.LoseRowDeleteResponse = true;
             foreach (var stale in new[] { false, true })
             {
                 server.StaleDirectory = stale;
@@ -1680,7 +1685,26 @@ internal static partial class AdminUsersNativeFixture
                 Check(!Listed("8") && server.RowDeletes == expected && server.MissingRowReads == expected && FindButton(users, "Add User") is { IsEnabled: true },
                     "list reload verifies the missing account without replaying delete or leaving writes blocked; stale directory: " + stale);
             }
-            server.StaleDirectory = false;
+
+            // A confirmed delete evicts the directory even though the old rows are still painted during review.
+            server.LoseRowDeleteResponse = server.StaleDirectory = server.RemovedRow = false;
+            await Show(null, "users");
+            await SettledAsync(() => Listed("8"));
+            await PrepareRowDelete();
+            var missingBeforeDelete = server.MissingRowReads;
+            var heldReview = server.HoldPostDeleteReview = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                await SettledAsync(() => server.RemovedRow && Field(users, "_dialog") == null && (bool)Field(users, "_loading")!);
+                await InvokeAsync(FindButton(users, "Zed Remote"));
+                Check(Location().Segment(0) == null, "the deleted username cannot interrupt the list reload");
+                await InvokeAsync(FindButton(users, "Edit Zed Remote"));
+                Check(Location().Segment(0) == null && server.MissingRowReads == missingBeforeDelete,
+                    "the deleted row's links cannot reopen the account while review is pending");
+            }
+            finally { server.HoldPostDeleteReview = null; heldReview.TrySetResult(); }
+            await SettledAsync(() => Ready(users) && !Listed("8") && ListText(AdminUsersText.T("web.admin.users.list.noMatches")));
             Search().Text = "";
             await SettledAsync(() => (string)Field(users, "_search")! == "");
             server.RemovedRow = server.MoreUsers = server.MoreGroups = false;
