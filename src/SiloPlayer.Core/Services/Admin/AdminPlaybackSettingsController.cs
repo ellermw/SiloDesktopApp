@@ -47,7 +47,10 @@ public sealed class AdminPlaybackSettingsController : IDisposable
     // Whether the last settings snapshot reported both the Continue Watching unit and its minutes.
     private bool _resumeUnitReported;
     public IReadOnlyList<string> Keys { get; }
-    public AdminPlaybackSettingsController(AdminServerSettingsApi api, AdminServerSettingsStore store, AdminMonitorAuthority authority, bool routing, SettingsApi? settings = null)
+    public AdminPlaybackSettingsController(AdminServerSettingsApi api, AdminServerSettingsStore store, AdminMonitorAuthority authority, bool routing)
+        : this(api, store, authority, routing, null) { }
+
+    public AdminPlaybackSettingsController(AdminServerSettingsApi api, AdminServerSettingsStore store, AdminMonitorAuthority authority, bool routing, SettingsApi? settings)
     {
         _settings = settings;
         _api = api; _store = store; _lifetime = new(authority); _lifetime.Retired += Clear;
