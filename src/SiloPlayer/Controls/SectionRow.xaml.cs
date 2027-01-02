@@ -51,6 +51,8 @@ public sealed partial class SectionRow : UserControl
     // A row of collections binds its cards as a plain list; the title guard above then stays unbound.
     private List<SectionCollectionCard>? _boundCollections;
     private bool _showsCollections;
+    // The server may still retitle this loading row, so its header shows a placeholder with nothing to read, focus or press.
+    private bool _headingPending;
     private MediaItem? _resyncFocusItem;
     private FocusState _resyncFocusState;
     private string? _lastRenderedSectionId;
@@ -313,6 +315,11 @@ public sealed partial class SectionRow : UserControl
         var isSameSection = string.Equals(_lastRenderedSectionId, section.Id, StringComparison.Ordinal);
         UpdateTitle(section);
 
+        var holdsCollections = section.HoldsCollections;
+        bool hasItems = section.Items != null && section.Items.Count > 0 || holdsCollections;
+        // Home and library rows only, as on the WebUI (official #6547); a failed row keeps its title.
+        _headingPending = (IsHomeRow || LibraryId != null) && !hasItems && !section.LoadCompleted && !section.LoadFailed
+            && SiloPlayer.Core.Localization.SectionTitles.TitledWithItems(section.SectionType, section.Title);
         UpdateNavigationPresentation();
         UpdatePinAvailability();
         SyncPinState();
@@ -331,7 +338,6 @@ public sealed partial class SectionRow : UserControl
         var shape = SectionRowShape.For(section);
         var previousArtwork = _rowShape.Artwork;
         _rowShape = shape;
-        var holdsCollections = section.HoldsCollections;
         // Title cards and collection cards bind different item types: the repeater lets go of one before it takes the other's template.
         if (holdsCollections != _showsCollections)
         {
@@ -363,11 +369,11 @@ public sealed partial class SectionRow : UserControl
         // F6: show a skeleton row while items are still loading (empty list
         // during F12 per-section fetch). Replaced by the real cards as soon
         // as Items gets populated and UpdateSection is called again.
-        bool hasItems = section.Items != null && section.Items.Count > 0 || holdsCollections;
-        // A loading Home row already has its real heading, so nothing moves when its cards arrive (official #6555).
-        var compactStatusHeader = section.LoadFailed || (!IsHomeRow && !hasItems && !section.LoadCompleted);
+        // A loading row's header is as high as the loaded one, so nothing moves when its cards arrive (official #6555, #6547).
+        var compactStatusHeader = section.LoadFailed;
         SizeHeading(SectionTitle, compactStatusHeader);
         SizeHeading(TitleLinkTitle, compactStatusHeader);
+        SizeHeading(HeadingPlaceholderLine, compactStatusHeader);
         SectionHeader.MinHeight = compactStatusHeader ? 20 : 28;
         SectionHeader.Margin = new Thickness(
             SectionHeader.Margin.Left,
@@ -643,12 +649,13 @@ public sealed partial class SectionRow : UserControl
     {
         if (ExploreAllBtn == null || TitleLinkBtn == null || SectionTitle == null) return;
         // A row of collections has no Explore all: its collections are the whole row, and each has its own page.
-        var hasTarget = OnViewAll != null && Section is not { HoldsCollections: true };
+        var hasTarget = !_headingPending && OnViewAll != null && Section is not { HoldsCollections: true };
         var titleLink = hasTarget && (UseTitleViewLink || UseSectionBrowseLinks);
         TitleLinkBtn.Visibility = titleLink
             ? Visibility.Visible : Visibility.Collapsed;
-        SectionTitle.Visibility = titleLink
+        SectionTitle.Visibility = titleLink || _headingPending
             ? Visibility.Collapsed : Visibility.Visible;
+        HeadingPlaceholder.Visibility = _headingPending ? Visibility.Visible : Visibility.Collapsed;
         ExploreAllBtn.Visibility = hasTarget && (!UseTitleViewLink || UseSectionBrowseLinks)
             ? Visibility.Visible : Visibility.Collapsed;
         TitleViewSuffix.Visibility = UseSectionBrowseLinks ? Visibility.Collapsed : Visibility.Visible;
@@ -919,7 +926,7 @@ public sealed partial class SectionRow : UserControl
     private void UpdatePinAvailability()
     {
         var canPin = _libraryId is > 0 && IsBrowseSupported(Section?.SectionType) && Section is not { HoldsCollections: true };
-        PinSectionBtn.Visibility = canPin ? Visibility.Visible : Visibility.Collapsed;
+        PinSectionBtn.Visibility = canPin && !_headingPending ? Visibility.Visible : Visibility.Collapsed;
         if (!canPin) _isPinned = false;
         UpdatePinVisual();
     }

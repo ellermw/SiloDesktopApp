@@ -29,6 +29,19 @@ public static class SectionTitles
 
     public static bool IsServerTitle(IServerTitled titled) => IsServerTitle(titled.Title, titled.TitleKey, titled.KeyedTitle);
 
+    /// <summary>
+    /// Whether the server may title this row after the items it picks for it (official #6547 <c>titledWithItems</c>): "Because You Watched"
+    /// becomes "Because You Watched Dune", and a new profile's "Recommended for You" becomes "Popular on This Server". Until the items arrive,
+    /// the layout's title may not be the one the row ends up with. A recommendation row keeps any name but the server's own, so a renamed one
+    /// is final. <paramref name="title"/> is the stored title, not the translated one.
+    /// </summary>
+    public static bool TitledWithItems(string? sectionType, string? title) => sectionType switch
+    {
+        "because_you_watched" or "seasonal_themed" or "editorial_spotlight" or "genre_roulette" => true,
+        "recommended_for_you" or "taste_match" => (title ?? "").Trim().ToLowerInvariant() is "" or "recommended for you" or "top picks today",
+        _ => false,
+    };
+
     /// <summary>The most lines a server title takes in a row of an editor's list.</summary>
     public const int WrappedLines = 5;
 
