@@ -2260,6 +2260,7 @@ public partial class SettingsViewModel : ObservableObject
     private List<SettingsSectionEntry> _homeBaseline = [];
     private List<SettingsSectionEntry>? _pendingHomeRows;
     private HashSet<string> _pendingHomeRemoved = [];
+    private Action<string>? _pendingHomeRefusal;
     private readonly HashSet<string> _homeTouchedIds = [];
     private TaskCompletionSource<bool>? _homeWriteCompletion;
     [ObservableProperty]
@@ -2324,10 +2325,8 @@ public partial class SettingsViewModel : ObservableObject
             }
             ApplyHomeOnNow(onNow);
             _homeBaseline = HomeSections.Select(HomeSectionWritePolicy.Snapshot).ToList();
-            _removedSystemSectionIds.Clear();
             _rawHomeOverrides = overridesTask.Result.Overrides;
-            foreach (var entry in overridesTask.Result.Overrides.Where(o => o.Removed == true && !string.IsNullOrWhiteSpace(o.SectionId)))
-                _removedSystemSectionIds.Add(entry.SectionId!);
+            RestoreConfirmedHomeRemovals();
         }
         catch (Exception ex)
         {
@@ -2342,9 +2341,12 @@ public partial class SettingsViewModel : ObservableObject
         }
     }
 
-    // Set while the Add or Edit row dialog waits for its save (official #6150).
-    private bool _homeRowDialogWaiting;
-    private string? _homeRowRefusal;
+    private void RestoreConfirmedHomeRemovals()
+    {
+        _removedSystemSectionIds.Clear();
+        foreach (var entry in _rawHomeOverrides.Where(o => o.Removed == true && !string.IsNullOrWhiteSpace(o.SectionId)))
+            _removedSystemSectionIds.Add(entry.SectionId!);
+    }
 
     /// <summary>
     /// The save of the Add or Edit row dialog, which waits for the server's answer. Null: the dialog can close (saved, or a
@@ -2353,11 +2355,9 @@ public partial class SettingsViewModel : ObservableObject
     /// </summary>
     public async Task<string?> SaveHomeRowAsync(string? changedSectionId)
     {
-        _homeRowRefusal = null;
-        _homeRowDialogWaiting = true;
-        try { await SaveHomeSectionsCommand.ExecuteAsync(changedSectionId); }
-        finally { _homeRowDialogWaiting = false; }
-        return _homeRowRefusal;
+        string? refusal = null;
+        await QueueHomeSectionsSaveAsync(changedSectionId, message => refusal = message);
+        return refusal;
     }
 
     /// <summary>
@@ -2366,6 +2366,7 @@ public partial class SettingsViewModel : ObservableObject
     /// </summary>
     private void RestoreConfirmedHomeRows()
     {
+        RestoreConfirmedHomeRemovals();
         for (var i = HomeSections.Count - 1; i >= 0; i--)
             if (_homeBaseline.All(row => row.Id != HomeSections[i].Id)) HomeSections.RemoveAt(i);
         for (var i = 0; i < _homeBaseline.Count; i++)
@@ -2382,12 +2383,18 @@ public partial class SettingsViewModel : ObservableObject
             && HomeSectionWritePolicy.EqualConfig(row.Config, other.Config);
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task SaveHomeSectionsAsync(string? changedSectionId)
+    private Task SaveHomeSectionsAsync(string? changedSectionId) => QueueHomeSectionsSaveAsync(changedSectionId, null);
+
+    private async Task QueueHomeSectionsSaveAsync(string? changedSectionId, Action<string>? onRefused)
     {
         if (!CanEditHomeSections || _homeSectionsContext == null || !_settingsApi.IsCurrentContext(_homeSectionsContext.Value) || GetSectionScope() != _loadedHomeScope)
         { ErrorMessage = "Reload this layout before saving."; return; }
         _pendingHomeRows = HomeSections.Select(HomeSectionWritePolicy.Snapshot).ToList();
         _pendingHomeRemoved = new HashSet<string>(_removedSystemSectionIds);
+        // A dialog can follow a pending page edit, but nothing may replace its snapshot or join
+        // behind it, even if Cancel dismisses the popup before the server answers.
+        _pendingHomeRefusal = onRefused;
+        if (onRefused != null) CanEditHomeSections = false;
         if (changedSectionId != null) _homeTouchedIds.Add(changedSectionId);
         if (_homeWriteCompletion != null) { await _homeWriteCompletion.Task; return; }
         var completion = _homeWriteCompletion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2398,9 +2405,9 @@ public partial class SettingsViewModel : ObservableObject
         if (HomeOnNowOffered) CanEditHomeSections = false;
         ErrorMessage = null;
         string? failure = null;
-        // The server refused the last write; whether any write of this run was stored.
+        // Only a run of definite refusals can be rolled back without reading the page again.
         var refused = false;
-        var stored = false;
+        var mayHaveStored = false;
         try
         {
             // Only use a whole-page save when the server is known not to support listed_ids.
@@ -2440,12 +2447,13 @@ public partial class SettingsViewModel : ObservableObject
                     _homeBaseline = snapshot;
                     failure = null;
                     refused = false;
-                    stored = true;
+                    mayHaveStored = true;
                     if (savedScope.Scope == "home") WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.HomeLayoutChanged, string.Empty));
                 }
                 catch (Exception ex)
                 {
                     refused = HomeSectionWritePolicy.IsSaveRefusal(ex);
+                    mayHaveStored |= !refused;
                     // A refusal shows the web's reason or none; any other failure keeps its own message.
                     var detail = refused ? HomeSectionWritePolicy.SaveRefusalReason(ex) : ex.DisplayMessage();
                     failure = detail == null
@@ -2456,6 +2464,8 @@ public partial class SettingsViewModel : ObservableObject
         }
         finally
         {
+            var reportRefusal = refused ? _pendingHomeRefusal : null;
+            _pendingHomeRefusal = null;
             _pendingHomeRows = null; _homeTouchedIds.Clear();
             _lastHomeSaveFailed = failure != null;
             // Hold page edits until the write has been reconciled with the server.
@@ -2465,10 +2475,8 @@ public partial class SettingsViewModel : ObservableObject
             {
                 if (_settingsApi.IsCurrentContext(context) && GetSectionScope() == savedScope)
                 {
-                    // The row dialog is still open over the page and says why itself.
-                    var keepDialog = refused && _homeRowDialogWaiting;
-                    if (keepDialog) _homeRowRefusal = failure;
-                    if (keepDialog && !stored)
+                    if (failure != null) reportRefusal?.Invoke(failure);
+                    if (reportRefusal != null && !mayHaveStored)
                     {
                         // Editing first: the rows are built as the page can be used.
                         CanEditHomeSections = true;
@@ -2478,7 +2486,7 @@ public partial class SettingsViewModel : ObservableObject
                     {
                         await LoadHomeSectionsAsync();
                         if (failure == null) ShowStatus("Home rows saved");
-                        else if (!keepDialog) ErrorMessage = failure;
+                        else if (reportRefusal == null) ErrorMessage = failure;
                     }
                 }
             }

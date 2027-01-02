@@ -643,7 +643,7 @@ internal static partial class AccountAdvancedNativeFixture
         internal TaskCompletionSource<HttpResponseMessage>? HomeGate, OverlayGeneralGate;
         internal string OverlayQuickActionMode = "both";
         internal string HomeTitle = "Saved Home fixture";
-        internal bool HomeHidden, HomeFeatured;
+        internal bool HomeHidden, HomeFeatured, HomeServerRow;
         internal List<JsonElement> SavedHomeOverrides = [];
         // Two rows, the first the hero until a save says otherwise (official #6379).
         internal bool HeroRows;
@@ -683,7 +683,7 @@ internal static partial class AccountAdvancedNativeFixture
             if (path == "/api/v2/sections/recipes") return Task.FromResult(Reply(new { categories = new[] { new { category = "Browse", recipes = new[] { new { type = "recently_added", name = "Recently added", admin_only = false } } } } }));
             if (path == "/api/v2/profile/sections/settings" && HeroRows)
                 return Task.FromResult(Reply(new { items = new[] { HeroRow("home-fixture", "First fixture row", true, 0), HeroRow("home-second", "Second fixture row", false, 1) } }));
-            if (path == "/api/v2/profile/sections/settings") return Task.FromResult(Reply(new { items = new[] { new { id = "home-fixture", section_type = "recently_added", title = HomeTitle, hidden = HomeHidden, featured = HomeFeatured, item_limit = 20, is_custom = true, position = 0, config = new { } } } }));
+            if (path == "/api/v2/profile/sections/settings") return Task.FromResult(Reply(new { items = new[] { new { id = "home-fixture", section_type = "recently_added", title = HomeTitle, hidden = HomeHidden, featured = HomeFeatured, item_limit = 20, is_custom = !HomeServerRow, position = 0, config = new { } } } }));
             if (path == "/api/v2/profile/sections" && method == "PUT") return HomeWrite(request, ct);
             if (path == "/api/v2/profile/sections") return Task.FromResult(Reply(new { items = SavedHomeOverrides }));
             if (path == "/api/v2/devices") return Task.FromResult(Reply(new { items = new[] { Device("current", "Current workstation", "fixture", "Primary", true, 1, DateTimeOffset.UtcNow.ToString("O")), Device("dormant", "Dormant tablet", "fixture", "Primary", false, 0, "2025-01-01T00:00:00Z"), Device("customized", "Customized old TV", "fixture", "Primary", false, 1, "2025-01-01T00:00:00Z"), Device("other", "Other profile desktop", "child", "Restricted", false, 0, DateTimeOffset.UtcNow.ToString("O")) }.Concat(Enumerable.Range(1, ExtraDevices).Select(n => Device($"extra-{n}", $"Living room player {n} with a longer name", "fixture", "Primary", false, 1, DateTimeOffset.UtcNow.ToString("O")))).ToArray(), page = new { has_more = false } }));

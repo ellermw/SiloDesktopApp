@@ -22,13 +22,23 @@ public static class HomeRowDialog
         var header = new TextBlock { Text = title(), FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         sheet.Children.Add(header);
         var scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }); Grid.SetRow(scroller, 1); sheet.Children.Add(scroller);
-        // One line is held from the start, so a validation message or a refusal moves nothing.
-        var error = new TextBlock { Name = "HomeRowFormError", TextWrapping = TextWrapping.Wrap, MinHeight = 20 };
+        // Reserve the refusal viewport before submitting. Long reasons scroll without moving the editor or its buttons.
+        var error = new TextBlock { Name = "HomeRowFormError", TextWrapping = TextWrapping.Wrap };
+        var errorScroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
+        {
+            Content = error, MinHeight = submit == null ? 20 : 48, MaxHeight = 48,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
+        void ShowError(string message)
+        {
+            error.Text = message;
+            errorScroller.ChangeView(null, 0, null, true);
+        }
         var save = new Button { Content = saveLabel(), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         saveButton?.Invoke(save);
         using var locale = SiloPlayer.Services.AppLocalization.Register(sheet, () => { header.Text = title(); save.Content = saveLabel(); });
         var cancel = SiloPlayer.Helpers.CollectionText.KeyedContent(new Button { Content = "Cancel", Style = (Style)Application.Current.Resources["SecondaryButtonStyle"] }, "common.cancel");
-        var footer = new StackPanel { Spacing = 8, Children = { error, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, save } } } }; Grid.SetRow(footer, 2); sheet.Children.Add(footer);
+        var footer = new StackPanel { Spacing = 8, Children = { errorScroller, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, save } } } }; Grid.SetRow(footer, 2); sheet.Children.Add(footer);
         void Close(bool result) { popup.IsOpen = false; completion.TrySetResult(result); }
         cancel.Click += (_, _) => Close(false);
         var saving = false;
@@ -39,6 +49,7 @@ public static class HomeRowDialog
             var held = ReferenceEquals(FocusManager.GetFocusedElement(root), save);
             if (held) cancel.Focus(FocusState.Programmatic);
             save.IsEnabled = false;
+            scroller.IsEnabled = false;
             try
             {
                 var refusal = await send();
@@ -47,7 +58,8 @@ public static class HomeRowDialog
                 else if (completion.Task.IsCompleted) App.Services.GetRequiredService<SiloPlayer.Services.ToastService>().Error(refusal);
                 else
                 {
-                    error.Text = refusal;
+                    ShowError(refusal);
+                    scroller.IsEnabled = true;
                     save.IsEnabled = true;
                     if (held && ReferenceEquals(FocusManager.GetFocusedElement(root), cancel)) save.Focus(FocusState.Programmatic);
                 }
@@ -59,7 +71,7 @@ public static class HomeRowDialog
         {
             if (saving || completion.Task.IsCompleted) return;
             var message = validate();
-            if (message != null) error.Text = message;
+            if (message != null) ShowError(message);
             else if (submit == null) Close(true);
             else await SubmitAsync(submit);
         };

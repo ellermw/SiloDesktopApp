@@ -166,7 +166,8 @@ public static class HomeSectionWritePolicy
         if (api.ProblemType == "permission_denied") return Empty(api.ProblemDetail?.Trim() ?? "");
         if (api.ProblemType != "validation_failed") return null;
         var reason = api.FieldErrors.Count > 0 ? api.FieldErrors[0].Detail?.Trim() : null;
-        return string.IsNullOrEmpty(reason) ? null : Localization.ApiProblemText.Display(api, reason);
+        // The save-failed wrapper is localized; a generic field translation would hide what to fix.
+        return string.IsNullOrEmpty(reason) ? null : reason;
     }
 
     public static SettingsSectionEntry Snapshot(SettingsSectionEntry row) => new()

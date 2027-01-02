@@ -1,5 +1,6 @@
 using System.Net;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 
@@ -168,6 +169,18 @@ public sealed class HomeScopedSaveTests
         Assert.Null(HomeSectionWritePolicy.SaveRefusalReason(Problem(422, "validation_failed", errors: [new("body.overrides", "invalid", " ")])));
         Assert.Null(HomeSectionWritePolicy.SaveRefusalReason(Problem(409, "conflict", "Changed elsewhere.")));
         Assert.Null(HomeSectionWritePolicy.SaveRefusalReason(new HttpRequestException("down")));
+    }
+
+    [Fact]
+    public void TranslatedInterfaceKeepsDistinctReasonsForTheSameFieldCode()
+    {
+        using var locale = AppStrings.UseForCurrentFlow(new LocaleService().Create(AppLocaleResolution.Resolve("de", [], "en-US")));
+        Assert.Equal("de", AppStrings.Language);
+        foreach (var detail in new[] { "title is blank", "rule has no value" })
+        {
+            var error = Problem(422, "validation_failed", errors: [new("body.overrides", "invalid", detail)]);
+            Assert.Equal(detail, HomeSectionWritePolicy.SaveRefusalReason(error));
+        }
     }
 
     [Fact]
