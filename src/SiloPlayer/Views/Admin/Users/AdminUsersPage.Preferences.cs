@@ -220,10 +220,11 @@ public sealed partial class AdminUsersPage
         var eligible = PreferenceDefinitions(identity);
         var complete = _rows.GetValueOrDefault("settings")?.Complete == true;
         var subtitles = complete ? AdminUserSubtitlePreferences.Inspect(identity, eligible, Rows("settings")) : default;
-        var noteKey = entries.Any(row => row.Text("key") == AdminUserSubtitlePreferences.Language)
-            ? AdminUserSubtitlePreferences.Language : AdminUserSubtitlePreferences.Mode;
+        var stored = eligible.Where(definition => entries.Any(row => row.Text("key") == definition.Text("key"))).ToList();
+        var noteKey = stored.Select(definition => definition.Text("key")).Where(AdminUserSubtitlePreferences.Includes)
+            .OrderByDescending(key => key == AdminUserSubtitlePreferences.Language).FirstOrDefault();
         var rows = new List<Border>();
-        foreach (var definition in eligible.Where(definition => entries.Any(row => row.Text("key") == definition.Text("key"))))
+        foreach (var definition in stored)
         {
             var key = definition.Text("key");
             var row = entries.First(item => item.Text("key") == key);
@@ -259,6 +260,19 @@ public sealed partial class AdminUsersPage
         return DetailCard(title, description, null, body, footer, "UsersPreferencesLevel");
     }
 
+    private static string PreferenceValue(string key, JsonNode? value)
+    {
+        var code = value is JsonValue scalar && scalar.TryGetValue<string>(out var tag) ? tag : null;
+        if (value != null && code == null) return SettingValue(value);
+        return key switch
+        {
+            AdminUserSubtitlePreferences.Language or AdminUserSubtitlePreferences.Fallback => !string.IsNullOrEmpty(code)
+                ? AdminUsersSubtitleLanguagePicker.LanguageName(code) : AppStrings.Get("settingsManifest." + key + ".unsetLabel"),
+            AdminUserSubtitlePreferences.Mode => AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + code, fallback: SettingValue(value)),
+            _ => SettingValue(value),
+        };
+    }
+
     private Border SettingRow(AdminUserSettingIdentity identity, JsonObject definition, JsonObject row, bool unused, bool needsLanguage)
     {
         var key = definition.Text("key");
@@ -268,19 +282,8 @@ public sealed partial class AdminUsersPage
         var copy = new StackPanel { Spacing = 2 };
         var name = Medium(label, 14); name.IsTextSelectionEnabled = true; copy.Children.Add(name);
         if (PreferenceDescription(definition) is { Length: > 0 } description) copy.Children.Add(Text(description, 12, true));
-        string Display(JsonNode? value)
-        {
-            var code = value is JsonValue scalar && scalar.TryGetValue<string>(out var tag) ? tag : null;
-            return key switch
-            {
-                AdminUserSubtitlePreferences.Language or AdminUserSubtitlePreferences.Fallback => !string.IsNullOrEmpty(code)
-                    ? AdminUsersSubtitleLanguagePicker.LanguageName(code) : AppStrings.Get("settingsManifest." + key + ".unsetLabel"),
-                AdminUserSubtitlePreferences.Mode => AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + code, fallback: SettingValue(value)),
-                _ => SettingValue(value),
-            };
-        }
         var inherited = AdminUserSubtitlePreferences.Includes(key)
-            ? AdminUserSubtitlePreferences.Replaces(definition, identity, Rows("settings"), LevelProfile(identity), Display)
+            ? AdminUserSubtitlePreferences.Replaces(definition, identity, Rows("settings"), LevelProfile(identity), value => PreferenceValue(key, value))
             : T("admin.native.users.prefs.afterReset", ("value", AdminUserPreferences.Inherited(definition, identity, Rows("settings"))));
         copy.Children.Add(Text(inherited, 12, true));
         if (needsLanguage)
@@ -291,7 +294,7 @@ public sealed partial class AdminUsersPage
         }
         grid.Children.Add(copy);
         var side = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var display = Display(row["value"]);
+        var display = PreferenceValue(key, row["value"]);
         var value = Mono(display, 12); value.MaxWidth = 224; value.TextTrimming = TextTrimming.CharacterEllipsis; value.TextWrapping = TextWrapping.NoWrap; value.VerticalAlignment = VerticalAlignment.Center;
         if (unused) value.Opacity = 0.6;
         ToolTipService.SetToolTip(value, display);
@@ -442,8 +445,11 @@ public sealed partial class AdminUsersPage
         RequireGeneration(generation);
         if (!_workspace.IsCurrent(generation) || XamlRoot == null) return;
         var key = definition.Text("key");
-        var rows = Rows("settings");
-        var initial = row != null ? row["value"] : AdminUserSubtitlePreferences.Includes(key)
+        // Device notifications may have replaced the live collection with just its first page during review.
+        var rows = baselines.SelectMany(page => page.Body.Items()).OfType<JsonObject>().ToArray();
+        var reviewed = rows.SingleOrDefault(item => item.Text("key") == key && AdminUserSettingIdentity.FromRow(item) == identity);
+        if (!JsonNode.DeepEquals(row, reviewed)) throw new AdminUsersReviewRequiredException();
+        var initial = reviewed != null ? reviewed["value"] : AdminUserSubtitlePreferences.Includes(key)
             ? AdminUserSubtitlePreferences.InheritedValue(definition, identity, rows) : definition["default_value"];
         var label = PreferenceLabel(definition);
         var schema = definition["value_schema"];
@@ -454,11 +460,14 @@ public sealed partial class AdminUsersPage
             allowNone: schema.Flag("nullable")) : null;
         var form = picker == null ? new AdminUsersSettingForm(definition, initial?.DeepClone()) : null;
         AdminUsersSubtitleLanguagePicker? prompt = null;
-        if (key == AdminUserSubtitlePreferences.Mode && AdminUsersRules.Feature(review.Capabilities, "settings_batch"))
+        var needsLanguage = false;
+        if (key == AdminUserSubtitlePreferences.Mode)
         {
             var definitions = PreferenceDefinitions(identity);
-            if (definitions.Any(item => item.Text("key") == AdminUserSubtitlePreferences.Language) &&
-                AdminUserSubtitlePreferences.Inspect(identity, definitions, rows).PromptForAlways)
+            var usage = AdminUserSubtitlePreferences.Inspect(identity, definitions, rows);
+            needsLanguage = !usage.HasLanguage;
+            if (usage.PromptForAlways && AdminUsersRules.Feature(review.Capabilities, "settings_batch") &&
+                definitions.Any(item => item.Text("key") == AdminUserSubtitlePreferences.Language))
             {
                 if (FormBlocked(AdminUsersOperation.ChooseAlwaysOn)) return;
                 prompt = new(AdminUserSubtitlePreferences.Language, AppStrings.Get("settings.subtitles.chooseLanguageTitle"), null, allowNone: false);
@@ -478,7 +487,8 @@ public sealed partial class AdminUsersPage
             Title = label, Body = content, Review = review, MaxWidth = 512, AutomationId = "SettingForm",
             Primary = form?.RawJson == true ? T("web.admin.users.detail.preferences.json.save") : AppStrings.Get("common.save", fallback: "Save"), Saving = T("web.admin.users.detail.access.card.saving"),
             FailureText = T("admin.native.users.confirmFailed"),
-            CanSave = () => RequiresLanguage() ? prompt!.TryRead(out _) : picker?.TryRead(out _) ?? true,
+            Footnote = () => RequiresLanguage() && prompt == null ? T("admin.native.users.prefs.languageFirst") : "",
+            CanSave = () => RequiresLanguage() ? prompt?.TryRead(out _) == true : picker?.TryRead(out _) ?? true,
             OnChanged = callback =>
             {
                 if (picker != null) picker.Changed += callback;
@@ -492,7 +502,7 @@ public sealed partial class AdminUsersPage
             Build = _ =>
             {
                 if (RequiresLanguage())
-                    return prompt!.TryRead(out var chosen) ? new(AdminUsersOperation.ChooseAlwaysOn,
+                    return prompt != null && prompt.TryRead(out var chosen) ? new(AdminUsersOperation.ChooseAlwaysOn,
                         new JsonObject { ["language"] = chosen }, Identity: identity, Readbacks: baselines) : null;
 
                 (bool Ok, JsonNode? Value) read = picker == null ? form!.Read() :
@@ -504,7 +514,7 @@ public sealed partial class AdminUsersPage
         var result = await FormDialogAsync(spec, generation);
         if (result != null) { RequireGeneration(generation); await LoadAsync(_location); }
 
-        bool RequiresLanguage() => prompt != null && form?.SelectedChoice == "always";
+        bool RequiresLanguage() => needsLanguage && form?.SelectedChoice == "always";
     }
     private async Task ResetSettingAsync(AdminUserSettingIdentity identity, JsonObject row)
     {
@@ -516,8 +526,28 @@ public sealed partial class AdminUsersPage
         var definition = (Document("manifest")?["definitions"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(item => item.Text("key") == row.Text("key"));
         var setting = definition == null ? row.Text("key") : PreferenceLabel(definition);
         var place = identity.Scope == "account" ? T("admin.native.users.prefs.placeAccount") : T("admin.native.users.prefs.placeLevel", ("level", LevelName(identity)), ("profile", LevelProfile(identity)));
-        await ConfirmAsync(new(T("web.admin.users.detail.preferences.removal.titleDefault"), T("web.admin.users.detail.preferences.removal.toDefault", ("setting", setting), ("place", place)),
-            T("web.admin.users.detail.preferences.removal.confirmDefault")), new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: row.Text("key"), Readbacks: baselines), expectedGeneration: generation);
+        const string removal = "web.admin.users.detail.preferences.removal.";
+        var key = row.Text("key");
+        ConfirmText confirmation;
+        if (definition != null && AdminUserSubtitlePreferences.Includes(key))
+        {
+            var profile = LevelProfile(identity);
+            var destination = AdminUserSubtitlePreferences.ResolveInheritance(definition, identity,
+                baselines.SelectMany(page => page.Body.Items()).OfType<JsonObject>());
+            var value = PreferenceValue(key, destination.Value);
+            if (destination.VariesBy != null)
+                confirmation = new(T("web.admin.users.detail.preferences.row.removeAria", ("setting", setting)) + " " + place + "?",
+                    T("admin.native.users.prefs.afterReset", ("value", destination.Describe(profile, value, preview: false))),
+                    AppStrings.Get("common.remove", fallback: "Remove"));
+            else if (destination.FromProfile)
+                confirmation = new(T(removal + "titleProfile", ("profile", profile), ("place", place)),
+                    T(removal + "toProfileWithValue", ("setting", setting), ("profile", profile), ("value", value), ("place", place)),
+                    T(removal + "confirmProfile", ("profile", profile)));
+            else confirmation = new(T(removal + "titleDefault"), T(removal + "toDefaultWithValue", ("setting", setting), ("value", value), ("place", place)),
+                T(removal + "confirmDefault"));
+        }
+        else confirmation = new(T(removal + "titleDefault"), T(removal + "toDefault", ("setting", setting), ("place", place)), T(removal + "confirmDefault"));
+        await ConfirmAsync(confirmation, new(AdminUsersOperation.ResetSetting, Identity: identity, SettingKey: key, Readbacks: baselines), expectedGeneration: generation);
     }
     private void RemoveResetPreference(AdminUserSettingIdentity identity, string key)
     {

@@ -36,6 +36,12 @@ public sealed class AdminUserSubtitlePreferencesTests
     [Theory]
     [InlineData("auto", null, true, false, true, true)]
     [InlineData("always", "", true, false, true, true)]
+    [InlineData("always", "und", true, false, true, true)]
+    [InlineData("auto", "UnD", true, false, true, true)]
+    [InlineData("auto", "unknown", true, false, true, true)]
+    [InlineData("auto", "original", true, false, true, true)]
+    [InlineData("auto", "x-silo-original", true, false, true, true)]
+    [InlineData("always", "yue-Hant", false, false, false, false)]
     [InlineData("off", "en", false, true, true, false)]
     [InlineData("auto", "pt-BR", false, false, false, false)]
     public void ProfileUsesExactStoredModeAndLanguage(string mode, string? language,
@@ -45,6 +51,47 @@ public sealed class AdminUserSubtitlePreferencesTests
         var usage = Inspect(profile, [Definition(Mode, "auto"), Definition(Language)],
             [Stored(profile, Mode, mode), Stored(profile, Language, language)]);
         Assert.Equal(new Usage(note, preferredUnused, fallbackUnused, prompt), usage);
+    }
+
+    [Fact]
+    public void MalformedOrMissingValuesAreNotExplicitNone()
+    {
+        var profile = new AdminUserSettingIdentity("profile", "p2");
+        var device = new AdminUserSettingIdentity("profile_device", "p2", DeviceId: "tv-1");
+        var mode = Definition(Mode, "auto");
+        var language = Definition(Language);
+        var stored = Stored(profile, Language, null);
+        Assert.True(Inspect(device, [mode, language], [stored]).PromptForAlways);
+        stored["value"] = false;
+        var unknown = new Usage(false, false, false, false, LanguageUnknown: true);
+        Assert.Equal(unknown, Inspect(device, [mode, language], [stored]));
+        Assert.Equal(unknown, Inspect(profile, [mode, language], [stored]));
+        stored.Remove("value");
+        Assert.Equal(unknown, Inspect(device, [mode, language], [stored]));
+        language["default_value"] = 17;
+        Assert.Equal(unknown, Inspect(device, [mode, language], []));
+        language.Remove("default_value");
+        Assert.Equal(unknown, Inspect(device, [mode, language], []));
+
+        var badMode = Stored(profile, Mode, null);
+        badMode["value"] = false;
+        Assert.False(Inspect(device, [mode, Definition(Language)], [badMode]).LacksLanguage);
+        mode["default_value"] = new JsonObject();
+        Assert.False(Inspect(device, [mode, Definition(Language)], []).LacksLanguage);
+    }
+
+    [Fact]
+    public void LibraryResetDescribesDeviceVariationAndTheUnderlyingProfileOrDefault()
+    {
+        var profile = new AdminUserSettingIdentity("profile", "p2");
+        var library = new AdminUserSettingIdentity("profile_library", "p2", LibraryId: "17");
+        var device = new AdminUserSettingIdentity("profile_device", "p2", DeviceId: "tv-1");
+        var deviceRow = Stored(device, Language, "en");
+        var destination = ResolveInheritance(Definition(Language), library, [deviceRow, Stored(profile, Language, "fr")]);
+        Assert.Equal("fr", destination.Value!.GetValue<string>());
+        Assert.Equal("Primary: French or per device", destination.Describe("Primary", "French", preview: false));
+        destination = ResolveInheritance(Definition(Language), library, [deviceRow]);
+        Assert.Equal("App default: None or per device", destination.Describe("Primary", "None", preview: false));
     }
 
     [Fact]

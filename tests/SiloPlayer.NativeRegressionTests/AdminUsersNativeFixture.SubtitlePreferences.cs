@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -15,19 +16,24 @@ internal static partial class AdminUsersNativeFixture
     internal sealed partial class Server
     {
         internal bool SubtitlePreferences;
+        internal bool SubtitleBatch = true, PagedSubtitles, LibraryLanguage;
+        internal TaskCompletionSource? HoldSubtitleReview;
         internal readonly ConcurrentQueue<JsonObject> SubtitleWrites = new();
         private readonly JsonObject _subtitleValues = new()
         {
             [Fallback] = "es", [Forced] = true, [Language] = null, [Mode] = "auto",
         };
 
+        internal void RestoreSubtitleFallback() => _subtitleValues[Fallback] = "es";
+
         private async Task<HttpResponseMessage?> SubtitlePreferencesReplyAsync(HttpRequestMessage request, string path, CancellationToken token)
         {
             const string settingsPath = "/api/v2/admin/users/2/settings/values";
             if (path == "/api/v2/admin/users/capabilities")
             {
+                if (HoldSubtitleReview is { } hold) await hold.Task.WaitAsync(token);
                 var caps = JsonNode.Parse(Capabilities)!.AsObject();
-                caps["settings_batch"] = true;
+                caps["settings_batch"] = SubtitleBatch;
                 return Json(caps.ToJsonString());
             }
             if (path == "/api/v2/settings/contract/capabilities")
@@ -41,15 +47,22 @@ internal static partial class AdminUsersNativeFixture
                     {"definitions":[
                       {"key":"playback.show_forced_subtitles","persistence":"remote","introduced_in":1,"allowed_scopes":["profile"],"value_schema":{"type":"boolean"},"resolution_order":["profile","default"],"default_value":true},
                       {"key":"playback.subtitle_fallback_language","persistence":"remote","introduced_in":40,"allowed_scopes":["profile"],"value_schema":{"type":"language_tag","nullable":true},"resolution_order":["profile","default"],"default_value":null},
-                      {"key":"playback.subtitle_language","persistence":"remote","introduced_in":1,"allowed_scopes":["profile"],"value_schema":{"type":"language_tag","nullable":true},"resolution_order":["profile","default"],"default_value":null},
+                      {"key":"playback.subtitle_language","persistence":"remote","introduced_in":1,"allowed_scopes":["profile","profile_library"],"value_schema":{"type":"language_tag","nullable":true},"resolution_order":["profile_library","profile","default"],"default_value":null},
                       {"key":"playback.subtitle_mode","persistence":"remote","introduced_in":1,"allowed_scopes":["profile"],"value_schema":{"type":"enum","values":[{"value":"auto"},{"value":"always"},{"value":"off"}]},"resolution_order":["profile","default"],"default_value":"auto"}
                     ]}
                     """);
             if (path == settingsPath)
-                return Items(string.Join(",", _subtitleValues.Select(entry => new JsonObject
+            {
+                var second = request.RequestUri!.Query.Contains("cursor=c2", StringComparison.Ordinal);
+                var rows = _subtitleValues.Where(entry => !PagedSubtitles || (entry.Key == Language) == second).Select(entry => new JsonObject
                 {
                     ["key"] = entry.Key, ["scope"] = "profile", ["profile_id"] = "p2", ["value"] = entry.Value?.DeepClone(),
-                }.ToJsonString())));
+                }.ToJsonString()).ToList();
+                if (LibraryLanguage) rows.Add("""{"key":"playback.subtitle_language","scope":"profile_library","profile_id":"p2","library_id":"17","value":"en"}""");
+                var items = string.Join(",", rows);
+                return PagedSubtitles && !second
+                    ? Json("{\"items\":[" + items + "],\"page\":{\"has_more\":true,\"next_cursor\":\"c2\"}}") : Items(items);
+            }
             if (path == settingsPath + "/batch" && request.Method == HttpMethod.Put)
             {
                 var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject();
@@ -66,9 +79,12 @@ internal static partial class AdminUsersNativeFixture
                 SubtitleWrites.Enqueue(body);
                 return Json(body.ToJsonString());
             }
-            if (path == settingsPath + "/" + Fallback && request.Method == HttpMethod.Delete)
+            if (request.Method == HttpMethod.Delete && path.StartsWith(settingsPath + "/", StringComparison.Ordinal))
             {
-                _subtitleValues.Remove(Fallback);
+                var key = path[(settingsPath.Length + 1)..];
+                if (key == Language && request.RequestUri!.Query.Contains("scope=profile_library", StringComparison.Ordinal))
+                    LibraryLanguage = false;
+                else if (!_subtitleValues.Remove(key)) return new(HttpStatusCode.NotFound);
                 return new(HttpStatusCode.NoContent);
             }
             return null;
@@ -91,8 +107,9 @@ internal static partial class AdminUsersNativeFixture
         Check(rowIds.SequenceEqual(new[] { Mode, Language, Fallback, Forced }.Select(key => "UserPreference_" + key)),
             "Preferences puts behavior, preferred language, fallback and forced subtitles in WebUI order");
         var note = AppStrings.Get("settings.subtitles.chooseLanguageNote");
-        var removeFallback = AdminUsersText.T("web.admin.users.detail.preferences.row.removeAria",
-            ("setting", AppStrings.Get("settingsManifest." + Fallback + ".label")));
+        string RemoveLabel(string key) => AdminUsersText.T("web.admin.users.detail.preferences.row.removeAria",
+            ("setting", AppStrings.Get("settingsManifest." + key + ".label")));
+        var removeFallback = RemoveLabel(Fallback);
         bool HasNote() => Descendants(users).OfType<TextBlock>().Any(text => text.Text == note);
         Check(HasNote() && Edit(Fallback)?.IsEnabled == false &&
             FindButton(users, removeFallback)?.IsEnabled == true,
@@ -111,12 +128,31 @@ internal static partial class AdminUsersNativeFixture
             var modes = ControlWithId<ComboBox>(dialog, "SettingValue");
             modes.SelectedItem = modes.Items.OfType<ComboBoxItem>().Single(item => (item.Tag as JsonNode)?.GetValue<string>() == mode);
         }
+        server.SubtitleBatch = false;
         var editor = await OpenEdit(Mode);
+        SelectMode(editor, "always");
+        await SettledAsync(() => Texts(editor).Contains(AdminUsersText.T("admin.native.users.prefs.languageFirst")));
+        Check(!editor.IsPrimaryButtonEnabled, "Without batching, explicit None blocks saving Always on and explains how to set a language first");
+        SelectMode(editor, "auto");
+        await SettledAsync(() => editor.IsPrimaryButtonEnabled);
+        Check(editor.IsPrimaryButtonEnabled, "Switching away from Always on remains available without batching");
+        await CloseDialogAsync(users, "Mode without batching");
+        server.SubtitleBatch = true;
+
+        editor = await OpenEdit(Mode);
         SelectMode(editor, "always");
         await SettledAsync(() => editor.IsLoaded && Texts(editor).Contains(AppStrings.Get("settings.subtitles.chooseLanguageTitle")));
         await CaptureAsync(editor, "admin-user-subtitle-prompt.png");
         Check(Texts(editor).Contains(AppStrings.Get("settings.subtitles.chooseLanguageTitle")) && !editor.IsPrimaryButtonEnabled,
             "Always on prompts for a language and cannot save an empty choice");
+        var required = ControlWithId<ComboBox>(editor, "ChooseSubtitleLanguage");
+        required.SelectedItem = required.Items.OfType<ComboBoxItem>().Single(item => (string)item.Content == AppStrings.Get("web.settings.languageSelect.otherChoice"));
+        var customCode = ControlWithId<TextBox>(editor, "SubtitleLanguageCode");
+        customCode.Text = "yue-Hant";
+        await SettledAsync(() => editor.IsPrimaryButtonEnabled);
+        customCode.Text = "UnD";
+        await SettledAsync(() => !editor.IsPrimaryButtonEnabled);
+        Check(!editor.IsPrimaryButtonEnabled, "An undetermined language cannot satisfy the required picker");
         await InvokeAsync(DialogButton(window, "CloseButton"));
         await SettledAsync(() => Field(users, "_dialog") == null && !(bool)Field(users, "_actionBusy")!);
         Check(server.SubtitleWrites.IsEmpty && HasNote(), "Cancel leaves the stored mode and language unchanged");
@@ -131,6 +167,47 @@ internal static partial class AdminUsersNativeFixture
         Check(!HasNote() && entries.Select(entry => (entry.Text("key"), entry.Text("value"))).SequenceEqual([(Language, "pt-BR"), (Mode, "always")]) &&
             entries.All(entry => entry.Text("scope") == "profile" && entry.Text("profile_id") == "p2") &&
             server.SubtitleWrites.IsEmpty, "One batch saves the language and Always on at the reviewed profile and enables fallback");
+
+        server.PagedSubtitles = true;
+        await CallAsync(users, "LoadAsync", shell.CurrentRequest);
+        await InvokeAsync(FindButton(users, AdminUsersText.T("admin.native.users.prefs.loadMore")));
+        await SettledAsync(() => Ready(users) && Edit(Language) != null && !(bool)Field(users, "_actionBusy")!);
+        var reviewCount = server.Requests.Count(call => call == "GET /api/v2/admin/users/capabilities");
+        var hold = server.HoldSubtitleReview = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await InvokeAsync(Edit(Mode));
+            await SettledAsync(() => server.Requests.Count(call => call == "GET /api/v2/admin/users/capabilities") > reviewCount);
+            var refresh = typeof(AdminUsersPage).GetMethod("RefreshDeviceCountsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            await (Task)refresh.Invoke(users, [CancellationToken.None])!;
+            Check(Edit(Language) == null, "Device refresh replaced the live collection with page one during review");
+        }
+        finally { server.HoldSubtitleReview = null; hold.TrySetResult(); }
+        await SettledAsync(() => Field(users, "_dialog") is ContentDialog { IsLoaded: true });
+        editor = (ContentDialog)Field(users, "_dialog")!;
+        SelectMode(editor, "always");
+        Check(editor.IsPrimaryButtonEnabled && !Texts(editor).Contains(AppStrings.Get("settings.subtitles.chooseLanguageTitle")),
+            "The verified second page still supplies the language despite a concurrent device refresh");
+        await CloseDialogAsync(users, "Mode with a reviewed second page");
+        server.PagedSubtitles = false;
+
+        server.LibraryLanguage = true;
+        await CallAsync(users, "LoadAsync", new AdminRouteRequest(AdminRoute.Users, new Dictionary<string, string>
+            { ["tab"] = "preferences", ["level"] = "library.p2.17" }) { Segments = ["2"] });
+        await InvokeAsync(FindButton(users, RemoveLabel(Language)));
+        await SettledAsync(() => Field(users, "_dialog") is ContentDialog { IsLoaded: true });
+        var reset = (ContentDialog)Field(users, "_dialog")!;
+        Check(reset.PrimaryButtonText == "Use Primary's" && Texts(reset).Any(text => text.Contains(AdminLibrarySettingsRules.SavedLanguageName("pt-BR"))),
+            "Removing the library override confirms the named profile language rather than the app default");
+        await InvokeAsync(DialogButton(window, "PrimaryButton"));
+        await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null && Edit(Language) == null);
+        await InvokeAsync(FindButton(users, AdminUsersText.T("admin.native.users.prefs.addSelected")));
+        await SettledAsync(() => Field(users, "_dialog") is ContentDialog { IsLoaded: true });
+        editor = (ContentDialog)Field(users, "_dialog")!;
+        Check(ControlWithId<ComboBox>(editor, "SettingValue").SelectedItem is ComboBoxItem { Tag: "pt-BR" },
+            "Adding the removed library preference starts at its inherited profile value");
+        await CloseDialogAsync(users, "Inherited library preference");
+        await CallAsync(users, "LoadAsync", shell.CurrentRequest);
 
         editor = await OpenEdit(Fallback);
         var fallback = ControlWithId<ComboBox>(editor, "SettingValue");
@@ -161,5 +238,17 @@ internal static partial class AdminUsersNativeFixture
         await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null && Edit(Fallback) == null);
         Check(server.Requests.Count(call => call == "DELETE /api/v2/admin/users/2/settings/values/" + Fallback + "?scope=profile&profile_id=p2") == 1,
             "Remove returns to inheritance by deleting the exact fallback row");
+
+        server.RestoreSubtitleFallback();
+        await CallAsync(users, "LoadAsync", shell.CurrentRequest);
+        foreach (var key in new[] { Forced, Language, Mode })
+        {
+            await InvokeAsync(FindButton(users, RemoveLabel(key)));
+            await SettledAsync(() => Field(users, "_dialog") is ContentDialog { IsLoaded: true });
+            await InvokeAsync(DialogButton(window, "PrimaryButton"));
+            await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null && Edit(key) == null);
+        }
+        Check(HasNote() && Edit(Fallback)?.IsEnabled == false && FindButton(users, removeFallback)?.IsEnabled == true,
+            "After removing the other overrides, the fallback-only row still explains why it is disabled");
     }
 }

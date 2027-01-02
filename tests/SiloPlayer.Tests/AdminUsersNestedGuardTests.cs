@@ -60,6 +60,8 @@ public sealed class AdminUsersNestedGuardTests
     [InlineData(false, true, "pt-BR", false, false)]
     [InlineData(true, false, "pt-BR", false, false)]
     [InlineData(true, true, "invalid code", false, false)]
+    [InlineData(true, true, "und", false, false)]
+    [InlineData(true, true, "UnD", false, false)]
     [InlineData(true, true, "pt-BR", true, false)]
     public async Task AlwaysOnUsesOneGuardedBatchForTheExactProfileLevel(
         bool supportsBatch, bool hasLanguage, string language, bool stale, bool saves)
@@ -95,6 +97,24 @@ public sealed class AdminUsersNestedGuardTests
             ]}
             """);
         Assert.True(JsonNode.DeepEquals(expected, actual));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("UND", false)]
+    [InlineData("yue-Hant", true)]
+    public async Task SingleAlwaysOnRequiresAReviewedConcreteLanguage(string? language, bool saves)
+    {
+        using var fixture = new Fixture();
+        var definitions = fixture.Reads["/api/v2/settings/contract"]["definitions"]!.AsArray();
+        definitions.Add(JsonNode.Parse("""{"key":"playback.subtitle_mode","introduced_in":1,"persistence":"remote","allowed_scopes":["profile"],"value_schema":{"type":"enum","values":[{"value":"auto"},{"value":"always"}]}}"""));
+        var row = new JsonObject { ["key"] = AdminUserSubtitlePreferences.Language, ["scope"] = "profile", ["profile_id"] = "p2", ["value"] = language };
+        var readback = fixture.Snapshot(SettingValues, "{\"items\":[" + row.ToJsonString() + "],\"page\":{\"has_more\":false}}");
+        var write = new AdminUsersWrite(AdminUsersOperation.SetSetting, new JsonObject { ["value"] = "always" },
+            Identity: new("profile", "p2"), SettingKey: AdminUserSubtitlePreferences.Mode, Readbacks: [readback]);
+        if (saves) await fixture.Send(write);
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Send(write));
+        Assert.Equal(saves ? 1 : 0, fixture.Writes);
     }
 
     [Theory]

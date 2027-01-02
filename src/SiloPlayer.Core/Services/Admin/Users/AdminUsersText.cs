@@ -98,6 +98,7 @@ public static class AdminUsersText
         ["admin.native.users.prefs.viewStored"] = "View stored JSON",
         ["admin.native.users.prefs.edit"] = "Edit",
         ["admin.native.users.prefs.afterReset"] = "After reset: {value}",
+        ["admin.native.users.prefs.languageFirst"] = "Save a preferred subtitle language before choosing Always on. If subtitles are off, switch to Auto first.",
         ["admin.native.users.prefs.stored"] = "Empty value (stored)",
         ["admin.native.users.prefs.partial"] = "Partial settings: inherited labels may omit unloaded overrides. Add, edit and reset stay blocked until a complete bounded baseline is loaded.",
         ["admin.native.users.prefs.loadMore"] = "Load next settings page",

@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Core.Services.Admin.Users;
 using static SiloPlayer.Views.Admin.AdminUsersFormKit;
 using static SiloPlayer.Views.Admin.AdminUsersUi;
 
@@ -57,7 +58,7 @@ internal sealed class AdminUsersSubtitleLanguagePicker
         _code.TextChanged += (_, _) =>
         {
             var value = _code.Text.Trim();
-            Say(invalid, value.Length > 0 && !MediaLanguageCatalog.IsLanguageTag(value)
+            Say(invalid, value.Length > 0 && !AdminUserSubtitlePreferences.IsConcreteLanguage(value)
                 ? AppStrings.Get("web.settings.languageSelect.invalid") : null);
             Changed?.Invoke();
         };
@@ -68,12 +69,10 @@ internal sealed class AdminUsersSubtitleLanguagePicker
     {
         language = null;
         if (_choice.SelectedItem is not ComboBoxItem { Tag: string selected }) return false;
-        if (selected == Other)
-        {
-            selected = _code.Text.Trim();
-            if (!MediaLanguageCatalog.IsLanguageTag(selected)) return false;
-        }
-        language = selected.Length == 0 ? null : selected;
+        if (selected.Length == 0) return true; // The explicit None option in nullable editors.
+        if (selected == Other) selected = _code.Text.Trim();
+        if (!AdminUserSubtitlePreferences.IsConcreteLanguage(selected)) return false;
+        language = selected;
         return true;
     }
 

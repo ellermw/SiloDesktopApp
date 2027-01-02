@@ -164,7 +164,7 @@ public sealed partial class AdminUsersApi
                 if (operation == AdminUsersOperation.ChooseAlwaysOn)
                 {
                     Require(AdminUsersRules.Feature(fresh.Capabilities, "settings_batch"));
-                    Require(body is { Count: 1 } && MediaLanguageCatalog.IsLanguageTag(body.Text("language")));
+                    Require(body is { Count: 1 } && AdminUserSubtitlePreferences.IsConcreteLanguage(body.Text("language")));
                     ValidateSetting(AdminUserSubtitlePreferences.Language, body!["language"]);
                     ValidateSetting(AdminUserSubtitlePreferences.Mode, JsonValue.Create("always"));
                 }
@@ -172,6 +172,13 @@ public sealed partial class AdminUsersApi
                 {
                     Require(body is { Count: 1 } && body.ContainsKey("value"));
                     ValidateSetting(write.SettingKey!, body!["value"]);
+                    if (write.SettingKey == AdminUserSubtitlePreferences.Mode && body.Text("value") == "always")
+                    {
+                        var eligible = definitions.Where(row => AdminUserPreferences.Supports(row, identity) &&
+                            row.Count("introduced_in") <= capabilities.Count("manifest_revision")).ToArray();
+                        Require(AdminUserSubtitlePreferences.Inspect(identity, eligible,
+                            baseline.SelectMany(page => page.Body.Items()).OfType<JsonObject>()).HasLanguage);
+                    }
                 }
 
                 void ValidateSetting(string key, JsonNode? value)

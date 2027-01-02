@@ -76,7 +76,7 @@ public static class SubtitleAutoSelect
         return index;
     }
 
-    private static string? NormalizeConcreteLanguage(string? value)
+    internal static string? NormalizeConcreteLanguage(string? value)
     {
         var n = Normalize(value);
         if (string.IsNullOrEmpty(n) || n is OriginalLanguageSentinel or "x-silo-original" or "und" or "unknown") return null;
