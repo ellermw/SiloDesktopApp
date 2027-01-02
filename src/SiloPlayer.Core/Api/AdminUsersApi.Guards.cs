@@ -145,7 +145,7 @@ public sealed partial class AdminUsersApi
             if (operation == AdminUsersOperation.RevokeSession) Require(sessions.SelectMany(row => row.Body.Items()).Any(row => row.Text("id") == write.ResourceId));
             else RequireCompleteChain(root + "/login-sessions", sessions);
         }
-        if (operation is AdminUsersOperation.SetSetting or AdminUsersOperation.ResetSetting)
+        if (operation is AdminUsersOperation.SetSetting or AdminUsersOperation.ResetSetting or AdminUsersOperation.ChooseAlwaysOn)
         {
             var identity = write.Identity ?? throw new ArgumentException("Missing exact preference identity.");
             identity.Validate();
@@ -157,13 +157,30 @@ public sealed partial class AdminUsersApi
             if (identity.ProfileId != null) Require((await Read(root + "/profiles/" + Segment(identity.ProfileId))).Text("id") == identity.ProfileId);
             var baseline = Baseline(root + "/settings/values");
             RequireCompleteChain(root + "/settings/values", baseline);
-            if (operation == AdminUsersOperation.SetSetting)
+            if (operation != AdminUsersOperation.ResetSetting)
             {
                 var manifest = await Read("/api/v2/settings/contract");
-                var definition = (manifest["definitions"] as JsonArray ?? []).OfType<JsonObject>().SingleOrDefault(row => row.Text("key") == write.SettingKey);
-                Require(definition != null && AdminUserPreferences.Supports(definition, identity) && definition.Count("introduced_in") <= capabilities.Count("manifest_revision"));
-                Require(body is { Count: 1 } && body.ContainsKey("value"));
-                AdminUsersContract.ValidateValue(write.SettingKey!, AdminUserPreferences.ValueDefinition(definition!), body!["value"]);
+                var definitions = (manifest["definitions"] as JsonArray ?? []).OfType<JsonObject>();
+                if (operation == AdminUsersOperation.ChooseAlwaysOn)
+                {
+                    Require(AdminUsersRules.Feature(fresh.Capabilities, "settings_batch"));
+                    Require(body is { Count: 1 } && MediaLanguageCatalog.IsLanguageTag(body.Text("language")));
+                    ValidateSetting(AdminUserSubtitlePreferences.Language, body!["language"]);
+                    ValidateSetting(AdminUserSubtitlePreferences.Mode, JsonValue.Create("always"));
+                }
+                else
+                {
+                    Require(body is { Count: 1 } && body.ContainsKey("value"));
+                    ValidateSetting(write.SettingKey!, body!["value"]);
+                }
+
+                void ValidateSetting(string key, JsonNode? value)
+                {
+                    var definition = definitions.SingleOrDefault(row => row.Text("key") == key);
+                    Require(definition != null && AdminUserPreferences.Supports(definition, identity) &&
+                        definition.Count("introduced_in") <= capabilities.Count("manifest_revision"));
+                    AdminUsersContract.ValidateValue(key, AdminUserPreferences.ValueDefinition(definition!), value);
+                }
             }
             else Require(baseline.SelectMany(row => row.Body.Items()).OfType<JsonObject>().Any(row => row.Text("key") == write.SettingKey && AdminUserSettingIdentity.FromRow(row) == identity));
         }

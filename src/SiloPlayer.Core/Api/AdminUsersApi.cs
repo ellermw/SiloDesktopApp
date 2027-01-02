@@ -31,7 +31,7 @@ public enum AdminUsersOperation
     Quota, SetSetting, ResetSetting, SaveSections, ResetSections, CreateInvitation, ResendInvitation,
     RevokeInvitation, CreateCode, UpdateCode, TopUpCode, DeleteCode, SetGroupManagement,
     CreateSignInLink, RemoveAppDevice, RemovePersonKey, DenyAppDevice, WithdrawDeviceApproval,
-    ClearProfileSetOverride, ClearHiddenProfile, DismissSettledProfileEdit
+    ClearProfileSetOverride, ClearHiddenProfile, DismissSettledProfileEdit, ChooseAlwaysOn
 }
 public sealed record AdminUsersWrite(AdminUsersOperation Operation, JsonObject? Body = null, string? ResourceId = null,
     AdminUserSettingIdentity? Identity = null, string? SettingKey = null, IReadOnlyList<AdminUsersReadback>? Readbacks = null);
@@ -373,6 +373,25 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
                 Require(manage); write.Identity!.Validate(); path += "/settings/values/" + Segment(write.SettingKey!) + write.Identity.Query();
                 method = operation == AdminUsersOperation.SetSetting ? HttpMethod.Put : HttpMethod.Delete;
                 Require(write.Readbacks?.Any(readback => readback.Path == root + "/settings/values?limit=200") == true); break;
+            case AdminUsersOperation.ChooseAlwaysOn:
+                Require(manage);
+                var language = body.Text("language");
+                JsonObject SubtitleEntry(string key, string value)
+                {
+                    var entry = write.Identity!.ToRow();
+                    foreach (var field in entry.Where(field => field.Value == null).ToArray()) entry.Remove(field.Key);
+                    entry["key"] = key;
+                    entry["value"] = value;
+                    return entry;
+                }
+                body = new JsonObject
+                {
+                    ["entries"] = new JsonArray(SubtitleEntry(AdminUserSubtitlePreferences.Language, language),
+                        SubtitleEntry(AdminUserSubtitlePreferences.Mode, "always")),
+                };
+                method = HttpMethod.Put;
+                path += "/settings/values/batch";
+                break;
             case AdminUsersOperation.SaveSections:
             case AdminUsersOperation.ResetSections:
                 Require(manage); Feature("profile_sections"); path += "/profiles/" + Segment(write.ResourceId!) + "/sections?scope=home";

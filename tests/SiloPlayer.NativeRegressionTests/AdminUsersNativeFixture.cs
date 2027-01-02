@@ -257,6 +257,8 @@ internal static partial class AdminUsersNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(request.Method + " " + request.RequestUri.PathAndQuery);
+            if (SubtitlePreferences && await SubtitlePreferencesReplyAsync(request, path, token) is { } subtitleReply)
+                return subtitleReply;
             if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (ReturningDevices && request.Method == HttpMethod.Get)
             {
@@ -532,9 +534,9 @@ internal static partial class AdminUsersNativeFixture
             return reply;
         }
     }
-    internal static async Task RunAsync(Window window)
+    internal static async Task RunAsync(Window window, bool subtitlePreferencesOnly = false)
     {
-        using var server = new Server(); using var http = new HttpClient(server);
+        using var server = new Server { SubtitlePreferences = subtitlePreferencesOnly }; using var http = new HttpClient(server);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid");
         using var auth = new AuthService(client, new AuthApi(client));
         auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
@@ -569,6 +571,11 @@ internal static partial class AdminUsersNativeFixture
             var inner = (Frame)Field(shell, "_frame")!;
             await SettledAsync(() => inner.Content is AdminUsersPage page && Ready(page));
             var users = (AdminUsersPage)inner.Content;
+            if (subtitlePreferencesOnly)
+            {
+                await CheckSubtitlePreferencesAsync(window, users, shell, server);
+                return;
+            }
             await ScreenshotsAsync(window, users, server, clock);
             await CallAsync(users, "LoadAsync", new AdminRouteRequest(AdminRoute.Users));
             await SettledAsync(() => Ready(users));

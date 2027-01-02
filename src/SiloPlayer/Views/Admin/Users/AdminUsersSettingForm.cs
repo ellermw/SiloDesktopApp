@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services.Admin.Users;
 using static SiloPlayer.Views.Admin.AdminUsersFormKit;
 using static SiloPlayer.Views.Admin.AdminUsersUi;
@@ -27,6 +28,8 @@ internal sealed class AdminUsersSettingForm
     internal FrameworkElement Content { get; }
     internal event Action? Changed;
     internal bool RawJson { get; }
+    internal string? SelectedChoice => (_choice.SelectedItem as ComboBoxItem)?.Tag is JsonValue value &&
+        value.TryGetValue<string>(out var text) ? text : null;
 
     internal AdminUsersSettingForm(JsonObject definition, JsonNode? initial)
     {
@@ -46,7 +49,13 @@ internal sealed class AdminUsersSettingForm
             if (_enum)
             {
                 var rows = (wire?["values"] as JsonArray ?? []).OfType<JsonObject>().ToArray();
-                foreach (var row in rows) options.Add((row["value"]?.ToJsonString() ?? "null", row.Text("label", row["value"].Display()), row["value"]?.DeepClone()));
+                foreach (var row in rows)
+                {
+                    var option = row.Text("label", row["value"].Display());
+                    if (definition.Text("key") == AdminUserSubtitlePreferences.Mode)
+                        option = AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + row.Text("value"), fallback: option);
+                    options.Add((row["value"]?.ToJsonString() ?? "null", option, row["value"]?.DeepClone()));
+                }
             }
             else { options.Add(("true", T("web.admin.users.detail.access.value.yes"), JsonValue.Create(true))); options.Add(("false", T("web.admin.users.detail.access.value.no"), JsonValue.Create(false))); }
             foreach (var option in options) _choice.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Value });
