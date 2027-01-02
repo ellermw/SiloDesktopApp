@@ -59,8 +59,13 @@ public sealed partial class FeatureTourDialog : ContentDialog
         void Reflow(XamlRoot sender, XamlRootChangedEventArgs args) => ReflowPresentation();
         Opened += (_, _) => { if (XamlRoot != null) XamlRoot.Changed += Reflow; RenderStep(); };
         SizeChanged += (_, _) => ReflowPresentation();
-        Closed += (_, _) => { if (XamlRoot != null) XamlRoot.Changed -= Reflow; };
-        Closing += (_, args) => { if (!_finished && (_progress.IsSaving || _settingBusy)) args.Cancel = true; };
+        Closed += (_, _) => { StopSubtitleStep(); if (XamlRoot != null) XamlRoot.Changed -= Reflow; };
+        Closing += (_, args) =>
+        {
+            if (_finished) return;
+            if (_progress.IsSaving || _settingBusy) args.Cancel = true;
+            else if (_cancelLanguage != null) { args.Cancel = true; _cancelLanguage(); }
+        };
         AutomationProperties.SetName(this, "Feature tour");
         Localized.SetName(this, "web.onboarding.tour.label");
         AppLocalization.Register(this, RefreshTourLanguage);
@@ -68,6 +73,7 @@ public sealed partial class FeatureTourDialog : ContentDialog
 
     private void RenderStep()
     {
+        StopSubtitleStep();
         _body.Children.Clear();
         _stepHeading = null;
         if (_steps.Count == 0)
@@ -208,6 +214,9 @@ public sealed partial class FeatureTourDialog : ContentDialog
 
     private FrameworkElement BuildSettingChoice(OnboardingSettingSpec spec)
     {
+        if (spec is { Target: "profile_field", Key: "subtitle_mode" } &&
+            _settingsApi.CaptureContext() is { ProfileId.Length: > 0 } context)
+            return BuildSubtitleStep(spec, context);
         if (_selectedSettingValue == null)
         {
             var profile = App.Services.GetRequiredService<AuthService>().SelectedProfile;
@@ -355,6 +364,7 @@ public sealed partial class FeatureTourDialog : ContentDialog
         if (_finished) return;
         args.Cancel = true;
         if (_progress.IsSaving || _settingBusy) return;
+        if (_cancelLanguage != null) { _cancelLanguage(); return; }
         var stepId = _steps.Count == 0 ? null : _steps[Math.Clamp(_index, 0, _steps.Count - 1)].Id;
         if (await TryReportProgressAsync(_flow.TourId, stepId, completed: false, skipped: true)) { _finished = true; Hide(); }
     }

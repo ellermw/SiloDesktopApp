@@ -8,7 +8,7 @@ public sealed partial class FeatureTourDialog
     private void RefreshTourLanguage()
     {
         AppLocalization.ApplyDirection(this);
-        CloseButtonText = AppStrings.Get("web.onboarding.tour.skip");
+        CloseButtonText = AppStrings.Get(_cancelLanguage == null ? "web.onboarding.tour.skip" : "common.cancel");
         SecondaryButtonText = _index > 0 ? AppStrings.Get("common.back") : "";
         PrimaryButtonText = _steps.Count == 0 ? AppStrings.Get("common.done")
             : _steps[_index].Kind == "handoff" ? _steps[_index].Title ?? AppStrings.Get("web.onboarding.tour.finish")
