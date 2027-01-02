@@ -51,7 +51,7 @@ internal static class SearchResultsNativeFixture
             foreach (var width in new[] { 1440, 800 })
                 await RunWidthAsync(frame, model, wire, width);
             await HistoryAsync(frame, model, navigation, wire);
-            await TallLibraryAsync(frame, model, navigation);
+            await TallLibraryAsync(frame, model, navigation, wire);
         }
         finally
         {
@@ -190,13 +190,29 @@ internal static class SearchResultsNativeFixture
         page = (SearchPage)frame.Content; box = (TextBox)page.FindName("SearchBox"); await Task.Delay(200);
         Check(box.Text == "burning", "a page built again reopens the search that was on screen");
 
+        Check(navigation.NavigateImmediately(typeof(SearchPage), new SearchVisit("burning", "burning") { FromQuickSearch = true }),
+            "Ctrl+K can start a fresh search for the words already on screen");
+        await Until(() => model.SortsByRelevance && Answered("burning") && model.HasRequestResults);
+        page = (SearchPage)frame.Content;
+        Invoke((Button)page.FindName("ViewRequestsButton"));
+        await Until(() => Visible(page, "RequestResultsSection"));
+        Invoke((Button)page.FindName("RequestNextButton"));
+        await Until(() => Text(page, "RequestPageText") == "Page 2 of 9");
+        navigation.NavigateImmediately(typeof(SearchPage), "heat");
+        await Until(() => Answered("heat"));
+        navigation.GoBackImmediately();
+        await Until(() => Answered("burning") && Text((SearchPage)frame.Content, "RequestPageText") == "Page 2 of 9");
+        page = (SearchPage)frame.Content;
+        box = (TextBox)page.FindName("SearchBox");
+        Check(Visible(page, "RequestResultsSection") && wire.LastRequestPage == 2, "Back restores the request view and page");
+
         Invoke((Button)page.FindName("ClearQueryButton")); await Until(() => Visible(page, "EmptyState"));
         Check(box.Text.Length == 0 && !Visible(page, "ClearQueryButton") && model.Results.Count == 0, "Clear search empties the page at once");
         await LeaveAsync(frame, page);
     }
 
     /// <summary>A page tall enough to show every loaded title has nothing to scroll, and must still reach the rest of the library.</summary>
-    private static async Task TallLibraryAsync(Frame frame, SearchViewModel model, NavigationService navigation)
+    private static async Task TallLibraryAsync(Frame frame, SearchViewModel model, NavigationService navigation, Wire wire)
     {
         frame.Width = 1440; frame.Height = 6000;
         navigation.NavigateImmediately(typeof(SearchPage), "tall"); await Until(() => frame.Content is SearchPage && model.LibraryResultsKnown && model.Results.Count == 60);
@@ -206,6 +222,16 @@ internal static class SearchResultsNativeFixture
         var scroll = (ScrollViewer)page.FindName("ResultsScroll");
         await Until(() => model.Results.Count >= 120 && !model.IsLoadingMore && (scroll.ScrollableHeight > 24 || !model.LibraryHasMore));
         Check(model.Results.Select(item => item.ContentId).Distinct().Count() == model.Results.Count, "a tall library view reads on until it scrolls or the library ends");
+        navigation.NavigateImmediately(typeof(SearchPage), "tallrepeat");
+        await Until(() => model.Query == "tallrepeat" && model.LibraryResultsKnown && model.Results.Count == 60);
+        page = (SearchPage)frame.Content;
+        var reads = wire.CatalogReads;
+        Invoke((Button)page.FindName("ViewLibraryButton"));
+        await Until(() => wire.CatalogReads > reads && !model.IsLoadingMore);
+        frame.Height += 10;
+        await Task.Delay(400);
+        Check(wire.CatalogReads == reads + 1 && model.Results.Count == 60,
+            "layout changes cannot keep requesting a duplicate window that claims more titles");
         await LeaveAsync(frame, page);
     }
 
@@ -270,7 +296,7 @@ internal static class SearchResultsNativeFixture
             {
                 LastCatalogQuery = query; CatalogReads++;
                 var tall = query.Contains("q=tall"); var seek = System.Text.RegularExpressions.Regex.Match(query, "seek=(\\d+)");
-                var first = tall && seek.Success ? int.Parse(seek.Groups[1].Value) : 0;
+                var first = tall && !query.Contains("q=tallrepeat") && seek.Success ? int.Parse(seek.Groups[1].Value) : 0;
                 if (query.Contains("q=broken")) { status = HttpStatusCode.ServiceUnavailable; body = "{\"message\":\"down\"}"; }
                 else if (!noLibrary)
                     body = System.Text.Json.JsonSerializer.Serialize(new
