@@ -81,6 +81,30 @@ public static class AdminUserSubtitlePreferences
         return definition["default_value"];
     }
 
+    public static string Replaces(JsonObject definition, AdminUserSettingIdentity identity, IEnumerable<JsonObject> rows,
+        string profileName, Func<JsonNode?, string> display)
+    {
+        var candidates = rows.Where(row => row.Text("key") == definition.Text("key") && row.Text("profile_id") == identity.ProfileId).ToList();
+        string? varies = null;
+        foreach (var scope in InheritedScopes(definition, identity))
+        {
+            if (scope == "default") break;
+            var source = candidates.FirstOrDefault(row => row.Text("scope") == scope);
+            if (source == null) continue;
+            if (scope == "profile") return Format("profile", source["value"]);
+            varies ??= scope switch
+            {
+                "profile_device" => "device", "profile_library" => "library",
+                "profile_series" => "series", "profile_client" => "appFamily", _ => null,
+            };
+        }
+        return Format("appDefaultValue", definition["default_value"]);
+
+        string Format(string key, JsonNode? value) => AdminUsersText.T(
+            "web.admin.users.detail.preferences.replaces." + key + (varies == null ? "" : "OrVaries"),
+            ("scope", varies ?? ""), ("profile", profileName), ("value", display(value)));
+    }
+
     private static string[] InheritedScopes(JsonObject definition, AdminUserSettingIdentity identity)
     {
         var order = (definition["resolution_order"] as JsonArray ?? []).Select(scope => scope!.GetValue<string>()).ToArray();

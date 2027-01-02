@@ -279,9 +279,10 @@ public sealed partial class AdminUsersPage
                 _ => SettingValue(value),
             };
         }
-        var inherited = AdminUserPreferences.Inherited(definition, identity, Rows("settings"),
-            key is AdminUserSubtitlePreferences.Language or AdminUserSubtitlePreferences.Fallback or AdminUserSubtitlePreferences.Mode ? Display : null);
-        copy.Children.Add(Text(T("admin.native.users.prefs.afterReset", ("value", inherited)), 12, true));
+        var inherited = AdminUserSubtitlePreferences.Includes(key)
+            ? AdminUserSubtitlePreferences.Replaces(definition, identity, Rows("settings"), LevelProfile(identity), Display)
+            : T("admin.native.users.prefs.afterReset", ("value", AdminUserPreferences.Inherited(definition, identity, Rows("settings"))));
+        copy.Children.Add(Text(inherited, 12, true));
         if (needsLanguage)
         {
             var note = Text(AppStrings.Get("settings.subtitles.chooseLanguageNote"), 13);

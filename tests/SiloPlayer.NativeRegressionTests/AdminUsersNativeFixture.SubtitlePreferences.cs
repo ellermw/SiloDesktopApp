@@ -83,6 +83,8 @@ internal static partial class AdminUsersNativeFixture
         await Task.Delay(300);
         await CaptureAsync(shell, "admin-user-subtitle-preferences.png");
         await SettledAsync(() => Edit(Mode) != null);
+        Check(Texts(users).Contains("Replaces app default: On") && Texts(users).Contains("Replaces app default: None"),
+            "the reset preview uses the same named values as the controls");
         var rowIds = Descendants(users).OfType<Border>().Select(AutomationProperties.GetAutomationId)
             .Where(id => id.StartsWith("UserPreference_", StringComparison.Ordinal)).ToArray();
         Check(rowIds.SequenceEqual(new[] { Mode, Language, Fallback, Forced }.Select(key => "UserPreference_" + key)),
