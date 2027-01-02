@@ -760,6 +760,18 @@ public partial class PlayerService : IDisposable
             _stillWatching.RecordViewerInteraction();
             landing = NoteCompanionSeek(seconds);
         }
+        else if (trigger == PlaybackStartTrigger.Automatic && _mpv is { } player)
+        {
+            // A fast marker seek can decode well before its target. Report the
+            // actual frame from this seek (or its replacement load), not progress.
+            landing = position =>
+            {
+                if (position is { } at)
+                    player.SendScriptMessage("osc-marker-seek-landed",
+                        seconds.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        at.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            };
+        }
         if (IsWatchTogetherPlayback)
         {
             if (trigger == PlaybackStartTrigger.Viewer || !_roomPartyUpgrades)

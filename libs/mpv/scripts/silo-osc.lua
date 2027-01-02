@@ -5630,7 +5630,7 @@ end
 function state.request_marker_skip(prompt, automatic)
     local prompts = state.marker_prompts
     local pending = prompts.pending
-    if pending and pending.prompt == prompt then return end
+    if pending and pending.prompt == prompt and not pending.retry then return end
     local at = mp.get_time()
     local target = state.duration > 0 and math.min(state.duration, prompt.target) or prompt.target
     prompts.pending = { prompt = prompt, target = target, automatic = automatic, at = at, origin = state.time_pos,
@@ -5645,13 +5645,13 @@ function state.settle_marker_skip(pos, now)
     if not pending or state.transport_reloading or prompts.awaiting_position then return end
     local prompt = pending.prompt
     local speed = mp.get_property_number("speed", 1)
-    -- A seek event can precede its position update. Judge only the first
-    -- movement: playback after an unrelated seek is not a marker landing.
+    -- Only the host's tracked seek can identify an early keyframe. Otherwise
+    -- require fresh movement near the target, not playback after a prior seek.
     local jumped = math.abs(pos - pending.last_position) > (now - pending.last_at) * speed + 0.25
     local landed = jumped or (pending.seek and pos ~= pending.last_position)
     local moved = (pos - pending.origin) * (pending.target > pending.origin and 1 or -1)
-    if landed and moved > 0
-        and math.abs(pos - pending.target) < math.min(3, math.abs(pending.target - pending.origin) / 2) then
+    if pending.tracked_landing or (landed and moved > 0
+        and math.abs(pos - pending.target) < math.min(3, math.abs(pending.target - pending.origin) / 2)) then
         prompts.resolved[prompt.key] = true
         if prompt == prompts.undo then
             prompts.undo = nil
@@ -5660,9 +5660,16 @@ function state.settle_marker_skip(pos, now)
                 target = prompt.first, remaining = state.marker_prompts.duration }
         end
         prompts.pending = nil
-    elseif landed or now - pending.at >= 5 then
+    elseif now - pending.at >= 5 or (jumped and prompt.first and (pos < prompt.first or pos > pending.target + 3)) then
         prompts.pending = nil
     else
+        -- The scrub that triggered this skip may finish first. Consume its
+        -- movement, but keep waiting for the queued skip. If playback simply
+        -- continued after a seek event, allow a manual retry in the meantime.
+        if landed then
+            pending.seek = nil
+            pending.retry = not jumped
+        end
         pending.last_position, pending.last_at = pos, now
     end
 end
@@ -5757,7 +5764,7 @@ check_skip_markers = function()
         end
     end
 
-    local auto_pending = prompts.pending and prompts.pending.automatic and prompts.pending.prompt
+    local auto_pending = prompts.pending and prompts.pending.automatic and not prompts.pending.retry and prompts.pending.prompt
     local shown, remaining
     if prompts.undo and not state.intro_mode_pending then
         remaining = state.update_skip_clock(prompts.undo, now, playing, covered)
@@ -11152,9 +11159,25 @@ local function init()
         end
     end)
 
+    mp.register_script_message("osc-marker-seek-landed", function(target, position)
+        local pending = state.marker_prompts.pending
+        target, position = tonumber(target), tonumber(position)
+        if not pending or not pending.automatic or not target or not position then return end
+        -- The request carries the original marker end; only the landing is duration-clamped.
+        if math.abs(target - pending.prompt.target) < 0.001 and position > pending.origin and position <= pending.target then
+            pending.tracked_landing = true
+            state.settle_marker_skip(state.time_pos, mp.get_time())
+        end
+    end)
+
     mp.register_event("seek", function()
         local pending = state.marker_prompts.pending
-        if pending then pending.seek = true end
+        if pending then
+            -- Account for time-pos updates since the last tick before arming
+            -- the next movement, including a jump delivered before its event.
+            state.settle_marker_skip(state.time_pos, mp.get_time())
+            pending.seek = true
+        end
     end)
 
     -- Show OSC briefly on file load

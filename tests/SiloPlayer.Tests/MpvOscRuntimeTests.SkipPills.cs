@@ -222,6 +222,65 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Fact]
+    public void AutomaticIntroWaitsForItsOwnLandingAfterTheScrubKeyframe()
+    {
+        VerifySkipPills("""
+            local s = osc_test_state
+            s.intro_mode, s.intro_start, s.intro_end, s.time_pos = 'always', 60, 95, 80
+            osc_test_check()
+            local pending = assert(s.marker_prompts.pending)
+            s.time_pos = 76; osc_test_check()
+            assert(s.marker_prompts.pending == pending and not s.skip_visible)
+            s.time_pos = 95; osc_test_check()
+            assert(s.marker_prompts.resolved[pending.prompt.key] and not s.marker_prompts.pending)
+            assert(s.skip_timed and s.skip_label == 'Watch Intro' and s.skip_target == 60)
+            """);
+    }
+
+    [Fact]
+    public void PlaybackUpdateBeforeSeekEventIsNotTheIntroLanding()
+    {
+        VerifySkipPills("""
+            local s = osc_test_state
+            s.intro_mode, s.intro_start, s.intro_end = 'always', 60, 95
+            handlers['osc-set-timeline']('0', '200', 'true')
+            properties['time-pos']('time-pos', 60); osc_test_check()
+            local pending = assert(s.marker_prompts.pending)
+            clock = 100.04; properties['time-pos']('time-pos', 60.04)
+            events.seek(); osc_test_check()
+            assert(s.marker_prompts.pending == pending and pending.seek and not s.skip_visible)
+            properties['time-pos']('time-pos', 95); osc_test_check()
+            assert(s.marker_prompts.resolved[pending.prompt.key] and not s.marker_prompts.pending)
+            assert(s.skip_timed and s.skip_label == 'Watch Intro' and s.skip_target == 60)
+            """);
+    }
+
+    [Theory]
+    [InlineData(95)]
+    [InlineData(105)]
+    public void EarlyIntroKeyframeNeedsTheMatchingTrackedSeek(int markerEnd)
+    {
+        VerifySkipPills($$"""
+            local s = osc_test_state
+            s.duration, s.time_pos = 100, 60
+            s.intro_mode, s.intro_start, s.intro_end = 'always', 60, {{markerEnd}}
+            osc_test_check()
+            local pending = assert(s.marker_prompts.pending)
+            local target = sent[#sent][2]
+            assert(tonumber(target) == {{markerEnd}})
+            events.seek(); s.time_pos = 90; osc_test_check()
+            handlers['osc-marker-seek-landed']('90', '90'); osc_test_check()
+            assert(s.marker_prompts.pending == pending and not pending.seek and not s.skip_visible)
+            assert(not s.marker_prompts.resolved[pending.prompt.key])
+            handlers['osc-marker-seek-landed'](target, '90'); osc_test_check()
+            assert(s.marker_prompts.resolved[pending.prompt.key] and not s.marker_prompts.pending)
+            assert(s.skip_timed and s.skip_label == 'Watch Intro' and s.skip_target == 60)
+            clock = 110; s.time_pos = 100; osc_test_check()
+            assert(not s.skip_visible and not s.marker_prompts.undo)
+            """);
+    }
+
+    [Fact]
     public void UnrelatedSeekCannotConfirmARefusedSkipThroughNormalPlayback()
     {
         VerifySkipPills("""
