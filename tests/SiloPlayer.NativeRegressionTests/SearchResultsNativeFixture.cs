@@ -50,6 +50,8 @@ internal static class SearchResultsNativeFixture
         {
             foreach (var width in new[] { 1440, 800 })
                 await RunWidthAsync(frame, model, wire, width);
+            await HistoryAsync(frame, model, navigation, wire);
+            await TallLibraryAsync(frame, model, navigation);
         }
         finally
         {
@@ -87,6 +89,15 @@ internal static class SearchResultsNativeFixture
         Check(Visible(page, "BoxSetSearchSection") && Y(page, "BoxSetSearchSection") < bestY, $"{tag}: box sets lead the overview");
         Check(!Visible(page, "ResultOrderCombo"), $"{tag}: Relevance has no order of its own");
         await Capture(frame, $"search-results-{tag}-overview.png", H(2300, 3400));
+
+        // ---- People past the edge of the page are reached by scrolling the row ----
+        var peopleScroll = (ScrollViewer)page.FindName("PeopleScroller");
+        Check(model.PeopleResults.Count == 20 && peopleScroll.ScrollableWidth > 0, $"{tag}: a long people row scrolls sideways");
+        peopleScroll.ChangeView(peopleScroll.ScrollableWidth, null, null, disableAnimation: true); await Task.Delay(250); page.UpdateLayout();
+        var lastPerson = ((ItemsRepeater)page.FindName("PeopleRepeater")).TryGetElement(19) as FrameworkElement;
+        Check(lastPerson != null && lastPerson.TransformToVisual(peopleScroll).TransformPoint(new(lastPerson.ActualWidth, 0)).X <= peopleScroll.ActualWidth + 1, $"{tag}: the last person can be brought into view");
+        Check(Visible(page, "ClearQueryButton"), $"{tag}: the query bar offers Clear search");
+        peopleScroll.ChangeView(0, null, null, disableAnimation: true);
 
         // ---- Another sort: one sorted list, the request row two rows in, people last ----
         var sortCombo = (ComboBox)page.FindName("ResultSortCombo");
@@ -148,6 +159,63 @@ internal static class SearchResultsNativeFixture
         await Task.Delay(100);
     }
 
+    /// <summary>Back, a new search and a rebuilt page all follow the search on screen, not the one the page was opened with.</summary>
+    private static async Task HistoryAsync(Frame frame, SearchViewModel model, NavigationService navigation, Wire wire)
+    {
+        frame.Width = 1440; frame.Height = 1100;
+        bool Answered(string query) => model.Query == query && model.LibraryResultsKnown && model.Results.Count == 60;
+        navigation.NavigateImmediately(typeof(SearchPage), "heat"); await Until(() => frame.Content is SearchPage && Answered("heat"));
+        var page = (SearchPage)frame.Content; var box = (TextBox)page.FindName("SearchBox");
+        await Task.Delay(300);
+        var opened = wire.CatalogReads;
+        box.Text = "burning"; await Until(() => Answered("burning"));
+        SelectTag((ComboBox)page.FindName("ResultSortCombo"), "title"); await Until(() => model.SortField == "title" && Answered("burning"));
+        Check(wire.CatalogReads == opened + 2, "a typed edit and a sort each search once");
+
+        var reads = wire.CatalogReads;
+        navigation.NavigateImmediately(typeof(Page)); navigation.GoBackImmediately();
+        await Until(() => ReferenceEquals(frame.Content, page)); await Task.Delay(400);
+        Check(box.Text == "burning" && model.SortField == "title" && Answered("burning") && wire.CatalogReads == reads, "Back keeps the edited query, its sort and its results without searching again");
+
+        Check(!navigation.NavigateImmediately(typeof(SearchPage), "burning"), "opening the search already on screen stays there");
+        Check(navigation.NavigateImmediately(typeof(SearchPage), "heat"), "the query the page was first opened with is a new search once it was edited");
+        await Until(() => Answered("heat")); await Task.Delay(200); page = (SearchPage)frame.Content;
+        Check(model.SortsByRelevance && !wire.LastCatalogQuery.Contains("sort=") && !Visible(page, "ResultOrderCombo"), "a new search starts by relevance without the last search's sort");
+
+        navigation.GoBackImmediately(); await Until(() => model.SortField == "title" && Answered("burning")); await Task.Delay(200);
+        page = (SearchPage)frame.Content; box = (TextBox)page.FindName("SearchBox");
+        Check(box.Text == "burning" && wire.LastCatalogQuery.Contains("sort=title") && ((ComboBox)page.FindName("ResultSortCombo")).SelectedItem is ComboBoxItem { Tag: "title" }, "Back to an earlier search restores its query and sort");
+
+        navigation.RefreshCurrentEntry(); await Until(() => !ReferenceEquals(frame.Content, page) && model.SortField == "title" && Answered("burning"));
+        page = (SearchPage)frame.Content; box = (TextBox)page.FindName("SearchBox"); await Task.Delay(200);
+        Check(box.Text == "burning", "a page built again reopens the search that was on screen");
+
+        Invoke((Button)page.FindName("ClearQueryButton")); await Until(() => Visible(page, "EmptyState"));
+        Check(box.Text.Length == 0 && !Visible(page, "ClearQueryButton") && model.Results.Count == 0, "Clear search empties the page at once");
+        await LeaveAsync(frame, page);
+    }
+
+    /// <summary>A page tall enough to show every loaded title has nothing to scroll, and must still reach the rest of the library.</summary>
+    private static async Task TallLibraryAsync(Frame frame, SearchViewModel model, NavigationService navigation)
+    {
+        frame.Width = 1440; frame.Height = 6000;
+        navigation.NavigateImmediately(typeof(SearchPage), "tall"); await Until(() => frame.Content is SearchPage && model.LibraryResultsKnown && model.Results.Count == 60);
+        var page = (SearchPage)frame.Content; await Task.Delay(300);
+        Check(model.Results.Count == 60, "the overview reads only the first page however tall it is");
+        Invoke((Button)page.FindName("ViewLibraryButton"));
+        var scroll = (ScrollViewer)page.FindName("ResultsScroll");
+        await Until(() => model.Results.Count >= 120 && !model.IsLoadingMore && (scroll.ScrollableHeight > 24 || !model.LibraryHasMore));
+        Check(model.Results.Select(item => item.ContentId).Distinct().Count() == model.Results.Count, "a tall library view reads on until it scrolls or the library ends");
+        await LeaveAsync(frame, page);
+    }
+
+    private static async Task LeaveAsync(Frame frame, SearchPage page)
+    {
+        page.NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled;
+        frame.Navigate(typeof(Page)); frame.CacheSize = 0; frame.BackStack.Clear(); frame.ForwardStack.Clear();
+        await Task.Delay(100);
+    }
+
     private static async Task SearchAsync(SearchPage page, SearchViewModel model, string query, Func<bool> settled)
     {
         ((TextBox)page.FindName("SearchBox")).Text = query;
@@ -190,7 +258,7 @@ internal static class SearchResultsNativeFixture
 
     private sealed class Wire : HttpMessageHandler
     {
-        internal string LastCatalogQuery = ""; internal int LastRequestPage; internal int FailRequestPage;
+        internal string LastCatalogQuery = ""; internal int CatalogReads; internal int LastRequestPage; internal int FailRequestPage;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.Host != "search-results-native.invalid") throw new InvalidOperationException("Fixture attempted external network.");
@@ -200,13 +268,15 @@ internal static class SearchResultsNativeFixture
             var empty = query.Contains("q=nothing");
             if (path == "/api/v2/catalog")
             {
-                LastCatalogQuery = query;
+                LastCatalogQuery = query; CatalogReads++;
+                var tall = query.Contains("q=tall"); var seek = System.Text.RegularExpressions.Regex.Match(query, "seek=(\\d+)");
+                var first = tall && seek.Success ? int.Parse(seek.Groups[1].Value) : 0;
                 if (query.Contains("q=broken")) { status = HttpStatusCode.ServiceUnavailable; body = "{\"message\":\"down\"}"; }
                 else if (!noLibrary)
                     body = System.Text.Json.JsonSerializer.Serialize(new
                     {
-                        items = Enumerable.Range(0, 60).Select(i => new { content_id = "film-" + i, title = Titles[i % Titles.Length] + (i >= Titles.Length ? " " + (i / Titles.Length + 1) : ""), type = i % 4 == 3 ? "series" : "movie", year = 1980 + (i * 7 % 44) }),
-                        total = 60, page = new { has_more = true }
+                        items = Enumerable.Range(0, 60).Select(i => new { content_id = "film-" + (first + i), title = Titles[i % Titles.Length] + (i >= Titles.Length ? " " + (i / Titles.Length + 1) : ""), type = i % 4 == 3 ? "series" : "movie", year = 1980 + (i * 7 % 44) }),
+                        total = tall ? 0 : 60, page = new { has_more = !tall || first < 120 }
                     });
             }
             else if (path == "/api/v2/catalog/search/capabilities") body = "{\"box_sets\":true,\"people_media_scope\":true}";
@@ -214,7 +284,7 @@ internal static class SearchResultsNativeFixture
             else if (path == "/api/v2/catalog/box-sets" && !noLibrary && !query.Contains("q=broken"))
                 body = "{\"items\":[{\"id\":\"7\",\"library_id\":\"12\",\"title\":\"Heat Collection\",\"movie_count\":3,\"played_count\":1,\"first_year\":1995,\"last_year\":2005}]}";
             else if (path == "/api/v2/catalog/people" && !noLibrary)
-                body = "{\"items\":[{\"id\":\"p1\",\"name\":\"Al Pacino\"},{\"id\":\"p2\",\"name\":\"Robert De Niro\"},{\"id\":\"p3\",\"name\":\"Val Kilmer\"},{\"id\":\"p4\",\"name\":\"Natalie Portman\"}]}";
+                body = System.Text.Json.JsonSerializer.Serialize(new { items = Enumerable.Range(0, 20).Select(i => new { id = "p" + i, name = i < People.Length ? People[i] : "Fixture Person " + i }) });
             else if (path == "/api/v2/requests/status") body = "{\"requests_enabled\":true,\"watchlist_titles_supported\":true}";
             else if (path == "/api/v2/requests/search")
             {
@@ -236,6 +306,7 @@ internal static class SearchResultsNativeFixture
             return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
         }
         private static readonly string[] Titles = ["Heat", "Heat Wave", "Burning Heat", "Heat of the Night", "Dead Heat", "Heat Lightning", "White Heat", "Some Like It Hot", "Heat Vision", "Body Heat"];
+        private static readonly string[] People = ["Al Pacino", "Robert De Niro", "Val Kilmer", "Natalie Portman"];
         private static readonly string[] RequestTitles = ["Heat", "Heat: The Series", "Heated Rivalry", "Heat Index", "Heat Signature", "Heat Wave", "Heatwave", "Dead Heat", "Heat Vision and Jack", "Heat Seekers"];
     }
 }

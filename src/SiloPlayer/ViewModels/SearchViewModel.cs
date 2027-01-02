@@ -303,6 +303,9 @@ public partial class SearchViewModel : ObservableObject
         }
     }
 
+    // The scope the viewer chose for searches; a search opened for one kind of title narrows only itself.
+    private string _preferredScope = "video";
+
     public async Task LoadMediaScopeAsync()
     {
         try
@@ -312,7 +315,26 @@ public partial class SearchViewModel : ObservableObject
             MediaType = MediaScope == "all" ? null : MediaScope;
         }
         catch { MediaScope = "video"; MediaType = "video"; }
+        _preferredScope = MediaScope;
     }
+
+    public SearchFilterState CaptureFilters() => new(MediaScope, MediaType, SortField, SortOrder, RelevanceChosen,
+        Genre, ContentRating, Resolution, Country, QueryEditing.Clone(AdvancedQuery));
+
+    /// <summary>Puts a search's own filters back. It never searches: the caller owns the query.</summary>
+    public void ApplyFilters(SearchFilterState filters)
+    {
+        MediaScope = filters.MediaScope; MediaType = filters.MediaType;
+        SortField = filters.SortField; SortOrder = filters.SortOrder; RelevanceChosen = filters.RelevanceChosen;
+        Genre = filters.Genre; ContentRating = filters.ContentRating; Resolution = filters.Resolution; Country = filters.Country;
+        var query = QueryEditing.Clone(filters.Query);
+        AdvancedQuery.Groups.Clear(); AdvancedQuery.Groups.AddRange(query.Groups);
+        AdvancedQuery.Match = query.Match; AdvancedQuery.MediaScope = query.MediaScope;
+    }
+
+    /// <summary>A new search starts from the viewer's own scope, best match first, with no filters (official bare search address).</summary>
+    public void ResetFilters() => ApplyFilters(new(_preferredScope, _preferredScope == "all" ? null : _preferredScope,
+        SearchResultsPresentation.RelevanceSort, "desc", false, null, null, null, null, new QueryDefinition()));
 
     public async Task SetMediaScopeAsync(string scope)
     {
@@ -323,7 +345,8 @@ public partial class SearchViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(Query)) await SearchAsync();
     }
 
-    public async Task SetMediaTypeAsync(string? type)
+    /// <param name="remember">False when a link opened the search for one kind of title: that is not the viewer's own choice of scope.</param>
+    public async Task SetMediaTypeAsync(string? type, bool remember = true)
     {
         var normalized = type is "video" or "movie" or "series" or "episode" or "audiobook" or "ebook" or "manga"
             ? type
@@ -339,12 +362,13 @@ public partial class SearchViewModel : ObservableObject
             "ebook" or "manga" => "all",
             _ => "all"
         };
-        _ = SaveMediaScopePreferenceAsync(MediaScope);
+        if (remember) _ = SaveMediaScopePreferenceAsync(MediaScope);
         if (!string.IsNullOrWhiteSpace(Query)) await SearchAsync();
     }
 
     private async Task SaveMediaScopePreferenceAsync(string mediaScope)
     {
+        _preferredScope = mediaScope;
         try { await _settingsApi.PutSettingAsync("search.media_scope", mediaScope); } catch { }
     }
 

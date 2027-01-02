@@ -120,8 +120,8 @@ internal static class RequestViewerNativeFixture
         parent.Children.Add(frame); navigation.Frame = frame;
         try
         {
-            // A route-supplied query is replayed by OnNavigatedTo on Back and is a
-            // positive control. A normally typed query has no route to replay.
+            // Back keeps the search on screen for a linked and a typed query alike, and both must read
+            // requests again once the identity that owned them is retired.
             navigation.NavigateImmediately(typeof(SearchPage), routedQuery ? new SearchNavigation("Retained request", "movie") : null);
             await UntilAsync(() => frame.Content is SearchPage search && search.IsLoaded &&
                 (bool)search.GetType().GetField("_initialized", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(search)!);
@@ -147,13 +147,13 @@ internal static class RequestViewerNativeFixture
             }
             catch (TimeoutException)
             {
-                if (routedQuery) throw new InvalidOperationException("Routed-search positive control did not reload its replayed query after Back.");
+                if (routedQuery) throw new InvalidOperationException("Routed search leaves external-title controls owned by a retired same-profile identity after Back.");
                 throw new InvalidOperationException("Retained search leaves external-title controls owned by a retired same-profile identity after Back.");
             }
             if (searchBox.Text != originalQuery || original.ViewModel.OutsideRequestedPage != 1)
                 throw new InvalidOperationException("Refreshing retired external-title authority changed the retained search query or page.");
             Program.Log(routedQuery
-                ? "PASS: Routed-search positive control refreshes external-title authority by replaying its query after Back."
+                ? "PASS: Back to a routed retained search refreshes external-title authority after a same-profile edit without changing query/page."
                 : "PASS: Back to typed retained search refreshes external-title authority after a same-profile edit without changing query/page.");
         }
         finally

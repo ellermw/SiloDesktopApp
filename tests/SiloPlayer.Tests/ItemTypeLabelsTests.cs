@@ -52,7 +52,7 @@ public sealed class ItemTypeLabelsTests
         Assert.Contains("\"   \" + ItemTypeLabels.Label(item.Type)", Read("Views", "Dialogs", "SplitVersionsDialog.cs"));
         var search = Read("Controls", "GlobalSearchDialog.xaml.cs");
         Assert.Contains("ItemTypeLabels.KeyFor(kind) != null => SiloPlayer.Core.Localization.ItemTypeLabels.Label(kind)", search);
-        Assert.Contains("\"person\" => \"Person\"", search);
+        Assert.Contains("\"person\" => AppStrings.Get(\"web.search.person\", fallback: \"Person\")", search);
         Assert.DoesNotContain("AppStrings.Get(\"web.search.typeMovie\")", search);
     }
 

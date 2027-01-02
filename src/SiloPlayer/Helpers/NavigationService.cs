@@ -224,6 +224,14 @@ public class NavigationService
             if (_replacement is { } replacement && replacement.Target == pageType && ParametersEqual(replacement.TargetParameter, previous))
                 _replacement = replacement with { TargetParameter = parameter };
         }
+        // Each search keeps its own live query, view and filters with its history entry.
+        if (pageType == typeof(SearchPage) && parameter is not SearchVisit)
+        {
+            var previous = parameter;
+            parameter = SearchPage.VisitFor(parameter);
+            if (_replacement is { } replacement && replacement.Target == pageType && ParametersEqual(replacement.TargetParameter, previous))
+                _replacement = replacement with { TargetParameter = parameter };
+        }
 
         ReconcileHistory();
         // Route changes swap in place (PageTransitionHelper), like the in-place
@@ -392,6 +400,8 @@ public class NavigationService
                 : (value as string, null);
             return DetailRoute(left) == DetailRoute(right);
         }
+        // The search on screen may have been edited since its page was opened.
+        if (pageType == typeof(SearchPage)) return SearchPage.VisitFor(left).Shows(SearchPage.VisitFor(right));
         return ParametersEqual(left, right) || (pageType == typeof(PersonDetailPage) && PersonDetailPage.PersonKey(left) is { } personId
             && personId == PersonDetailPage.PersonKey(right));
     }

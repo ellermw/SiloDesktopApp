@@ -233,6 +233,7 @@ internal static class BoxSetSearchNativeFixture
             wire.Unhold(); await Until(() => State(delayed).Items.Count == 1); await Task.Delay(80);
             Check(selection.Index == 1 && AutomationProperties.GetName(Rows(delayed)[0]).Contains("Box set"), "late quick box-set group leads while title selection follows identity");
             Check(Descendants<DefaultArtwork>(Rows(delayed)[0]).Any(), "quick missing art uses native fallback");
+            CheckBoxSetLabel(Rows(delayed)[0], "wide");
             var dispatcher = delayed.DispatcherQueue; var publicationsOnUi = true;
             State(delayed).Items.CollectionChanged += (_, _) => publicationsOnUi &= dispatcher.HasThreadAccess;
             State(delayed).PropertyChanged += (_, _) => publicationsOnUi &= dispatcher.HasThreadAccess;
@@ -270,6 +271,7 @@ internal static class BoxSetSearchNativeFixture
             var (compact, compactClosed) = await Open("Film");
             var boxRow = Rows(compact)[0];
             Check(((FrameworkElement)compact.FindName("SearchSurface")).ActualWidth <= 428 && Descendants<Border>(boxRow).Any(x => x.Tag as string == "QuickSelectedEnter" && x.Visibility == Visibility.Collapsed), "compact quick row fits and hides keyboard hint");
+            CheckBoxSetLabel(boxRow, "compact");
             await MediaParityNativeFixture.CaptureAsync(compact, "boxset-search-quick-compact.png");
             var count = routes.Count; wire.HoldNext(); ((TextBox)compact.FindName("SearchBox")).Text = "Pending"; Invoke(boxRow); await Task.Delay(40);
             Check(routes.Count == count && !Rows(compact).Any(), "quick query edit removes retired rows and rejects old aggregate callback during debounce");
@@ -287,6 +289,14 @@ internal static class BoxSetSearchNativeFixture
         finally { active?.Hide(); wire.Unhold(); await Task.Delay(100); window.Close(); }
     }
 
+    // A long title gives way to the Box set label, which stays whole inside the row; the line under it holds films and years.
+    private static void CheckBoxSetLabel(Button row, string width)
+    {
+        var label = Descendants<TextBlock>(row).Single(text => text.Text == "BOX SET");
+        var end = label.TransformToVisual(row).TransformPoint(new(label.ActualWidth, 0)).X;
+        Check(label.ActualWidth > 0 && end <= row.ActualWidth, $"{width} quick box-set row keeps its Box set label inside the row");
+        Check(Descendants<TextBlock>(row).Any(text => text.Text.Contains("2001") && !text.Text.StartsWith("Box set")), $"{width} quick box-set row describes its films and years");
+    }
     private static Button[] Rows(GlobalSearchDialog dialog) => Descendants<Button>(dialog).Where(x => x.Tag is int).ToArray();
     private static BoxSetSearchState State(GlobalSearchDialog dialog) => Field<BoxSetSearchState>(dialog, "_boxSets");
     private static T Field<T>(object value, string field) => (T)value.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(value)!;
