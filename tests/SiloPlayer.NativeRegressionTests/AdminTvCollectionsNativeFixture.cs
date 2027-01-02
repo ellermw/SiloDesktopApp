@@ -398,6 +398,7 @@ internal static partial class AdminTvCollectionsNativeFixture
                         ["the title's line"] = Bounds((FrameworkElement)VisualTreeHelper.GetParent(Part<FrameworkElement>("_heading")), page) with { Width = 0 }, ["Delete"] = Bounds(Find<Button>(page, "TvCollectionDelete")!, page),
                         ["the details"] = Bounds(Card("_details"), page), ["the name"] = Bounds(Find<TextBox>(page, "TvCollectionName")!, page), ["the preview"] = Bounds(Card("_preview"), page),
                         ["Add"] = Bounds(Find<Button>(page, "TvCollectionAdd")!, page),
+                        ["the guide filter"] = Bounds(Find<StackPanel>(page, "TvCollectionGuide")!, page),
                     };
                     void Same(Dictionary<string, Rect> was, string when)
                     {
@@ -724,6 +725,10 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await Click(Find<Button>(dialog, "TvCollectionAddDone"), reveal: false);
                     await Until(() => OpenDialog(root) == null && Settled(), "the dialog closed");
                     await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), Property(Field(page, "_contents")!, "Heading")), "the keyboard is on the panel's title");
+                    // The title is brought into view by itself, which may take a scroll: that has to have happened before the page is scrolled from here.
+                    var title = (FrameworkElement)Property(Field(page, "_contents")!, "Heading")!;
+                    await Until(() => Bounds(title, Scroll()) is var place && place.Y >= 0 && place.Bottom <= Scroll().ActualHeight, "that title in sight");
+                    await Task.Delay(200);
                     await ScrollToAsync(Card("_contents"), width >= 1024 ? 160 : 24);
                     await CaptureAsync(root, $"admin-tv-collections-added-{width}.png");
                     if (width != 1440) return;
@@ -750,20 +755,53 @@ internal static partial class AdminTvCollectionsNativeFixture
                 server.HasLivePart = true;
             });
 
-            // --- Who sees it --------------------------------------------------------------------------------------------------------------------
+            // --- The guide filter, who has access, profile permissions ------------------------------------------------------------------------------
             foreach (var width in new[] { 1440, 700, 420 })
-                await Step("who can see it at " + width, async () =>
+                await Step("the guide filter and the two panels at " + width, async () =>
                 {
                     server.Collections = Server.FreshCollections();
                     await SizeAsync(width);
                     await OpenAsync(Evening, cold: true);
-                    var head = Find<Button>(page, "TvCollectionWhoSectionHead")!;
-                    Check(Texts(Part<FrameworkElement>("_whoPanel")).Any(text => text.Contains("1 child profile")), width + ": while it is closed it says who");
-                    await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), 400);
-                    await CaptureAsync(root, $"admin-tv-collections-who-closed-{width}.png");
-                    await Click(head);
-                    await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), width >= 1024 ? 160 : 16);
+                    // Where a part stands in the page, however far that is scrolled.
+                    Rect Placed(FrameworkElement part) => Bounds(part, Part<FrameworkElement>("_body"));
+                    var under = width >= 1024 ? 160 : 16;
+                    FrameworkElement reachPanel = Part<FrameworkElement>("_reachPanel"), permissions = Part<FrameworkElement>("_permissionsPanel"), guide = Find<StackPanel>(page, "TvCollectionGuide")!;
+                    var (details, filter) = (Placed(Card("_details")), Placed(guide));
+                    Check(filter.Y > details.Y && filter.Y + filter.Height < details.Y + details.Height && filter.Y > Placed(Find<TextBox>(page, "TvCollectionName")!).Y, width + ": the guide filter is in the details, after name and order");
+                    Check(new[] { "Guide filter", "Show by default", "Granted profiles only" }.All(Texts(guide).Contains) && Find<RadioButton>(page, "TvCollectionGuide_everyone") is { IsChecked: true, IsEnabled: true }, width + ": it says what is chosen");
+                    Check(Placed(reachPanel).Y > Placed(Card("_contents")).Y && Placed(permissions).Y > Placed(reachPanel).Y, width + ": after the contents, who has access, then profile permissions");
+                    Check(Texts(permissions).Contains("3 profiles \u00B7 1 child profile") && Texts(permissions).Contains("Profile permissions") && !Texts(page).Contains("Who can see it"), width + ": while it is closed it says how many hold it");
+                    await ScrollToAsync(Card("_details"), width >= 1024 ? 160 : 24);
+                    await CaptureAsync(root, $"admin-tv-collections-details-guide-{width}.png");
+                    await ScrollAsync(100_000);
+                    await CaptureAsync(root, $"admin-tv-collections-panels-closed-{width}.png");
+
+                    Select(Find<RadioButton>(page, "TvCollectionGuide_chosen")!);
+                    await Until(() => !Editor().Details.DefaultVisible && IsShown(Find<Border>(page, "TvCollectionSaveBar")), "the edit and the bar");
+                    await Task.Delay(300);
+                    Check(Near(Placed(Card("_details")), details) && Texts(permissions).Contains("3 profiles \u00B7 1 child profile"), width + ": choosing moves nothing, and the count stays");
+                    await ScrollToAsync(Card("_details"), width >= 1024 ? 160 : 24);
+                    await CaptureAsync(root, $"admin-tv-collections-guide-chosen-{width}.png");
+
+                    await Click(Find<Button>(page, "TvCollectionReachHead"));
+                    await Until(() => Texts(page).Contains("Group: Family and friends") && IsShown(Find<Button>(page, "TvCollectionReachMore")), "who has access");
+                    Check(Editor().Accounts == null && Near(Placed(Card("_details")), details), width + ": it reads only its own, and moves nothing above it");
+                    await Click(Find<Button>(page, "TvCollectionReachMore"));
+                    await Until(() => Texts(page).Contains("Kid (sam, child)") && !IsShown(Find<Button>(page, "TvCollectionReachMore")), "the rest of them");
+                    Check(Texts(page).Contains("Collection: Evening line-up") && Texts(page).Contains("Partial"), width + ": through what, and how much");
+                    Check(Fits(reachPanel), width + ": it fits its panel");
+                    await ScrollToAsync(reachPanel, under);
+                    await CaptureAsync(root, $"admin-tv-collections-reach-{width}.png");
+                    await Click(Find<Button>(page, "TvCollectionReachHead"));
+                    await Until(() => Texts(reachPanel).Any(text => text.StartsWith("Selected groups, accounts, and profiles")), "what it says closed");
+                    await ScrollAsync(100_000);
+                    await CaptureAsync(root, $"admin-tv-collections-reach-closed-{width}.png");
+
+                    await Click(Find<Button>(page, "TvCollectionPermissionsHead"));
+                    await ScrollToAsync(permissions, under);
                     await Until(() => Find<CheckBox>(page, "TvCollectionGranted_5_p2") is { ActualHeight: > 0 } && IsShown(Find<Border>(page, "TvCollectionAccounts")), "who holds it, and the accounts");
+                    Check(Near(Placed(Card("_details")), details), width + ": the grants move nothing above them");
+                    await CaptureAsync(root, $"admin-tv-collections-permissions-{width}.png");
                     await ScrollToAsync(Find<TextBox>(page, "TvCollectionAccountSearch")!, 260);
                     await Until(() => Find<Button>(page, "TvCollectionAccount_7") is { ActualHeight: > 0 }, "an account");
                     await Click(Find<Button>(page, "TvCollectionAccount_7"));
@@ -772,23 +810,14 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await Until(() => Editor().IsDirty && Texts(page).Contains("Granted to 6 profiles"), "granted to all of them");
                     await Task.Delay(500);
                     Program.Log($"INFO: {width}: held at {Bounds(Part<FrameworkElement>("_grantsTitle"), page).Y}, offset {Scroll().VerticalOffset}, first of the new {Find<CheckBox>(page, "TvCollectionGranted_7_p7b")?.ActualHeight}");
-                    await ScrollToAsync(Part<FrameworkElement>("_grantsTitle"), width >= 1024 ? 160 : 16);
-                    await Until(() => Find<CheckBox>(page, "TvCollectionGranted_7_p7a") is { ActualHeight: > 0 }, "their ticks among those that hold it");
-                    await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), width >= 1024 ? 160 : 16);
-                    Select(Find<RadioButton>(page, "TvCollectionWho_chosen")!);
-                    await Until(() => !Editor().Details.DefaultVisible, "only those chosen");
+                    await ScrollToAsync(Part<FrameworkElement>("_grantsTitle"), under);
+                    // A view that the list reuses keeps its id while it is hidden: the one on screen is looked for.
+                    await Until(() => Tree(page).OfType<CheckBox>().Any(box => box.ActualHeight > 0 && AutomationProperties.GetAutomationId(box) == "TvCollectionGranted_7_p7a"), "their ticks among those that hold it");
+                    Program.Log($"INFO: {width}: views with that id: {string.Join(", ", Tree(page).OfType<CheckBox>().Where(box => AutomationProperties.GetAutomationId(box) == "TvCollectionGranted_7_p7a").Select(box => box.ActualHeight))}");
                     await Task.Delay(300);
-                    await ScrollToAsync(Part<FrameworkElement>("_whoPanel"), width >= 1024 ? 160 : 16);
-                    await CaptureAsync(root, $"admin-tv-collections-who-{width}.png");
-                    Check(Fits(Part<FrameworkElement>("_whoPanel")), width + ": it fits its panel");
-
-                    await Click(Find<Button>(page, "TvCollectionReachHead"));
-                    await Until(() => Texts(page).Contains("Group: Family and friends") && IsShown(Find<Button>(page, "TvCollectionReachMore")), "who has access");
-                    await Click(Find<Button>(page, "TvCollectionReachMore"));
-                    await Until(() => Texts(page).Contains("Kid (sam, child)") && !IsShown(Find<Button>(page, "TvCollectionReachMore")), "the rest of them");
-                    Check(Texts(page).Contains("Collection: Evening line-up") && Texts(page).Contains("Partial"), width + ": through what, and how much");
-                    await ScrollAsync(100_000);
-                    await CaptureAsync(root, $"admin-tv-collections-reach-{width}.png");
+                    await ScrollToAsync(permissions, under);
+                    await CaptureAsync(root, $"admin-tv-collections-permissions-granted-{width}.png");
+                    Check(Fits(permissions) && Fits(Card("_details")), width + ": it fits its panel");
                     if (width != 1440) return;
                     await Click(Find<Button>(page, "TvCollectionRevoke_5"));
                     await Until(() => Texts(page).Contains("Granted to 4 profiles"), "taken from one account");
@@ -804,12 +833,12 @@ internal static partial class AdminTvCollectionsNativeFixture
                     await Until(() => Texts(page).Contains("No matching accounts."), "no account found");
                     server.Mode = "everyone";
                     await OpenAsync(Evening, cold: true);
-                    await Click(Find<Button>(page, "TvCollectionWhoSectionHead"));
-                    await Until(() => Find<Button>(page, "TvCollectionReachHead") is { ActualHeight: > 0 } && Texts(page).Any(text => text.StartsWith("Open to everyone")), "open to everyone");
                     await Click(Find<Button>(page, "TvCollectionReachHead"));
                     await Until(() => Texts(page).Any(text => text.Contains("is open to everyone")), "that it is open");
                     await ScrollAsync(100_000);
                     await CaptureAsync(root, "admin-tv-collections-reach-everyone-1440.png");
+                    await Click(Find<Button>(page, "TvCollectionReachHead"));
+                    await Until(() => Texts(Part<FrameworkElement>("_reachPanel")).Any(text => text.StartsWith("Open to everyone")), "open to everyone, said closed");
                     server.Mode = "restricted";
                 });
 

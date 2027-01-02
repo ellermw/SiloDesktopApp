@@ -15,7 +15,7 @@ namespace SiloPlayer.Views.Admin.Tv;
 
 /// <summary>
 /// The page of one collection (WebUI <c>AdminTvCollectionDetail.tsx</c>, <c>LoadedRecord.tsx</c>): its details, how it looks to viewers, what it holds
-/// (<c>.Contents.cs</c>), who sees it (<c>.Grants.cs</c>) and the bar that saves all of it.
+/// (<c>.Contents.cs</c>), who has access (<c>.Reach.cs</c>), who it is granted to (<c>.Grants.cs</c>) and the bar that saves all of it.
 /// </summary>
 public sealed partial class AdminTvCollectionsPage
 {
@@ -34,6 +34,8 @@ public sealed partial class AdminTvCollectionsPage
     private Button _unavailableRetry = null!, _unavailableAll = null!, _delete = null!, _reload = null!;
     private TextBox _name = null!;
     private AdminTvSelect _order = null!;
+    /// <summary>The two choices of the guide filter.</summary>
+    private RadioButton _guideShown = null!, _guideGranted = null!;
     private AdminTvCollectionReloaded? _reloadedShown;
     private AdminTvCollectionWriteError? _writeErrorShown;
     private string? _title;
@@ -77,7 +79,8 @@ public sealed partial class AdminTvCollectionsPage
         _preview = new(this, _touch, "TvCollectionPreview");
         _editorParts.Children.Add(_preview.Root);
         BuildContents(known);
-        BuildWho();
+        BuildReach();
+        BuildPermissions();
         _content.Children.Add(_editorParts);
         _content.Children.Add(_unavailable);
 
@@ -158,7 +161,7 @@ public sealed partial class AdminTvCollectionsPage
         order.Width = 256;
         order.HorizontalAlignment = HorizontalAlignment.Left;
         _detailFields = new Grid { ColumnSpacing = 16, RowSpacing = 16, Children = { name, order } };
-        _details.Parts.Add(_detailFields);
+        _details.Parts.Add(new StackPanel { Spacing = 16, Children = { _detailFields, BuildGuideFilter() } });
         _editorParts.Children.Add(_details.Root);
 
         static Grid Covered(FrameworkElement control, out Border bar)
@@ -166,6 +169,32 @@ public sealed partial class AdminTvCollectionsPage
             bar = Kit.Decorative(AdminSettingsUi.Skeleton(double.NaN));
             bar.VerticalAlignment = VerticalAlignment.Stretch;
             return new Grid { Children = { control, bar } };
+        }
+    }
+
+    /// <summary>Which profiles the collection is a guide filter for (WebUI <c>GuideFilterField.tsx</c>). All it says is there before the collection is.</summary>
+    private StackPanel BuildGuideFilter()
+    {
+        // Groups of one name span the whole window, dialogs too.
+        var group = "TvCollectionGuide" + Guid.NewGuid().ToString("N");
+        _guideShown = Choice("collections.filter.show", "collections.filter.showHelp", "everyone", true);
+        _guideGranted = Choice("collections.create.visibility.grantedOnly", "collections.filter.grantedHelp", "chosen", false);
+        var legend = Text.T("collections.filter.title");
+        return Kit.Named(new StackPanel { Spacing = 8, Children = { Kit.Text(legend, medium: true), Kit.Text(Text.T("collections.filter.help"), 12, muted: true), _guideShown, _guideGranted } },
+            "TvCollectionGuide", legend);
+
+        RadioButton Choice(string label, string help, string id, bool shown)
+        {
+            var words = Kit.Text(Text.T(label), medium: true);
+            var sentence = Kit.Text(Text.T(help), 12, muted: true);
+            var choice = new RadioButton
+            {
+                Content = new StackPanel { Children = { words, sentence } }, GroupName = group, MinWidth = 0, Padding = new(8, 6, 0, 0),
+                VerticalContentAlignment = VerticalAlignment.Top, IsEnabled = false,
+            };
+            AutomationProperties.SetHelpText(choice, sentence.Text);
+            choice.Checked += (_, _) => _editor?.SetDefaultVisible(shown);
+            return Kit.Named(choice, "TvCollectionGuide_" + id, words.Text);
         }
     }
 
@@ -192,7 +221,7 @@ public sealed partial class AdminTvCollectionsPage
         }
         _preview.Fit(window);
         FitContents(window);
-        FitWho(window);
+        FitPermissions(window);
         _saveBar?.Fit(_body.Margin, window);
         PinPreview();
     }
@@ -288,13 +317,14 @@ public sealed partial class AdminTvCollectionsPage
             }
         }
         Kit.Show(_headingBar, _heading.Text.Length == 0);
-        _delete.IsEnabled = editor.CanEdit;
+        _delete.IsEnabled = _guideShown.IsEnabled = _guideGranted.IsEnabled = editor.CanEdit;
         foreach (var bar in new[] { _nameBar, _orderBar }) Kit.Show(bar, !ready);
         DrawContents(editor);
         if (!ready)
         {
             _preview.Draw(editor, _logos);
-            Kit.Show(_whoPanel, false);
+            Kit.Show(_reachPanel, false);
+            Kit.Show(_permissionsPanel, false);
             _saveBar?.Draw(editor);
             return;
         }
@@ -310,11 +340,16 @@ public sealed partial class AdminTvCollectionsPage
         _order.Set([.. AdminTvCollectionDetails.Orders.Select(order => (order, editor.OrderText(order)))], editor.Details.Order);
         SayField(_name, _nameError, editor.NameError);
         SayField(_order.Box, _orderError, editor.OrderError);
+        // Setting one the way it is already raises nothing.
+        var guide = editor.Details.DefaultVisible ? _guideShown : _guideGranted;
+        if (guide.IsChecked != true) guide.IsChecked = true;
         _preview.Draw(editor, _logos);
         PinPreview();
         if (_pinned is { Root.Visibility: Visibility.Visible }) _pinned.Draw(editor, _logos);
-        Kit.Show(_whoPanel, true);
-        DrawWho(editor);
+        Kit.Show(_reachPanel, true);
+        Kit.Show(_permissionsPanel, true);
+        DrawReach(editor);
+        DrawPermissions(editor);
         _saveBar?.Draw(editor);
         if (editor is { IsDeleted: true, IsDeleting: false } && _dialog == null) LeaveDeleted();
     }

@@ -323,11 +323,12 @@ internal sealed class AdminTvCollectionSection
     internal bool IsOpen { get; private set; }
     internal Action? Opened { get; set; }
 
-    internal AdminTvCollectionSection(string title, string id, double size, FrameworkElement content)
+    /// <param name="level">How a screen reader ranks the title; by its size unless given.</param>
+    internal AdminTvCollectionSection(string title, string id, double size, FrameworkElement content, AutomationHeadingLevel? level = null)
     {
         _content = content;
         var mark = new Grid { Width = 10, Height = 10, Margin = new(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Children = { _closed, _opened } };
-        var name = AdminTvCollectionsUi.Heading(title, size, size >= 16 ? AutomationHeadingLevel.Level2 : AutomationHeadingLevel.Level3);
+        var name = AdminTvCollectionsUi.Heading(title, size, level ?? (size >= 16 ? AutomationHeadingLevel.Level2 : AutomationHeadingLevel.Level3));
         name.TextWrapping = TextWrapping.NoWrap;
         _facts = Kit.Named(Kit.Text("", muted: true), id + "Facts");
         var line = new LogsWrapPanel

@@ -628,6 +628,20 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await Task.Delay(400);
                 await CaptureAsync(Body(), "channel-page-live-open-1440.png");
                 Check(Get<CheckBox>("TvChannelPageCollection_c2") is { IsEnabled: false, IsChecked: true }, "a collection that keeps the source's group in sync cannot be left here");
+                foreach (var width in new[] { 1440, 420 })
+                {
+                    await SizeAsync(width);
+                    var memberships = Get<Border>("TvChannelPageCollectionsPanel");
+                    memberships.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+                    await Task.Delay(400);
+                    var badges = Blocks(memberships).Where(text => text.Text.StartsWith("Guide filter") || text.Text.StartsWith("Synced from")).ToArray();
+                    Check(badges.Any(text => text.Text == "Guide filter shown by default") && badges.Any(text => text.Text == "Guide filter for granted profiles only") && badges.All(text => !text.IsTextTrimmed),
+                        width + ": the badges say what the guide filter does, in full");
+                    var cut = Blocks(memberships).Where(text => text.IsTextTrimmed).Select(text => text.Text).ToArray();
+                    Check(cut.Length == 0, width + ": nothing beside a badge is cut short " + string.Join(", ", cut));
+                    await CaptureAsync(memberships, $"channel-page-memberships-{width}.png");
+                }
+                await SizeAsync(1440);
                 await Click(Get<Button>("TvChannelPageNameNoteUse"));
                 await Until(() => Get<TextBox>("TvChannelPageNameInput").Text == "Harbour News" && !IsShown(Find<Button>(page, "TvChannelPageNameNoteUse")), "the source's own name");
                 server.Viewers = 2;
@@ -938,6 +952,14 @@ internal static partial class AdminTvChannelPageNativeFixture
     }
 
     private static T? Find<T>(DependencyObject root, string id) where T : FrameworkElement => Tree(root).OfType<T>().FirstOrDefault(element => AutomationProperties.GetAutomationId(element) == id);
+
+    private static IEnumerable<TextBlock> Blocks(DependencyObject at)
+    {
+        if (at is UIElement { Visibility: Visibility.Collapsed }) yield break;
+        if (at is TextBlock text) yield return text;
+        for (var child = 0; child < VisualTreeHelper.GetChildrenCount(at); child++)
+            foreach (var below in Blocks(VisualTreeHelper.GetChild(at, child))) yield return below;
+    }
 
     private static List<string> Texts(DependencyObject root)
     {
