@@ -198,7 +198,7 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         if (Is("GET", "libraries")) return Json(Page(Clone2(_libraries)));
         if (Is("GET", "admin", "settings", "effective")) return Json(Obj("""{"download.enabled":"false","download.transcode_enabled":"true"}"""), etag: "\"settings-1\"");
         if (Is("GET", "admin", "request-settings")) return Json(Obj("""{"requests_enabled":true,"global_max_requests":10,"global_window_days":7,"global_auto_approval_enabled":false}"""));
-        if (Is("GET", "admin", "users", "capabilities")) return Json(Obj("""{"access_groups":true}"""));
+        if (Is("GET", "admin", "users", "capabilities")) return Json(new JsonObject { ["access_groups"] = true, ["settings_batch"] = Revision >= 40 });
         if (Is("GET", "admin", "users"))
         {
             var offset = int.TryParse(q["cursor"], out var start) ? start : 0;
@@ -268,6 +268,19 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
             return device == null ? Problem(HttpStatusCode.NotFound, "Not found", "No such device.", "not_found") : Json(Clone(device));
         }
         if (Is("GET", "admin", "users", "*", "settings", "values")) return Json(Page(Clone2(_values), _revision));
+        // Before revision 40 the route is not there: "batch" is read as a setting key, and the scope it needs is missing.
+        if (Is("PUT", "admin", "users", "*", "settings", "values", "batch"))
+        {
+            if (_revision < 40) return Problem(HttpStatusCode.BadRequest, "Invalid request", "scope is required.");
+            var stored = new JsonArray();
+            foreach (var entry in payload!["entries"]!.AsArray().OfType<JsonObject>())
+            {
+                var row = Clone(entry); row["updated_at"] = "2026-11-20T00:00:00Z";
+                foreach (var old in _values.OfType<JsonObject>().Where(x => new[] { "key", "scope", "profile_id", "device_id" }.All(name => x[name]?.GetValue<string>() == entry[name]?.GetValue<string>())).ToArray()) _values.Remove(old);
+                _values.Add(row); stored.Add(Clone(row));
+            }
+            return Json(new JsonObject { ["items"] = stored });
+        }
         if (Is("PUT", "admin", "users", "*", "settings", "values", "*"))
         {
             var row = new JsonObject { ["key"] = Id(5), ["scope"] = "profile_device", ["profile_id"] = q["profile_id"], ["device_id"] = q["device_id"], ["value"] = payload!["value"]?.DeepClone(), ["updated_at"] = "2026-11-20T00:00:00Z" };
