@@ -35,6 +35,8 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
 {
     private IReadOnlyList<AdminTvCollectionRecord>? _listed;
     private IReadOnlyList<AdminTvCollectionListRow>? _rows;
+    private IReadOnlyList<AdminTvCollectionListRow>? _moving;
+    public bool SavingOrder => _moving != null;
 
     /// <summary>A collection was made: open its page.</summary>
     public event Action<string>? Created;
@@ -44,6 +46,7 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
     {
         get
         {
+            if (_moving != null && Owner is { IsCurrent: true }) return _moving;
             var listed = CollectionsRead.Value;
             if (ReferenceEquals(listed, _listed)) return _rows;
             _listed = listed;
@@ -69,9 +72,48 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
 
     public Task RetryAsync() => CollectionsRead.ReadAgainAsync();
 
+    public async Task MoveAsync(IReadOnlyList<AdminTvCollectionListRow> shown, int from, int to)
+    {
+        if (Owner is not { IsCurrent: true } owner || Creating != null || SavingOrder || !ReferenceEquals(Rows, shown) ||
+            (uint)from >= shown.Count || (uint)to >= shown.Count || from == to) return;
+        var next = shown.ToList();
+        next.RemoveAt(from);
+        next.Insert(to, shown[from]);
+        _moving = next;
+        Raise();
+        bool saved;
+        try
+        {
+            saved = await Api.ReorderAsync(owner, shown.Select(row => row.Id).ToArray(), next.Select(row => row.Id).ToArray());
+        }
+        catch (Exception error)
+        {
+            if (owner.IsCurrent && ReferenceEquals(Owner, owner))
+                Say(AdminTvToastKind.Error, Text.T(error is ApiException { StatusCode: 409 or 412 }
+                    ? "collections.reorder.orderChanged" : "collections.reorder.orderFailed"));
+            return;
+        }
+        finally
+        {
+            if (owner.IsCurrent && ReferenceEquals(Owner, owner))
+            {
+                Store.Collections.MarkStale();
+                await CollectionsRead.ReadAgainAsync();
+                if (ReferenceEquals(_moving, next))
+                {
+                    _moving = null;
+                    Raise();
+                    ReadNews();
+                }
+            }
+        }
+        if (!saved && owner.IsCurrent && ReferenceEquals(Owner, owner))
+            Say(AdminTvToastKind.Error, Text.T("collections.reorder.orderChanged"));
+    }
+
     public void StartCreating()
     {
-        if (Creating != null || Owner is not { IsCurrent: true }) return;
+        if (Creating != null || SavingOrder || Owner is not { IsCurrent: true }) return;
         Creating = new(this);
         _ = SourcesRead.EnsureAsync();
         Raise();
@@ -96,7 +138,7 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
         Created?.Invoke(record.Id);
     }
 
-    private protected override bool IsAtRest => Creating == null;
+    private protected override bool IsAtRest => Creating == null && !SavingOrder;
 
     private protected override void SharedAnswered()
     {
@@ -112,6 +154,7 @@ public sealed class AdminTvCollectionsController(AdminTvCollectionsStore store) 
 
     private protected override void ClearPage()
     {
+        _moving = null;
         Creating?.Dispose();
         Creating = null;
     }

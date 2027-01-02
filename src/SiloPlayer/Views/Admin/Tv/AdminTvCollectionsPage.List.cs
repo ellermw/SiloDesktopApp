@@ -32,7 +32,7 @@ public sealed partial class AdminTvCollectionsPage
         _listFailed = new("TvCollectionsFailed", _touch, () => _ = _list?.RetryAsync(), Text.T("collections.loadFailed"));
         _content.Children.Add(_listFailed.Root);
 
-        _collections = new(() => new AdminTvCollectionListRowView(Go), () => _window >= TvUi.Wide ? 64 : 112);
+        _collections = new(() => new AdminTvCollectionListRowView(this, Go), () => _window >= TvUi.Wide ? 64 : 112);
         _collectionsPanel = Kit.Named(Kit.Panel(_collections.Root, Kit.Radius2Xl, 0), "TvCollectionsList", Text.T("nav.collections"));
         _content.Children.Add(_collectionsPanel);
 
@@ -63,6 +63,7 @@ public sealed partial class AdminTvCollectionsPage
     private void DrawList(AdminTvCollectionsController list)
     {
         var rows = list.Rows;
+        if (_move != null && !ReferenceEquals(_move.Rows, rows)) EndCollectionMove();
         _listFailed.Show(list.Failed);
         Kit.Show(_none, rows is { Count: 0 });
         Kit.Show(_collectionsPanel, rows is { Count: > 0 } || list.IsLoading);
@@ -72,9 +73,10 @@ public sealed partial class AdminTvCollectionsPage
         _collections.Show(count, (view, at) =>
         {
             view.Show(rows?[at], first: at == 0);
+            view.Grip.IsEnabled = rows is { Count: > 1 } && !list.SavingOrder;
             view.Fit(_window);
         });
-        _new.IsEnabled = list.Owner is { IsCurrent: true };
+        _new.IsEnabled = list.Owner is { IsCurrent: true } && !list.SavingOrder;
         IsDrawn = !list.IsLoading;
     }
 }
@@ -83,8 +85,12 @@ public sealed partial class AdminTvCollectionsPage
 /// One collection of the list: its name, then how many channels it holds, who sees it and how it is ordered, each in a column of its own, so that a
 /// list is read down. The whole row opens it. Before the list is read, bars stand where its words will be.
 /// </summary>
-internal sealed class AdminTvCollectionListRowView : Button
+internal sealed class AdminTvCollectionListRowView : Grid
 {
+    internal readonly AdminTvGrip Grip = new() { Margin = new(4, 0, 0, 0) };
+    internal readonly Border Target = new() { Height = 2, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+        Background = Ui.Brush("AccentBrush") };
+    private readonly Button _open = new();
     private const double Bar = 12;
     private readonly Border _line;
     private readonly Grid _mark = new() { Width = 40, Height = 40, CornerRadius = new(Kit.RadiusXl), VerticalAlignment = VerticalAlignment.Center };
@@ -103,9 +109,17 @@ internal sealed class AdminTvCollectionListRowView : Button
     private bool? _wide;
     private bool _waits;
 
-    internal AdminTvCollectionListRowView(Action<string> open)
+    internal AdminTvCollectionListRowView(AdminTvCollectionsPage page, Action<string> open)
     {
-        TvUi.AsRow(this, new(0));
+        TvUi.AsRow(_open, new(0));
+        ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        Grid.SetColumn(_open, 1);
+        Grid.SetColumnSpan(Target, 2);
+        Children.Add(Grip);
+        Children.Add(_open);
+        Children.Add(Target);
+        page.WireCollectionGrip(this);
         _name.FontWeight = FontWeights.SemiBold;
         TvUi.Tabular(_channels);
         _own.HorizontalAlignment = _synced.HorizontalAlignment = HorizontalAlignment.Center;
@@ -137,8 +151,8 @@ internal sealed class AdminTvCollectionListRowView : Button
         _whole.Children.Add(_arrow);
         // The line between two rows goes from edge to edge.
         _line = TvUi.Divided(_whole);
-        Content = _line;
-        Click += (_, _) => { if (_row != null) open(_row.Href); };
+        _open.Content = _line;
+        _open.Click += (_, _) => { if (_row != null) open(_row.Href); };
     }
 
     internal void Fit(double window)
@@ -193,13 +207,15 @@ internal sealed class AdminTvCollectionListRowView : Button
         Kit.SetText(_order, row.Order);
         Kit.Show(_own, !row.IsSynced);
         Kit.Show(_synced, row.IsSynced);
-        Kit.Named(this, "TvCollection_" + row.Id, row.Name);
-        AutomationProperties.SetHelpText(this, string.Join(Text.Separator, new[] { row.Sync, row.Channels, row.Visibility, row.Granted, row.Order }.OfType<string>()));
+        Kit.Named(Grip, "TvCollectionMove_" + row.Id, Text.T("collections.reorder.drag", ("name", row.Name)));
+        Kit.Named(_open, "TvCollection_" + row.Id, row.Name);
+        AutomationProperties.SetHelpText(_open, string.Join(Text.Separator, new[] { row.Sync, row.Channels, row.Visibility, row.Granted, row.Order }.OfType<string>()));
     }
 
     private void Wait(bool waits)
     {
-        IsHitTestVisible = IsTabStop = !waits;
+        Grip.Opacity = waits ? 0 : 1;
+        IsHitTestVisible = _open.IsTabStop = !waits;
         foreach (var cell in _cells) Kit.Show(cell, !waits);
         foreach (var bar in _bars.Append(_markBar)) Kit.Show(bar, waits);
         _own.Opacity = _synced.Opacity = _arrow.Opacity = waits ? 0 : 1;

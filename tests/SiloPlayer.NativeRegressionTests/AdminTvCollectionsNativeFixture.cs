@@ -225,6 +225,20 @@ internal static partial class AdminTvCollectionsNativeFixture
                     Check(new[] { "8 channels", "Granted profiles only", "2 profiles granted", "Group missing", "Source deleted", "Synced from Local", "By channel number", "By name", "Manual order", "0 channels" }.All(texts.Contains),
                         width + ": every collection says how much it holds, who sees it, its order and its sync");
                     await CaptureAsync(root, $"admin-tv-collections-list-{width}.png");
+                    var grip = Find<FrameworkElement>(page, "TvCollectionMove_c1")!;
+                    Check(grip.ActualWidth > 0 && AutomationProperties.GetName(grip) == "Reorder Kids", $"{width}: the collection has a named move handle");
+                    if (width == 420)
+                    {
+                        var first = ((System.Collections.IEnumerable)Property(Field(page, "_collections")!, "Rows")!).Cast<FrameworkElement>().First();
+                        bool Key(Windows.System.VirtualKey key) => Call(page, "CollectionKey", first, key) is true;
+                        var beforeDrop = server.Requests.Count;
+                        Check(Key(Windows.System.VirtualKey.Space) && Key(Windows.System.VirtualKey.Down) && Key(Windows.System.VirtualKey.Escape)
+                            && !server.Requests.Skip(beforeDrop).Any(r => r.Op.Contains("collection-order")), "cancel does not write an order");
+                        Check(Key(Windows.System.VirtualKey.Enter) && Key(Windows.System.VirtualKey.Down) && Key(Windows.System.VirtualKey.Space), "a keyboard drop is accepted");
+                        await Until(() => page.List is { SavingOrder: false } list && list.Rows?[0].Id == "c2" && server.Collections[0].Id == "c2", "saved order reloads");
+                        Check(server.Requests.Skip(beforeDrop).Count(r => r.Op.StartsWith("PUT ") && r.Op.EndsWith("collection-order")) == 1,
+                            "one guarded write moves the collection");
+                    }
                 });
 
             await Step("the list in place, failed and empty", async () =>

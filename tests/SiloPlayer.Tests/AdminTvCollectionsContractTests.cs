@@ -72,6 +72,36 @@ public sealed class AdminTvCollectionsContractTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => _api.ListAsync(_lease));
     }
 
+    [Theory]
+    [InlineData("a,b", true, 1)]
+    [InlineData("b,a", true, 0)]
+    [InlineData("a,c", false, 0)]
+    [InlineData("a,b,c", false, 0)]
+    public async Task GuideOrderIsRelativeToTheVisibleList(string stored, bool saved, int writes)
+    {
+        _kit.Http.Respond = (request, _) =>
+        {
+            if (request.Method == HttpMethod.Put) _ifMatch = request.Headers.IfMatch.Single().Tag;
+            var reply = AdminMonitorKit.Json(System.Text.Json.JsonSerializer.Serialize(new { collection_ids = stored.Split(',') }));
+            reply.Headers.ETag = new("\"v2\"");
+            return Task.FromResult(reply);
+        };
+        Assert.Equal(saved, await _api.ReorderAsync(_lease, ["a", "b"], ["b", "a"]));
+        Assert.Equal("GET /api/v2/admin/tv/collection-order", _kit.Http.Requests.First());
+        Assert.Equal(1 + writes, _kit.Http.Requests.Count());
+        if (writes != 0) Sent("PUT /api/v2/admin/tv/collection-order", """{"collection_ids":["b","a"]}""", "\"v2\"");
+    }
+
+    [Fact]
+    public async Task GuideOrderRejectsDuplicatesAndAValidatorThatCannotProtectTheWrite()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => _api.ReorderAsync(_lease, ["a", "b"], ["a", "a"]));
+        Assert.Empty(_kit.Http.Requests);
+        _answer = """{"collection_ids":["a","b"]}""";
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.ReorderAsync(_lease, ["a", "b"], ["b", "a"]));
+        Assert.Single(_kit.Http.Requests);
+    }
+
     [Fact]
     public async Task ANewCollectionIsAskedForByHandOrFromAGroup()
     {
