@@ -72,7 +72,7 @@ internal sealed class AdminTvAccessPicker : IDisposable
 
         _list = U.Named(new ListView
         {
-            ItemsSource = _options, SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true, Padding = new(4),
+            ItemsSource = _options, SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true, Padding = new(4), ItemContainerTransitions = new(),
             ItemTemplate = (DataTemplate)XamlReader.Load("<DataTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><Grid ColumnSpacing=\"8\"/></DataTemplate>"),
         }, id + "_List", label);
         var itemStyle = new Style(typeof(ListViewItem)) { BasedOn = (Style)Application.Current.Resources["DefaultListViewItemStyle"] };

@@ -621,6 +621,23 @@ internal static class AdminIntegrationsNativeFixture
             handler.WebOperationRunning = false; await Refresh(page);
             Invoke(Find<Button>(page, "AdminIntegrationsReloadKeep")); await Idle(page);
             Check(Enabled(page, "AdminJellyfinWebInstall"), "settled operation re-enables saved-version install");
+            Invoke(Find<Button>(page, "AdminJellyfinWebInstall")); await Idle(page);
+            var installConflictController = (AdminIntegrationSettingsController)Field(page, "_controller")!;
+            installConflictController.Set("jellyfin_compat.session_ttl", "7200");
+            handler.Conflict = true;
+            await installConflictController.SaveAsync();
+            handler.Conflict = false;
+            Check(installConflictController.State.Conflict && Field(page, "_acceptedWebOperation") != null, "settings conflict during a web install");
+            handler.Values["jellyfin_compat.web_dir"] = "/synthetic/updated";
+            handler.Version++;
+            handler.WebOperationRunning = false;
+            await Poll(page); await Idle(page);
+            Check(Field(page, "_acceptedWebOperation") == null && installConflictController.State.Conflict &&
+                installConflictController.State.Values["jellyfin_compat.session_ttl"] == "7200" && !Enabled(page, "AdminIntegrationsSave"),
+                "web operation completion preserves the conflict and draft until explicit Reload");
+            Invoke(Find<Button>(page, "AdminIntegrationsReloadKeep")); await Idle(page);
+            Check(!installConflictController.State.Conflict && installConflictController.State.DirtyKeys.Count == 0 &&
+                installConflictController.State.Values["jellyfin_compat.web_dir"] == "/synthetic/updated", "explicit Reload reconciles the installer change");
             handler.FailedWebInstallation = true; await Refresh(page);
             ReviewCheck(Enabled(page, "AdminJellyfinWebRemove"), "failed installation without a version permits cleanup");
             if (Enabled(page, "AdminJellyfinWebRemove"))

@@ -603,7 +603,10 @@ internal static class AdminDirectConnectionsNativeFixture
             Check(Text(page, "NetworkAccessDirectStunError").Visibility == Visibility.Collapsed && Button(page, "NetworkAccessSave").IsEnabled && !Button(page, "NetworkAccessDirectStunAdd").IsEnabled,
                 "eight entries are accepted and Add stops at eight");
             Stun(page).Text = "s1.fixture.invalid:3478,s8.fixture.invalid:3478";
-            await Until(() => Controller().State.Stun.Problem == AdminStunProblem.TooMany, "too many entries");
+            // The controller publishes before the queued UI refresh has applied the message.
+            await Until(() => Controller().State.Stun.Problem == AdminStunProblem.TooMany &&
+                Text(page, "NetworkAccessDirectStunError") is { Visibility: Visibility.Visible, Text.Length: > 0 },
+                "too many entries are reported on screen");
             Check(Text(page, "NetworkAccessDirectStunError").Text == "direct_connections.stun_servers accepts at most 8 entries", "nine entries exceed the limit of eight");
             Invoke(Button(page, "NetworkAccessDirectStunRemove_9"));
             await Until(() => Controller().State.Stun.IsValid && RowTexts(page, "NetworkAccessDirectStun").Count == 8, "back to eight");
@@ -661,7 +664,7 @@ internal static class AdminDirectConnectionsNativeFixture
             server.Put = "conflict";
             Invoke(Button(page, "NetworkAccessSave"));
             await Until(() => Controller().State.Conflict, "conflict"); await Task.Delay(250);
-            Check(Text(page, "NetworkAccessDirectSaveError").Text == "Settings changed on the server. Reload and review your changes.", "a stale validator reports a conflict");
+            Check(Text(page, "NetworkAccessDirectSaveError").Text == SiloPlayer.Core.Services.Admin.AdminSettingsForm.ConflictMessage, "a stale validator reports a conflict");
             server.Put = "ok";
             Invoke(Button(page, "NetworkAccessDiscard"));
             await Until(() => Controller().State.DirtyKeys.Count == 0, "discard after conflict"); await Task.Delay(250);

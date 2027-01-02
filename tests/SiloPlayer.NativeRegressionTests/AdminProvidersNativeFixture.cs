@@ -218,6 +218,20 @@ internal static class AdminProvidersNativeFixture
         await Scenario(window, "credential status unavailable", new Server { FailSensitiveStatus = true }, CredentialStatusUnavailableAsync);
         await Scenario(window, "populated", new Server(), PopulatedAsync);
         await Scenario(window, "mdblist", new Server(), MdblistAsync);
+        await Scenario(window, "mdblist conflict", new Server { SettingsPut = 412 }, async env =>
+        {
+            var page = env.Page;
+            await Click(page, "ProvidersMDBListOpen");
+            await Secret(Find<PasswordBox>(page, "ProvidersMDBListApiKey"), "synthetic-replacement");
+            await Click(page, "ProvidersMDBListSave");
+            await Until(() => env.Controller.State.SettingsConflict && Shown(Find<Button>(page, "ProvidersReload")), "MDBList conflict");
+            Check(Find<PasswordBox>(page, "ProvidersMDBListApiKey").Password == "synthetic-replacement", "conflict keeps the key until Reload");
+            await Click(page, "ProvidersReload");
+            await Until(() => !env.Controller.State.SettingsConflict && Has(page, "ProvidersMDBListApiKey") &&
+                Find<PasswordBox>(page, "ProvidersMDBListApiKey").Password == "", "Reload retires the replacement key");
+            Check(!Find<Button>(page, "ProvidersMDBListSave").IsEnabled && !page.RequiresLeaveConfirmation && env.Server.Count("PUT") == 1,
+                "the retired key cannot be saved again and leaves no unsaved work");
+        });
         await Scenario(window, "mdblist key set by the environment", new Server { ManagedMdblist = true }, ManagedMdblistAsync);
         await Scenario(window, "disconnect after authority replacement", new Server(), DisconnectRaceAsync);
         await Scenario(window, "subtitles", new Server(), SubtitlesAsync);

@@ -103,23 +103,37 @@ public sealed class AdminPlaybackResumeUnitTests
     }
 
     [Theory]
-    [InlineData("playback.min_resume_unit")]
-    [InlineData("playback.min_resume_minutes")]
-    public async Task APreservedReloadThatLosesEitherKeyDropsBothDrafts(string lost)
+    [InlineData("playback.min_resume_unit", false)]
+    [InlineData("playback.min_resume_minutes", false)]
+    [InlineData("playback.min_resume_unit", true)]
+    [InlineData("playback.min_resume_minutes", true)]
+    public async Task APreservedReloadThatLosesEitherKeyDropsBothDrafts(string lost, bool afterConflict)
     {
         using var h = new Harness(Newer);
         await h.Controller.OpenAsync();
         h.Controller.SetResumeUnit(R.MinResumeUnitMinutes);
         h.Controller.Set(R.MinResumeMinutesKey, "7");
         h.Controller.Set("playback.watched_threshold", "85");
-        h.Stale = true;
-        await h.Controller.SaveAsync();
-        Assert.True(h.Controller.State.Conflict);
+        if (afterConflict)
+        {
+            h.Stale = true;
+            await h.Controller.SaveAsync();
+            Assert.True(h.Controller.State.Conflict);
+        }
 
         var reported = JsonSerializer.Deserialize<Dictionary<string, string>>(Newer)!;
         reported.Remove(lost);
         h.Effective = JsonSerializer.Serialize(reported);
         await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.Conflict);
+        if (afterConflict)
+        {
+            // Losing support is a page change: after a 412 even the unrelated edit must be entered again.
+            Assert.Empty(h.Controller.State.DirtyKeys);
+            Assert.Equal("90", h.Controller.State.Values["playback.watched_threshold"]);
+            Assert.Empty(h.Writes);
+            h.Controller.Set("playback.watched_threshold", "85");
+        }
         Assert.Equal(["playback.watched_threshold"], h.Controller.State.DirtyKeys);
         Assert.False(R.ResumeUnitOffered(h.Controller.State.Values));
         await h.Controller.SaveAsync();

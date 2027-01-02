@@ -213,6 +213,8 @@ internal static class AdminTvAccessNativeFixture
         var id = AutomationProperties.GetAutomationId(button);
         await Until(() => InPopups(root).OfType<ListView>().Any(list => AutomationProperties.GetAutomationId(list) == id + "_List" && list.Items.Count > 0 && list.Visibility == Visibility.Visible),
             "the list of " + id);
+        Check(InPopups(root).OfType<ListView>().Single(list => AutomationProperties.GetAutomationId(list) == id + "_List").ItemContainerTransitions is not { Count: > 0 },
+            id + ": the options appear in place, with no item transitions");
         await Task.Delay(150);
         if (capture != null)
         {

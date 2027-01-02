@@ -27,21 +27,27 @@ public sealed class UserDialogParitySourceTests
     }
 
     [Fact]
-    public void AddToCollectionUsesWebStyleSelectableRowsWithoutNativeRadioGlyphs()
+    public void AddToCollectionUsesImmediatePersonalMembershipAndInlineCreation()
     {
         var source = ReadRepoFile("src", "SiloPlayer", "Controls", "AddToCollectionDialog.xaml.cs");
         var markup = ReadRepoFile("src", "SiloPlayer", "Controls", "AddToCollectionDialog.xaml");
 
-        Assert.Contains("Text=\"Loading collections…\"", markup);
-        Assert.Contains("You don't have any manual collections yet", markup);
-        Assert.Contains("var button = new Button", source);
-        Assert.DoesNotContain("new RadioButton", source);
-        Assert.Contains("_selectedButton.Background", source);
-        Assert.Contains("IsPrimaryButtonEnabled = false", source);
-        Assert.Contains("args.Cancel = true", source);
-        Assert.Contains("ItemAdded?.Invoke()", source);
-        Assert.Contains("web.collections.addToCollection.loadFailed", source);
-        Assert.Contains("_collectionsApi.GetCollectionsAsync", source);
+        Assert.Contains("web.collections.addToCollection.loading", markup);
+        Assert.Contains("web.collections.addToCollection.firstTitle", markup);
+        Assert.Contains("<CheckBox", markup);
+        Assert.Contains("<ItemsRepeater", markup);
+        Assert.DoesNotContain("PrimaryButtonText=", markup);
+        Assert.Contains("_api.GetMembershipsAsync", source);
+        Assert.Contains("_api.SetMembershipAsync", source);
+        Assert.Contains("_api.CreatePersonalManualAsync", source);
+        Assert.Contains("MembershipChanged?.Invoke()", source);
+        Assert.Contains("RetryAdd_Click", markup);
+        Assert.Contains("_nameIme = ImeCompositionGuard.Attach(NewName)", source);
+        var enter = Slice(source, "private void Name_KeyDown", "private async void Create_Click");
+        Assert.Contains("if (_nameIme.ShouldIgnore(e) || e.Key != Windows.System.VirtualKey.Enter) return;", enter);
+        Assert.True(enter.IndexOf("Create_Click(sender, e)", StringComparison.Ordinal) > enter.IndexOf("ShouldIgnore(e)", StringComparison.Ordinal));
+        Assert.Contains("item.Contains = before", source);
+        Assert.Contains("_client.IsCurrentIdentityContext(_owner)", source);
         Assert.DoesNotContain("AdminApi", source);
     }
 

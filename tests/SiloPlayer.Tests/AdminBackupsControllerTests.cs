@@ -235,6 +235,9 @@ public sealed class AdminBackupsControllerTests
         older = true;
         await h.Controller.ReloadSettingsAsync(preserveDraft: true);
         Assert.False(h.Controller.State.BeforeUpgradeOffered);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        Assert.Single(sent);
+        h.Controller.Set(Present.KeepKey, "14");
         Assert.Equal([Present.KeepKey], h.Controller.State.DirtyKeys);
         h.Controller.Set(Present.BeforeUpgradeKey, "false");
         Assert.Equal([Present.KeepKey], h.Controller.State.DirtyKeys);

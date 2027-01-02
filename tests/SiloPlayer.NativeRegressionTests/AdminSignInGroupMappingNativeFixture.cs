@@ -193,8 +193,13 @@ internal static class AdminSignInGroupMappingNativeFixture
             await Ready(page);
 
             // ── Rules on: order, enabled rules, nothing dirty ──
+            // Ready observes new controls before WinUI necessarily arranges
+            // them. Measure the actual positions only after all rows have size.
+            string[] orderIds = ["Enabled", "Fallback", "RuleGroup_0", "Add", "Choose", "Save"];
+            await Until(() => orderIds.All(id => Descendants(page).OfType<FrameworkElement>()
+                .Any(row => Id(row) == Prefix + id && row.IsLoaded && row.ActualHeight > 0)));
             var section = Section(page);
-            var order = new[] { "Enabled", "Fallback", "RuleGroup_0", "Add", "Choose", "Save" }.Select(id => Y(section, Find<FrameworkElement>(page, Prefix + id))).ToArray();
+            var order = orderIds.Select(id => Y(section, Find<FrameworkElement>(page, Prefix + id))).ToArray();
             Check(order.SequenceEqual(order.OrderBy(y => y)) && order.Distinct().Count() == order.Length, "the section's rows are in the official order: " + string.Join(", ", order.Select(y => y.ToString("F0"))));
             var network = Descendants(page).OfType<TextBlock>().FirstOrDefault(t => t.Text.Contains("Tailnet", StringComparison.Ordinal));
             Check(network == null || Y(page, network) > Y(page, section), "the section comes before the network sign-in");

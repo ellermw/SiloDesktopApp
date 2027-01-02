@@ -95,7 +95,8 @@ internal static partial class AdminUsersNativeFixture
         internal bool FailContinuation;
         internal int DirectoryContinuations;
         internal int RowDeletes, MissingRowReads;
-        internal bool RemovedRow, StaleDirectory;
+        internal bool RemovedRow, StaleDirectory, LoseRowDeleteResponse;
+        internal TaskCompletionSource? HoldPostDeleteReview;
         internal bool MoreGroups;
         internal string? InvitationRows;
         internal readonly ConcurrentQueue<string> IdentityQueries = new();
@@ -368,7 +369,8 @@ internal static partial class AdminUsersNativeFixture
                 Check(request.Headers.IfMatch.Single().ToString() == "\"account-8\"", "row delete used the selected account validator");
                 RowDeletes++;
                 RemovedRow = true;
-                throw new HttpRequestException("Lost synthetic delete response.");
+                if (LoseRowDeleteResponse) throw new HttpRequestException("Lost synthetic delete response.");
+                return new(HttpStatusCode.NoContent);
             }
             if (request.Method != HttpMethod.Get)
             {
@@ -452,6 +454,8 @@ internal static partial class AdminUsersNativeFixture
                 return Json(new JsonObject { ["items"] = new JsonArray(new JsonObject { ["id"] = index.ToString() }),
                     ["page"] = new JsonObject { ["has_more"] = true, ["next_cursor"] = (index + 1).ToString() } }.ToJsonString());
             }
+            if (path == "/api/v2/admin/users/capabilities" && RemovedRow && HoldPostDeleteReview is { } review)
+                await review.Task.WaitAsync(token);
             if (path == "/api/v2/admin/users/capabilities" && UsersCapabilityUnavailable) return Json("""{"available":false,"state":"unavailable"}""");
             if (path == "/api/v2/admin/users/capabilities" && SiloAppDevicesSupported)
             {
@@ -1528,6 +1532,74 @@ internal static partial class AdminUsersNativeFixture
             Check(Search().Text == "zed.remote", "returning to the list preserves the search");
             Search().Text = "";
             await SettledAsync(() => (string)Field(users, "_search")! == "");
+
+            // A list that is being read again stays on screen, and its links and pager work without waiting for the answer.
+            async Task WhileListIsReadAsync(Func<Task> act)
+            {
+                int GroupReads() => server.Requests.Count(request => request.StartsWith("GET /api/v2/admin/access-groups?", StringComparison.Ordinal));
+                var held = server.HoldGroups = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var (groupReads, continuations) = (GroupReads(), server.DirectoryContinuations);
+                var load = CallAsync(users, "LoadAsync", Field(users, "_location"));
+                try
+                {
+                    var fresh = typeof(AdminUsersPage).GetMethod("IsFresh", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                    await SettledAsync(() => GroupReads() > groupReads && server.DirectoryContinuations > continuations &&
+                        (bool)fresh.Invoke(users, ["users"])! && (long)Field(users, "_pendingRender")! == 0);
+                    Check(!Ready(users), "the access groups answer is still pending");
+                    await act();
+                }
+                finally { server.HoldGroups = null; held.TrySetResult(); await load; }
+                await SettledAsync(() => Ready(users));
+            }
+            AdminRouteRequest Location() => (AdminRouteRequest)Field(users, "_location")!;
+            async Task FilterAsync(string group, string text)
+            {
+                var filter = (ComboBox)((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"];
+                filter.SelectedItem = filter.Items.OfType<ComboBoxItem>().Single(item => item.Content as string == group);
+                Search().Text = text;
+                await SettledAsync(() => (string)Field(users, "_search")! == text);
+            }
+            var allGroups = AdminUsersText.T("web.admin.users.list.groupFilterAll");
+            await FilterAsync("Books", "REMOTE@example");
+            await SettledAsync(() => Listed("8") && !Listed("3"));
+            await WhileListIsReadAsync(async () =>
+            {
+                Check((string)Field(users, "_groupFilter")! == "books" && (string)Field(users, "_search")! == "REMOTE@example" &&
+                    Listed("8") && !Listed("3"), "the group and email filters hold while the list is read again");
+                await InvokeAsync(FindButton(users, "Zed Remote"));
+                await SettledAsync(() => Location().Segment(0) == "8");
+            });
+            Check(Location().Segment(0) == "8" && ListText("Zed Remote") &&
+                Descendants(body).OfType<TextBlock>().Any(text => text.Text.Contains("Books", StringComparison.Ordinal)),
+                "a filtered account from a later server page opens while the list is still being read");
+            await InvokeAsync(FindButton(users, "Users"));
+            await SettledAsync(() => Ready(users) && Listed("8") && !Listed("3"));
+            Check(Search().Text == "REMOTE@example" && ((Dictionary<string, Control>)Field(users, "_filters")!)["users-group"] is ComboBox { SelectedItem: ComboBoxItem { Content: "Books" } },
+                "returning from that account keeps both filters");
+            await FilterAsync(allGroups, "target@example.test");
+            await SettledAsync(() => Listed("2") && !Listed("8"));
+            await WhileListIsReadAsync(async () =>
+            {
+                await InvokeAsync(FindButton(users, "Edit Target"));
+                await SettledAsync(() => Location().Segment(0) == "2");
+            });
+            Check(Location().Segment(0) == "2" && Location().Get("tab") == "access", "the row's Edit link opens Access while the list is still being read");
+            await InvokeAsync(FindButton(users, "Users"));
+            await SettledAsync(() => Ready(users) && Listed("2"));
+            await FilterAsync(allGroups, "");
+            await SettledAsync(() => ListText("Showing 1-25 of 28"));
+            await WhileListIsReadAsync(async () =>
+            {
+                await InvokeAsync(FindButton(users, "Next"));
+                await SettledAsync(() => Listed("8") && ListText("Showing 26-28 of 28"));
+            });
+            Check((int)Field(users, "_displayPage")! == 1, "the page chosen during the read stays when the answer arrives");
+            // The final render replaces the results host. Its template children
+            // join the visual tree on the next layout pass, after Ready is true.
+            await SettledAsync(() => Listed("8") && ListText("Showing 26-28 of 28"));
+            Check((int)Field(users, "_displayPage")! == 1, "the refreshed table still displays the chosen page");
+            await InvokeAsync(FindButton(users, "Previous"));
+            await SettledAsync(() => ListText("Showing 1-25 of 28"));
             server.FailContinuation = true;
             await Show(null, "users");
             Check(FindButton(users, AdminUsersText.T("admin.native.users.reload")) != null && ListText("Showing 1-25 of 28"),
@@ -1598,6 +1670,7 @@ internal static partial class AdminUsersNativeFixture
 
             // A different account can be changed, whether or not the directory already reflects deletion.
             Search().Text = "zed.remote";
+            server.LoseRowDeleteResponse = true;
             foreach (var stale in new[] { false, true })
             {
                 server.StaleDirectory = stale;
@@ -1612,7 +1685,26 @@ internal static partial class AdminUsersNativeFixture
                 Check(!Listed("8") && server.RowDeletes == expected && server.MissingRowReads == expected && FindButton(users, "Add User") is { IsEnabled: true },
                     "list reload verifies the missing account without replaying delete or leaving writes blocked; stale directory: " + stale);
             }
-            server.StaleDirectory = false;
+
+            // A confirmed delete evicts the directory even though the old rows are still painted during review.
+            server.LoseRowDeleteResponse = server.StaleDirectory = server.RemovedRow = false;
+            await Show(null, "users");
+            await SettledAsync(() => Listed("8"));
+            await PrepareRowDelete();
+            var missingBeforeDelete = server.MissingRowReads;
+            var heldReview = server.HoldPostDeleteReview = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                await SettledAsync(() => server.RemovedRow && Field(users, "_dialog") == null && (bool)Field(users, "_loading")!);
+                await InvokeAsync(FindButton(users, "Zed Remote"));
+                Check(Location().Segment(0) == null, "the deleted username cannot interrupt the list reload");
+                await InvokeAsync(FindButton(users, "Edit Zed Remote"));
+                Check(Location().Segment(0) == null && server.MissingRowReads == missingBeforeDelete,
+                    "the deleted row's links cannot reopen the account while review is pending");
+            }
+            finally { server.HoldPostDeleteReview = null; heldReview.TrySetResult(); }
+            await SettledAsync(() => Ready(users) && !Listed("8") && ListText(AdminUsersText.T("web.admin.users.list.noMatches")));
             Search().Text = "";
             await SettledAsync(() => (string)Field(users, "_search")! == "");
             server.RemovedRow = server.MoreUsers = server.MoreGroups = false;
