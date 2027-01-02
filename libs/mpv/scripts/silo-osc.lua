@@ -5770,7 +5770,7 @@ check_skip_markers = function()
     if credits_marker_is_plausible() and pos >= state.credits_start and pos < state.credits_end then
         credits = state.marker_offer("credits", state.credits_start, state.credits_end, "Skip Credits")
     end
-    if pos >= state.preview_start and pos < state.preview_end then
+    if state.preview_start >= 0 and pos >= state.preview_start and pos < state.preview_end then
         preview = state.marker_offer("preview", state.preview_start, state.preview_end, "Skip Preview")
     end
     if not state.intro_mode_pending then prompts.offers.intro = intro end
@@ -7836,10 +7836,14 @@ local function observe_properties()
             -- check_skip_markers projects the singular state ranges onto the
             -- active segment. Compare payloads, not that mutable projection.
             local previous_ranges, incoming_ranges = state.marker_payload_ranges or {}, {}
+            -- A preview can start at zero, so a missing start must not be
+            -- filled in when only an end was supplied.
+            local complete_preview = tonumber(data.preview_start) ~= nil and tonumber(data.preview_end) ~= nil
             for _, kind in ipairs({"intro", "recap", "credits", "preview"}) do
                 for _, edge in ipairs({"_start", "_end"}) do
                     local key = kind .. edge
                     incoming_ranges[key] = tonumber(data[key]) or 0
+                    if kind == "preview" and not complete_preview then incoming_ranges[key] = 0 end
                     if (previous_ranges[key] or 0) ~= incoming_ranges[key] then changed = true end
                 end
             end
@@ -7892,8 +7896,8 @@ local function observe_properties()
             state.recap_end = tonumber(data.recap_end) or 0
             state.credits_start = tonumber(data.credits_start) or 0
             state.credits_end = tonumber(data.credits_end) or 0
-            state.preview_start = tonumber(data.preview_start) or 0
-            state.preview_end = tonumber(data.preview_end) or 0
+            state.preview_start = incoming_ranges.preview_start
+            state.preview_end = incoming_ranges.preview_end
             if reset_auto_skip then
                 state.marker_prompts.resolved = {}
                 state.marker_prompts.attempted = {}

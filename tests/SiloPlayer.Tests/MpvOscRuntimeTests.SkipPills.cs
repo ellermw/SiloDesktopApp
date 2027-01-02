@@ -50,11 +50,14 @@ public sealed partial class MpvOscRuntimeTests
             local s = osc_test_state
             local utils = require('mp.utils')
             local data = { content_id='episode', file_id=1, recap_start=20, recap_end=45,
-                credits_start=30, credits_end=70, marker_segments={{kind='preview', start_seconds=5, end_seconds=85}} }
+                credits_start=30, credits_end=70 }
             local function publish() handlers['osc-set-markers'](utils.format_json(data)) end
             s.duration, s.time_pos = 100, 8
             osc_test_check()
             assert(not s.skip_visible, 'A title without a preview marker offered a skip')
+            data.preview_end = 85; publish(); osc_test_check()
+            assert(not s.skip_visible, 'An incomplete marker was treated as a preview starting at zero')
+            data.marker_segments = {{kind='preview', start_seconds=5, end_seconds=85}}
             publish(); osc_test_check()
             assert(s.skip_timed and s.skip_label == 'Skip Preview' and s.skip_target == 85)
             clock = 102; s.time_pos = 35; osc_test_check()
@@ -346,7 +349,7 @@ public sealed partial class MpvOscRuntimeTests
                 {kind='recap', start_seconds=70, end_seconds=80}}}
             local function publish() handlers['osc-set-markers'](utils.format_json(data)) end
             s.time_pos = 2; publish(); osc_test_check()
-            clock = 108; data.preview_end = 120; publish(); osc_test_check()
+            clock = 108; data.preview_start, data.preview_end = 100, 120; publish(); osc_test_check()
             assert(math.abs(s.skip_progress - .8) < .001, 'A preview edit renewed the recap')
             data.marker_segments[2].end_seconds = 85; publish(); osc_test_check()
             assert(math.abs(s.skip_progress - .8) < .001, 'Editing a different recap renewed the active range')
