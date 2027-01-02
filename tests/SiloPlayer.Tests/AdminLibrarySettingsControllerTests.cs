@@ -161,6 +161,10 @@ public sealed class AdminLibrarySettingsControllerTests
         h.Effective = With(kept);
         await h.Controller.ReloadAsync(preserveDraft: true);
         Assert.Equal([dropped, R.SavedLanguages], h.Controller.State.UnreportedKeys);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        Assert.Single(bodies);
+        h.Controller.Set(kept, draft[kept]);
+        h.Controller.Set(R.MatcherWorkers, "12");
         Assert.Equal(new[] { kept, R.MatcherWorkers }.Order(), h.Controller.State.DirtyKeys.Order());
         // The hidden row cannot be edited either.
         h.Controller.Set(dropped, draft[dropped]);
@@ -470,7 +474,9 @@ public sealed class AdminLibrarySettingsControllerTests
         await h.Controller.ReloadAsync(preserveDraft: true);
         Assert.False(h.Controller.State.Conflict);
         Assert.Equal("10", h.Controller.State.PersistedValues[R.MatcherWorkers]);
-        Assert.Equal("12", h.Controller.State.Values[R.MatcherWorkers]);
+        Assert.Equal("10", h.Controller.State.Values[R.MatcherWorkers]);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        h.Controller.Set(R.MatcherWorkers, "12");
         h.Write = _ => Task.FromException<HttpResponseMessage>(new HttpRequestException());
         await h.Controller.SaveAsync(); await h.Controller.SaveAsync();
         Assert.True(h.Controller.State.OutcomeUnknown);

@@ -9,6 +9,7 @@ public sealed class NewProfileSubtitles
 {
     public const string Key = "playback.new_profile_subtitles";
     public const string LanguageKey = "playback.subtitle_language";
+    public const string FallbackKey = "playback.subtitle_fallback_language";
     public const string ModeKey = "playback.subtitle_mode";
     public const string ForcedKey = "playback.show_forced_subtitles";
     public const string StyleKey = "playback.subtitle_appearance";
@@ -17,6 +18,7 @@ public sealed class NewProfileSubtitles
     private NewProfileSubtitles(JsonObject values) => _values = values;
 
     public string Language => _values[LanguageKey]?.GetValue<string>() ?? "";
+    public string Fallback => _values[FallbackKey]?.GetValue<string>() ?? "";
     public string Mode => _values[ModeKey]?.GetValue<string>() ?? "auto";
     public bool Forced => _values[ForcedKey]?.GetValue<bool>() ?? true;
     public SubtitleAppearance Appearance => SubtitleAppearance.Parse(_values[StyleKey]?.ToJsonString());
@@ -31,22 +33,49 @@ public sealed class NewProfileSubtitles
         var values = Parse(raw);
         if (values == null) return "Review the subtitle defaults or reset them.";
         if (values[LanguageKey] is { } language && !MediaLanguageCatalog.IsLanguageTag(language.GetValue<string>()))
-            return "Choose a valid subtitle language or clear the language before saving.";
+            return "Choose a valid preferred subtitle language or clear it before saving.";
+        if (values[FallbackKey] is { } fallback && !MediaLanguageCatalog.IsLanguageTag(fallback.GetValue<string>()))
+            return "Choose a valid fallback subtitle language or clear it before saving.";
         return null;
     }
+
+    // Omit the field rather than sending an explicit None without confirmed support.
+    public string WithoutFallback()
+    {
+        var next = _values.DeepClone().AsObject();
+        next.Remove(FallbackKey);
+        return SerializeEdit(next);
+    }
+
+    internal static bool HasFallbackEdit(string baseline, string draft) =>
+        Parse(draft) is { } next && next.ContainsKey(FallbackKey) &&
+        (Parse(baseline) is not { } saved || !Same(saved, next, FallbackKey));
 
     // The JSON is an object encoded as one string in the revision-checked settings write.
     // Preserve omitted fields and sparse appearance properties on each edit.
     public string WithLanguage(string? tag) => Change(LanguageKey, string.IsNullOrEmpty(tag) ? null : tag);
+    public string WithFallback(string? tag) => Change(FallbackKey, string.IsNullOrEmpty(tag) ? null : tag);
+    public string WithAlwaysOn(string language)
+    {
+        if (!MediaLanguageCatalog.IsLanguageTag(language)) throw new ArgumentException("Invalid language.", nameof(language));
+        return Change(LanguageKey, language, alwaysOn: true);
+    }
     public string WithMode(string mode) => Change(ModeKey, mode);
     public string WithForced(bool forced) => Change(ForcedKey, forced);
 
-    private string Change(string key, JsonNode? value)
+    private string Change(string key, JsonNode? value, bool alwaysOn = false)
     {
         var next = _values.DeepClone().AsObject();
         next[key] = value;
+        if (alwaysOn) next[ModeKey] = "always";
+        return SerializeEdit(next);
+    }
+
+    private static string SerializeEdit(JsonObject next)
+    {
         // The picker shows a legacy empty string as None. Leave an omitted language omitted.
         if (next[LanguageKey]?.GetValue<string>() == "") next[LanguageKey] = null;
+        if (next[FallbackKey]?.GetValue<string>() == "") next[FallbackKey] = null;
         return next.ToJsonString();
     }
 
@@ -56,6 +85,9 @@ public sealed class NewProfileSubtitles
         style[property] = value;
         return Change(StyleKey, style);
     }
+
+    private static bool Same(JsonObject a, JsonObject b, string key) =>
+        a.ContainsKey(key) == b.ContainsKey(key) && JsonNode.DeepEquals(a[key], b[key]);
 
     // Replay only local changes on the fresh snapshot. A missing language and explicit null differ.
     internal static (string Draft, bool Conflict) Rebase(string baseline, string draft, string latest)
@@ -73,9 +105,6 @@ public sealed class NewProfileSubtitles
         var conflict = false;
         Merge(original, local, merged, appearance: false);
         return (JsonNode.DeepEquals(merged, server) ? latest : merged.ToJsonString(), conflict);
-
-        static bool Same(JsonObject a, JsonObject b, string key) =>
-            a.ContainsKey(key) == b.ContainsKey(key) && JsonNode.DeepEquals(a[key], b[key]);
 
         void Merge(JsonObject before, JsonObject edited, JsonObject target, bool appearance)
         {
@@ -120,7 +149,7 @@ public sealed class NewProfileSubtitles
 
     private static bool ValidField(string key, JsonElement value) => key switch
     {
-        LanguageKey => value.ValueKind == JsonValueKind.Null || value.GetString() is not null,
+        LanguageKey or FallbackKey => value.ValueKind == JsonValueKind.Null || value.GetString() is not null,
         ModeKey => value.GetString() is { Length: > 0 },
         ForcedKey => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         StyleKey => ValidObject(value, ValidStyle) && value.EnumerateObject().Any(),

@@ -176,7 +176,11 @@ internal static class AdminSignInSecurityNativeFixture
             global_config_schema = new object[]
             {
                 new { key = "ldap", title = "Directory", description = "Synthetic directory", required = true, json_schema = "{\"type\":\"object\",\"properties\":{\"allowed_groups\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"bind_password\":{\"type\":\"string\"}}}", admin_form = new { fields = new object[] { new { key = "allowed_groups", label = "Allowed groups", control = "TEXTAREA", required = false, secret = false }, new { key = "bind_password", label = "Bind password", control = "PASSWORD", required = false, secret = true } }, sections = Array.Empty<object>() } },
-                new { key = "limits", title = "Limits", description = "Synthetic limits", required = false, json_schema = "{\"type\":\"object\",\"properties\":{\"timeout\":{\"type\":\"number\"},\"page_size\":{\"type\":\"integer\"}}}", admin_form = new { fields = new object[] { new { key = "timeout", label = "Timeout seconds", control = "NUMBER", required = false, secret = false, default_value = 30 }, new { key = "page_size", label = "Page size", control = "NUMBER", required = false, secret = false } }, sections = Array.Empty<object>() } },
+                new { key = "limits", title = "Limits", description = "Synthetic limits", required = false, json_schema = "{\"type\":\"object\",\"properties\":{\"timeout\":{\"type\":\"number\"},\"page_size\":{\"type\":\"integer\"},\"choices\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}", admin_form = new { fields = new object[] {
+                    new { key = "timeout", label = "Timeout seconds", control = "NUMBER", required = false, secret = false, default_value = 30 },
+                    new { key = "page_size", label = "Page size", control = "NUMBER", required = false, secret = false },
+                    new { key = "choices", label = "Choices", control = "MULTI_SELECT", options = new[] { new { value = "a", label = "A" }, new { value = "b", label = "B" } } },
+                }, sections = Array.Empty<object>() } },
             },
             global_configs = new object[]
             {
@@ -278,6 +282,14 @@ internal static class AdminSignInSecurityNativeFixture
             Scroll(signIn, 650);
             await Task.Delay(100); await Capture(outer, "access-sign-in-provider.png");
             Scroll(signIn, 0);
+            // No stored value or default: Discard must clear the existing list before the next edit.
+            var limitChoices = Descendants(signIn).OfType<ListView>().Single(list => Id(list) == "SignIn_3_limits_choices");
+            var controller = ((AdminSignInSettingsPage)signIn).Controller;
+            limitChoices.SelectedItems.Add(limitChoices.Items[0]);
+            await Until(() => controller.DirtyCount == 1 && limitChoices.SelectedItems.Count == 1);
+            await ClickWhenReady(signIn, "SignInDiscard");
+            await Until(() => controller.DirtyCount == 0 && limitChoices.SelectedItems.Count == 0);
+            limitChoices.SelectedItems.Add(limitChoices.Items[1]);
             Toggle(signIn, "SignIn_signup.enabled", true);
             policyMinimum.Value = 12;
             policyUppercase.IsOn = true;
@@ -294,6 +306,7 @@ internal static class AdminSignInSecurityNativeFixture
                 var value = config.RootElement.GetProperty("value");
                 Check(config.RootElement.GetProperty("key").GetString() == "limits" && value.GetProperty("page_size").GetDouble() == 40, "changed number saved");
                 Check(value.TryGetProperty("timeout", out var timeout) && timeout.ValueKind == JsonValueKind.Null, "explicit numeric null round-trips as null, not the default or zero");
+                Check(value.GetProperty("choices").EnumerateArray().Single().GetString() == "b", "only the choice made after Discard is saved");
                 Check(!server.Body("PUT /api/v2/admin/plugins/installations/3/config").Contains("bind_password"), "blank secret is not sent");
             }
             Check(server.Guards["PUT /api/v2/admin/settings"] == Etag, "settings saved with the strong validator");

@@ -287,6 +287,7 @@ internal static class ShellLocalizationNativeFixture
                 Check(All<TextBlock>(tour).Any(text => text.Text == "Raw server title العربية"), "raw tour title translated");
             }
             finally { tour.Hide(); await shown; }
+            await TourSubtitleNativeFixture.VerifyLocalizationAsync(parent, Apply);
             host.Children.Clear();
             var webhookControl = new SiloPlayer.Controls.NotificationSettingsControl();
             host.Children.Add(webhookControl); await Settle(webhookControl);
@@ -518,6 +519,8 @@ internal static class ShellLocalizationNativeFixture
             if (request.RequestUri!.Host != "shell-localization.invalid") throw new InvalidOperationException("External fixture request refused");
             var route = request.RequestUri.AbsolutePath;
             if (route == "/api/v2/system/identity") return Json("""{"server_id":"fixture-server"}""");
+            if (route is "/api/v2/settings/values/playback.subtitle_mode" or "/api/v2/settings/values/playback.subtitle_language")
+                return new(HttpStatusCode.NotFound);
             if (route == "/api/v2/auth/device/start") return Json("""{"device_code":"synthetic-device","user_code":"ABCD-EFGH","verification_uri_complete":"https://shell-localization.invalid/activate?code=synthetic","interval":1,"expires_in":600}""");
             if (route == "/api/v2/auth/device/poll") return Json("""{"status":"denied"}""");
             if (FailNotifications && route == "/api/v2/notifications") return new(HttpStatusCode.BadRequest) { Content = new StringContent("""{"type":"https://silo.invalid/docs/api/v2/problems/validation_failed","detail":"Raw English validation detail","errors":[{"location":"profile","code":"required","detail":"A profile is required"}]}""") };

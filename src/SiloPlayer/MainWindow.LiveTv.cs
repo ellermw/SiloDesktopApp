@@ -38,8 +38,9 @@ public sealed partial class MainWindow
 
     private void UpdateLiveChannelEntry()
     {
-        if (_liveChannelNavItem != null)
-            _liveChannelNavItem.Visibility = _liveGate?.Current != null ? Visibility.Visible : Visibility.Collapsed;
+        if (_liveChannelNavItem == null) return;
+        _liveChannelNavItem.Visibility = _liveGate?.Current != null ? Visibility.Visible : Visibility.Collapsed;
+        UpdateDiscoverHeader();
     }
 
     /// <summary>The row stays away until the server has said that this profile has live channels.</summary>

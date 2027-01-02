@@ -332,7 +332,7 @@ internal static class AdminLibrarySettingsNativeFixture
             server.Conflict = true; await Click(page, "LibrarySettingsSave");
             await Until(() => controller.State.Conflict, "conflict shown"); await Task.Delay(200);
             Check(!Button(page, "LibrarySettingsSave").IsEnabled && Input(page, R.ScannerWorkers).Text == "9" &&
-                  Shown("Settings changed on the server. Reload and review your changes."), "a stale version disables Save, retains the draft and offers Reload");
+                  Shown(SiloPlayer.Core.Services.Admin.AdminSettingsForm.ConflictMessage), "a stale version disables Save, retains the draft and offers Reload");
             await CaptureAsync(outer, "library-settings-conflict.png");
             server.Conflict = false; await Click(page, "LibrarySettingsReload");
             await Until(() => !controller.State.Conflict && !controller.State.Loading, "reload after conflict");

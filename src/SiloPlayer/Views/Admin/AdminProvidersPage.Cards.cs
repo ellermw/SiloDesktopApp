@@ -149,6 +149,8 @@ public sealed partial class AdminProvidersPage
         testButton.IsEnabled = !state.CheckingMdblist && (configured || draft.Trim().Length > 0);
         key.PasswordChanged += (_, _) =>
         {
+            // A queued notification from a box replaced by Reload must not restore its old key.
+            if (!key.IsLoaded || key.Password == _mdblistDraft) return;
             ClearStaleMdblistTest();
             _mdblistDraft = key.Password; _mdblistEdited = true;
             save.IsEnabled = !managed && !state.SensitiveStatusError && !state.SavingSettings && key.Password.Trim().Length > 0 && !state.SettingsConflict && !state.SettingsOutcomeUnknown;
@@ -325,6 +327,19 @@ public sealed partial class AdminProvidersPage
         Render(controller.State);
     }
 
+    private void ReconcileMdblistDraft(AdminProvidersState before, AdminProvidersState state)
+    {
+        // Ordinary list refreshes can have an unstaged key. Only retire the page copy when recovery retired the draft.
+        if ((before.SettingsConflict || before.SettingsOutcomeUnknown) && ReferenceEquals(before.Owner, state.Owner) &&
+            state is { Loaded: true, Error: null, SettingsConflict: false, SettingsOutcomeUnknown: false } &&
+            !state.DirtyKeys.Contains("mdblist.api_key"))
+        {
+            _mdblistDraft = "";
+            _mdblistEdited = false;
+            Render(state);
+        }
+    }
+
     /// <summary>
     /// The page Reload (a native addition; the official page has no page-level reload) re-reads the page's lists and then every opened
     /// subtitle tile that still waits for a read: the save was not confirmed, the editor could not be loaded, or a save attempt has not
@@ -335,8 +350,10 @@ public sealed partial class AdminProvidersPage
     private async Task ReloadPageAsync()
     {
         var controller = _controller; if (controller == null) return;
+        var before = controller.State;
         await controller.ReloadAsync(preserveDraft: true);
         if (!ReferenceEquals(controller, _controller)) return;
+        ReconcileMdblistDraft(before, controller.State);
         var waiting = controller.State.SubtitleProviders.Select(provider => provider.ProviderName)
             .Where(id => controller.State.SubtitleSaveNotConfirmed(id) || controller.State.SubtitleLoadFailed(id) ||
                 (_subtitleDrafts.TryGetValue(id, out var draft) && draft.SaveAttempted))
@@ -468,7 +485,13 @@ public sealed partial class AdminProvidersPage
             // The outcome of the last marker write is unknown: only a canonical reload may say what the server holds.
             var reload = U.Action("Reload", "ProvidersMarkerReload_" + SafeId(provider.Provider), secondary: true);
             reload.IsEnabled = state.BusyProvider == null && !state.Loading;
-            reload.Click += async (_, _) => { if (_controller != null) await _controller.ReloadAsync(preserveDraft: true); };
+            reload.Click += async (_, _) =>
+            {
+                if (_controller is not { } controller) return;
+                var before = controller.State;
+                await _controller.ReloadAsync(preserveDraft: true);
+                if (ReferenceEquals(controller, _controller)) ReconcileMdblistDraft(before, controller.State);
+            };
             actions.Children.Add(reload);
         }
         if (provider.IsSubmitter && ready == true)

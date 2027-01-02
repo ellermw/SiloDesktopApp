@@ -307,9 +307,10 @@ public sealed class AdminDownloadSettingsControllerTests
         h.Effective = EffectiveJson.Replace("\"download.artifact_cache_hours\":\"72\"", "\"download.artifact_cache_hours\":\"96\"");
         await h.Controller.ReloadAsync(preserveDraft: true);
         Assert.False(h.Controller.State.Conflict);
-        Assert.Equal([R.CacheHours], h.Controller.State.DirtyKeys);
+        Assert.Empty(h.Controller.State.DirtyKeys);
         Assert.Equal("96", h.Controller.State.PersistedValues[R.CacheHours]);
-        Assert.Equal("100", h.Controller.State.Values[R.CacheHours]);
+        Assert.Equal("96", h.Controller.State.Values[R.CacheHours]);
+        Assert.Single(h.Writes);
     }
 
     [Fact]

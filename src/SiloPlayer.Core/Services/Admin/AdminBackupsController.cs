@@ -418,20 +418,22 @@ public sealed class AdminBackupsController : IDisposable
         long generation;
         lock (_gate) generation = _generation;
         AdminSettingsSensitiveStatus? status = null;
-        try { status = await _store.GetSensitiveStatusAsync(owner).ConfigureAwait(false); }
+        var effective = _store.GetEffectiveAsync(owner);
+        try { status = await _store.ReadPageStatusAsync(owner, effective, preserveDraft && State.Conflict).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!owner.IsCurrent) { return false; }
         catch { }
         var loaded = false;
         try
         {
+            var snapshot = await effective.ConfigureAwait(false);
             if (requireSensitiveStatus && status == null) throw new InvalidDataException("Sensitive settings status is unavailable.");
-            var snapshot = await _store.GetEffectiveAsync(owner).ConfigureAwait(false);
             Update(owner, generation, () =>
             {
+                if (preserveDraft && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, true, status, _state.Conflict);
+                else _form = new(Present.SettingKeys, [], snapshot.Values, snapshot.ETag);
+                _form.ApplyConfigured(status?.Configured);
                 _snapshot = snapshot;
                 loaded = true;
-                if (preserveDraft && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft: true);
-                else _form = new(Present.SettingKeys, [], snapshot.Values, snapshot.ETag);
                 // A key the environment sets now loses its draft, and is never sent.
                 var environment = AdminEnvManagedSettings.Resolve(status, _state.EnvManaged);
                 _form.ApplyEnvironment(environment);
@@ -446,7 +448,8 @@ public sealed class AdminBackupsController : IDisposable
             });
         }
         catch (OperationCanceledException) when (!owner.IsCurrent) { }
-        catch (Exception) { Update(owner, generation, () => _state = _state with { SettingsLoading = false, SettingsLoadFailed = !_state.SettingsLoaded }); }
+        catch (Exception) { Update(owner, generation, () => _state = _state with { SettingsLoading = false, SettingsLoadFailed = !_state.SettingsLoaded,
+            SettingsError = _state.Conflict ? AdminText.T("configure.native.backups.s3.reloadFailed") : _state.SettingsError }); }
         return loaded;
     }
 

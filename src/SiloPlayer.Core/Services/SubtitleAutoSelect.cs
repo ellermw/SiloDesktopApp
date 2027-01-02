@@ -76,6 +76,8 @@ public static class SubtitleAutoSelect
         return index;
     }
 
+    public static bool IsConcreteLanguage(string? value) => NormalizeConcreteLanguage(value) != null;
+
     private static string? NormalizeConcreteLanguage(string? value)
     {
         var n = Normalize(value);

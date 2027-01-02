@@ -661,7 +661,7 @@ internal static class AdminBackupTextCatalog
         ["configure.native.backups.s3.reloadFailed"] = "Settings could not be reloaded. Your fields were kept. Try Reload again.",
         ["configure.native.backups.restore.unknownOutcome"] = "The server didn't confirm whether the restore started. Check its status, or read the backup again and review it before restoring.",
         ["configure.native.backups.settingsBusy"] = "Settings are being saved or reloaded. Try again in a moment.",
-        ["configure.native.backups.settingsChanged"] = "Settings changed on the server. Reload and review your changes.",
+        ["configure.native.backups.settingsChanged"] = AdminSettingsForm.ConflictMessage,
         ["configure.native.backups.timeInvalid"] = "Enter a 24-hour time such as 04:00.",
         ["configure.native.backups.unknownOutcome"] = "The server didn't confirm the result. Refresh to see what happened before trying again.",
         ["configure.native.backups.unknownOutcomeBlocked"] = "The server didn't confirm whether the backup started. Refresh to see what happened before starting another.",

@@ -756,6 +756,9 @@ public sealed class AdminStorageSettingsControllerTests
         Assert.Equal("", h.Controller.State.Get("s3.public_secret_key"));
         Assert.DoesNotContain("s3.public_bucket", h.Controller.State.DirtyKeys);
         Assert.DoesNotContain("s3.public_secret_key", h.Controller.State.DirtyKeys);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        Assert.Null(h.Controller.State.Review);
+        h.Controller.ChangeBackend("s3");
         h.Routes["PUT /api/v2/admin/settings"] = _ => Task.FromResult(Saved());
         await h.Controller.SaveAsync();
         Assert.Equal("s3", h.Controller.State.Review?.Backend);
