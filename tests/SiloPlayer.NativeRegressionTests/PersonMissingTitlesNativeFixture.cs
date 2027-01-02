@@ -150,14 +150,13 @@ internal static class PersonMissingTitlesNativeFixture
                 await Capture($"person-missing-more-failed-{width}");
                 wire.MoreFails = false;
                 var kept = Card(FirstTitles - 1);
-                var keptAt = Bounds((FrameworkElement)Repeater().TryGetElement(FirstTitles - 1)!);
-                var offset = Named<ScrollViewer>("ContentScroll").VerticalOffset;
+                Windows.Foundation.Point InGrid() => ((UIElement)Repeater().TryGetElement(FirstTitles - 1)!).TransformToVisual(Repeater()).TransformPoint(default);
+                var keptAt = InGrid();
                 Invoke(Named<Button>("MissingMoreRetryButton"));
                 await Until(() => Slots() == FirstTitles + 3 && !Visible("MissingMorePanel"), "next page appended");
-                await Task.Delay(150);
-                Named<ScrollViewer>("ContentScroll").ChangeView(null, offset, null, true); await Task.Delay(150);
-                Check(ReferenceEquals(Card(FirstTitles - 1), kept) && Bounds((FrameworkElement)Repeater().TryGetElement(FirstTitles - 1)!) == keptAt,
-                    $"{width}: a further page must append under the shown cards without rebuilding or moving them.");
+                await Task.Delay(150); Page().UpdateLayout();
+                Check(ReferenceEquals(Card(FirstTitles - 1), kept) && InGrid() == keptAt,
+                    $"{width}: a further page must append under the shown cards without rebuilding or moving them in the grid: {keptAt} -> {InGrid()}.");
 
                 // Empty, unlinked and a failed first load.
                 foreach (var (name, message) in new[] { ("empty", "No titles to show outside the library."), ("unlinked", "This person isn't linked to TMDB, so titles outside the library can't be listed.") })
@@ -190,14 +189,14 @@ internal static class PersonMissingTitlesNativeFixture
             await Until(() => Card(1) is Grid, "titles");
             var second = (FrameworkElement)Card(1)!;
             Invoke(Button(second, "Request Missing 2"));
-            await Until(() => wire.Requests.Count == 1 && Descendants<TextBlock>((FrameworkElement)Card(1)!).Any(text => text.Text == "Pending"), "requested");
+            await Until(() => wire.Requests.Count == 1 && Card(1) is { } requested && Descendants<TextBlock>(requested).Any(text => text.Text == "Pending"), "requested");
             using (var body = JsonDocument.Parse(wire.Requests[0]))
             {
                 var names = body.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray();
                 Check(names.SequenceEqual(["media_type", "overview", "title", "tmdb_id", "year"]) && body.RootElement.GetProperty("tmdb_id").GetInt32() == 2,
                     "A request must send the title and leave empty fields out: " + wire.Requests[0]);
             }
-            Check(ReferenceEquals(Card(2), Card(2)) && Slots() >= FirstTitles, "The other cards must stay.");
+            Check(Slots() >= FirstTitles && Card(2) is Grid, "The other cards must stay.");
             var third = (FrameworkElement)Card(2)!;
             Invoke(Descendants<Button>(third).Single(button => AutomationProperties.GetName(button).Contains("watchlist", StringComparison.OrdinalIgnoreCase)));
             await Until(() => wire.Watchlisted.Count == 1, "bookmarked");
