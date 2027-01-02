@@ -353,7 +353,7 @@ public sealed partial class FeatureTourDialog : ContentDialog
     private void SecondaryButton_Click(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;
-        if (_index <= 0 || _progress.IsSaving || _settingBusy) return;
+        if (_index <= 0 || _progress.IsSaving || _settingBusy || _ensureSubtitleOwner?.Invoke() == false) return;
         _index--;
         _selectedSettingValue = null;
         RenderStep();
@@ -375,10 +375,12 @@ public sealed partial class FeatureTourDialog : ContentDialog
         bool completed = false,
         bool skipped = false)
     {
+        if (_finished || _ensureSubtitleOwner?.Invoke() == false) return false;
         IsPrimaryButtonEnabled = IsSecondaryButtonEnabled = false;
         var skip = EditorDialogPresentation.Descendants<Button>(this).FirstOrDefault(button => button.Name == "CloseButton");
         if (skip != null) skip.IsEnabled = false;
         var saved = await _progress.SaveAsync(() => _settingsApi.ReportOnboardingProgressAsync(tourId, stepId, completed, skipped));
+        if (_finished || _ensureSubtitleOwner?.Invoke() == false) return false;
         _saveError.Text = saved ? "" : AppStrings.Get("web.onboarding.tour.saveFailed") + " " + _progress.Error;
         _saveError.Visibility = saved ? Visibility.Collapsed : Visibility.Visible;
         IsPrimaryButtonEnabled = true;
