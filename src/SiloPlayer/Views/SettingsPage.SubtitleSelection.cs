@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Services;
 using SiloPlayer.ViewModels;
@@ -10,8 +11,7 @@ public sealed partial class SettingsPage
     private ContentDialog? _subtitleLanguagePrompt;
     private static IEnumerable<(string Tag, string Label)> NamedSubtitleLanguages(IReadOnlyList<string> suggestions) =>
         MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))
-            .Concat(suggestions.Where(MediaLanguageCatalog.IsLanguageTag)
-                .Select(tag => (tag, MediaLanguageCatalog.Label(tag))))
+            .Concat(suggestions.Select(tag => (tag, SubtitleLanguageLabel(tag))))
             .DistinctBy(language => language.Item1, StringComparer.OrdinalIgnoreCase);
 
     private void SyncProfileSubtitleChoices()
@@ -27,8 +27,9 @@ public sealed partial class SettingsPage
             SubtitleFallbackRow.Visibility = SubtitleFallbackSeparator.Visibility =
                 fallback == null ? Visibility.Collapsed : Visibility.Visible;
             SelectComboBoxByTag(SubtitleModeComboBox, mode);
-            SelectLanguage(SubtitleLanguageComboBox, LanguageKey, language);
-            SelectLanguage(SubtitleFallbackComboBox, FallbackKey, fallback ?? "");
+            SelectSubtitleLanguage(SubtitleLanguageComboBox, language, ViewModel.SubtitleSuggestions(LanguageKey));
+            SelectSubtitleLanguage(SubtitleFallbackComboBox, fallback ?? "", ViewModel.SubtitleSuggestions(FallbackKey));
+            ForcedSubtitlesToggle.IsOn = ViewModel.ShowForcedSubtitles;
             SubtitleModeComboBox.IsEnabled = ForcedSubtitlesToggle.IsEnabled = enabled;
             SubtitleLanguageComboBox.IsEnabled = enabled && !LanguageUnused(mode);
             SubtitleFallbackComboBox.IsEnabled = enabled && fallback != null && !FallbackUnused(mode, language);
@@ -36,15 +37,36 @@ public sealed partial class SettingsPage
                 ? Visibility.Visible : Visibility.Collapsed;
         }
         finally { _suppressEvents = previous; }
+    }
 
-        void SelectLanguage(ComboBox combo, string key, string value)
+    private static void SelectSubtitleLanguage(ComboBox combo, string value, IReadOnlyList<string> suggestions)
+    {
+        foreach (var tag in suggestions)
+            if (!combo.Items.OfType<ComboBoxItem>().Any(item =>
+                string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase)))
+                combo.Items.Add(new ComboBoxItem { Tag = tag, Content = SubtitleLanguageLabel(tag) });
+        if (SubtitleAutoSelect.IsConcreteLanguage(value))
         {
-            foreach (var tag in ViewModel.SubtitleSuggestions(key).Where(MediaLanguageCatalog.IsLanguageTag))
-                if (!combo.Items.OfType<ComboBoxItem>().Any(item =>
-                    string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase)))
-                    combo.Items.Add(new ComboBoxItem { Tag = tag, Content = MediaLanguageCatalog.Label(tag) });
-            SelectComboBoxByTag(combo, value);
+            var choice = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+                string.Equals(item.Tag as string, value, StringComparison.OrdinalIgnoreCase));
+            if (choice == null)
+            {
+                choice = new ComboBoxItem { Tag = value, Content = SubtitleLanguageLabel(value) };
+                combo.Items.Add(choice);
+            }
+            else if (Equals(choice.Content, value)) choice.Content = SubtitleLanguageLabel(value);
+            combo.SelectedItem = choice;
         }
+        else SelectComboBoxByTag(combo, value);
+    }
+
+    private async void ForcedSubtitlesToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || ForcedSubtitlesToggle.IsOn == ViewModel.ShowForcedSubtitles) return;
+        var save = ViewModel.ChangeProfileSubtitleChoiceAsync(ForcedKey, ForcedSubtitlesToggle.IsOn);
+        SyncProfileSubtitleChoices();
+        await save;
+        SyncProfileSubtitleChoices();
     }
 
     private async void SubtitleModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -69,7 +91,7 @@ public sealed partial class SettingsPage
     {
         if (_suppressEvents || !ViewModel.CanEditSubtitleSelection || !combo.IsEnabled || previous == null ||
             combo.SelectedItem is not ComboBoxItem { Tag: string tag } || tag == previous) return;
-        var save = ViewModel.ChangeProfileSubtitleLanguageAsync(key, tag);
+        var save = ViewModel.ChangeProfileSubtitleChoiceAsync(key, tag);
         SyncProfileSubtitleChoices();
         await save;
         SyncProfileSubtitleChoices();
@@ -162,7 +184,7 @@ public sealed partial class SettingsPage
         {
             if (saving) return;
             var tag = code.Text.Trim().Replace('_', '-');
-            if (!MediaLanguageCatalog.IsLanguageTag(tag))
+            if (!SubtitleAutoSelect.IsConcreteLanguage(tag))
             {
                 error.Text = L("web.settings.languageSelect.invalid", "Enter a valid language tag.");
                 return;
@@ -187,17 +209,13 @@ public sealed partial class SettingsPage
         var defaults = L("web.settings.library.profileDefault", "Profile default");
         var nameNone = L("settingsManifest.playback.subtitle_language.unsetLabel", "None");
         var fallbackNone = L("settingsManifest.playback.subtitle_fallback_language.unsetLabel", "None");
-        var subtitleOptions = ViewModel.SubtitleSuggestions(LanguageKey);
         string LanguageLabel(string? value, string none) =>
-            string.IsNullOrEmpty(value) ? none : MediaLanguageCatalog.Label(value);
-        string Inherit(string value) => string.IsNullOrEmpty(value) ? defaults : $"{value} · {defaults}";
-        (string, string)[] Languages(string none, IReadOnlyList<string> suggestions, string? inherited) =>
-            [("", Inherit(LanguageLabel(inherited, none))), ("none", none), .. NamedSubtitleLanguages(suggestions)];
+            string.IsNullOrEmpty(value) ? none : SubtitleLanguageLabel(value);
+        (string, string)[] Languages(string none) =>
+            [("", defaults), ("none", none), .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))];
 
         var modeOptions = SubtitleModeOptions;
-        modeOptions[0] = ("", Inherit(modeOptions.FirstOrDefault(item => item.Tag == ViewModel.SubtitleMode).Label ?? ""));
         var forcedOptions = ForcedSubtitleOptions;
-        forcedOptions[0] = ("", Inherit(forcedOptions[ViewModel.ShowForcedSubtitles ? 1 : 2].Label));
         var choosing = false;
 
         // Install the handler once all of the rows it synchronizes exist.
@@ -205,7 +223,7 @@ public sealed partial class SettingsPage
         var modeRow = BuildDropdownRow(L("web.settings.library.subtitleBehavior", "Subtitle behavior"),
             modeOptions, card.SubtitleMode, value => changeMode?.Invoke(value));
         var languageRow = BuildDropdownRow(L("web.settings.library.subtitleLanguage", "Subtitle language"),
-            Languages(nameNone, subtitleOptions, ViewModel.SubtitleLanguage), card.SubtitleLanguage,
+            Languages(nameNone), card.SubtitleLanguage,
             tag => card.SubtitleLanguage = tag, languages: true);
         var note = new TextBlock
         {
@@ -215,29 +233,57 @@ public sealed partial class SettingsPage
             TextWrapping = TextWrapping.Wrap,
         };
         languageRow.Children.Add(note);
-        var fallbackRow = card.FallbackAvailable ? BuildDropdownRow(
+        var fallbackRow = BuildDropdownRow(
             L("settingsManifest.playback.subtitle_fallback_language.label", "Fallback subtitle language"),
-            Languages(fallbackNone, card.FallbackSuggestions, ViewModel.SubtitleFallbackLanguage), card.SubtitleFallbackLanguage,
-            tag => card.SubtitleFallbackLanguage = tag, languages: true) : null;
+            Languages(fallbackNone), card.SubtitleFallbackLanguage,
+            tag => { if (card.FallbackAvailable) card.SubtitleFallbackLanguage = tag; }, languages: true);
         var forcedRow = BuildDropdownRow(L("web.settings.library.forcedSubtitles", "Forced subtitles"),
             forcedOptions, card.ForcedSubtitles, tag => card.ForcedSubtitles = tag);
         panel.Children.Add(modeRow);
         panel.Children.Add(languageRow);
-        if (fallbackRow != null) panel.Children.Add(fallbackRow);
+        panel.Children.Add(fallbackRow);
         panel.Children.Add(forcedRow);
 
         var modeCombo = modeRow.Children.OfType<ComboBox>().Single();
         var languageCombo = languageRow.Children.OfType<ComboBox>().Single();
-        var fallbackCombo = fallbackRow?.Children.OfType<ComboBox>().Single();
+        var fallbackCombo = fallbackRow.Children.OfType<ComboBox>().Single();
         var forcedCombo = forcedRow.Children.OfType<ComboBox>().Single();
         changeMode = ChangeMode;
         Sync();
-        card.PropertyChanged += (_, args) =>
+        panel.Loaded += (_, _) =>
+        {
+            ViewModel.PropertyChanged += ProfileChanged;
+            card.PropertyChanged += CardChanged;
+            Sync();
+        };
+        panel.Unloaded += (_, _) =>
+        {
+            ViewModel.PropertyChanged -= ProfileChanged;
+            card.PropertyChanged -= CardChanged;
+        };
+
+        void ProfileChanged(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName is nameof(SettingsViewModel.SubtitleMode) or nameof(SettingsViewModel.SubtitleLanguage)
+                or nameof(SettingsViewModel.SubtitleFallbackLanguage) or nameof(SettingsViewModel.ShowForcedSubtitles)) Sync();
+        }
+
+        void CardChanged(object? sender, PropertyChangedEventArgs args)
         {
             if (args.PropertyName is nameof(LibraryCardViewModel.SubtitleMode) or nameof(LibraryCardViewModel.SubtitleLanguage)
                 or nameof(LibraryCardViewModel.SubtitleFallbackLanguage) or nameof(LibraryCardViewModel.ForcedSubtitles)
-                or nameof(LibraryCardViewModel.SummaryText)) Sync();
-        };
+                or nameof(LibraryCardViewModel.FallbackAvailable) or nameof(LibraryCardViewModel.SummaryText)) Sync();
+        }
+
+        void SetDefault(ComboBox combo, string value)
+        {
+            var item = (ComboBoxItem)combo.Items[0];
+            var label = string.IsNullOrEmpty(value) ? defaults : $"{value} · {defaults}";
+            if (Equals(item.Content, label)) return;
+            // Reselect below to also refresh the closed picker's text.
+            if (combo.SelectedIndex == 0) combo.SelectedIndex = -1;
+            item.Content = label;
+        }
 
         void Sync()
         {
@@ -247,15 +293,20 @@ public sealed partial class SettingsPage
             {
                 var mode = card.SubtitleMode.Length == 0 ? ViewModel.SubtitleMode : card.SubtitleMode;
                 var language = card.SubtitleLanguage switch { "" => ViewModel.SubtitleLanguage, "none" => "", var tag => tag };
+                SetDefault(modeCombo, modeOptions.FirstOrDefault(item => item.Tag == ViewModel.SubtitleMode).Label ?? "");
+                SetDefault(languageCombo, LanguageLabel(ViewModel.SubtitleLanguage, nameNone));
+                SetDefault(forcedCombo, forcedOptions[ViewModel.ShowForcedSubtitles ? 1 : 2].Label);
                 SelectComboBoxByTag(modeCombo, card.SubtitleMode);
-                SelectComboBoxByTag(languageCombo, card.SubtitleLanguage);
+                SelectSubtitleLanguage(languageCombo, card.SubtitleLanguage, ViewModel.SubtitleSuggestions(LanguageKey));
                 SelectComboBoxByTag(forcedCombo, card.ForcedSubtitles);
                 modeCombo.IsEnabled = forcedCombo.IsEnabled = !choosing;
                 languageCombo.IsEnabled = !choosing && !LanguageUnused(mode);
-                if (fallbackCombo != null)
+                fallbackRow.Visibility = card.FallbackAvailable ? Visibility.Visible : Visibility.Collapsed;
+                fallbackCombo.IsEnabled = card.FallbackAvailable && !choosing && !FallbackUnused(mode, language);
+                if (card.FallbackAvailable)
                 {
-                    SelectComboBoxByTag(fallbackCombo, card.SubtitleFallbackLanguage);
-                    fallbackCombo.IsEnabled = !choosing && !FallbackUnused(mode, language);
+                    SetDefault(fallbackCombo, ViewModel.SubtitleFallbackLanguage is { } inherited ? LanguageLabel(inherited, fallbackNone) : "");
+                    SelectSubtitleLanguage(fallbackCombo, card.SubtitleFallbackLanguage, card.FallbackSuggestions);
                 }
                 note.Visibility = card.PlaybackPreferencesKnown && NeedsLanguage(mode, language)
                     ? Visibility.Visible : Visibility.Collapsed;
@@ -282,8 +333,8 @@ public sealed partial class SettingsPage
                 var language = await ViewModel.LibrarySubtitleLanguageBeyondDeviceAsync(card, owner);
                 if (!api.IsCurrentSettingsContext(owner) || !card.IsCurrentPlaybackEditor ||
                     ActiveSettingsSection != "Libraries" || visit != _settingsVisit) return;
-                if (string.IsNullOrEmpty(language))
-                    await ShowSubtitleLanguageDialogAsync(modeCombo, "Libraries", subtitleOptions,
+                if (!SubtitleAutoSelect.IsConcreteLanguage(language))
+                    await ShowSubtitleLanguageDialogAsync(modeCombo, "Libraries", ViewModel.SubtitleSuggestions(LanguageKey),
                         tag => api.CaptureSettingsContext(editor) is { } current &&
                             current.Request.AccessGeneration == owner.Request.AccessGeneration
                                 ? card.ChooseAlwaysOnAsync(current, tag) : Task.FromResult(false));

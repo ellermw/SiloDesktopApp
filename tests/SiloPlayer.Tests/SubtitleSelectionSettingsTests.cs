@@ -60,6 +60,59 @@ public sealed class SubtitleSelectionSettingsTests
     }
 
     [Fact]
+    public async Task InvalidOptionalEntriesDoNotDiscardOtherContexts()
+    {
+        using var server = new SettingsServer();
+        server.Responses.Enqueue("""{"items":null}""");
+        server.Responses.Enqueue("""{"items":[null,{"key":"playback.subtitle_fallback_language","value":false}]}""");
+        server.Responses.Enqueue("""{"items":null}""");
+        server.Responses.Enqueue("""
+            {"items":[null,{"context_id":null,"settings":[]},{"context_id":"7","settings":null},
+                {"context_id":"8","settings":[{"key":"playback.subtitle_fallback_language"}]},
+                {"context_id":"9","settings":[null,{"key":"playback.subtitle_fallback_language","value":"pt-BR","source":"profile_library"}]},
+                {"context_id":"10","settings":[{"key":"playback.subtitle_fallback_language","value":null}]}]}
+            """);
+        using var http = new HttpClient(server);
+        var (_, api) = Connect(http);
+        var context = api.CaptureContext();
+        var caps = CurrentCapabilities();
+        Assert.Null(await api.GetProfileSubtitleFallbackAsync(context, caps));
+        Assert.Null(await api.GetProfileSubtitleFallbackAsync(context, caps));
+        Assert.Empty(await api.GetLibrarySubtitleFallbacksAsync(context, caps, [7]));
+        var resolved = await api.GetLibrarySubtitleFallbacksAsync(context, caps, [7, 8, 9]);
+        Assert.Equal(9, Assert.Single(resolved).Key);
+        Assert.Equal("pt-BR", LibraryChoice(resolved[9]));
+    }
+
+    [Fact]
+    public void SuggestionsIgnoreNullsAndKeepDistinctLanguageLabels()
+    {
+        Assert.Empty(LanguageSuggestions(new() { SuggestedValues = null! }));
+        Assert.Equal(new[] { "en-AU", "fr" }, LanguageSuggestions(new() { SuggestedValues = [null!, "", "en-AU", "und", "fr"] }));
+        Assert.Equal("Portuguese (Brazil)", SubtitleLanguageLabel("PT-br"));
+        Assert.Equal("Portuguese (Portugal)", SubtitleLanguageLabel("pt-PT"));
+        Assert.Equal("English (en-AU)", SubtitleLanguageLabel("en-AU"));
+    }
+
+    [Theory]
+    [InlineData("und")]
+    [InlineData("UND")]
+    [InlineData("unknown")]
+    [InlineData("none")]
+    [InlineData("x-silo-original")]
+    public async Task AlwaysOnRequiresAConcreteLanguage(string language)
+    {
+        using var server = new SettingsServer();
+        using var http = new HttpClient(server);
+        var (_, api) = Connect(http);
+        Assert.True(NeedsLanguage("auto", language));
+        Assert.True(FallbackUnused("always", language));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            api.SaveAlwaysOnSubtitlesAsync(api.CaptureSettingsContext(), CurrentCapabilities(), language, 7));
+        Assert.Empty(server.Requests);
+    }
+
+    [Fact]
     public async Task LibraryNoneStoresNullAndInheritDeletesOneScopedValue()
     {
         using var server = new SettingsServer();

@@ -1225,7 +1225,7 @@
                                 <TextBlock Text="Show forced subtitles" loc:Localized.Text="settingsManifest.playback.show_forced_subtitles.label" FontSize="14" FontWeight="Medium" Foreground="{StaticResource PrimaryTextBrush}" />
                                 <TextBlock Text="Display forced subtitles for foreign-language dialogue." loc:Localized.Text="web.settings.subtitleAppearance.subtitles.forcedDescription" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="ForcedSubtitlesToggle" Grid.Column="1" IsOn="{x:Bind ViewModel.ShowForcedSubtitles, Mode=TwoWay}" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="ForcedSubtitlesToggle" Grid.Column="1" Toggled="ForcedSubtitlesToggle_Toggled" OnContent="" OffContent="" />
                         </Grid>
                     </StackPanel>
                 </Border>

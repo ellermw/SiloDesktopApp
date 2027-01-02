@@ -25,7 +25,7 @@ public partial class LibraryCardViewModel : ObservableObject
 {
     private readonly SettingsApi _settingsApi;
     private readonly ApiIdentityContext _owner;
-    private readonly SettingsContractCapabilities? _subtitleCapabilities;
+    private SettingsContractCapabilities? _subtitleCapabilities;
     // UI-thread only. Keep a queue alive across navigation only while it has work.
     private sealed class PreferenceEdits(LibraryCardViewModel card)
     {
@@ -36,6 +36,7 @@ public partial class LibraryCardViewModel : ObservableObject
         public readonly HashSet<string> Uncertain = [];
         public long Revision;
         public long LastReconciledVersion;
+        public long LastFallbackReconciledVersion;
         public bool NeedsRead => Uncertain.Count != 0;
     }
 
@@ -63,11 +64,20 @@ public partial class LibraryCardViewModel : ObservableObject
     internal void RestoreReconciledPreferences(LibraryCardViewModel previous, long since)
     {
         var source = previous._edits;
-        if (source.LastReconciledVersion <= since || source.NeedsRead ||
-            ActiveEdits.ContainsKey((_settingsApi, _owner, LibraryId))) return;
-        _edits.Confirmed = new(source.Confirmed);
-        _edits.Uncertain.Clear();
-        ShowConfirmed(_edits.Confirmed.Keys);
+        if (ActiveEdits.ContainsKey((_settingsApi, _owner, LibraryId))) return;
+        foreach (var key in _edits.Uncertain.Except(source.Uncertain).ToArray())
+        {
+            if (key == FallbackMember)
+            {
+                if (source.LastFallbackReconciledVersion <= since || !source.Current.FallbackAvailable) continue;
+                FallbackAvailable = true;
+                FallbackSuggestions = source.Current.FallbackSuggestions;
+            }
+            else if (source.LastReconciledVersion <= since) continue;
+            _edits.Confirmed[key] = source.Confirmed[key];
+            _edits.Uncertain.Remove(key);
+        }
+        ShowConfirmed(_edits.Confirmed.Keys.Except(_edits.Uncertain));
     }
 
     /// <summary>Fired when the user toggles library visibility so the sidebar can update.</summary>
@@ -88,7 +98,7 @@ public partial class LibraryCardViewModel : ObservableObject
         AudioLanguageRevision = audioLanguageRevision;
         _subtitleCapabilities = subtitleCapabilities;
         FallbackAvailable = fallback != null && SupportsFallback(subtitleCapabilities);
-        FallbackSuggestions = fallback?.SuggestedValues ?? [];
+        FallbackSuggestions = LanguageSuggestions(fallback);
 
         _isEnabled = enabled;
 
@@ -103,24 +113,23 @@ public partial class LibraryCardViewModel : ObservableObject
             _subtitleFallbackLanguage = previous.SubtitleFallbackLanguage;
             _subtitleMode = previous.SubtitleMode;
             _forcedSubtitles = previous.ForcedSubtitles;
-            if (preferencesKnown)
+            // Only an authoritative read of a field can retire its readback.
+            // A pending edit masks the display, not the rollback baseline.
+            foreach (var (key, value) in ReadPreferences(pref, fallback))
             {
-                // Pending edits mask the display, not the rollback baseline. A write
-                // that succeeds will supersede this snapshot; a lost reply will re-read it.
-                var confirmed = ReadPreferences(pref, fallback);
-                if (fallback == null) confirmed[FallbackMember] = edits.Confirmed[FallbackMember];
-                edits.Confirmed = confirmed;
-                edits.Uncertain.Clear();
-                ShowConfirmed(edits.Confirmed.Keys.Where(key => !edits.Pending.ContainsKey(key)));
+                if (key == FallbackMember ? !FallbackAvailable : !preferencesKnown) continue;
+                edits.Confirmed[key] = value;
+                edits.Uncertain.Remove(key);
             }
-            else UpdateSummary();
         }
         else
         {
             _edits = new(this) { Confirmed = ReadPreferences(pref, fallback) };
-            if (!preferencesKnown) _edits.Uncertain.UnionWith(_edits.Confirmed.Keys);
-            ShowConfirmed(_edits.Confirmed.Keys);
+            if (!preferencesKnown) _edits.Uncertain.UnionWith(_edits.Confirmed.Keys.Where(key => key != FallbackMember));
         }
+        if (!SupportsFallback(subtitleCapabilities)) RetireFallback();
+        else if (!FallbackAvailable) _edits.Uncertain.Add(FallbackMember);
+        ShowConfirmed(_edits.Confirmed.Keys.Where(key => !_edits.Pending.ContainsKey(key) && !_edits.Uncertain.Contains(key)));
     }
 
     private static Dictionary<string, string?> ReadPreferences(LibraryPlaybackPreference? pref, ContractEffectiveSettingEntry? fallback) => new()
@@ -206,9 +215,46 @@ public partial class LibraryCardViewModel : ObservableObject
     [ObservableProperty]
     private string _subtitleFallbackLanguage = "";
 
-    public bool FallbackAvailable { get; }
-    public IReadOnlyList<string> FallbackSuggestions { get; }
-    internal bool PlaybackPreferencesKnown => !_edits.NeedsRead;
+    public bool FallbackAvailable { get; private set; }
+    public IReadOnlyList<string> FallbackSuggestions { get; private set; }
+    internal bool PlaybackPreferencesKnown => !_edits.Uncertain.Contains("subtitle_language") &&
+        !_edits.Uncertain.Contains("subtitle_mode");
+
+    private void RetireFallback()
+    {
+        FallbackAvailable = false;
+        FallbackSuggestions = [];
+        _edits.Uncertain.Remove(FallbackMember);
+        _edits.Confirmed[FallbackMember] = "";
+        SubtitleFallbackLanguage = "";
+    }
+
+    internal bool UpdateSubtitleCapabilities(ApiIdentityContext owner, SettingsContractCapabilities capabilities)
+    {
+        if (_owner != owner || !IsCurrentPlaybackEditor) return false;
+        var supported = SupportsFallback(_subtitleCapabilities);
+        _subtitleCapabilities = capabilities;
+        if (supported != SupportsFallback(capabilities))
+        {
+            if (supported) RetireFallback();
+            else _edits.Uncertain.Add(FallbackMember);
+            UpdateSummary();
+            OnPropertyChanged(nameof(FallbackAvailable));
+        }
+        return SupportsFallback(capabilities) && !FallbackAvailable;
+    }
+
+    internal void ResolveFallback(ContractEffectiveSettingEntry fallback)
+    {
+        if (!IsCurrentPlaybackEditor || !SupportsFallback(_subtitleCapabilities)) return;
+        FallbackSuggestions = LanguageSuggestions(fallback);
+        FallbackAvailable = true;
+        _edits.Confirmed[FallbackMember] = LibraryChoice(fallback);
+        _edits.Uncertain.Remove(FallbackMember);
+        if (!_edits.Pending.ContainsKey(FallbackMember)) ShowConfirmed([FallbackMember]);
+        else UpdateSummary();
+        OnPropertyChanged(nameof(FallbackAvailable));
+    }
 
     [ObservableProperty]
     private string _subtitleMode = "";
@@ -226,7 +272,7 @@ public partial class LibraryCardViewModel : ObservableObject
     private bool _hasCustomOverrides;
 
     public bool IsAllDefaults =>
-        string.IsNullOrEmpty(AudioLanguage) &&
+        !_edits.Uncertain.Contains(FallbackMember) && string.IsNullOrEmpty(AudioLanguage) &&
         string.IsNullOrEmpty(SubtitleLanguage) &&
         string.IsNullOrEmpty(SubtitleFallbackLanguage) &&
         string.IsNullOrEmpty(SubtitleMode) &&
@@ -237,10 +283,11 @@ public partial class LibraryCardViewModel : ObservableObject
 
     private void UpdateSummary()
     {
-        if (_edits.NeedsRead)
+        const string unverified = "Could not verify playback overrides. Reload settings to retry.";
+        if (_edits.Uncertain.Any(key => key != FallbackMember))
         {
             HasCustomOverrides = false;
-            SummaryText = "Could not verify playback overrides. Reload settings to retry.";
+            SummaryText = unverified;
             return;
         }
         HasCustomOverrides = !IsAllDefaults;
@@ -259,7 +306,8 @@ public partial class LibraryCardViewModel : ObservableObject
         }
         if (!string.IsNullOrEmpty(SubtitleLanguage))
             parts.Add(AppStrings.Get("web.settings.library.summary.subtitles", new Dictionary<string, object?> { ["language"] = GetLanguageName(SubtitleLanguage) }, $"Subtitles: {GetLanguageName(SubtitleLanguage)}"));
-        if (!string.IsNullOrEmpty(SubtitleFallbackLanguage))
+        if (_edits.Uncertain.Contains(FallbackMember)) parts.Add(unverified);
+        else if (!string.IsNullOrEmpty(SubtitleFallbackLanguage))
         {
             var language = SubtitleFallbackLanguage == "none" ? AppStrings.Get("settingsManifest.playback.subtitle_fallback_language.unsetLabel")
                 : GetLanguageName(SubtitleFallbackLanguage);
@@ -291,7 +339,7 @@ public partial class LibraryCardViewModel : ObservableObject
             "" => AppStrings.Get("web.settings.library.profileDefault"),
             "original" or PlaybackAudioLanguage.Original => PlaybackAudioLanguage.OriginalLabel,
             "none" => AppStrings.Get("settingsManifest.playback.subtitle_language.unsetLabel"),
-            _ => MediaLanguageCatalog.Label(code),
+            _ => SubtitleLanguageLabel(code),
         };
     }
 
@@ -311,6 +359,13 @@ public partial class LibraryCardViewModel : ObservableObject
     }
 
     internal bool IsCurrentPlaybackEditor => _edits.Current == this && _settingsApi.CaptureIdentityContext() == _owner;
+
+    internal async Task WaitForPlaybackEditsAsync()
+    {
+        // SaveAsync rolls back rejected optimistic edits before releasing the gate.
+        await _edits.Gate.WaitAsync();
+        _edits.Gate.Release();
+    }
 
     internal Task<bool> ChooseAlwaysOnAsync(SettingsRequestContext owner, string language) =>
         SaveAsync("subtitle_mode", "always", (owner, language));
@@ -333,10 +388,15 @@ public partial class LibraryCardViewModel : ObservableObject
             {
                 if (_settingsApi.CaptureIdentityContext() != _owner) return false;
                 object? payload = value.Length == 0 ? null : member == "show_forced_subtitles" ? value == "on" : value;
+                var current = _edits.Current;
                 if (pair is { } selected)
-                    await _settingsApi.SaveAlwaysOnSubtitlesAsync(selected.Owner, _subtitleCapabilities, selected.Language, LibraryId);
+                    await _settingsApi.SaveAlwaysOnSubtitlesAsync(selected.Owner, current._subtitleCapabilities, selected.Language, LibraryId);
                 else if (member == FallbackMember)
-                    await _settingsApi.SaveLibrarySubtitleFallbackAsync(_owner, LibraryId, value, _subtitleCapabilities);
+                {
+                    if (!SupportsFallback(current._subtitleCapabilities)) return false;
+                    await _settingsApi.SaveLibrarySubtitleFallbackAsync(_owner, LibraryId, value, current._subtitleCapabilities);
+                    if (!SupportsFallback(_edits.Current._subtitleCapabilities)) return false;
+                }
                 else
                     await _settingsApi.SaveLibraryPlaybackMemberAsync(_owner, LibraryId, member, payload);
                 if (_settingsApi.CaptureIdentityContext() != _owner) return false;
@@ -349,6 +409,8 @@ public partial class LibraryCardViewModel : ObservableObject
                     };
                 saved = true;
                 _edits.Uncertain.ExceptWith(changed);
+                if (SupportsFallback(_edits.Current._subtitleCapabilities) && !_edits.Current.FallbackAvailable)
+                    _edits.Uncertain.Add(FallbackMember);
                 if (pair != null) _edits.Current.ShowConfirmed(changed.Where(key => _edits.Pending[key] == revision));
                 _settingsApi.NotifyLocalizedSettingChanged(member == null ? FallbackKey : $"playback.{member}");
                 _edits.Current.UpdateSummary();
@@ -361,6 +423,7 @@ public partial class LibraryCardViewModel : ObservableObject
                 if (!refused)
                 {
                     _edits.Uncertain.UnionWith(changed);
+                    if (!SupportsFallback(_edits.Current._subtitleCapabilities)) _edits.Uncertain.Remove(FallbackMember);
                     _settingsApi.NotifyLocalizedSettingChanged(FallbackKey);
                 }
                 else _edits.Current.ShowConfirmed(changed.Where(key =>
@@ -396,21 +459,30 @@ public partial class LibraryCardViewModel : ObservableObject
             revision == _edits.Revision && _edits.NeedsRead;
         try
         {
-            var response = await _settingsApi.GetLibraryPlaybackPrefsAsync(_owner);
-            if (!StillNeeded()) return;
-            ContractEffectiveSettingEntry? fallback = null;
-            if (SupportsFallback(_subtitleCapabilities))
+            if (_edits.Uncertain.Any(key => key != FallbackMember))
             {
-                var resolved = await _settingsApi.GetLibrarySubtitleFallbacksAsync(_settingsApi.CaptureContext(), _subtitleCapabilities, [LibraryId]);
+                var response = await _settingsApi.GetLibraryPlaybackPrefsAsync(_owner);
                 if (!StillNeeded()) return;
-                if (!resolved.TryGetValue(LibraryId, out fallback))
-                    throw new InvalidOperationException("The server did not return the library subtitle fallback.");
+                var pref = response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId);
+                foreach (var (key, value) in ReadPreferences(pref, null))
+                {
+                    if (key == FallbackMember) continue;
+                    _edits.Confirmed[key] = value;
+                    _edits.Uncertain.Remove(key);
+                }
+                _edits.LastReconciledVersion = ++ReconciledVersion;
+                _edits.Current.ShowConfirmed(_edits.Confirmed.Keys.Where(key => key != FallbackMember));
             }
-            var card = _edits.Current;
-            _edits.Confirmed = ReadPreferences(response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId), fallback);
-            _edits.Uncertain.Clear();
-            _edits.LastReconciledVersion = ++ReconciledVersion;
-            card.ShowConfirmed(_edits.Confirmed.Keys);
+            var capabilities = _edits.Current._subtitleCapabilities;
+            if (_edits.Uncertain.Contains(FallbackMember) && SupportsFallback(capabilities))
+            {
+                var resolved = await _settingsApi.GetLibrarySubtitleFallbacksAsync(_settingsApi.CaptureContext(), capabilities, [LibraryId]);
+                if (!StillNeeded() || !_edits.Uncertain.Contains(FallbackMember)) return;
+                if (!resolved.TryGetValue(LibraryId, out var fallback))
+                    throw new InvalidOperationException("The server did not return the library subtitle fallback.");
+                _edits.LastFallbackReconciledVersion = ++ReconciledVersion;
+                _edits.Current.ResolveFallback(fallback);
+            }
         }
         catch (Exception ex)
         {
@@ -851,6 +923,7 @@ public partial class SettingsViewModel : ObservableObject
             var reloadCards = LibraryCardViewModel.CaptureReloadCards(_settingsApi, owner, LibraryCards);
 
             // Load profile settings
+            if (_subtitleEdit is { } edit) await edit.Task;
             var profileId = _authService.SelectedProfileId;
             if (!string.IsNullOrEmpty(profileId))
             {
@@ -964,6 +1037,7 @@ public partial class SettingsViewModel : ObservableObject
         _suppressSave = true;
         try
         {
+            if (_subtitleEdit is { } edit) await edit.Task.WaitAsync(ct);
             var settings = LoadContractPlaybackAsync(playbackOnly: true, ct: ct);
             if (subtitles) await Task.WhenAll(settings, ReloadSubtitlePreferencesAsync(ct));
             else await settings;
@@ -992,9 +1066,32 @@ public partial class SettingsViewModel : ObservableObject
             SeekSettingsStatus = "Checking seek settings compatibility…";
             var capability = await _settingsApi.GetContractCapabilitiesAsync(context, ct);
             ct.ThrowIfCancellationRequested();
-            if (!_settingsApi.IsCurrentContext(context)) return;
+            if (!_settingsApi.IsCurrentSettingsContext(promptOwner)) return;
             _audioLanguageManifest = (owner, capability.ApiVersion == 1 ? capability.Revision : 0);
-            foreach (var card in LibraryCards) card.UpdateAudioLanguageRevision(owner, AudioLanguageRevision);
+            var missingFallbacks = new List<LibraryCardViewModel>();
+            foreach (var card in LibraryCards)
+            {
+                card.UpdateAudioLanguageRevision(owner, AudioLanguageRevision);
+                if (card.UpdateSubtitleCapabilities(owner, capability)) missingFallbacks.Add(card);
+            }
+            if (playbackOnly && missingFallbacks.Count != 0)
+            {
+                // As on a full load, retry a snapshot that straddled a library write.
+                Dictionary<int, ContractEffectiveSettingEntry>? resolved;
+                long version;
+                do
+                {
+                    version = LibraryCardViewModel.SettledVersion;
+                    resolved = await ReadOptionalSubtitleFallbackAsync(
+                        async () => await _settingsApi.GetLibrarySubtitleFallbacksAsync(context, capability,
+                            missingFallbacks.Select(card => card.LibraryId), ct), ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (!_settingsApi.IsCurrentSettingsContext(promptOwner)) return;
+                } while (version != LibraryCardViewModel.SettledVersion);
+                foreach (var card in missingFallbacks)
+                    if (!card.FallbackAvailable && resolved?.TryGetValue(card.LibraryId, out var fallback) == true)
+                        card.ResolveFallback(fallback);
+            }
             AudioLanguage = PlaybackAudioLanguage.PickerValue(
                 !playbackOnly && _profile != null ? _profile.Language : AudioLanguage, AudioLanguageRevision);
             var supported = capability.ApiVersion == 1 && capability.Revision >= 9 && capability.SupportsBatchedEffective && capability.SupportsIdempotentWrites;
@@ -1022,7 +1119,7 @@ public partial class SettingsViewModel : ObservableObject
             await Task.WhenAll(effectiveRead, fallbackRead);
             var response = await effectiveRead;
             ct.ThrowIfCancellationRequested();
-            if (!_settingsApi.IsCurrentContext(context)) return;
+            if (!_settingsApi.IsCurrentSettingsContext(promptOwner)) return;
             SeekSettingsAvailable = supported && SeekPreferences.Keys.All(key => response.Settings.Any(entry => entry.Key == key));
             SeekSettingsStatus = SeekSettingsAvailable ? "" : "This server does not support profile seek intervals.";
             var values = response.Settings.ToDictionary(setting => setting.Key, StringComparer.Ordinal);
@@ -1080,7 +1177,7 @@ public partial class SettingsViewModel : ObservableObject
                     var profiles = await _settingsApi.GetProfilesAsync(ct);
                     ct.ThrowIfCancellationRequested();
                     var profile = profiles.Profiles.FirstOrDefault(item => item.Id == profileId);
-                    if (profile == null || !_settingsApi.IsCurrentContext(context)) return;
+                    if (profile == null || !_settingsApi.IsCurrentSettingsContext(promptOwner)) return;
                     QualityPreference = PlaybackQualityPreferences.Normalize(profile.QualityPreference);
                     AutoSkipCredits = profile.AutoSkipCredits;
                     AutoSkipRecap = profile.AutoSkipRecap;
@@ -1185,7 +1282,8 @@ public partial class SettingsViewModel : ObservableObject
                     !_disabledLibraryIds.Contains(lib.Id), OnLibraryVisibilityChanged, ShowStatus, ShowError,
                     AudioLanguageRevision, preferencesKnown: prefsResponse?.Preferences != null,
                     subtitleCapabilities, fallback);
-                if (prefsResponse?.Preferences == null && previous.TryGetValue(lib.Id, out var prior))
+                if ((prefsResponse?.Preferences == null || SupportsFallback(subtitleCapabilities) && fallback == null) &&
+                    previous.TryGetValue(lib.Id, out var prior))
                     card.RestoreReconciledPreferences(prior, reloadStart);
                 LibraryCards.Add(card);
             }
@@ -1441,11 +1539,6 @@ public partial class SettingsViewModel : ObservableObject
         {
             if (_settingsApi.IsCurrentContext(context)) ErrorMessage = $"Failed to save auto-play preference: {ex.DisplayMessage()}";
         }
-    }
-
-    partial void OnShowForcedSubtitlesChanged(bool value)
-    {
-        if (!_suppressSave) _ = SaveContractProfileSettingAsync("playback.show_forced_subtitles", value);
     }
 
     partial void OnLibraryRestrictionsEnabledChanged(bool value)

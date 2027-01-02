@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -15,13 +16,26 @@ public static class SubtitleSelectionSettings
     public static bool SupportsFallback(SettingsContractCapabilities? capabilities) =>
         capabilities is { ApiVersion: 1, Revision: >= 40, SupportsBatchedEffective: true };
 
+    public static IReadOnlyList<string> LanguageSuggestions(ContractEffectiveSettingEntry? entry) =>
+        entry?.SuggestedValues?.Where(SubtitleAutoSelect.IsConcreteLanguage).ToArray() ?? [];
+
+    public static string SubtitleLanguageLabel(string tag)
+    {
+        var canonical = tag.Replace('_', '-');
+        var exact = MediaLanguageCatalog.All.FirstOrDefault(language =>
+            string.Equals(language.Code, canonical, StringComparison.OrdinalIgnoreCase));
+        if (exact != null) return exact.Label;
+        var label = MediaLanguageCatalog.Label(tag);
+        return string.Equals(label, tag, StringComparison.OrdinalIgnoreCase) ? tag : $"{label} ({tag})";
+    }
+
     public static bool NeedsLanguage(string mode, string? language) =>
-        (mode is "auto" or "always") && string.IsNullOrEmpty(language);
+        (mode is "auto" or "always") && !SubtitleAutoSelect.IsConcreteLanguage(language);
 
     public static bool LanguageUnused(string mode) => mode == "off";
 
     public static bool FallbackUnused(string mode, string? language) =>
-        LanguageUnused(mode) || language == "";
+        LanguageUnused(mode) || !SubtitleAutoSelect.IsConcreteLanguage(language);
 
     // The source identifies a stored library null, which looks identical to an
     // inherited null if only the effective JSON value is inspected.
@@ -45,12 +59,17 @@ public partial class SettingsApi
         [JsonPropertyName("settings")] public List<ContractEffectiveSettingEntry> Settings { get; set; } = [];
     }
 
+    private static bool ValidSubtitleFallback(ContractEffectiveSettingEntry? entry) =>
+        entry is { Key: SubtitleSelectionSettings.FallbackKey } && !string.IsNullOrWhiteSpace(entry.Source) &&
+        (entry.Value.ValueKind == JsonValueKind.Null || entry.Value.ValueKind == JsonValueKind.String &&
+            SubtitleAutoSelect.IsConcreteLanguage(entry.Value.GetString()));
+
     public async Task<ContractEffectiveSettingEntry?> GetProfileSubtitleFallbackAsync(
         ApiRequestContext context, SettingsContractCapabilities? capabilities, CancellationToken ct = default)
     {
         if (!SubtitleSelectionSettings.SupportsFallback(capabilities)) return null;
         var result = await GetContractEffectiveSettingsAsync(context, [SubtitleSelectionSettings.FallbackKey], ct: ct);
-        return result.Settings.FirstOrDefault(entry => entry.Key == SubtitleSelectionSettings.FallbackKey);
+        return result?.Settings?.FirstOrDefault(ValidSubtitleFallback);
     }
 
     public async Task<Dictionary<int, ContractEffectiveSettingEntry>> GetLibrarySubtitleFallbacksAsync(
@@ -68,9 +87,10 @@ public partial class SettingsApi
                     keys = new[] { SubtitleSelectionSettings.FallbackKey },
                     contexts = contexts.Keys.Select(id => new { context_id = id, library_id = id }).ToArray(),
                 }, ct);
-            foreach (var entry in response.Items)
-                if (contexts.TryGetValue(entry.Id, out var id) &&
-                    entry.Settings.FirstOrDefault(item => item.Key == SubtitleSelectionSettings.FallbackKey) is { } fallback)
+            foreach (var entry in response?.Items ?? [])
+                if (entry?.Id is { Length: > 0 } contextId && contexts.TryGetValue(contextId, out var id) &&
+                    entry.Settings?.FirstOrDefault(ValidSubtitleFallback) is { } fallback &&
+                    (fallback.LibraryId == null || fallback.LibraryId == id))
                     result[id] = fallback;
         }
         return result;
@@ -100,7 +120,7 @@ public partial class SettingsApi
     {
         if (!IsCurrentSettingsContext(owner) || owner.Request.ProfileId is not { Length: > 0 } profileId)
             throw new OperationCanceledException("The subtitle settings owner changed.", ct);
-        if (string.IsNullOrWhiteSpace(language) || language == "none")
+        if (!SubtitleAutoSelect.IsConcreteLanguage(language))
             throw new ArgumentException("Choose a subtitle language.", nameof(language));
 
         var request = owner.Request;
