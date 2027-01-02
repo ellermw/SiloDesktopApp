@@ -170,7 +170,7 @@ internal static class BoxSetSearchNativeFixture
         await Task.Delay(150); page.UpdateLayout();
         Check(ReferenceEquals(frame.Content, page) && section.Visibility == Visibility.Visible && !emptied,
             "actual Frame.GoBack retains the cached box-set section during held policy revalidation");
-        Check(Math.Abs(scroll.VerticalOffset - offset) < 1, "Back preserves the title-grid reading position while policy is pending");
+        Check(Math.Abs(scroll.VerticalOffset - offset) < 1, $"Back preserves the title-grid reading position while policy is pending (before={offset}, after={scroll.VerticalOffset}, max={scroll.ScrollableHeight})");
         Check(model.BoxSets.CanOpen(retained, model.BoxSets.Generation), "returning visit rebinds retained aggregate actions before policy completes");
         wire.FailPolicy = true; wire.UnholdPolicy();
         await Until(() => !model.BoxSets.IsLoading); await Task.Delay(100); page.UpdateLayout();

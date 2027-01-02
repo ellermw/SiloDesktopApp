@@ -31,6 +31,7 @@ public sealed partial class SearchPage : Page
     private Task? _initializationTask;
     private double _catalogCardWidth = 178;
     private bool _resultsScrollUserScrolled;
+    private double _retainedOffset;
     private Task? _searchFiltersTask;
     private string? _searchFiltersTaskKey;
     private long _navigationGeneration;
@@ -189,6 +190,17 @@ public sealed partial class SearchPage : Page
             _ = ViewModel.RefreshRetainedOutsideAsync();
             // Leaving cancelled the reads still in flight; one that had not answered is read again.
             _ = ViewModel.ResumeRetainedSearchAsync();
+            // WinUI can bring the first focusable result into view when the cached
+            // page is attached again. Restore only the visit we actually retained.
+            var offset = _retainedOffset;
+            if (offset > 0)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (!_isNavigated || generation != _navigationGeneration || !ReferenceEquals(_visit, visit)) return;
+                    ResultsScroll.UpdateLayout();
+                    if (ResultsScroll.VerticalOffset == 0 && ResultsScroll.ScrollableHeight > 0)
+                        ResultsScroll.ChangeView(null, offset, null, disableAnimation: true);
+                });
         }
         else
         {
@@ -1132,6 +1144,12 @@ public sealed partial class SearchPage : Page
         }
         if (skeleton.Children.Count > 1 && skeleton.Children[1] is Border title)
             title.Width = _catalogCardWidth * 0.74;
+    }
+
+    protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
+    {
+        _retainedOffset = ResultsScroll.VerticalOffset;
+        base.OnNavigatingFrom(e);
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)

@@ -170,19 +170,30 @@ internal static class SearchResultsNativeFixture
     /// <summary>Back, a new search and a rebuilt page all follow the search on screen, not the one the page was opened with.</summary>
     private static async Task HistoryAsync(Frame frame, SearchViewModel model, NavigationService navigation, Wire wire)
     {
+        // The capture pass evicts pages between widths. Restore the shell's normal page cache.
+        frame.CacheSize = 10;
         frame.Width = 1440; frame.Height = 1100;
         bool Answered(string query) => model.Query == query && model.LibraryResultsKnown && model.Results.Count == 60;
         navigation.NavigateImmediately(typeof(SearchPage), "heat"); await Until(() => frame.Content is SearchPage && Answered("heat"));
         var page = (SearchPage)frame.Content; var box = (TextBox)page.FindName("SearchBox");
         await Task.Delay(300);
         var opened = wire.CatalogReads;
-        box.Text = "burning"; await Until(() => Answered("burning"));
+        box.Text = "burning";
+        try { await Until(() => Answered("burning")); }
+        catch
+        {
+            Program.Log($"Typed search: text={box.Text}, query={model.Query}, known={model.LibraryResultsKnown}, count={model.Results.Count}, busy={model.IsLoading}, reads={wire.CatalogReads - opened}, active={ReferenceEquals(frame.Content, page)}, mounted={box.IsLoaded}");
+            throw;
+        }
         SelectTag((ComboBox)page.FindName("ResultSortCombo"), "title"); await Until(() => model.SortField == "title" && Answered("burning"));
         Check(wire.CatalogReads == opened + 2, "a typed edit and a sort each search once");
 
         var reads = wire.CatalogReads;
-        navigation.NavigateImmediately(typeof(Page)); navigation.GoBackImmediately();
-        await Until(() => ReferenceEquals(frame.Content, page)); await Task.Delay(400);
+        navigation.NavigateImmediately(typeof(Page));
+        await Until(() => frame.Content is Page { IsLoaded: true } and not SearchPage && navigation.CanGoBack);
+        navigation.GoBackImmediately();
+        await Until(() => frame.Content is SearchPage { IsLoaded: true }); await Task.Delay(400);
+        Check(ReferenceEquals(frame.Content, page), "the shell restores the cached search page");
         Check(box.Text == "burning" && model.SortField == "title" && Answered("burning") && wire.CatalogReads == reads, "Back keeps the edited query, its sort and its results without searching again");
 
         Check(!navigation.NavigateImmediately(typeof(SearchPage), "burning"), "opening the search already on screen stays there");
