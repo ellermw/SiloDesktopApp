@@ -45,6 +45,7 @@
                 ItemsSource="{x:Bind ViewModel.Servers, Mode=OneWay}"
                 SelectionMode="None"
                 MaxHeight="300">
+                <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
                 <ListView.ItemTemplate>
                     <DataTemplate>
                         <Grid Padding="12,8" ColumnSpacing="12">

@@ -1101,10 +1101,6 @@ _webhookPlexAuthCts?.Cancel();
         AutomationProperties.SetName(SettingsCurrentProfileButton, $"{AppStrings.Get("web.settings.currentProfileLink.caption")}: {profileName}");
 
         _canManageProfiles = AuthorizationPolicy.IsActingAdmin(auth) || profile?.IsPrimary == true;
-        WebhookSyncTab.Visibility = WebhookAvailable ? Visibility.Visible : Visibility.Collapsed;
-        ProfilesTab.Visibility = AccountPasswordTab.Visibility = _canManageProfiles ? Visibility.Visible : Visibility.Collapsed;
-        RequestsTab.Visibility = _requestsAvailable ? Visibility.Visible : Visibility.Collapsed;
-        ApiKeysTab.Visibility = _apiKeysListed ? Visibility.Visible : Visibility.Collapsed;
         var groups = new (string Label, (string Tag, string Label, string Description, string Glyph, string Search)[] Items)[]
         {
             (L("web.settings.nav.group.playback", "Playback"),
@@ -1148,6 +1144,9 @@ _webhookPlexAuthCts?.Cancel();
         SidebarEntries = groups.SelectMany(group => group.Items
             .Where(entry => !((entry.Tag is "Profiles" or "Account" or "Sessions") && !_canManageProfiles) && !(entry.Tag == "Requests" && !_requestsAvailable) && !(entry.Tag == "ApiKeys" && !_apiKeysListed) && !(entry.Tag == "WebhookSync" && !WebhookAvailable))
             .Select(entry => new SettingsNavigationEntry(group.Label, entry.Tag, entry.Label, SettingsSearchText(entry.Tag, entry.Label, entry.Description, entry.Search)))).ToArray();
+        // Only a search in the detail directory filters its tabs. An active
+        // directory query is reapplied below after the cards are rebuilt.
+        if (_showingSettingsOverview || SettingsSearchBox.Text.Length == 0) FilterSettingsTabs([]);
         SidebarEntriesChanged?.Invoke();
         foreach (var group in groups)
         {
@@ -1163,15 +1162,14 @@ _webhookPlexAuthCts?.Cancel();
             section.Children.Add(cards);
             foreach (var entry in group.Items)
             {
-                if ((entry.Tag is "Profiles" or "Account" or "Sessions") && !_canManageProfiles || entry.Tag == "Requests" && !_requestsAvailable) continue;
-                if (entry.Tag == "WebhookSync" && !WebhookAvailable) continue;
-                if (entry.Tag == "ApiKeys" && !_apiKeysListed) continue;
+                var available = SidebarEntries.FirstOrDefault(item => item.Section == entry.Tag);
+                if (available is null) continue;
                 var card = BuildSettingsOverviewCard(entry.Tag, entry.Label, entry.Description);
                 cards.Children.Add(card);
                 _settingsOverviewCards.Add(new SettingsOverviewCard(
                     card,
                     section,
-                    SidebarEntries.Single(item => item.Section == entry.Tag).SearchText));
+                    available.SearchText));
             }
             if (cards.Children.Count > 0)
                 SettingsOverviewGroups.Children.Add(section);
@@ -1301,6 +1299,12 @@ _webhookPlexAuthCts?.Cancel();
         DeactivateAccountSignIn();
         ++_overlayLoadGeneration;
         _accountPassword.Deactivate();
+        if (SettingsSearchPanel.Parent == SettingsNavigationGroups)
+        {
+            SettingsNavigationGroups.Children.Remove(SettingsSearchPanel);
+            SettingsOverviewPanel.Children.Insert(1, SettingsSearchPanel);
+            SettingsSearchBox.Text = "";
+        }
         _showingSettingsOverview = true;
         _homeSectionAddOwner = null;
         ActiveSettingsSection = null;
@@ -1320,7 +1324,15 @@ _webhookPlexAuthCts?.Cancel();
         if (button.Tag is "WebhookSync" && !WebhookAvailable) { ShowSettingsOverview(); return; }
         if (button.Tag is "ApiKeys" && !_apiKeysListed) { ShowSettingsOverview(); return; }
         if ((button.Tag is "Account" or "Profiles" or "Sessions") && !_canManageProfiles || button.Tag is "Requests" && !_requestsAvailable) { ShowSettingsOverview(); return; }
+        // A directory filter must travel with its clear control, never with an overview result.
+        if (_showingSettingsOverview)
+        {
+            SettingsOverviewPanel.Children.Remove(SettingsSearchPanel);
+            SettingsNavigationGroups.Children.Insert(0, SettingsSearchPanel);
+        }
         _showingSettingsOverview = false;
+        SettingsSearchBox.Text = "";
+        SettingsSearchBox_TextChanged(SettingsSearchBox, null!);
         SettingsHeaderSubtitle.Text = AppStrings.Get("web.settings.layout.subtitle");
         SettingsOverviewPanel.Visibility = Visibility.Collapsed;
         SettingsLayoutGrid.Visibility = Visibility.Visible;
@@ -1374,6 +1386,14 @@ _webhookPlexAuthCts?.Cancel();
                 : overviewMatches == 0 ? AppStrings.Get("web.settings.search.noMatches") : SettingsMatchCount(overviewMatches);
             return;
         }
+        var matches = FilterSettingsTabs(tokens);
+        SettingsSearchStatus.Text = tokens.Length == 0
+            ? "Press Ctrl+K to search"
+            : matches == 0 ? AppStrings.Get("web.settings.search.noMatches") : SettingsMatchCount(matches);
+    }
+
+    private int FilterSettingsTabs(string[] tokens)
+    {
         var entries = new (Button Button, string SearchText)[]
         {
             (PlaybackTab, "playback quality language skipping video spoken metadata auto skip intros credits recaps auto play next up show next up episodes seek rewind fast-forward audiobook intervals"),
@@ -1401,19 +1421,16 @@ _webhookPlexAuthCts?.Cancel();
         var matches = 0;
         foreach (var entry in entries)
         {
-            if (ReferenceEquals(entry.Button, WebhookSyncTab) && !WebhookAvailable) { entry.Button.Visibility = Visibility.Collapsed; continue; }
-            if (ReferenceEquals(entry.Button, ApiKeysTab) && !_apiKeysListed) { entry.Button.Visibility = Visibility.Collapsed; continue; }
-            if ((ReferenceEquals(entry.Button, ProfilesTab) || ReferenceEquals(entry.Button, AccountPasswordTab) || ReferenceEquals(entry.Button, SessionsTab)) && !_canManageProfiles || ReferenceEquals(entry.Button, RequestsTab) && !_requestsAvailable)
+            var tag = entry.Button.Tag as string;
+            var section = SidebarEntries.FirstOrDefault(item => item.Section == tag);
+            var visible = section is not null;
+            if (section is not null && tokens.Length > 0)
             {
-                entry.Button.Visibility = Visibility.Collapsed;
-                continue;
+                // The tab's displayed (localized) label joins its stable English terms.
+                var searchText = section.SearchText + " " +
+                    (entry.Button.Content is Panel { Children: var parts } ? string.Join(" ", parts.OfType<TextBlock>().Select(part => part.Text)) : "") + " " + entry.SearchText;
+                visible = tokens.All(token => searchText.Contains(token, StringComparison.OrdinalIgnoreCase));
             }
-            // The tab's displayed (localized) label joins its stable English terms.
-            var tag = ReferenceEquals(entry.Button, ImportTab) ? "HistoryImport" : entry.Button.Tag as string;
-            var searchText = SidebarEntries.FirstOrDefault(item => item.Section == tag)?.SearchText + " " +
-                (entry.Button.Content is Panel { Children: var parts } ? string.Join(" ", parts.OfType<TextBlock>().Select(part => part.Text)) : "") + " " + entry.SearchText;
-            var visible = tokens.Length == 0 || tokens.All(token =>
-                searchText.Contains(token, StringComparison.OrdinalIgnoreCase));
             entry.Button.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (visible) matches++;
         }
@@ -1432,9 +1449,7 @@ _webhookPlexAuthCts?.Cancel();
             .Any(button => button.Visibility == Visibility.Visible)
             ? Visibility.Visible : Visibility.Collapsed;
 
-        SettingsSearchStatus.Text = tokens.Length == 0
-            ? "Press Ctrl+K to search"
-            : matches == 0 ? AppStrings.Get("web.settings.search.noMatches") : SettingsMatchCount(matches);
+        return matches;
     }
 
     private sealed record SettingsOverviewCard(Button Button, FrameworkElement Section, string SearchText);
@@ -1481,7 +1496,7 @@ _webhookPlexAuthCts?.Cancel();
         SettingsSectionChanged?.Invoke(tag);
         PersonalizePanel.Visibility = tag == "Personalize" ? Visibility.Visible : Visibility.Collapsed;
         RequestsPanel.Visibility = tag == "Requests" ? Visibility.Visible : Visibility.Collapsed;
-        ImportPanel.Visibility = tag == "Import" ? Visibility.Visible : Visibility.Collapsed;
+        ImportPanel.Visibility = tag == "HistoryImport" ? Visibility.Visible : Visibility.Collapsed;
         PluginsPanel.Visibility = tag == "Plugins" ? Visibility.Visible : Visibility.Collapsed;
         ProfilesPanel.Visibility = tag == "Profiles" ? Visibility.Visible : Visibility.Collapsed;
         WebhookSyncPanel.Visibility = tag == "WebhookSync" ? Visibility.Visible : Visibility.Collapsed;
@@ -1532,7 +1547,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             _ = ViewModel.LoadHomeSectionsCommand.ExecuteAsync(null);
         }
-        else if (tag == "Import")
+        else if (tag == "HistoryImport")
         {
             _ = EnsureImportTabLoadedAsync();
         }

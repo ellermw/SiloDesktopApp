@@ -298,7 +298,7 @@
                                     <TextBlock Text="Webhook Sync" loc:Localized.Text="web.settings.webhooks.title" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="ImportTab" Click="Tab_Click" Tag="Import"
+                            <Button x:Name="ImportTab" Click="Tab_Click" Tag="HistoryImport"
                                     Style="{StaticResource InactiveTabStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                     <FontIcon Glyph="&#xE8B5;" FontSize="16" />

@@ -33,7 +33,9 @@ public sealed partial class MainWindow
 
     private void SynchronizeSettingsSidebar()
     {
-        if (!CanExposeAuthenticatedNavigation || _currentWindowWidth < 1024 || ContentFrame.Content is not SettingsPage page)
+        // Keep the compact app rail in place. Settings then uses its own responsive
+        // directory, so opening Settings never animates a wider SplitView inset.
+        if (!CanExposeAuthenticatedNavigation || _currentWindowWidth < 1024 || !DesktopSidebarIsOpen || ContentFrame.Content is not SettingsPage page)
         {
             RestoreAppSidebar();
             return;

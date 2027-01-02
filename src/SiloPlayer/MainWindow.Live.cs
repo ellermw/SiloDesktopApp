@@ -57,19 +57,6 @@ public sealed partial class MainWindow
             _liveSubscription ??= _eventChannel.Subscribe("tv");
         if (available) _ = App.Services.GetService<LivePageHost>()?.PrepareAsync();
         SyncLiveActivity();
-        if (ContentFrame.Content is LivePage live)
-        {
-            live.RoomChanged -= OnLiveRoomChanged;
-            live.RoomChanged += OnLiveRoomChanged;
-        }
-    }
-
-    /// <summary>The page went to the Full Guide, or from it: the sidebar gives its room, or has it back.</summary>
-    private void OnLiveRoomChanged()
-    {
-        if (ContentFrame.Content is not LivePage live || _sidebarPresentation.IsDetail == live.WantsRoom) return;
-        _sidebarPresentation.Navigate(live.WantsRoom);
-        if (CanExposeAuthenticatedNavigation) ApplyResponsiveShellLayout();
     }
 
     private void ReleaseLiveSubscription()

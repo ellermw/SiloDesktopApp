@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window
     private int _notificationEventRevision;
     private bool _isNarrowShell;
     private readonly SidebarPresentationState _sidebarPresentation = new();
-    private bool DesktopSidebarIsOpen => ContentFrame.Content is SettingsPage || _sidebarPresentation.IsOpen;
+    private bool DesktopSidebarIsOpen => _sidebarPresentation.BrowsingOpen;
     private bool _synchronizingDesktopPaneState;
     private long _paneOpenPropertyCallbackToken;
     private bool _mobileHeaderHidden;
@@ -87,6 +87,7 @@ public sealed partial class MainWindow : Window
         _profileFlyoutBaseStyle = ProfileFooterFlyout.FlyoutPresenterStyle;
         RootGrid.SizeChanged += (_, _) => { ReflowProfileFlyout(); ReportArtworkViewport(); };
         RootGrid.Loaded += (_, _) => ReportArtworkViewport();
+        ContentFrame.Loaded += (_, _) => SuppressShellSlide();
         foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>())
         {
             var icon = (item.Tag as string) switch
@@ -159,10 +160,8 @@ public sealed partial class MainWindow : Window
             new Microsoft.UI.Xaml.Input.PointerEventHandler(RootGrid_PointerPressed), handledEventsToo: true);
         RootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(
             static (_, e) => NotePointerAction("wheel", e)), handledEventsToo: true);
-        NavView.AddHandler(
-            UIElement.KeyDownEvent,
-            new Microsoft.UI.Xaml.Input.KeyEventHandler(NavView_KeyDown),
-            handledEventsToo: true);
+        // Enter can raise Click before a bubbling KeyDown reaches NavigationView.
+        NavView.PreviewKeyDown += NavView_PreviewKeyDown;
         _paneOpenPropertyCallbackToken = NavView.RegisterPropertyChangedCallback(
             NavigationView.IsPaneOpenProperty,
             OnNavViewIsPaneOpenChanged);
@@ -318,8 +317,8 @@ public sealed partial class MainWindow : Window
                 : NavigationViewPaneDisplayMode.LeftCompact;
         // Frame.Navigated runs while ContentFrame, inside NavView, is still
         // committing. Switching the pane mode there re-templates that content and
-        // WinUI fails the navigation (0x80004005, NavigationFailed). A detail
-        // route changes the desktop mode, so reconcile it after the callback,
+        // WinUI fails the navigation (0x80004005, NavigationFailed). If a resize
+        // also changes the desktop mode, reconcile it after the callback,
         // as PaneOpening does.
         var deferDesktopPane = duringFrameNavigation && !isNarrow && NavView.PaneDisplayMode != desiredPaneDisplayMode;
         var paneModeRefused = false;
@@ -349,7 +348,7 @@ public sealed partial class MainWindow : Window
 
         // Desktop sidebar state is controlled only by NavigationView's
         // explicit toggle. The custom mobile header owns its own menu button.
-        var shouldShowDesktopToggle = !isNarrow && ContentFrame.Content is not SettingsPage;
+        var shouldShowDesktopToggle = !isNarrow && (!DesktopSidebarIsOpen || ContentFrame.Content is not SettingsPage);
         if (NavView.IsPaneToggleButtonVisible != shouldShowDesktopToggle)
             NavView.IsPaneToggleButtonVisible = shouldShowDesktopToggle;
 
@@ -463,6 +462,26 @@ public sealed partial class MainWindow : Window
         UpdateSidebarPanePresentation(isOpen: false);
     }
 
+    // NavigationView owns a SplitView whose inline transitions translate the
+    // entire content slot. This also runs on first sign-in and when Admin
+    // replaces the app sidebar, independently of Frame's navigation effect.
+    // Limit the change to the shell template, leaving page controls alone.
+    private void SuppressShellSlide()
+    {
+        for (DependencyObject? node = ContentFrame; node != null && node != NavView;
+             node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (node is not FrameworkElement element) continue;
+            foreach (var group in VisualStateManager.GetVisualStateGroups(element))
+            {
+                if (group.Name != "DisplayModeStates" ||
+                    !group.States.Any(state => state.Name == "OpenInlineLeft")) continue;
+                group.Transitions.Clear();
+                return;
+            }
+        }
+    }
+
     private void NavView_PaneOpening(object sender, object e)
     {
         // PaneDisplayMode mutates WinUI's own pane state. Doing that from
@@ -473,6 +492,7 @@ public sealed partial class MainWindow : Window
 
     private void NavView_PaneOpened(object sender, object e)
     {
+        if (ContentFrame.Content is SettingsPage) QueueSettingsSidebarSynchronization();
         if (!_isNarrowShell && NavView.IsPaneVisible && CanExposeAuthenticatedNavigation)
         {
             ScheduleDesktopPaneSynchronization();
@@ -2932,11 +2952,6 @@ public sealed partial class MainWindow : Window
     private void OnNavigated_SynchronizeShellChrome(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         if (!_navigationService.IsRefreshingCurrentEntry) LeaveLiveDockGuide();
-        _sidebarPresentation.Navigate(e.SourcePageType == typeof(ItemDetailPage)
-            || e.SourcePageType == typeof(BoxSetPage)
-            || e.SourcePageType == typeof(PersonDetailPage)
-            || e.SourcePageType == typeof(RequestDetailPage)
-            || e.Content is LivePage live && live.OpensOnGuide(e));
         _lastShellPageType = e.SourcePageType;
         _lastShellParameter = e.Parameter;
         UpdateLiveNavItem();
@@ -3316,13 +3331,10 @@ public sealed partial class MainWindow : Window
         object sender,
         Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
     {
-        if (!_isNarrowShell && IsPaneToggleInputSource(args.OriginalSource as DependencyObject))
-        {
-            RememberDesktopSidebarState(!NavView.IsPaneOpen);
-        }
+        if (!_isNarrowShell) ObservePaneToggle(args.OriginalSource as DependencyObject);
     }
 
-    private void NavView_KeyDown(
+    private void NavView_PreviewKeyDown(
         object sender,
         Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
     {
@@ -3332,16 +3344,21 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (IsPaneToggleInputSource(args.OriginalSource as DependencyObject))
-        {
-            RememberDesktopSidebarState(!NavView.IsPaneOpen);
-        }
+        ObservePaneToggle(args.OriginalSource as DependencyObject);
+    }
+
+    private void PaneToggle_Click(object sender, RoutedEventArgs args)
+    {
+        if (_isNarrowShell || !NavView.IsPaneVisible || !CanExposeAuthenticatedNavigation) return;
+        // WinUI may already have opened the pane or had its close canceled by
+        // PaneClosing. Toggle the saved state, not that transient native state.
+        RememberDesktopSidebarState(!DesktopSidebarIsOpen);
+        ScheduleDesktopPaneSynchronization();
     }
 
     private void RememberDesktopSidebarState(bool isOpen)
     {
-        // A detail-page expansion is temporary; returning to browsing restores
-        // the saved preference rather than persisting route-driven changes.
+        // Only a committed activation changes the saved pane width.
         if (!_sidebarPresentation.Toggle(isOpen)) return;
         try
         {
@@ -3358,7 +3375,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool IsPaneToggleInputSource(DependencyObject? source)
+    private void ObservePaneToggle(DependencyObject? source)
     {
         for (var current = source;
              current != null && !ReferenceEquals(current, NavView);
@@ -3367,12 +3384,22 @@ public sealed partial class MainWindow : Window
             if (current is not Button button)
                 continue;
 
-            var name = button.Name ?? string.Empty;
-            return name.Contains("TogglePane", StringComparison.OrdinalIgnoreCase) ||
-                   name.Contains("PaneToggle", StringComparison.OrdinalIgnoreCase);
+            // The template can replace its button. Input only identifies the live
+            // instance; a canceled press leaves no pending change to commit.
+            if (IsPaneToggleInputSource(button))
+            {
+                button.Click -= PaneToggle_Click;
+                button.Click += PaneToggle_Click;
+            }
+            return;
         }
+    }
 
-        return false;
+    private static bool IsPaneToggleInputSource(Button button)
+    {
+        var name = button.Name ?? string.Empty;
+        return name.Contains("TogglePane", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("PaneToggle", StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnNavViewIsPaneOpenChanged(
