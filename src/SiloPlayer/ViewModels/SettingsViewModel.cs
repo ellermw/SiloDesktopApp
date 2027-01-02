@@ -2342,6 +2342,45 @@ public partial class SettingsViewModel : ObservableObject
         }
     }
 
+    // Set while the Add or Edit row dialog waits for its save (official #6150).
+    private bool _homeRowDialogWaiting;
+    private string? _homeRowRefusal;
+
+    /// <summary>
+    /// The save of the Add or Edit row dialog, which waits for the server's answer. Null: the dialog can close (saved, or a
+    /// failure that may still have landed, shown on the page as for any other save). Otherwise the server refused the row:
+    /// the page's rows are back as they were and the text says why, for the dialog to show beside the draft.
+    /// </summary>
+    public async Task<string?> SaveHomeRowAsync(string? changedSectionId)
+    {
+        _homeRowRefusal = null;
+        _homeRowDialogWaiting = true;
+        try { await SaveHomeSectionsCommand.ExecuteAsync(changedSectionId); }
+        finally { _homeRowDialogWaiting = false; }
+        return _homeRowRefusal;
+    }
+
+    /// <summary>
+    /// Puts back the rows the server last confirmed, after a save it refused: nothing was stored, so nothing is read again
+    /// and the page behind the dialog stays where it is.
+    /// </summary>
+    private void RestoreConfirmedHomeRows()
+    {
+        for (var i = HomeSections.Count - 1; i >= 0; i--)
+            if (_homeBaseline.All(row => row.Id != HomeSections[i].Id)) HomeSections.RemoveAt(i);
+        for (var i = 0; i < _homeBaseline.Count; i++)
+        {
+            var confirmed = _homeBaseline[i];
+            if (i >= HomeSections.Count) HomeSections.Add(HomeSectionWritePolicy.Snapshot(confirmed));
+            else if (!SameHomeRow(HomeSections[i], confirmed)) HomeSections[i] = HomeSectionWritePolicy.Snapshot(confirmed);
+        }
+    }
+
+    private static bool SameHomeRow(SettingsSectionEntry row, SettingsSectionEntry other)
+        => row.Id == other.Id && row.SectionType == other.SectionType && row.Title == other.Title && row.Featured == other.Featured
+            && row.ItemLimit == other.ItemLimit && row.Hidden == other.Hidden && row.Customized == other.Customized
+            && HomeSectionWritePolicy.EqualConfig(row.Config, other.Config);
+
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task SaveHomeSectionsAsync(string? changedSectionId)
     {
@@ -2359,6 +2398,9 @@ public partial class SettingsViewModel : ObservableObject
         if (HomeOnNowOffered) CanEditHomeSections = false;
         ErrorMessage = null;
         string? failure = null;
+        // The server refused the last write; whether any write of this run was stored.
+        var refused = false;
+        var stored = false;
         try
         {
             // Only use a whole-page save when the server is known not to support listed_ids.
@@ -2397,10 +2439,19 @@ public partial class SettingsViewModel : ObservableObject
                     })).ToList();
                     _homeBaseline = snapshot;
                     failure = null;
+                    refused = false;
+                    stored = true;
                     if (savedScope.Scope == "home") WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.HomeLayoutChanged, string.Empty));
                 }
-                catch (Exception ex) when (listed != null && HomeSectionWritePolicy.IsScopedSaveRefusal(ex)) { failure = AppStrings.Get("web.home.rows.draft.saveFailed", null, "Could not save your rows"); }
-                catch (Exception ex) { failure = AppStrings.Get("web.home.rows.draft.saveFailedDetail", new Dictionary<string, object?> { ["detail"] = ex.DisplayMessage() }, $"Could not save your rows: {ex.DisplayMessage()}"); }
+                catch (Exception ex)
+                {
+                    refused = HomeSectionWritePolicy.IsSaveRefusal(ex);
+                    // A refusal shows the web's reason or none; any other failure keeps its own message.
+                    var detail = refused ? HomeSectionWritePolicy.SaveRefusalReason(ex) : ex.DisplayMessage();
+                    failure = detail == null
+                        ? AppStrings.Get("web.home.rows.draft.saveFailed", null, "Could not save your rows")
+                        : AppStrings.Get("web.home.rows.draft.saveFailedDetail", new Dictionary<string, object?> { ["detail"] = detail }, $"Could not save your rows: {detail}");
+                }
             }
         }
         finally
@@ -2414,9 +2465,21 @@ public partial class SettingsViewModel : ObservableObject
             {
                 if (_settingsApi.IsCurrentContext(context) && GetSectionScope() == savedScope)
                 {
-                    await LoadHomeSectionsAsync();
-                    if (failure != null) ErrorMessage = failure;
-                    else ShowStatus("Home rows saved");
+                    // The row dialog is still open over the page and says why itself.
+                    var keepDialog = refused && _homeRowDialogWaiting;
+                    if (keepDialog) _homeRowRefusal = failure;
+                    if (keepDialog && !stored)
+                    {
+                        // Editing first: the rows are built as the page can be used.
+                        CanEditHomeSections = true;
+                        RestoreConfirmedHomeRows();
+                    }
+                    else
+                    {
+                        await LoadHomeSectionsAsync();
+                        if (failure == null) ShowStatus("Home rows saved");
+                        else if (!keepDialog) ErrorMessage = failure;
+                    }
                 }
             }
             finally { _homeWriteCompletion = null; completion.TrySetResult(failure == null); }

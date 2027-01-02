@@ -45,9 +45,14 @@ public static partial class RecipeGalleryDialog
         ("summer_blockbuster", "Summer Blockbusters", "June – August", "🌴"),
     ];
 
+    /// <summary>
+    /// <paramref name="save"/> saves a section row while its form is still open (see <see cref="HomeRowDialog.ShowAsync"/>),
+    /// so the caller then has nothing left to save. An On Now row is no section: its caller saves it from the result.
+    /// </summary>
     public static async Task<RecipeConfigurationResult?> ShowAsync(
         XamlRoot xamlRoot,
-        RecipeCatalogResponse catalog, string pageLabel = "Home", Func<bool>? isCurrent = null)
+        RecipeCatalogResponse catalog, string pageLabel = "Home", Func<bool>? isCurrent = null,
+        Func<RecipeConfigurationResult, Task<string?>>? save = null)
     {
         while (true)
         {
@@ -58,7 +63,7 @@ public static partial class RecipeGalleryDialog
 
             var configured = choice.Definition.Type == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind
                 ? await ShowOnNowConfigurationAsync(xamlRoot, choice, pageLabel)
-                : await ShowConfigurationAsync(xamlRoot, choice, pageLabel, isCurrent);
+                : await ShowConfigurationAsync(xamlRoot, choice, pageLabel, isCurrent, save);
             if (configured.BackToGallery)
                 continue;
             return configured.Result;
@@ -68,7 +73,8 @@ public static partial class RecipeGalleryDialog
     public static async Task<RecipeConfigurationResult?> ShowEditorAsync(
         XamlRoot xamlRoot,
         RecipeCatalogResponse catalog,
-        SettingsSectionEntry? section, string pageLabel = "Home")
+        SettingsSectionEntry? section, string pageLabel = "Home",
+        Func<RecipeConfigurationResult, Task<string?>>? save = null)
     {
         var definitions = catalog.Categories
             .SelectMany(category => category.Value)
@@ -277,6 +283,13 @@ public static partial class RecipeGalleryDialog
         SyncMoreOptions(); root.Children.Add(moreOptions);
 
         root.Width = double.NaN;
+        RecipeConfigurationResult Result() => new(
+            selectedType,
+            // Saved: an empty name falls back to the English default, never the interface language.
+            string.IsNullOrWhiteSpace(title.Text) ? SectionTypeLabel(selectedType) : title.Text.Trim(),
+            double.IsNaN(itemLimit.Value) ? 20 : (int)itemLimit.Value,
+            featured.IsOn && !HomeRowCollections.Holds(selectedType),
+            new Dictionary<string, object>(config));
         if (!await HomeRowDialog.ShowAsync(xamlRoot, () => section is null ? CollectionText.Get("web.home.addRow.addRow", "Add row") : CollectionText.Get("web.home.addRow.editRow", "Edit row"), root,
             () => section is null ? CollectionText.Get("web.home.addRow.addRow", "Add row") : CollectionText.Get("web.home.addRow.save", "Save"), () =>
         {
@@ -286,14 +299,8 @@ public static partial class RecipeGalleryDialog
             message ??= CollectionsEditorProblem(paramHost);
             if (message == null && !FilterEditorsValid(paramHost)) message = "Check the highlighted filter values.";
             return message;
-        })) return null;
-        return new RecipeConfigurationResult(
-            selectedType,
-            // Saved: an empty name falls back to the English default, never the interface language.
-            string.IsNullOrWhiteSpace(title.Text) ? SectionTypeLabel(selectedType) : title.Text.Trim(),
-            double.IsNaN(itemLimit.Value) ? 20 : (int)itemLimit.Value,
-            featured.IsOn && !HomeRowCollections.Holds(selectedType),
-            config);
+        }, submit: save == null ? null : () => save(Result()))) return null;
+        return Result();
     }
 
     private static async Task<RecipeChoice?> ShowGalleryAsync(
@@ -517,7 +524,7 @@ public static partial class RecipeGalleryDialog
 
     private static async Task<ConfigurationDialogResult> ShowConfigurationAsync(
         XamlRoot xamlRoot,
-        RecipeChoice choice, string pageLabel, Func<bool>? isCurrent)
+        RecipeChoice choice, string pageLabel, Func<bool>? isCurrent, Func<RecipeConfigurationResult, Task<string?>>? save)
     {
         var config = new Dictionary<string, object>(choice.Preset.DefaultParams);
         // Saved data: the name starts as the preset's English name, whatever the interface language.
@@ -585,22 +592,26 @@ public static partial class RecipeGalleryDialog
             root.Children.Add(CollectionText.KeyedHeader(new Expander { Header = "More options", HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = new StackPanel { Spacing = 12, Children = { itemLimit, featured } } }, "web.home.addRow.more.title"));
 
+        RecipeConfigurationResult Result() => new(
+            choice.Definition.Type,
+            string.IsNullOrWhiteSpace(title.Text) ? startName : title.Text.Trim(),
+            double.IsNaN(itemLimit.Value) ? 20 : (int)itemLimit.Value,
+            featured.IsOn && !HomeRowCollections.Holds(choice.Definition.Type),
+            new Dictionary<string, object>(config));
         var result = await HomeRowDialog.ShowAsync(xamlRoot, () => choice.Preset.DisplayNameText, root, () => CollectionText.Get("web.home.addRow.addRow", "Add row"), () =>
         {
             var error = Validate(choice.Definition, config);
             error ??= SeasonalEditorProblem(paramHost);
             error ??= CollectionsEditorProblem(paramHost);
             return error ?? (FilterEditorsValid(paramHost) ? null : "Check the highlighted filter values.");
-        }, backCancellation.Token);
+        }, backCancellation.Token,
+            // The way back to the gallery waits with the save button, so a row being saved cannot be added twice.
+            button => button.IsEnabledChanged += (_, _) => back.IsEnabled = button.IsEnabled,
+            save == null ? null : () => save(Result()));
         if (backRequested) return new ConfigurationDialogResult(true, null);
         if (!result) return new ConfigurationDialogResult(false, null);
 
-        return new ConfigurationDialogResult(false, new RecipeConfigurationResult(
-            choice.Definition.Type,
-            string.IsNullOrWhiteSpace(title.Text) ? startName : title.Text.Trim(),
-            double.IsNaN(itemLimit.Value) ? 20 : (int)itemLimit.Value,
-            featured.IsOn && !HomeRowCollections.Holds(choice.Definition.Type),
-            config));
+        return new ConfigurationDialogResult(false, Result());
     }
 
     private static async Task BuildParameterFieldsAsync(

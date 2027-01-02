@@ -148,14 +148,26 @@ public static class HomeSectionWritePolicy
     }
 
     /// <summary>
-    /// The server refused a scoped save for one of the reasons only an API caller can cause or a concurrent save can produce
-    /// (422 validation_failed, field code duplicate, out_of_range or required at the overrides or the listed ids). The web shows its
-    /// ordinary save-failed text for these, not the server's English detail.
+    /// The server answered a save with a problem that sending the same rows again cannot fix (official #6150, web: a
+    /// <c>V2ProblemError</c> that is not transient). Nothing was saved, so the row dialog keeps what the viewer built.
+    /// A 429, a server failure, a lost answer or a reply that is not a problem document is not a refusal: the save may
+    /// have landed, and offering the row again could save it twice.
     /// </summary>
-    public static bool IsScopedSaveRefusal(Exception error)
-        => error is SiloPlayer.Core.Api.ApiException { StatusCode: 422 } api && api.FieldErrors.Any(field =>
-            field.Code is "duplicate" or "out_of_range" or "required"
-            && (field.Location?.Contains("overrides", StringComparison.Ordinal) == true || field.Location?.Contains("listed_ids", StringComparison.Ordinal) == true));
+    public static bool IsSaveRefusal(Exception error)
+        => error is SiloPlayer.Core.Api.ApiException { ProblemType: not null, StatusCode: >= 400 and < 500 and not 429 };
+
+    /// <summary>
+    /// Why the server refused a save, or null when the refusal gives no reason (web <c>saveRefusalReason</c>): a permission
+    /// denial carries it in the detail, a row the server cannot run, such as one with a blank rule, in the first field error.
+    /// </summary>
+    public static string? SaveRefusalReason(Exception error)
+    {
+        if (error is not SiloPlayer.Core.Api.ApiException api) return null;
+        if (api.ProblemType == "permission_denied") return Empty(api.ProblemDetail?.Trim() ?? "");
+        if (api.ProblemType != "validation_failed") return null;
+        var reason = api.FieldErrors.Count > 0 ? api.FieldErrors[0].Detail?.Trim() : null;
+        return string.IsNullOrEmpty(reason) ? null : Localization.ApiProblemText.Display(api, reason);
+    }
 
     public static SettingsSectionEntry Snapshot(SettingsSectionEntry row) => new()
     {
