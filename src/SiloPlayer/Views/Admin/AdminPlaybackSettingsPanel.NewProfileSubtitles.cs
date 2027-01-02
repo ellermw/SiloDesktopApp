@@ -22,6 +22,9 @@ internal sealed partial class AdminPlaybackSettingsPanel
     private readonly List<(Control Input, string Property)> _subtitleInputs = [];
     private Button? _subtitleReset;
     private AdminSettingsRow? _subtitleLanguage;
+    private AdminSettingsRow? _subtitleFallback;
+    private TextBlock? _languageNote;
+    private Button? _removeFallback;
     private TextBlock? _subtitleError;
     private Action<AdminPlaybackSettingsState, bool>? _subtitleReview;
     private string? _renderedSubtitles;
@@ -52,11 +55,25 @@ internal sealed partial class AdminPlaybackSettingsPanel
         _subtitleReview!(state, locked);
         locked |= state.SubtitleConflict;
         var data = Defaults.Read(raw);
+        var languageApplies = data.Mode != "off" || data.Language.Length > 0 && !MediaLanguageCatalog.IsLanguageTag(data.Language);
+        var invalidFallback = data.Fallback.Length > 0 && !MediaLanguageCatalog.IsLanguageTag(data.Fallback);
+        var fallbackApplies = invalidFallback || data.Mode != "off" && data.Language.Length > 0;
+        var supported = state.SubtitleFallbackSupported == true;
+        var offerRemoval = !supported && (invalidFallback || state.SubtitleFallbackNeedsReview);
+        _subtitleFallback!.Visibility = supported || offerRemoval ? Visibility.Visible : Visibility.Collapsed;
+        _removeFallback!.Visibility = offerRemoval ? Visibility.Visible : Visibility.Collapsed;
+        _removeFallback.IsEnabled = offerRemoval && !locked;
+        _subtitleLanguage!.Opacity = languageApplies ? 1 : 0.5;
+        _subtitleFallback.Opacity = fallbackApplies ? 1 : 0.5;
+        _languageNote!.Visibility = data.Mode is "auto" or "always" && data.Language.Length == 0
+            ? Visibility.Visible : Visibility.Collapsed;
         var appearance = data.Appearance;
         foreach (var (input, property) in _subtitleInputs)
         {
             var applicable = property switch
             {
+                "language" => languageApplies,
+                "fallback" => supported && fallbackApplies,
                 "textOutlineColor" => appearance.TextOutline || appearance.BackgroundStyle == "outline",
                 "backgroundOpacity" or "backgroundColor" => appearance.BackgroundStyle == "box",
                 _ => true,
@@ -68,7 +85,12 @@ internal sealed partial class AdminPlaybackSettingsPanel
         _subtitleReset.Visibility = raw.Length > 0 && raw != "{}" ? Visibility.Visible : Visibility.Collapsed;
         _subtitleLanguage!.SetEnvironmentNote(state.EnvManaged.Note(Defaults.Key));
         _subtitleLanguage.State(false, state.RestartKeys.Has(Defaults.Key));
-        U.UpdateLiveText(_subtitleError!, state.Errors.GetValueOrDefault(Defaults.Key, ""));
+        var error = state.Errors.GetValueOrDefault(Defaults.Key, "");
+        if (offerRemoval)
+            error = (error + " " + (state.SubtitleFallbackSupported == null
+                ? "Use Refresh to check fallback language support or remove the fallback language."
+                : "This server does not support fallback languages. Remove the fallback language before saving.")).Trim();
+        U.UpdateLiveText(_subtitleError!, error);
         if (raw == _renderedSubtitles) return;
         _renderedSubtitles = raw;
         foreach (var bind in _subtitleBindings) bind(data, appearance);
@@ -107,15 +129,27 @@ internal sealed partial class AdminPlaybackSettingsPanel
                 ? $"Subtitle defaults changed on the server. Choose which version to keep before saving.\nServer: {state.PersistedValues[Defaults.Key]}\nDraft: {state.Values[Defaults.Key]}"
                 : "");
         };
+        group.Add(SubtitleSelect("mode", SubtitleText("subtitles.behaviorLabel"), SubtitleText("subtitles.behaviorDescription"),
+            new[] { "auto", "always", "off" }.Select(value => (value, AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + value))),
+            (data, _) => data.Mode, (data, value) => data.WithMode(value)));
         _subtitleLanguage = SubtitleSelect("language", SubtitleText("subtitles.languageLabel"),
             SubtitleText("subtitles.languageDescription"),
             [("", AppStrings.Get("settingsManifest.playback.subtitle_language.unsetLabel")),
                 .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))],
             (data, _) => data.Language, (data, value) => data.WithLanguage(value));
         group.Add(_subtitleLanguage);
-        group.Add(SubtitleSelect("mode", SubtitleText("subtitles.behaviorLabel"), SubtitleText("subtitles.behaviorDescription"),
-            new[] { "auto", "always", "off" }.Select(value => (value, AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + value))),
-            (data, _) => data.Mode, (data, value) => data.WithMode(value)));
+        _languageNote = U.Text(AppStrings.Get("settings.subtitles.chooseLanguageNote"), 13, true);
+        _languageNote.Foreground = (Brush)Application.Current.Resources["WarningBrush"];
+        group.Add(_languageNote);
+        _subtitleFallback = SubtitleSelect("fallback", AppStrings.Get("settingsManifest.playback.subtitle_fallback_language.label"),
+            AppStrings.Get("settingsManifest.playback.subtitle_fallback_language.description"),
+            [("", AppStrings.Get("settingsManifest.playback.subtitle_fallback_language.unsetLabel")),
+                .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))],
+            (data, _) => data.Fallback, (data, value) => data.WithFallback(value));
+        group.Add(_subtitleFallback);
+        _removeFallback = U.Action("Remove fallback language", SubtitleId + "removeFallback");
+        _removeFallback.Click += (_, _) => EditSubtitles(data => data.WithoutFallback());
+        _subtitleFallback.AddStatus(_removeFallback);
         group.Add(SubtitleToggle("forced", AppStrings.Get("settingsManifest.playback.show_forced_subtitles.label"),
             SubtitleText("subtitles.forcedDescription"), (data, _) => data.Forced, (data, value) => data.WithForced(value)));
 
@@ -168,13 +202,14 @@ internal sealed partial class AdminPlaybackSettingsPanel
         var combo = U.Select(label, SubtitleId + name, choices);
         combo.Width = 220;
         _subtitleInputs.Add((combo, name));
-        if (name == "language")
+        if (name is "language" or "fallback")
         {
             combo.IsEditable = true;
-            combo.PlaceholderText = "Other language tag…";
+            combo.PlaceholderText = AppStrings.Get("web.settings.languageSelect.otherChoice");
             combo.TextSubmitted += (_, args) =>
             {
                 args.Handled = true;
+                if (name == "fallback" && _controller.State.SubtitleFallbackSupported != true) return;
                 var text = args.Text.Trim();
                 var tag = text.Replace('_', '-');
                 var match = text.Length == 0 ? null : combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
@@ -193,25 +228,50 @@ internal sealed partial class AdminPlaybackSettingsPanel
                     return;
                 }
                 combo.Text = (combo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
-                U.UpdateLiveText(_subtitleError!, "Enter a valid language tag, such as pt-BR or zh-Hant.");
+                U.UpdateLiveText(_subtitleError!, AppStrings.Get("web.settings.languageSelect.invalid"));
             };
         }
+        long modeRequest = 0;
         combo.SelectionChanged += (_, _) =>
         {
-            if (!_syncing && combo.SelectedItem is ComboBoxItem { Tag: string tag })
-                EditSubtitles(data => change(data, tag));
+            if (_syncing || combo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+            if (name == "fallback" && _controller.State.SubtitleFallbackSupported != true) return;
+            if (name == "mode")
+            {
+                // A queued render may restore the draft's mode. Only a newer user choice supersedes this request.
+                var request = ++modeRequest;
+                var state = _controller.State;
+                var draft = state.Values.GetValueOrDefault(Defaults.Key, "");
+                if (tag == "always" && Defaults.Read(draft).Language.Length == 0)
+                {
+                    var owner = state.Owner;
+                    DispatcherQueue.TryEnqueue(async () =>
+                    {
+                        var latest = _controller.State;
+                        if (_disposed || request != modeRequest || owner?.IsCurrent != true || !ReferenceEquals(owner, latest.Owner) ||
+                            latest.Values.GetValueOrDefault(Defaults.Key) != draft) return;
+                        combo.IsDropDownOpen = false;
+                        await ChooseLanguageAsync();
+                        if (!_disposed && owner.IsCurrent && combo.IsEnabled) combo.Focus(FocusState.Programmatic);
+                    });
+                    return;
+                }
+            }
+            EditSubtitles(data => change(data, tag));
         };
         ComboBoxItem? extra = null;
         _subtitleBindings.Add((data, appearance) =>
         {
             var current = get(data, appearance);
-            if (extra != null && !Equals(extra.Tag, current)) { combo.Items.Remove(extra); extra = null; }
+            // Select the replacement before removing an unlisted value. Removing
+            // a selected item during a reload can reenter WinUI selection.
+            var previous = extra;
             var selected = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, current));
             if (selected == null)
             {
                 // Show the actual stored value even when this app has no built-in option for it.
                 var caption = current;
-                if (name == "language")
+                if (name is "language" or "fallback")
                 {
                     try { caption = System.Globalization.CultureInfo.GetCultureInfo(current).DisplayName; }
                     catch (System.Globalization.CultureNotFoundException) { }
@@ -220,8 +280,89 @@ internal sealed partial class AdminPlaybackSettingsPanel
                 combo.Items.Add(extra);
             }
             combo.SelectedItem = selected;
+            if (previous != null && !ReferenceEquals(previous, selected))
+            {
+                combo.Items.Remove(previous);
+                if (ReferenceEquals(previous, extra)) extra = null;
+            }
         });
         return new(label, description, combo);
+    }
+
+    private async Task ChooseLanguageAsync()
+    {
+        var state = _controller.State;
+        var owner = state.Owner;
+        if (_disposed || _confirming || _dialog != null || owner?.IsCurrent != true || state.Loading ||
+            state.Saving || state.SubtitleConflict || state.ManagedByEnv.Contains(Defaults.Key)) return;
+
+        // Always is only staged together with a language. Restore the previous
+        // selection now so that Escape, Back and an owner change leave no edit.
+        _confirming = true;
+        _renderedSubtitles = null;
+        Render();
+        var title = AppStrings.Get("settings.subtitles.chooseLanguageTitle");
+        var list = new StackPanel { Spacing = 2 };
+        var choices = new ScrollViewer { Content = list, MaxHeight = 320 };
+        AutomationProperties.SetName(choices, title);
+        var other = U.Action(AppStrings.Get("web.settings.languageSelect.otherChoice"), SubtitleId + "other");
+        var code = new TextBox { PlaceholderText = AppStrings.Get("web.settings.languageSelect.codePlaceholder"), Visibility = Visibility.Collapsed };
+        AutomationProperties.SetName(code, AppStrings.Get("web.settings.languageSelect.codeLabel"));
+        var problem = U.Text("", 13);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _host.XamlRoot, Title = title, CloseButtonText = T("common.cancel"),
+            Content = new StackPanel { Spacing = 8, Children = { choices, other, code, problem } },
+        };
+        string? choice = null;
+        foreach (var language in MediaLanguageCatalog.All)
+        {
+            var button = U.Action(language.Label, SubtitleId + "choice_" + language.Code);
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+            button.Style = (Style)Application.Current.Resources["GhostButtonStyle"];
+            button.Click += (_, _) => { choice = language.Code; dialog.Hide(); };
+            list.Children.Add(button);
+        }
+        other.Click += (_, _) =>
+        {
+            other.Visibility = choices.Visibility = Visibility.Collapsed;
+            code.Visibility = Visibility.Visible;
+            dialog.PrimaryButtonText = AppStrings.Get("web.settings.languageSelect.use");
+            dialog.DefaultButton = ContentDialogButton.Primary;
+            code.Focus(FocusState.Programmatic);
+        };
+        code.KeyDown += (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Escape) return;
+            args.Handled = true;
+            dialog.DefaultButton = ContentDialogButton.None;
+            dialog.PrimaryButtonText = "";
+            code.Visibility = Visibility.Collapsed;
+            problem.Text = "";
+            other.Visibility = choices.Visibility = Visibility.Visible;
+            other.Focus(FocusState.Programmatic);
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var value = code.Text.Trim().Replace('_', '-');
+            if (MediaLanguageCatalog.IsLanguageTag(value)) choice = value;
+            else
+            {
+                args.Cancel = true;
+                U.UpdateLiveText(problem, AppStrings.Get("web.settings.languageSelect.invalid"));
+            }
+        };
+        _dialog = dialog;
+        using var retired = owner.Token.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide()));
+        try { await dialog.ShowAsync(); }
+        catch (System.Runtime.InteropServices.COMException) { return; }
+        finally { _dialog = null; _confirming = false; Render(); }
+        var latest = _controller.State;
+        if (choice != null && owner.IsCurrent && ReferenceEquals(owner, latest.Owner) && !latest.Loading &&
+            !latest.Saving && !latest.SubtitleConflict && !latest.ManagedByEnv.Contains(Defaults.Key) &&
+            latest.Values.GetValueOrDefault(Defaults.Key) == state.Values.GetValueOrDefault(Defaults.Key))
+            EditSubtitles(data => data.WithAlwaysOn(choice));
     }
 
     private AdminSettingsRow SubtitleToggle(string name, string label, string help, Func<Defaults, SubtitleAppearance, bool> get,
