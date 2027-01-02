@@ -199,6 +199,7 @@ internal static partial class AdminUserResourcesNativeFixture
                 await ScaledDisplayAsync(context);
                 await ReviewFixAsync(context);
                 await BrightnessAsync(context);
+                await SubtitleSelectionAsync(context);
             }
             await HistoryImportAsync(context);
             if (Failures.Count > 0) throw new InvalidOperationException(Failures.Count + " scenario(s) failed: " + string.Join("; ", Failures));

@@ -76,8 +76,6 @@ public static class SubtitleAutoSelect
         return index;
     }
 
-    public static bool IsConcreteLanguage(string? value) => NormalizeConcreteLanguage(value) != null;
-
     private static string? NormalizeConcreteLanguage(string? value)
     {
         var n = Normalize(value);
@@ -88,6 +86,12 @@ public static class SubtitleAutoSelect
     public static bool IsConcreteLanguage(string? value) =>
         !string.IsNullOrWhiteSpace(value) && MediaLanguageCatalog.IsLanguageTag(value) &&
         NormalizeConcreteLanguage(value) != null && MediaLanguageCatalog.Normalize(value) != "und";
+
+    /// <summary>A selectable tag must name a language playback can use, not a sentinel such as und.</summary>
+    public static bool IsConcreteLanguageTag(string? language) => ConcreteLanguageTag(language) != null;
+
+    internal static string? ConcreteLanguageTag(string? language) =>
+        IsConcreteLanguage(language) ? CanonicalLanguageTag(language) : null;
 
     private static string? CanonicalLanguageTag(string? language)
     {

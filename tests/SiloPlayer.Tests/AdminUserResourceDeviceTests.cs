@@ -230,7 +230,7 @@ public sealed class AdminUserResourceDeviceTests
     public void DefinitionsAreTheDeviceScopedManifestInOrderWithOnlyRetiredThemeWithheld()
     {
         var keys = AdminDevicePresentation.AllDefinitions.Select(x => x.Key).ToArray();
-        Assert.Equal(43, keys.Length);
+        Assert.Equal(44, keys.Length);
         Assert.Contains("playback.next_up_enabled", keys);
         Assert.False(AdminDevicePresentation.Supported("playback.next_up_enabled", 32));
         Assert.True(AdminDevicePresentation.Supported("playback.next_up_enabled", 33));

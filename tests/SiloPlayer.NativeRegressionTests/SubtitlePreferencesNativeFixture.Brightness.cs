@@ -232,11 +232,14 @@ internal static partial class SubtitlePreferencesNativeFixture
         public bool FailDeviceEffective;
         public List<string> Writes { get; } = [];
         public List<string> Seen { get; } = [];
+        /// <summary>Answers a request before the brightness replies do; null leaves it to them.</summary>
+        public Func<HttpRequestMessage, Task<HttpResponseMessage?>>? Respond;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!;
             Seen.Add(request.Method + " " + Uri.UnescapeDataString(uri.PathAndQuery));
+            if (Respond != null && await Respond(request) is { } answer) return answer;
             if (uri.AbsolutePath.EndsWith("/contract/capabilities"))
                 return Json(JsonSerializer.Serialize(new { api_version = 1, manifest_revision = revision, supports_batched_effective = true, supports_idempotent_writes = true }));
             if (uri.AbsolutePath.EndsWith("/values/effective"))

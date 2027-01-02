@@ -31,8 +31,10 @@ internal sealed class DeviceOverrideCountObservation : IDisposable
     private void OnEvent(string channel, string name, JsonElement data)
     {
         if (DeviceOverrideCountRefresh.Matches(channel, name, data))
-            _dispatcher.TryEnqueue(() => _ = _refresh.Signal());
+            _dispatcher.TryEnqueue(RequestRefresh);
     }
+
+    public void RequestRefresh() => _ = _refresh.Signal();
 
     public void Dispose()
     {

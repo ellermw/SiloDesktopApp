@@ -133,7 +133,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
 
     private async Task RefreshDeviceDetailCountsAsync(MonitorAuthorityLease? pageOwner, CancellationToken token)
     {
-        if (_device.ValueKind != JsonValueKind.Object || Session.Busy || Session.NeedsReview || _subtitleBusy) return;
+        if (_device.ValueKind != JsonValueKind.Object || DeferDetailRefresh() || Session.Busy || Session.NeedsReview) return;
         var revision = _detailRevision;
         var overrideRevision = _overrideRevision;
         var user = _device.Text("user_id");
@@ -142,7 +142,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         var values = await Session.ReadAsync("values", owner => _api.GetDeviceValuesAsync(owner, user, token));
         var updated = await detail;
         if (token.IsCancellationRequested || !Session.IsCurrent(pageOwner) || revision != _detailRevision ||
-            overrideRevision != _overrideRevision || Session.Busy || Session.NeedsReview || _subtitleBusy ||
+            DeferDetailRefresh() || overrideRevision != _overrideRevision || Session.Busy || Session.NeedsReview ||
             HasSliderGesture(_rowsHost) || updated.ValueKind != JsonValueKind.Object || values == null) return;
         _device = updated;
         _values = values.Items; _contractRevision = values.Revision;
