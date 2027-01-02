@@ -4603,7 +4603,8 @@ public sealed partial class MainWindow : Window
         // The expanded sidebar honors the user's Libraries toggle. The detail
         // rail always exposes library icons, matching AppSidebar.tsx's
         // `(showLabels ? librariesExpanded : true)` contract.
-        var visibility = !isOpen || _librariesExpanded ? Visibility.Visible : Visibility.Collapsed;
+        var visible = !isOpen || _librariesExpanded;
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         var changed = false;
         for (var i = headerIndex + 1; i < NavView.MenuItems.Count; i++)
         {
