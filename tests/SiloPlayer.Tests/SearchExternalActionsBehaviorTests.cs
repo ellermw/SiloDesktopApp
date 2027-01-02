@@ -43,6 +43,21 @@ public sealed class SearchExternalActionsBehaviorTests
     }
 
     [Fact]
+    public async Task BackReloadsRetainedCardsAfterADetailPageBookmarkChange()
+    {
+        using var wire = new Wire(); var vm = wire.Model();
+        await vm.SetOutsidePageAsync(1);
+        Assert.True(Assert.Single(vm.OutsideLibraryResults).InWatchlist);
+        vm.CancelPendingSearch(retainingResults: true);
+        await wire.Requests.RemoveWatchlistTitleAsync("series", 7);
+        await vm.RefreshRetainedOutsideAsync();
+        var refreshed = Assert.Single(vm.OutsideLibraryResults);
+        Assert.False(refreshed.InWatchlist);
+        await vm.ToggleOutsideWatchlistAsync(refreshed);
+        Assert.Equal("PUT /api/v2/watchlist/titles/series/7", wire.BookmarkWrites.Last());
+    }
+
+    [Fact]
     public async Task RejectedRequestPreservesRequestableStateAndAllowsRetry()
     {
         using var wire = new Wire { RejectRequest = true }; var vm = wire.Model(); await vm.SetOutsidePageAsync(1);
@@ -62,17 +77,23 @@ public sealed class SearchExternalActionsBehaviorTests
         public int RequestWrites;
         public string? RequestBody;
         public List<string> BookmarkWrites { get; } = [];
+        public RequestsApi Requests { get; private set; } = null!;
         public SearchViewModel Model()
         {
             var api = new SiloApiClient(new HttpClient(this)); api.SetBaseUrl("https://search-actions.invalid");
-            return new(new CatalogApi(api), new PeopleApi(api), new RequestsApi(api), new SettingsApi(api)) { Query = "Fixture" };
+            Requests = new RequestsApi(api);
+            return new(new CatalogApi(api), new PeopleApi(api), Requests, new SettingsApi(api)) { Query = "Fixture" };
         }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             var status = HttpStatusCode.OK; var body = "{}";
             if (path == "/api/v2/requests/status") body = $"{{\"requests_enabled\":true,\"watchlist_titles_supported\":{WatchlistSupported.ToString().ToLowerInvariant()}}}";
-            else if (path.StartsWith("/api/v2/requests/search")) body = "{\"page\":1,\"total_pages\":1,\"results\":[{\"tmdb_id\":7,\"media_type\":\"series\",\"title\":\"Fixture series\",\"in_watchlist\":true,\"request\":{\"requestable\":true}}]}";
+            else if (path.StartsWith("/api/v2/requests/search")) body = JsonSerializer.Serialize(new
+            {
+                page = 1, total_pages = 1, results = new[] { new { tmdb_id = 7, media_type = "series", title = "Fixture series",
+                    in_watchlist = BookmarkWrites.LastOrDefault()?.StartsWith("DELETE") != true, request = new { requestable = true } } }
+            });
             else if (path == "/api/v2/requests" && request.Method == HttpMethod.Post)
             {
                 RequestWrites++; RequestBody = await request.Content!.ReadAsStringAsync(ct);

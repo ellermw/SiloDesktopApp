@@ -322,10 +322,14 @@ internal static class RequestViewerNativeFixture
             throw new InvalidOperationException("Native rule edit lost range types or mixed group structure.");
         parent.Children.Remove(editor);
         var page = new SearchPage { Width = 900, Height = 700 }; parent.Children.Add(page);
+        page.ViewModel.Query = "Fixture";
         page.ViewModel.PeopleResults.Add(new() { Id = "fixture", Name = "Fixture Person" }); Invoke(page, "UpdateResultsState");
         if (((StackPanel)page.FindName("PeopleSection")).Visibility != Visibility.Visible) throw new InvalidOperationException("Native full search hides people results.");
-        page.ViewModel.OutsidePage = 2; page.ViewModel.OutsideTotalPages = 4; Invoke(page, "UpdateRequestResults");
-        if (((TextBlock)page.FindName("RequestPageText")).Text != "Page 2 of 4" || !((Button)page.FindName("RequestNextButton")).IsEnabled)
+        page.ViewModel.OutsidePage = 2; page.ViewModel.OutsideTotalPages = 4; page.ViewModel.OutsideSettled = true;
+        Invoke(page, "ShowView", SearchResultsView.Requests);
+        Invoke(page, "UpdateRequestResults");
+        if (((FrameworkElement)page.FindName("RequestResultsSection")).Visibility != Visibility.Visible ||
+            ((TextBlock)page.FindName("RequestPageText")).Text != "Page 2 of 4" || !((Button)page.FindName("RequestNextButton")).IsEnabled)
             throw new InvalidOperationException("Native external results paging has no reachable next page.");
         parent.Children.Remove(page);
         Program.Log("PASS: native quick/full people search, all-group selection, independent external paging and typed AND/OR rule editing.");

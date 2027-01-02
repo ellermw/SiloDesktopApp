@@ -292,7 +292,7 @@ public sealed partial class GlobalSearchDialog : ContentDialog
             _searchFailed = false;
             Render();
         }
-        catch (OperationCanceledException) { /* superseded by a newer query */ }
+        catch (OperationCanceledException) when (!IsCurrentSearchOwner(cts, query)) { /* superseded by a newer query */ }
         catch
         {
             if (!IsCurrentSearchOwner(cts, query)) return;

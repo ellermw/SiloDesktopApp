@@ -108,6 +108,34 @@ public sealed class SearchVisitTests
     }
 
     [Fact]
+    public async Task UnfinishedRulesAreNotSentAfterRestoringFilters()
+    {
+        using var wire = new Wire(); var vm = wire.Model();
+        vm.AdvancedQuery.Groups.Add(new() { Rules = [new() { Field = "genre", Op = "is", Value = "" }] });
+        var kept = vm.CaptureFilters();
+        vm.ResetFilters();
+        vm.ApplyFilters(kept);
+        Assert.Empty(QueryEditing.PopulatedGroups(vm.AdvancedQuery));
+        vm.Query = "Fixture";
+        await vm.SearchCommand.ExecuteAsync(null);
+        Assert.DoesNotContain("groups=", wire.LastCatalog());
+    }
+
+    [Fact]
+    public async Task LeavingDuringTypingDoesNotKeepThePreviousQuerysFailure()
+    {
+        using var wire = new Wire(); var vm = wire.Model();
+        vm.Query = "old"; vm.ErrorMessage = "failed"; vm.SearchFailed = true;
+        vm.Query = "edited";
+        vm.CancelPendingSearch(retainingResults: true);
+        vm.BeginSearchVisit();
+        await vm.ResumeRetainedSearchAsync();
+        Assert.Contains("q=edited", wire.LastCatalog());
+        Assert.True(vm.LibraryResultsKnown);
+        Assert.Null(vm.ErrorMessage);
+    }
+
+    [Fact]
     public async Task OnlyAScopeTheViewerPicksIsSaved()
     {
         using var wire = new Wire(); var vm = wire.Model();

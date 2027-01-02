@@ -214,6 +214,17 @@ internal static class SearchResultsNativeFixture
         await Until(() => model.SortsByRelevance && Answered("burning") && model.HasRequestResults);
         page = (SearchPage)frame.Content;
 
+        wire.HoldCatalog = true;
+        reads = wire.CatalogReads;
+        navigation.NavigateImmediately(typeof(SearchPage), new SearchVisit("burning", "burning") { FromQuickSearch = true });
+        await Until(() => !wire.HoldCatalog && model.IsLoading && model.Results.Count == 0);
+        navigation.NavigateImmediately(typeof(Page));
+        await Until(() => frame.Content is Page { IsLoaded: true } and not SearchPage && navigation.CanGoBack);
+        navigation.GoBackImmediately();
+        await Until(() => frame.Content is SearchPage { IsLoaded: true } && Answered("burning") && model.HasRequestResults);
+        Check(wire.CatalogReads == reads + 2, "Back restarts a cancelled fresh search even when the previous words matched");
+        page = (SearchPage)frame.Content;
+
         async Task LeaveDuringRequestAsync(string button, int target)
         {
             wire.HoldRequestPage = target;
@@ -237,8 +248,21 @@ internal static class SearchResultsNativeFixture
         navigation.GoBackImmediately();
         await Until(() => Answered("burning") && Text((SearchPage)frame.Content, "RequestPageText") == "Page 2 of 9");
         page = (SearchPage)frame.Content;
+        Check(Visible(page, "RequestResultsSection") && wire.LastRequestPage == 2 && Text(page, "ViewRequestsCount") == "18+", "Back restores the request view, count and page");
+        navigation.NavigateImmediately(typeof(SearchPage), "heat");
+        await Until(() => Answered("heat"));
+        wire.FailRequestPage = 2;
+        navigation.GoBackImmediately();
+        await Until(() => Answered("burning") && model.OutsideError != null && Visible((SearchPage)frame.Content, "RequestErrorPanel"));
+        page = (SearchPage)frame.Content;
+        Check(Visible(page, "RequestResultsSection") && Visible(page, "ViewRequestsButton") && Text(page, "ViewRequestsCount") == "18+" &&
+            Visible(page, "RequestRetryButton") && Visible(page, "RequestFirstPageButton"), "Back keeps the request count and recovery controls on a failed restored page");
+        wire.FailRequestPage = 0;
+        Invoke((Button)page.FindName("RequestRetryButton"));
+        await Until(() => Answered("burning") && Text((SearchPage)frame.Content, "RequestPageText") == "Page 2 of 9");
+        page = (SearchPage)frame.Content;
         box = (TextBox)page.FindName("SearchBox");
-        Check(Visible(page, "RequestResultsSection") && wire.LastRequestPage == 2, "Back restores the request view and page");
+        Check(Visible(page, "RequestResultsSection") && wire.LastRequestPage == 2, "Retry restores the failed request page");
         await LeaveDuringRequestAsync("ViewOverviewButton", 1);
         Check(Visible(page, "RequestOverviewSection"), "Back restores the first request page in the overview");
 
@@ -254,6 +278,31 @@ internal static class SearchResultsNativeFixture
             throw;
         }
         Check(box.Text.Length == 0 && !Visible(page, "ClearQueryButton") && model.Results.Count == 0, "Clear search empties the page at once");
+        await SearchAsync(page, model, "only requests", () => model.LibraryResultsKnown && model.OutsideSettled && model.OutsideLibraryResults.Count > 0);
+        Invoke((Button)page.FindName("RequestNextButton"));
+        await Until(() => model.OutsidePage == 2 && !model.IsOutsideLoading);
+        navigation.NavigateImmediately(typeof(SearchPage), "heat");
+        await Until(() => Answered("heat"));
+        navigation.GoBackImmediately();
+        await Until(() => model.Query == "only requests" && model.LibraryResultsKnown && model.OutsidePage == 2 && !model.IsOutsideLoading);
+        page = (SearchPage)frame.Content;
+        await Until(() => Visible(page, "RequestResultsSection") && Text(page, "RequestPageText") == "Page 2 of 9");
+        Check(Text(page, "ViewRequestsCount") == "18+" && Visible(page, "RequestNoLibraryMatchText"), "Back restores the paged grid and count in an empty-library overview");
+        wire.FailPeople = true;
+        await SearchAsync(page, model, "cast", () => Answered("cast") && model.PeopleError != null);
+        navigation.NavigateImmediately(typeof(Page));
+        await Until(() => frame.Content is Page { IsLoaded: true } and not SearchPage && navigation.CanGoBack);
+        navigation.GoBackImmediately();
+        await Until(() => ReferenceEquals(frame.Content, page) && page.IsLoaded);
+        Check(model.PeopleError != null && Visible(page, "PeopleErrorPanel"), "Back keeps a failed people lookup and Retry");
+        wire.FailPeople = false; wire.HoldPeople = true;
+        Invoke((Button)page.FindName("RetryPeopleButton"));
+        await Until(() => !wire.HoldPeople && model.IsPeopleLoading);
+        navigation.NavigateImmediately(typeof(Page));
+        await Until(() => frame.Content is Page { IsLoaded: true } and not SearchPage && navigation.CanGoBack);
+        navigation.GoBackImmediately();
+        await Until(() => ReferenceEquals(frame.Content, page) && model.PeopleResults.Count == 20 && !model.IsPeopleSearching);
+        Check(model.PeopleError == null, "Back resumes an interrupted people retry");
         await LeaveAsync(frame, page);
     }
 
@@ -264,20 +313,33 @@ internal static class SearchResultsNativeFixture
         navigation.NavigateImmediately(typeof(SearchPage), "tall"); await Until(() => frame.Content is SearchPage && model.LibraryResultsKnown && model.Results.Count == 60);
         var page = (SearchPage)frame.Content; await Until(() => page.IsLoaded); await Task.Delay(300);
         Check(model.Results.Count == 60, "the overview reads only the first page however tall it is");
+        wire.HoldCatalog = true;
         Invoke((Button)page.FindName("ViewLibraryButton"));
+        await Until(() => !wire.HoldCatalog && model.IsLoadingMore);
+        navigation.NavigateImmediately(typeof(Page));
+        await Until(() => frame.Content is Page { IsLoaded: true } and not SearchPage && navigation.CanGoBack);
+        navigation.GoBackImmediately();
+        await Until(() => ReferenceEquals(frame.Content, page) && page.IsLoaded);
         var scroll = (ScrollViewer)page.FindName("ResultsScroll");
         await Until(() => model.Results.Count >= 120 && !model.IsLoadingMore && (scroll.ScrollableHeight > 24 || !model.LibraryHasMore));
         Check(model.Results.Select(item => item.ContentId).Distinct().Count() == model.Results.Count, "a tall library view reads on until it scrolls or the library ends");
+        navigation.NavigateImmediately(typeof(SearchPage), "tallgap");
+        await Until(() => model.Query == "tallgap" && model.LibraryResultsKnown && model.Results.Count == 60);
+        page = (SearchPage)frame.Content;
+        await Until(() => page.IsLoaded && Visible(page, "ViewLibraryButton"));
+        Invoke((Button)page.FindName("ViewLibraryButton"));
+        await Until(() => !model.LibraryHasMore && !model.IsLoadingMore);
+        Check(model.Results.Count == 120 && model.Results.Any(item => item.ContentId == "film-120"), "a duplicate-only window does not hide later distinct titles");
         navigation.NavigateImmediately(typeof(SearchPage), "tallrepeat");
         await Until(() => model.Query == "tallrepeat" && model.LibraryResultsKnown && model.Results.Count == 60);
         page = (SearchPage)frame.Content;
         await Until(() => page.IsLoaded && Visible(page, "ViewLibraryButton"));
         var reads = wire.CatalogReads;
         Invoke((Button)page.FindName("ViewLibraryButton"));
-        await Until(() => wire.CatalogReads > reads && !model.IsLoadingMore);
+        await Until(() => wire.CatalogReads == reads + 2 && !model.IsLoadingMore);
         frame.Height += 10;
         await Task.Delay(400);
-        Check(wire.CatalogReads == reads + 1 && model.Results.Count == 60,
+        Check(wire.CatalogReads == reads + 2 && model.Results.Count == 60 && model.LibraryRowsRead == 180,
             "layout changes cannot keep requesting a duplicate window that claims more titles");
         await LeaveAsync(frame, page);
     }
@@ -333,6 +395,8 @@ internal static class SearchResultsNativeFixture
     {
         internal string LastCatalogQuery = ""; internal int CatalogReads; internal int LastRequestPage; internal int FailRequestPage;
         internal volatile int HoldRequestPage;
+        internal volatile bool HoldCatalog;
+        internal volatile bool FailPeople, HoldPeople;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.Host != "search-results-native.invalid") throw new InvalidOperationException("Fixture attempted external network.");
@@ -343,8 +407,10 @@ internal static class SearchResultsNativeFixture
             if (path == "/api/v2/catalog")
             {
                 LastCatalogQuery = query; CatalogReads++;
+                if (HoldCatalog) { HoldCatalog = false; await Task.Delay(Timeout.Infinite, ct); }
                 var tall = query.Contains("q=tall"); var seek = System.Text.RegularExpressions.Regex.Match(query, "seek=(\\d+)");
                 var first = tall && !query.Contains("q=tallrepeat") && seek.Success ? int.Parse(seek.Groups[1].Value) : 0;
+                if (query.Contains("q=tallgap") && first == 60) first = 0;
                 if (query.Contains("q=broken")) { status = HttpStatusCode.ServiceUnavailable; body = "{\"message\":\"down\"}"; }
                 else if (!noLibrary)
                     body = System.Text.Json.JsonSerializer.Serialize(new
@@ -357,6 +423,8 @@ internal static class SearchResultsNativeFixture
             else if (path == "/api/v2/user/libraries") body = "{\"items\":[{\"id\":12,\"enabled\":true,\"box_sets_enabled\":true}]}";
             else if (path == "/api/v2/catalog/box-sets" && !noLibrary && !query.Contains("q=broken"))
                 body = "{\"items\":[{\"id\":\"7\",\"library_id\":\"12\",\"title\":\"Heat Collection\",\"movie_count\":3,\"played_count\":1,\"first_year\":1995,\"last_year\":2005}]}";
+            else if (path == "/api/v2/catalog/people" && FailPeople) { status = HttpStatusCode.BadGateway; body = "{\"message\":\"down\"}"; }
+            else if (path == "/api/v2/catalog/people" && HoldPeople) { HoldPeople = false; await Task.Delay(Timeout.Infinite, ct); }
             else if (path == "/api/v2/catalog/people" && !noLibrary)
                 body = System.Text.Json.JsonSerializer.Serialize(new { items = Enumerable.Range(0, 20).Select(i => new { id = "p" + i, name = i < People.Length ? People[i] : "Fixture Person " + i }) });
             else if (path == "/api/v2/requests/status") body = "{\"requests_enabled\":true,\"watchlist_titles_supported\":true}";

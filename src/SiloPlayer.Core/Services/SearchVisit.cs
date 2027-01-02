@@ -22,6 +22,8 @@ public sealed class SearchVisit(object? route, string? query, string? mediaScope
     public string Query { get; set; } = query?.Trim() ?? "";
     public SearchResultsView View { get; set; }
     public int RequestPage { get; set; } = 1;
+    public int RequestFirstPageCount { get; set; }
+    public int RequestTotalPages { get; set; }
     public bool FromQuickSearch { get; init; }
     /// <summary>Recorded when the page is left; null for a search that has not been left yet.</summary>
     public SearchFilterState? Filters { get; set; }
