@@ -1,3 +1,42 @@
+# January 2, 2027 — Silo Server changes after 0.24.3 from desktop v1.2.3484-beta.1
+
+The [official comparison](https://github.com/Silo-Server/silo-server/compare/d875cae7d631f32685bc21f40a49b5aa3313de6e...406e16327f9d8d9957c391042445985ddbbc71a1) covers **47 commits and 453 changed files**, with 12 new English messages and none revised or removed. It starts at the January 1 checkpoint `d875cae7d631f32685bc21f40a49b5aa3313de6e` and ends at official main `406e16327f9d8d9957c391042445985ddbbc71a1` as fetched on January 2. All 47 commits follow v0.24.3, so no released server has them yet.
+
+The pass started on Beta `e89e048c3e2747328c92d13b9adf67c94c35f460` (1.2.3484-beta.1). Later changes started on `765116554` and `4d11b2e4f96b0f73a7e194b3fa142918e34b6304`, and this record on `ff3685f620aaa26290ef36d8a68e2aa18352e5bb` (1.2.3504-beta.1). Nine changes went to Beta for review. The pass changed no desktop version and published no release.
+
+## Changes sent to Beta
+
+Heads and checks below refer to the original submissions. Each pull request records the full suite and any earlier verification commits.
+
+- **Short transcodes** ([#773](https://github.com/ellermw/SiloDesktopApp/pull/773), `82e63a6fd`). A transcode or scheduled program that ends where the server confirms its last segment finishes normally instead of being reloaded as a broken stream ([#7149](https://github.com/Silo-Server/silo-server/pull/7149)). Playback must have reached that segment, and a server that sends no confirmation keeps the earlier rule. All 164 focused checks, 5 HUD completion checks and 11 scheduled channel checks passed.
+- **Refused Home rows** ([#774](https://github.com/ellermw/SiloDesktopApp/pull/774), `d779918d8`). A custom row the server refuses keeps its editor open with the draft and shows the server’s reason, and a retry adds the row once ([#6150](https://github.com/Silo-Server/silo-server/pull/6150)). All 252 focused checks and 43 native Home checks passed.
+- **Skip Recap and Skip Credits** ([#775](https://github.com/ellermw/SiloDesktopApp/pull/775), `1d109933a`). All three skip buttons count down for ten seconds with a fill, pause their clock after 1.5 seconds of pause, accept Enter or Space and return untimed with the controls. Skip Credits also appears on an episode that has a next one ([#5243](https://github.com/Silo-Server/silo-server/pull/5243)). All 650 focused checks and 3 native checks passed at 1440 and 640 pixels; 49 neighbouring native HUD checks passed one commit earlier.
+- **A person’s titles outside the library** ([#776](https://github.com/ellermw/SiloDesktopApp/pull/776), `2eea719e6`). A person’s page offers In library and Not in library when the server allows it, with roles, Request and the watchlist bookmark on each missing title ([#6929](https://github.com/Silo-Server/silo-server/pull/6929)). A server without the feature shows the page as before. All 918 focused checks and 105 native checks passed.
+- **Editions and parts in the player** ([#777](https://github.com/ellermw/SiloDesktopApp/pull/777), `a1f9093c4`). The player’s source list names the edition and the part, such as “Extended Cut · 1080p HEVC · Part 2”, and wraps long names ([#6544](https://github.com/Silo-Server/silo-server/pull/6544)). All 694 focused checks and 12 native menu checks passed.
+- **Open detail pages** ([#778](https://github.com/ellermw/SiloDesktopApp/pull/778), `99ae23658`). An open detail page reloads in place when a library’s metadata refresh ends ([#6153](https://github.com/Silo-Server/silo-server/pull/6153)). The full suite passed apart from the documented artwork ownership check.
+- **Row headings** ([#779](https://github.com/ellermw/SiloDesktopApp/pull/779), `c7ad90c94`). Home and library rows that the server titles from their contents show a heading placeholder while loading, and the title arrives in the same place ([#6547](https://github.com/Silo-Server/silo-server/pull/6547)). All 67 focused checks and 25 native Home checks passed.
+- **Admin settings** ([#780](https://github.com/ellermw/SiloDesktopApp/pull/780), `d9abbe207`). The speech test result on AI Services disappears when its provider or model changes. Logging follows the reload rule of the other settings pages and no longer offers to keep edits over another administrator’s change ([#4684](https://github.com/Silo-Server/silo-server/pull/4684), after desktop #761). All 124 focused checks, 290 Integrations checks and 383 Logs checks passed.
+- **Channel collections** ([#781](https://github.com/ellermw/SiloDesktopApp/pull/781), `9da29ab4a`). The Guide filter wording is the same in the editor, both create dialogs and the channel page, and the editor has Who can watch and Profile permissions as separate panels ([#7557](https://github.com/Silo-Server/silo-server/pull/7557), after desktop #770). The native collection, channel and channel page checks passed 366, 171 and 274.
+
+## Changes checked without a desktop patch
+
+- Notifications already order episode ranges by season and episode ([#7589](https://github.com/Silo-Server/silo-server/pull/7589)). Admin Activity already labels a terminated session, and the player sends nothing new for it ([#4625](https://github.com/Silo-Server/silo-server/pull/4625)).
+- The desktop sends no H.264 decode limits, so the tighter transcode bounds need no request change ([#7583](https://github.com/Silo-Server/silo-server/pull/7583)). It offers none of the settings the server now refuses ([#7267](https://github.com/Silo-Server/silo-server/pull/7267)), and a refused transcode folder shows the general refusal message as on the web ([#7261](https://github.com/Silo-Server/silo-server/pull/7261)).
+- The official translation release moved to `2027.01.01-cddff02`. It adds only the 12 admin channel collection messages, which the desktop keeps in its own admin text. The 39 catalogs are unchanged, so no import was made.
+- The remaining changes concern server scanning, metadata matching, intro and credits analysis, watch-time accounting, history import, downloads, Jellyfin and Audiobookshelf compatibility, Redis, logging and server tests. They require no new desktop requests.
+
+## Not built, raised with the owner
+
+**Skip Preview and the “Intro skipped” caption.** The web player has both and the desktop has neither. They predate this comparison and were kept out of the skip button change. One small pull request in the player controls would add them with the timing now shared by the three buttons.
+
+## Verification notes
+
+- Unit suites ran on one Windows PC. The elevated test account consistently failed the documented artwork-cache ownership check (expected 48, actual 32). Other initial failures passed on retry or matched unchanged Beta.
+- Native WinUI checks used scripted data. Captures of every visible change were inspected at 1440 pixels and at a narrow width before submission. On unchanged Beta, `live-tv-playback`, `personal-lists`, `home-reconcile`, the person Edit dialog check and `native-quality-all` each had one failing case; `native-quality-all` stops early because its fixture passes seven of eight arguments to a player method.
+- Differences left: in a narrow window on a server without the person feature, the first person page of a session may put the filters on a second row. Library rows below a loading row still move when its cards arrive, because library card placeholders have no caption bars. No real server, phone, HDR display or Nvidia upscaling was tested.
+
+The next comparison starts at `406e16327f9d8d9957c391042445985ddbbc71a1`.
+
 # January 1, 2027 — Silo Server changes after 0.24.2 from desktop v1.2.3399-beta.1
 
 The [official comparison](https://github.com/Silo-Server/silo-server/compare/e97518e28569d93fbb247225f911c201af2228ba...d875cae7d631f32685bc21f40a49b5aa3313de6e) covers **30 commits and 294 changed files**, with six new English messages and none revised or removed. It starts at the December 31 checkpoint `e97518e28569d93fbb247225f911c201af2228ba` and ends at official main `d875cae7d631f32685bc21f40a49b5aa3313de6e` as fetched on January 1. All 30 commits follow v0.24.2.
