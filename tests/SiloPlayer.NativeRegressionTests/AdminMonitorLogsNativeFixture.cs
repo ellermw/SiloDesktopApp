@@ -234,6 +234,7 @@ internal static partial class AdminMonitorLogsNativeFixture
             Invoke(All(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton"));
             await Until(() => All(shell).OfType<AdminLogsPage>().Any());
             Check(!shell.RequiresLeaveConfirmation, "discard confirmation completes inner navigation");
+            await CheckLoggingConflictAsync(window, frame, server);
             if (Environment.GetEnvironmentVariable("SILO_LOGS_CAPTURE_STATES") == "1")
                 await RunStateCoverageAsync(window, frame, server, client, auth, authority);
         }
@@ -426,6 +427,68 @@ internal static partial class AdminMonitorLogsNativeFixture
         finally { timer.Stop(); timer.Interval = interval; }
     }
     private static void Check(bool condition, string label) { Program.Log((condition ? "PASS: " : "FAIL: ") + label); if (!condition) Failures.Add(label); }
+    private static async Task CheckLoggingConflictAsync(Window window, Frame frame, Server server)
+    {
+        server.LoggingConflictFixture = true;
+        foreach (var width in new[] { 1440, 560 })
+        {
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900));
+            await Until(() => frame.ActualWidth == width);
+            frame.Navigate(typeof(AdminLoggingSettingsPage), new AdminRouteRequest(AdminRoute.LoggingSettings), PageTransitionHelper.ForPageChange());
+            var page = (AdminLoggingSettingsPage)frame.Content;
+            await Until(() => page.Controller?.State is { Loaded: true, StatusKnown: true });
+            var controller = page.Controller!;
+            if (controller.State.ServerAdvancedOpen) Invoke(Find<Button>(page, "LoggingAdvanced_server"));
+            if (controller.State.RetentionAdvancedOpen) Invoke(Find<Button>(page, "LoggingAdvanced_retention"));
+            var days = Find<TextBox>(page, "LoggingField_opslog.retention_days");
+            var level = Find<ComboBox>(page, "LoggingField_server.log_level");
+            var conflict = Find<Border>(page, "LoggingConflict");
+            var reload = Find<Button>(page, "LoggingReload");
+            var save = Find<Button>(page, "LoggingSave");
+            StackPanel AdvancedPanel(string name) =>
+                (StackPanel)typeof(AdminLoggingSettingsPage).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            var serverAdvanced = AdvancedPanel("_serverAdvanced");
+            var retentionAdvanced = AdvancedPanel("_retentionAdvanced");
+            Windows.Foundation.Point Position(Control field) => field.TransformToVisual(page.MonitorScrollContent).TransformPoint(default);
+            await Until(() => days.Text == "7" && level.ActualWidth > 0 && days.ActualWidth > 0 &&
+                serverAdvanced.Visibility == Visibility.Collapsed && retentionAdvanced.Visibility == Visibility.Collapsed);
+            page.UpdateLayout();
+            var levelPosition = Position(level);
+            var daysPosition = Position(days);
+
+            days.Text = "14";
+            await Until(() => controller.State.DirtyKeys.Count == 1 && save.IsEnabled);
+            Invoke(save);
+            await Until(() => controller.State.Conflict && conflict.Visibility == Visibility.Visible && reload.IsEnabled);
+            Check(!save.IsEnabled && All(conflict).OfType<TextBlock>().Any(text => text.Text == AdminSettingsForm.ConflictMessage),
+                "Logging displays the shared conflict sentence and bars another save");
+            await Capture(frame, $"admin-logging-conflict-before-reload-{width}.png");
+            Check(Position(level) == levelPosition && Position(days) == daysPosition,
+                $"the conflict block leaves both settings regions in place at {width} ({levelPosition} to {Position(level)}, {daysPosition} to {Position(days)})");
+
+            server.FailLoggingReload = true;
+            Invoke(reload);
+            await Until(() => controller.State is { ReloadError: not null, Reloading: false } && reload.IsEnabled);
+            Check(days.Text == "14" && conflict.Visibility == Visibility.Visible && !save.IsEnabled, "failed reload retains the draft and conflict block");
+
+            server.FailLoggingReload = false;
+            server.LoggingRetentionDays = 9;
+            Invoke(reload);
+            await Until(() => controller.State is { Conflict: false, Reloading: false } && conflict.Visibility == Visibility.Collapsed && days.Text == "9");
+            Check(controller.State.DirtyKeys.Count == 0 && VisualTreeHelper.GetOpenPopupsForXamlRoot(frame.XamlRoot).Count == 0,
+                "a changed Logging setting drops every draft without a dialog");
+            var feedback = Find<ContentControl>(page, "LogsActionFeedback");
+            await ExpireFeedback(feedback);
+            await Capture(frame, $"admin-logging-conflict-after-reload-{width}.png");
+            Check(Position(level) == levelPosition && Position(days) == daysPosition,
+                $"reload updates the fields in place at {width} ({levelPosition} to {Position(level)}, {daysPosition} to {Position(days)})");
+            server.LoggingRetentionDays = 7;
+        }
+        server.LoggingConflictFixture = false;
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
+        await Until(() => frame.ActualWidth == 1440);
+    }
+
     /// <summary>The four widths the parity record compares (1440, 1024, 800, 560 device-independent pixels), then back to 1440.</summary>
     private static async Task CaptureFour(Window window, FrameworkElement element, string name)
     {
@@ -535,6 +598,8 @@ internal static partial class AdminMonitorLogsNativeFixture
         public string Mode = "populated";
         public bool Receiving;
         public int BatchWrites;
+        public bool LoggingConflictFixture, FailLoggingReload;
+        public int LoggingRetentionDays = 7;
         public bool RestartRequired;
         /// <summary>The environment sets the log level (named by <see cref="ManagedVariable"/>); false answers the status like a server that has no such route.</summary>
         public bool ManagedLogLevel;
@@ -551,6 +616,10 @@ internal static partial class AdminMonitorLogsNativeFixture
             if (Mode == "error") return Json("{}", HttpStatusCode.ServiceUnavailable);
             var path = request.RequestUri!.AbsolutePath;
             if (FailLogsRenewal && path == "/api/v2/admin/logs/ws-ticket") return Json("{}", HttpStatusCode.BadRequest);
+            if (LoggingConflictFixture && path == "/api/v2/admin/settings" && request.Method == HttpMethod.Put)
+                return Json("{}", HttpStatusCode.PreconditionFailed);
+            if (FailLoggingReload && path == "/api/v2/admin/settings/effective")
+                return Json("{}", HttpStatusCode.ServiceUnavailable);
             if (request.Method == HttpMethod.Put) { BatchWrites++; LastPut = request.Content == null ? "" : await request.Content.ReadAsStringAsync(cancellationToken); var result = Json(RestartRequired ? "{\"values\":{\"server.log_level\":\"debug\"},\"restart_required\":true}" : "{\"values\":{\"opslog.retention_days\":\"14\",\"server.log_quiet\":\"metadata, scanner\"},\"restart_required\":false}"); result.Headers.ETag = new("\"two\""); return result; }
             if (path == "/api/v2/admin/server/status") { ServerStatusReads++; return Json(RestartRequired ? "{\"restart_required\":true,\"restart_mark_count\":1}" : "{\"restart_required\":false,\"restart_mark_count\":0}"); }
             var body = path switch
@@ -560,12 +629,13 @@ internal static partial class AdminMonitorLogsNativeFixture
                 "/api/v2/diagnostics/capabilities" => "{\"status\":\"storage_unavailable\",\"state\":\"enabled\",\"allowed\":true,\"retention_days\":14,\"max_bundle_bytes\":1048576}",
                 "/api/v2/admin/diagnostics/reports" => "{\"items\":[" + (Mode == "empty" ? "" : Report) + "],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/diagnostics/reports/report-1" => Report[..^1].Replace("\"ready\"", Receiving ? "\"receiving\"" : "\"ready\"") + ",\"manifest\":{\"device_summary\":{\"manufacturer\":\"Synthetic\",\"model\":\"Device\",\"os\":\"Android 16\",\"form_factor\":\"tv\"},\"future_extension\":{\"retained\":true}}}",
-                "/api/v2/admin/settings/effective" => "{\"server.log_level\":\"info\",\"server.log_quiet\":\"\",\"opslog.retention_days\":\"7\",\"opslog.max_size_mb\":\"1024\",\"opslog.max_rows\":\"1000000\",\"policy.decision_log_retention_days\":\"7\",\"policy.decision_log_verbosity\":\"digest\"}",
+                "/api/v2/admin/settings/effective" => "{\"server.log_level\":\"info\",\"server.log_quiet\":\"\",\"opslog.retention_days\":\"" + LoggingRetentionDays + "\",\"opslog.max_size_mb\":\"1024\",\"opslog.max_rows\":\"1000000\",\"policy.decision_log_retention_days\":\"7\",\"policy.decision_log_verbosity\":\"digest\"}",
                 "/api/v2/admin/settings/restart-keys" => "{\"keys\":[],\"prefixes\":[]}",
                 "/api/v2/admin/settings/sensitive-status" when ManagedLogLevel => "{\"configured\":[],\"managed_by_env\":[\"server.log_level\"],\"managed_by_env_vars\":{\"server.log_level\":\"" + ManagedVariable + "\"}}",
+                "/api/v2/admin/settings/sensitive-status" when LoggingConflictFixture => "{\"configured\":[],\"managed_by_env\":[]}",
                 _ => "{}"
             };
-            var response = Json(body); if (path.EndsWith("/effective")) response.Headers.ETag = new("\"one\""); return response;
+            var response = Json(body); if (path.EndsWith("/effective")) response.Headers.ETag = new(LoggingRetentionDays == 7 ? "\"one\"" : "\"two\""); return response;
         }
         private static HttpResponseMessage Json(string body, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }

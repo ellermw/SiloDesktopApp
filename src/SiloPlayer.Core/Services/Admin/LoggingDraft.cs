@@ -74,13 +74,29 @@ public sealed class LoggingDraft
         {
             foreach (var key in Keys)
             {
-                _baseline[key] = snapshot.Values.GetValueOrDefault(key, "");
-                if (!preserveDraft || !_dirty.Contains(key)) _values[key] = _baseline[key];
+                if (snapshot.Values.TryGetValue(key, out var value)) _baseline[key] = value;
+                else _baseline.Remove(key);
+                if (!preserveDraft || !_dirty.Contains(key)) _values[key] = value ?? "";
             }
             if (!preserveDraft) _dirty.Clear();
             DropManagedDrafts();
             _etag = snapshot.ETag;
             UpdateDisclosures();
+        }
+    }
+
+    public bool ReloadPage(LoggingSettingsSnapshot snapshot, AdminEnvManagedSettings environment, bool afterConflict, bool statusKnown)
+    {
+        lock (_gate)
+        {
+            // Compare every displayed setting, including ones with no local edit.
+            var keepEdits = _dirty.Count > 0 && (!afterConflict || (statusKnown && Keys.All(key =>
+                _baseline.GetValueOrDefault(key) == snapshot.Values.GetValueOrDefault(key) &&
+                _environment.IsManaged(key) == environment.IsManaged(key) &&
+                _environment.VariableName(key) == environment.VariableName(key))));
+            Load(snapshot, keepEdits);
+            ApplyEnvironment(environment);
+            return keepEdits;
         }
     }
 
@@ -139,7 +155,11 @@ public sealed class LoggingDraft
     {
         lock (_gate)
         {
-            foreach (var (key, value) in _baseline) { _values[key] = value; _versions[key] = _versions.GetValueOrDefault(key) + 1; }
+            foreach (var key in Keys)
+            {
+                if (_etag != null) _values[key] = _baseline.GetValueOrDefault(key, "");
+                _versions[key] = _versions.GetValueOrDefault(key) + 1;
+            }
             _dirty.Clear();
             UpdateDisclosures();
         }

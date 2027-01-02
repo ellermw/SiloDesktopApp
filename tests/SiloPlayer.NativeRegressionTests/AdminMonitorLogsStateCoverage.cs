@@ -94,7 +94,7 @@ internal static partial class AdminMonitorLogsNativeFixture
         new("S11 S12", "logging-save-pending-1440x900.png", "logging-save"),
         new("S13", "aligned-logging-clean-1440x900.png", "logging-invalid", "Native validation extension; no matched invalid-number reference."),
         new("S14", "logging-save-error-500-1440x900.png", "logging-save-error"),
-        new("S15 S16", "logging-save-error-409-1440x900.png", "logging-conflict", "409 toast reference; native reconciliation Keep/Cancel covered, Discard unchecked."),
+        new("S15 S16", "logging-save-error-409-1440x900.png", "logging-conflict", "409 toast reference; 412 reload tested with unchanged settings, failed reads and a change on the page."),
         new("S18", "logging-restart-chip-1440x900.png", "logging-restart"),
         new("S21 S22", "logging-leave-confirm-1440x900.png", "logging-leave", "Leave Cancel/retirement asserted; no official S22 reference; retirement during held save unchecked."),
         new("S24", "logging-dirty-640x900.png", "logging-phone"),
@@ -146,6 +146,7 @@ internal static partial class AdminMonitorLogsNativeFixture
                     window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(viewport["width"]!.GetValue<int>(), viewport["height"]!.GetValue<int>()));
                     var route = spec.Families.StartsWith('L') ? AdminRoute.ServerLog : spec.Families.StartsWith('C') ? AdminRoute.ClientDiagnostics : AdminRoute.LoggingSettings;
                     if (spec.Exercise == "logging-load-error") reference.Fail(SettingsPath + "/effective", 400);
+                    if (spec.Exercise == "logging-conflict") reference.BodyOverride(SettingsPath + "/sensitive-status", new JsonObject { ["configured"] = new JsonArray(), ["managed_by_env"] = new JsonArray() });
                     frame.Navigate(typeof(AdminShellPage), new AdminRouteRequest(route, reference.RouteArguments()));
                     await Wait(() => All(frame).OfType<Page>().Any(page => page.GetType() == CoveragePageType(route)), "requested page mounted");
                     var page = All(frame).OfType<Page>().Single(page => page.GetType() == CoveragePageType(route));
@@ -310,10 +311,32 @@ internal static partial class AdminMonitorLogsNativeFixture
                         if (spec.Exercise == "logging-conflict")
                         {
                             Require(!controller.State.Conflict, "generic 409 retains draft without a stale-validator classification"); await Snapshot("-error-409");
+                            await Wait(() => controller.State.StatusKnown, "environment baseline is known");
+                            var reload = Find<Button>(page, "LoggingReload");
+                            var conflict = Find<Border>(page, "LoggingConflict");
+                            var effectivePath = SettingsPath + "/effective";
                             reference.Fail(SettingsPath, 412, "PUT"); Invoke(Find<Button>(page, "LoggingSave"));
-                            await Wait(() => controller.State.Conflict && !Find<Button>(page, "LoggingSave").IsEnabled, "412 cannot save without reconciliation"); await Snapshot("-conflict"); reference.Release(); Invoke(Find<Button>(page, "LoggingReload"));
-                            await Wait(() => Dialog(page) != null, "native reconciliation dialog shown"); await Snapshot("-reconcile"); Dialog(page)!.Hide(); await Wait(() => Dialog(page) == null, "reconciliation Cancel closed"); Require(controller.State.Conflict, "Cancel retains conflict guard");
-                            Invoke(Find<Button>(page, "LoggingReload")); await ClickDialog(page, "PrimaryButton"); await Wait(() => !controller.State.Conflict && controller.State.DirtyKeys.Count > 0, "Keep edits accepts latest revision without losing draft");
+                            await Wait(() => controller.State.Conflict && conflict.Visibility == Visibility.Visible, "412 shows the shared conflict block");
+                            Require(controller.State.Error == AdminSettingsForm.ConflictMessage && !Find<Button>(page, "LoggingSave").IsEnabled, "412 prevents a second Save and explains Reload");
+                            await Snapshot("-conflict");
+                            reference.Fail(effectivePath, 503); Invoke(reload);
+                            await Wait(() => controller.State.ReloadError != null && reload.IsEnabled, "failed reload keeps the same block and permits retry");
+                            Require(conflict.Visibility == Visibility.Visible && controller.State.DirtyKeys.Count == 1 && Dialog(page) == null, "failed reload leaves edits without opening a dialog");
+
+                            reference.Release();
+                            reference.BodyOverride(SettingsPath + "/sensitive-status", new JsonObject { ["configured"] = new JsonArray(), ["managed_by_env"] = new JsonArray() });
+                            Invoke(reload);
+                            await Wait(() => !controller.State.Conflict && conflict.Visibility == Visibility.Collapsed, "unchanged page settles the conflict");
+                            Require(controller.State.DirtyKeys.Count == 1 && Dialog(page) == null, "unchanged settings keep the draft without offering to overwrite");
+                            await Snapshot("-reload-kept");
+
+                            reference.Fail(SettingsPath, 412, "PUT"); Invoke(Find<Button>(page, "LoggingSave"));
+                            await Wait(() => controller.State.Conflict && conflict.Visibility == Visibility.Visible, "second conflict is visible");
+                            reference.BodyOverride(effectivePath, new JsonObject { ["opslog.retention_days"] = "9" });
+                            Invoke(reload);
+                            await Wait(() => !controller.State.Conflict && conflict.Visibility == Visibility.Collapsed, "changed settings settle the conflict");
+                            Require(controller.State.DirtyKeys.Count == 0 && controller.State.Values["opslog.retention_days"] == "9" && Dialog(page) == null, "changed settings discard all drafts without a dialog");
+                            await Snapshot("-reload-discarded");
                         }
                     }
                     if (spec.Exercise == "logging-leave")
