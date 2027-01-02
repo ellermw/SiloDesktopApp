@@ -7,6 +7,7 @@ namespace SiloPlayer.Views;
 
 public sealed partial class SettingsPage
 {
+    private ContentDialog? _subtitleLanguagePrompt;
     private static IEnumerable<(string Tag, string Label)> NamedSubtitleLanguages(IReadOnlyList<string> suggestions) =>
         MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))
             .Concat(suggestions.Where(MediaLanguageCatalog.IsLanguageTag)
@@ -79,9 +80,13 @@ public sealed partial class SettingsPage
     {
         var visit = _settingsVisit;
         var root = trigger.XamlRoot;
+        var api = ViewModel.SubtitleSettingsApi;
+        var identity = api.CaptureSettingsIdentityContext();
+        var access = api.CaptureSettingsContext().Request.AccessGeneration;
         // Let the ComboBox popup retire before opening the dialog.
         await Task.Yield();
-        bool Current() => root != null && trigger.XamlRoot == root && visit == _settingsVisit && ActiveSettingsSection == section;
+        bool Current() => root != null && trigger.XamlRoot == root && visit == _settingsVisit && ActiveSettingsSection == section &&
+            api.IsCurrentSettingsIdentityContext(identity) && api.CaptureSettingsContext().Request.AccessGeneration == access;
         if (!Current()) return;
 
         var dialog = new ContentDialog
@@ -114,10 +119,11 @@ public sealed partial class SettingsPage
 
         var saving = false;
         var saved = false;
-        dialog.Closing += (_, args) => args.Cancel = saving && !saved;
+        dialog.Closing += (_, args) => args.Cancel = saving && !saved && Current();
         async Task Save(string tag)
         {
-            if (saving || !Current()) return;
+            if (!Current()) { dialog.Hide(); return; }
+            if (saving) return;
             error.Text = "";
             saving = true;
             choices.IsHitTestVisible = false;
@@ -170,7 +176,10 @@ public sealed partial class SettingsPage
             args.Handled = true;
             await SaveCode();
         };
-        await dialog.ShowAsync();
+        _subtitleLanguagePrompt = dialog;
+        try { await dialog.ShowAsync(); }
+        catch (System.Runtime.InteropServices.COMException) { /* Another dialog won the root. No choice was made. */ }
+        finally { if (ReferenceEquals(_subtitleLanguagePrompt, dialog)) _subtitleLanguagePrompt = null; }
     }
 
     private void AddLibrarySubtitleRows(StackPanel panel, LibraryCardViewModel card)
@@ -260,6 +269,7 @@ public sealed partial class SettingsPage
                 return;
             }
             var api = ViewModel.SubtitleSettingsApi;
+            var editor = api.CaptureSettingsIdentityContext();
             var owner = api.CaptureSettingsContext();
             var visit = _settingsVisit;
             choosing = true;
@@ -271,7 +281,9 @@ public sealed partial class SettingsPage
                     ActiveSettingsSection != "Libraries" || visit != _settingsVisit) return;
                 if (string.IsNullOrEmpty(language))
                     await ShowSubtitleLanguageDialogAsync(modeCombo, "Libraries", subtitleOptions,
-                        tag => card.ChooseAlwaysOnAsync(owner, tag));
+                        tag => api.CaptureSettingsContext(editor) is { } current &&
+                            current.Request.AccessGeneration == owner.Request.AccessGeneration
+                                ? card.ChooseAlwaysOnAsync(current, tag) : Task.FromResult(false));
                 else card.SubtitleMode = value;
             }
             finally

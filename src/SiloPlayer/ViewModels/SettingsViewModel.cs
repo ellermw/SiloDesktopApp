@@ -983,11 +983,9 @@ public partial class SettingsViewModel : ObservableObject
         var promptRead = ++_promptRead;
         NextUpPrompt = null;
         NextUpPreferenceLoaded = false;
-        _subtitleSelectionOwner = null;
-        _subtitleSelectionCapabilities = null;
-        _subtitleSelectionEntries = [];
-        SubtitleFallbackLanguage = null;
-        SubtitleLanguageKnown = false;
+        // A cancelled section refresh must not erase the last known selection.
+        // Only reuse it within the same profile, device and request context.
+        if (_subtitleSelectionOwner != promptOwner) ClearSubtitleSelection();
         try
         {
             SeekSettingsAvailable = false;
@@ -1070,6 +1068,7 @@ public partial class SettingsViewModel : ObservableObject
         catch
         {
             if (!_settingsApi.IsCurrentSettingsContext(promptOwner)) return;
+            ClearSubtitleSelection();
             _subtitleSelectionOwner = promptOwner;
             SeekSettingsAvailable = false;
             MeteredQualitySupported = false;

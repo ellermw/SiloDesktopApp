@@ -12,6 +12,15 @@ public partial class SettingsViewModel
     private SettingsContractCapabilities? _subtitleSelectionCapabilities;
     private Dictionary<string, ContractEffectiveSettingEntry> _subtitleSelectionEntries = [];
 
+    private void ClearSubtitleSelection()
+    {
+        _subtitleSelectionOwner = null;
+        _subtitleSelectionCapabilities = null;
+        _subtitleSelectionEntries = [];
+        SubtitleFallbackLanguage = null;
+        SubtitleLanguageKnown = false;
+    }
+
     public string? SubtitleFallbackLanguage { get; private set; }
     public bool SubtitleSelectionBusy { get; private set; }
     internal bool SubtitleLanguageKnown { get; private set; }
@@ -64,7 +73,12 @@ public partial class SettingsViewModel
             if (!_settingsApi.IsCurrentSettingsContext(owner)) return false;
             if (mode == "always" && string.IsNullOrEmpty(language))
             {
-                await choose(SubtitleSuggestions(LanguageKey), selected => SaveProfileSubtitleSelectionAsync(owner, ModeKey, mode, selected));
+                var identity = _settingsApi.CaptureSettingsIdentityContext();
+                await choose(SubtitleSuggestions(LanguageKey), selected =>
+                    _settingsApi.CaptureSettingsContext(identity) is { } current &&
+                    current.Request.AccessGeneration == owner.Request.AccessGeneration
+                        ? SaveProfileSubtitleSelectionAsync(current, ModeKey, mode, selected)
+                        : Task.FromResult(false));
                 return true;
             }
             return await SaveProfileSubtitleSelectionAsync(owner, ModeKey, mode);
@@ -82,8 +96,8 @@ public partial class SettingsViewModel
     }
 
     private bool DeviceSubtitleOverride(string key, SettingsRequestContext owner) =>
-        _subtitleSelectionEntries.TryGetValue(key, out var entry) && entry.Source == "profile_device" &&
-        (string.IsNullOrEmpty(entry.DeviceId) || entry.DeviceId == owner.DeviceId);
+        !_subtitleSelectionEntries.TryGetValue(key, out var entry) || string.IsNullOrEmpty(entry.Source) ||
+        entry.Source == "profile_device" && (string.IsNullOrEmpty(entry.DeviceId) || entry.DeviceId == owner.DeviceId);
 
     private async Task<string?> SubtitleLanguageBeyondDeviceAsync(SettingsRequestContext owner)
     {

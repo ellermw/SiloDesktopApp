@@ -633,6 +633,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_settingsVisit;
+        _subtitleLanguagePrompt?.Hide();
         if (App.Services.GetService<NavigationService>() is { IsRefreshingCurrentEntry: false } navigation)
             ++navigation.SettingsProfileUseRevision;
         _deviceApproval = null;
@@ -1618,7 +1619,11 @@ _webhookPlexAuthCts?.Cancel();
                 await InitializeRtxUpscalingSettingAsync();
             }
         }
-        catch (OperationCanceledException) when (refresh.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (refresh.IsCancellationRequested)
+        {
+            if (ReferenceEquals(_playbackSectionRefresh, refresh) && ActiveSettingsSection == "Subtitles")
+                SyncProfileSubtitleChoices();
+        }
         finally
         {
             if (acquired) _playbackSectionRefreshGate.Release();
