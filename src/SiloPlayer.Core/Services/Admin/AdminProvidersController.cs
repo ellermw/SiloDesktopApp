@@ -143,7 +143,8 @@ public sealed class AdminProvidersController : IDisposable
     private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
     {
         var effectiveTask = _store.GetEffectiveAsync(owner);
-        var sensitiveTask = _store.ReadPageStatusAsync(owner, effectiveTask, preserveDraft && State.SettingsConflict);
+        var reconcile = preserveDraft && State is { SettingsConflict: true } or { SettingsOutcomeUnknown: true };
+        var sensitiveTask = _store.ReadPageStatusAsync(owner, effectiveTask, reconcile);
         var restartTask = _store.GetRestartKeysAsync(owner);
         var subtitlesTask = _providers.ListSubtitleProvidersAsync(owner);
         var markersTask = _providers.ListMarkerProvidersAsync(owner);
@@ -176,7 +177,7 @@ public sealed class AdminProvidersController : IDisposable
             var snapshot = await effectiveTask.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, sensitive, _state.SettingsConflict);
+                if (reload && _form != null) _form.ReloadPage(snapshot.Values, snapshot.ETag, preserveDraft, sensitive, reconcile);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 _form.ApplyConfigured(sensitive?.Configured);
                 // A key the environment sets now loses its draft and is never sent. A read that failed after an answer keeps that list (the official form does);

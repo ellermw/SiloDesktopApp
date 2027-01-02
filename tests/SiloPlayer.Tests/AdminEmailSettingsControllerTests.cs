@@ -248,6 +248,56 @@ public sealed class AdminEmailSettingsControllerTests
     }
 
     [Fact]
+    public async Task UnknownOutcomeCannotPairATypedPasswordWithAChangedHost()
+    {
+        using var h = new Harness { Sensitive = """{"configured":[],"managed_by_env":[]}""" };
+        await h.Controller.OpenAsync();
+        h.Write = _ => Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable));
+        h.Controller.SetPassword("staged");
+        h.Controller.Set("email.smtp_port", "2525");
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.OutcomeUnknown);
+
+        h.Effective = h.Effective.Replace("smtp.example.com", "replacement.example.com");
+        var status = h.Sensitive;
+        h.Sensitive = "fail";
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.True(h.Controller.State.OutcomeUnknown);
+        Assert.Equal("smtp.example.com", h.Controller.State.Values["email.smtp_host"]);
+        Assert.Equal("staged", h.Controller.State.Values[Password]);
+
+        h.Sensitive = status;
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.OutcomeUnknown);
+        Assert.Equal("replacement.example.com", h.Controller.State.Values["email.smtp_host"]);
+        Assert.Equal("", h.Controller.State.Values[Password]);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        await h.Controller.SaveAsync();
+        Assert.Single(h.Writes);
+    }
+
+    [Fact]
+    public async Task UnknownOutcomeSettlesSubmittedValuesWithoutLosingLaterEdits()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        h.Write = _ => Task.FromException<HttpResponseMessage>(new HttpRequestException());
+        h.Controller.Set("email.smtp_port", "2525");
+        h.Controller.Set("email.from_name", "Submitted");
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.OutcomeUnknown);
+        h.Controller.Set("email.from_name", "Later");
+        h.Effective = h.Effective.Replace("587", "2525").Replace("Silo", "Submitted");
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.OutcomeUnknown);
+        Assert.Equal(["email.from_name"], h.Controller.State.DirtyKeys);
+        Assert.Equal("2525", h.Controller.State.PersistedValues["email.smtp_port"]);
+        Assert.Equal("Submitted", h.Controller.State.PersistedValues["email.from_name"]);
+        Assert.Equal("Later", h.Controller.State.Values["email.from_name"]);
+        Assert.Single(h.Writes);
+    }
+
+    [Fact]
     public async Task UnknownSaveOutcomeIsNeverReplayed()
     {
         using var h = new Harness();

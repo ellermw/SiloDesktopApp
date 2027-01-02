@@ -261,7 +261,9 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                     if (!status.OperationRunning)
                     {
                         _commandUnknown = false; _domainError = null;
-                        await controller.ReloadAsync(true);
+                        // A failed save already requires an explicit settings reload, which will pick up the installer change.
+                        if (controller.State is { Saving: false, Conflict: false, OutcomeUnknown: false })
+                            await controller.ReloadAsync(true);
                     }
                 }
                 else if (_webReceiptDeadline is { } deadline && DateTimeOffset.UtcNow >= deadline)
