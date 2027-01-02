@@ -83,6 +83,7 @@ internal static class HomeLoadingLayoutNativeFixture
             ("recently_added", "Recently Added TV", "Recently Added TV", true),
         };
         var rows = new List<SectionRow>();
+        var bars = new Dictionary<int, Windows.Foundation.Rect>();
         HomeSectionWithItems Section(int index, bool loaded) => new()
         {
             Id = "heading-" + index, SectionType = cases[index].Type, Title = loaded ? cases[index].Loaded : cases[index].Loading,
@@ -112,8 +113,9 @@ internal static class HomeLoadingLayoutNativeFixture
                 var placeholder = (FrameworkElement)row.FindName("HeadingPlaceholder");
                 if (title != loaded)
                 {
-                    if (placeholder.Visibility != Visibility.Visible || Math.Abs(placeholder.ActualWidth - 192) > .6 || Math.Abs(placeholder.ActualHeight - 28) > .6)
-                        failures.Add($"{name} must show a 192 by 28 heading placeholder, not {placeholder.Visibility} {placeholder.ActualWidth:F1} by {placeholder.ActualHeight:F1}.");
+                    var bar = bars[index] = Bounds((FrameworkElement)row.FindName("HeadingPlaceholderBar"), row);
+                    if (placeholder.Visibility != Visibility.Visible || Math.Abs(bar.Width - 192) > .6 || Math.Abs(bar.Height - 28) > .6)
+                        failures.Add($"{name} must show a 192 by 28 heading placeholder, not {placeholder.Visibility} {bar.Width:F1} by {bar.Height:F1}.");
                     foreach (var part in new[] { "SectionTitle", "TitleLinkBtn", "ExploreAllBtn", "PinSectionBtn" })
                         if (Shows(row, part)) failures.Add($"{name} must not show {part}.");
                     if (Microsoft.UI.Xaml.Input.FocusManager.FindFirstFocusableElement((FrameworkElement)row.FindName("SectionHeader")) is { } focusable)
@@ -143,6 +145,12 @@ internal static class HomeLoadingLayoutNativeFixture
                 var name = $"{width}: the loaded {(library ? "library" : "Home")} row '{loaded}'";
                 if (((FrameworkElement)row.FindName("HeadingPlaceholder")).Visibility == Visibility.Visible) failures.Add($"{name} kept its heading placeholder.");
                 CheckTitled(row, name, loaded, library);
+                if (bars.TryGetValue(index, out var placed))
+                {
+                    var heading = Bounds((FrameworkElement)row.FindName("TitleLinkTitle"), row);
+                    if (Math.Abs(placed.X - heading.X) > .6 || Math.Abs(placed.Y - heading.Y) > .6 || Math.Abs(placed.Height - heading.Height) > .6)
+                        failures.Add($"{name} heading {heading} is not where its placeholder {placed} was.");
+                }
                 var before = loadingBounds[index];
                 var after = HeaderBounds(row);
                 if (Math.Abs(before.X - after.X) > .6 || Math.Abs(before.Y - after.Y) > .6 || Math.Abs(before.Width - after.Width) > .6 || Math.Abs(before.Height - after.Height) > .6)
@@ -164,11 +172,12 @@ internal static class HomeLoadingLayoutNativeFixture
 
     private static bool Shows(SectionRow row, string name) => ((FrameworkElement)row.FindName(name)).Visibility == Visibility.Visible;
 
-    private static Windows.Foundation.Rect HeaderBounds(SectionRow row)
+    private static Windows.Foundation.Rect HeaderBounds(SectionRow row) => Bounds((FrameworkElement)row.FindName("SectionHeader"), row);
+
+    private static Windows.Foundation.Rect Bounds(FrameworkElement element, UIElement relative)
     {
-        var header = (FrameworkElement)row.FindName("SectionHeader");
-        var origin = header.TransformToVisual(row).TransformPoint(default);
-        return new(origin.X, origin.Y, header.ActualWidth, header.ActualHeight);
+        var origin = element.TransformToVisual(relative).TransformPoint(default);
+        return new(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
     }
 
     // What a screen reader can meet under an element: names, descriptions and text of everything shown.
@@ -192,14 +201,20 @@ internal static class HomeLoadingLayoutNativeFixture
         var loaded = HomeRow(root.ActualWidth, new() { Id = "size-loaded", Title = "Because You Watched Dune", SectionType = "because_you_watched",
             LoadCompleted = true, Items = new([Item("movie", "A film at a larger text size")]) });
         var column = new StackPanel();
-        column.Children.Add(loading); column.Children.Add(loaded);
+        foreach (var row in new[] { loading, loaded })
+        {
+            row.UseSectionBrowseLinks = true;
+            row.OnViewAll = () => { };
+            column.Children.Add(row);
+        }
         root.Children.Clear();
         root.Children.Add(column);
         await Settle(root);
         var before = HeaderBounds(loading);
         var after = HeaderBounds(loaded);
-        if (Math.Abs(before.Height - 28 * factor) > 1 || Math.Abs(before.Height - after.Height) > .6)
-            failures.Add($"Extra Large text: the loading header is {before.Height:F1} high and the loaded one {after.Height:F1}, not {28 * factor:F1}.");
+        var bar = ((FrameworkElement)loading.FindName("HeadingPlaceholderBar")).ActualHeight;
+        if (Math.Abs(bar - 28 * factor) > 1 || Math.Abs(before.Height - after.Height) > .6)
+            failures.Add($"Extra Large text: the placeholder is {bar:F1} high, not {28 * factor:F1}; the loading header {before.Height:F1}, the loaded one {after.Height:F1}.");
         Program.Log($"Row heading at Extra Large: loading {before.Height:F1}, loaded {after.Height:F1}.");
     }
 

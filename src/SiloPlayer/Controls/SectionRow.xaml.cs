@@ -649,13 +649,16 @@ public sealed partial class SectionRow : UserControl
     {
         if (ExploreAllBtn == null || TitleLinkBtn == null || SectionTitle == null) return;
         // A row of collections has no Explore all: its collections are the whole row, and each has its own page.
-        var hasTarget = !_headingPending && OnViewAll != null && Section is not { HoldsCollections: true };
+        var canOpen = OnViewAll != null && Section is not { HoldsCollections: true };
+        var hasTarget = canOpen && !_headingPending;
         var titleLink = hasTarget && (UseTitleViewLink || UseSectionBrowseLinks);
         TitleLinkBtn.Visibility = titleLink
             ? Visibility.Visible : Visibility.Collapsed;
         SectionTitle.Visibility = titleLink || _headingPending
             ? Visibility.Collapsed : Visibility.Visible;
         HeadingPlaceholder.Visibility = _headingPending ? Visibility.Visible : Visibility.Collapsed;
+        // The title link and Explore all are higher than the heading's line; a pending header is as high as they will make it.
+        HeadingPlaceholder.MinHeight = canOpen ? ExploreAllBtn.MinHeight : 0;
         ExploreAllBtn.Visibility = hasTarget && (!UseTitleViewLink || UseSectionBrowseLinks)
             ? Visibility.Visible : Visibility.Collapsed;
         TitleViewSuffix.Visibility = UseSectionBrowseLinks ? Visibility.Collapsed : Visibility.Visible;
