@@ -106,8 +106,8 @@ public sealed partial class MpvOscRuntimeTests
             local automatic = sent_matching('silo-seek-absolute')
             assert(#automatic == 1 and automatic[1]:sub(-10) == '|automatic', 'Credits auto-skip looked like a viewer seek: ' .. table.concat(automatic, ','))
             sent = {}
-            s.skip_visible, s.skip_label, s.skip_target, s.time_pos = true, 'Skip Intro', 40, 10
-            osc_test_render_skip()
+            s.intro_mode, s.intro_start, s.intro_end, s.time_pos = 'ask', 0, 40, 10
+            osc_test_check()
             local r = s.skip_rect
             s.mouse_x, s.mouse_y = r.x + r.w / 2, r.y + r.h / 2
             osc_test_mouse_down()

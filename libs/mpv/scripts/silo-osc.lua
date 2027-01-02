@@ -533,6 +533,7 @@ local state = {
     skip_visible    = false,
     skip_label      = "",
     skip_target     = 0,
+    marker_prompts  = { offers = {}, resolved = {}, attempted = {}, seek_serial = 0 },
     skip_overlay    = nil,
     skip_rect       = nil,
     skip_hovered    = false,
@@ -542,9 +543,6 @@ local state = {
     auto_skip_intro = false,
     auto_skip_recap = false,
     auto_skip_credits = false,
-    intro_auto_skipped = false,
-    recap_auto_skipped = false,
-    credits_auto_skipped = false,
     marker_content_id = nil,
 
     -- Episode navigation. The host resolves the previous/next episode and
@@ -959,7 +957,7 @@ local function draw_rect(ass, x1, y1, x2, y2, color, alpha, master_alpha)
 end
 
 -- Draw a filled rounded rectangle (approximated with sharp corners for simplicity)
-local function draw_rounded_rect(ass, x1, y1, x2, y2, r, color, alpha, master_alpha)
+local function draw_rounded_rect(ass, x1, y1, x2, y2, r, color, alpha, master_alpha, clip_right)
     local a = blend_alpha(alpha, master_alpha)
     r = math.min(r, math.floor((x2 - x1) / 2), math.floor((y2 - y1) / 2))
     -- Use bezier curves for rounded corners
@@ -967,6 +965,9 @@ local function draw_rounded_rect(ass, x1, y1, x2, y2, r, color, alpha, master_al
     local kr = math.floor(r * k)
     ass:new_event()
     ass:pos(0, 0)
+    if clip_right then
+        ass:append(string.format("{\\clip(%d,%d,%d,%d)}", x1, y1, clip_right, y2))
+    end
     ass:append(string.format(
         "{\\an7\\bord0\\shad0%s%s\\p1}" ..
         "m %d %d " ..       -- start at top-left + r
@@ -4176,11 +4177,7 @@ local function tick()
         end
     end
 
-    -- Check skip markers (intro/credits)
     check_skip_markers()
-
-    -- Check whether to show the Next Episode button (last 5%, outside credits)
-    check_next_episode_button()
     state.render_companion_chip()
 
     if state.translation_buffering then
@@ -5548,6 +5545,13 @@ render_skip_button = function()
         math.max(1, radius - 1), state.skip_hovered and "FFFFFF" or "000000",
         state.skip_hovered and "CC" or "4D", 1.0)
 
+    local fill = math.floor((r.w - 2) * (state.skip_progress or 0))
+    if fill > 0 then
+        draw_rounded_rect(ass, r.x + 1, r.y + 1, r.x + r.w - 1, r.y + r.h - 1,
+            math.max(1, radius - 1), "FFFFFF", "CC", 1.0, r.x + 1 + fill)
+    end
+    state.skip_fill_pixels = fill
+
     -- Text
     draw_text(ass, r.x + r.w / 2, r.y + r.h / 2,
         ass_escape_text(truncate_display_text(i18n.skip_text(state.skip_label), r.w - math.floor(16 * sc), fs)),
@@ -5580,184 +5584,191 @@ function state.holds_asked_line(first, last)
         or (hold.replay ~= nil and hold.replay >= first and hold.replay < last)
 end
 
-check_skip_markers = function()
-    if state.party_countdown or state.watch_party and state.watch_party.can_seek == false then
-        if state.skip_visible then
-            state.skip_visible = false
-            render_skip_button()
-        end
-        return
-    end
-    local pos = state.time_pos
-    if pos < 0 then return end
+local SKIP_PROMPT_SECONDS = 10
+local SKIP_PAUSE_GRACE_SECONDS = 1.5
 
-    -- API v2 may contain several ranges of one kind. Select only the active
-    -- segment; never merge separated intros/credits across normal content.
-    if type(state.marker_segments) == "table" then
-        state.auto_skipped_segments = state.auto_skipped_segments or {}
-        for _, kind in ipairs({"intro", "recap", "credits", "preview"}) do
-            local first, last = 0, 0
-            local has_segments = false
-            for _, segment in ipairs(state.marker_segments) do
-                local a, b = tonumber(segment.start_seconds), tonumber(segment.end_seconds)
-                if segment.kind == kind then has_segments = true end
-                if segment.kind == kind and a and b and b > a and pos >= a and pos < b then
-                    first, last = a, b
-                    break
-                end
-            end
-            -- Only kinds represented in the segment list are authoritative.
-            -- Other kinds retain the host's singular watch-range fallback.
-            if has_segments then
-                local key = kind .. ":" .. tostring(first) .. ":" .. tostring(last)
-                if state[kind .. "_segment_key"] ~= key then
-                    state[kind .. "_segment_key"] = key
-                    state[kind .. "_auto_skipped"] = state.auto_skipped_segments[key] == true
-                end
-                state[kind .. "_start"], state[kind .. "_end"] = first, last
+-- The deadline is also the fill clock. A brief rebuffer keeps its original
+-- deadline. A sustained pause restores what was left at the pause edge.
+function state.update_skip_clock(prompt, now, playing, covered)
+    if covered or not playing then
+        if prompt.deadline then
+            prompt.paused_at = prompt.paused_at or now
+            if covered or now - prompt.paused_at >= SKIP_PAUSE_GRACE_SECONDS then
+                prompt.remaining = math.max(0, prompt.deadline - prompt.paused_at)
+                prompt.deadline, prompt.paused_at = nil, nil
             end
         end
+        -- While the pause is settling the fill may run, but expiry waits.
+        return prompt.deadline and math.max(0, prompt.deadline - now) or prompt.remaining
     end
+    if prompt.paused_at and now - prompt.paused_at >= SKIP_PAUSE_GRACE_SECONDS then
+        prompt.remaining = math.max(0, prompt.deadline - prompt.paused_at)
+        prompt.deadline = nil
+    end
+    prompt.paused_at = nil
+    if prompt.remaining > 0 then
+        prompt.deadline = prompt.deadline or now + prompt.remaining
+        if now >= prompt.deadline then prompt.remaining, prompt.deadline = 0, nil end
+    end
+    return prompt.deadline and prompt.deadline - now or prompt.remaining
+end
 
-    local now = mp.get_time()
-    local key = tostring(state.marker_content_id or "") .. ":" .. tostring(state.intro_start) .. ":" .. tostring(state.intro_end)
-    if state.intro_prompt_key ~= key and not state.intro_pending and not state.intro_undo_origin then
-        state.intro_prompt_key = key
-        state.intro_expired_key = nil
-        state.intro_dismissed_key = nil
-        state.intro_prompt_remaining = 5
-        state.intro_resolved_keys = state.intro_resolved_keys or {}
-        state.intro_prompt_resolved = state.intro_resolved_keys[key] == true
-        state.intro_pending = nil
-        state.intro_undo_origin = nil
-    end
-    if state.intro_pending then
-        local pending = state.intro_pending
-        if math.abs(pos - pending.target) < 3 and math.abs(pos - pending.origin) > 3 then
-            state.intro_prompt_resolved = true
-            state.intro_resolved_keys[state.intro_prompt_key] = true
-            state.intro_auto_skipped = true
-            if state.auto_skipped_segments and state.intro_segment_key then state.auto_skipped_segments[state.intro_segment_key] = true end
-            state.intro_undo_origin = pending.automatic and pending.intro_start or nil
-            state.intro_prompt_remaining = 5
-            state.intro_pending = nil
-        elseif now - pending.requested > 5 then
-            -- A refused room command or failed seek never claims a successful skip.
-            state.intro_pending = nil
-        end
-    end
-    local in_intro = pos >= state.intro_start and pos < state.intro_end and state.intro_end > state.intro_start
-    if not in_intro or not state.ask_intro() then state.intro_expired_key = nil end
-    if not in_intro or not state.ask_intro() or not state.visible then state.intro_dismissed_key = nil end
-    if state.ask_intro() and in_intro and not state.intro_was_inside and not state.intro_resolved_keys[key] then
-        state.intro_prompt_remaining = 5
-        state.intro_prompt_resolved = false
-    end
-    state.intro_was_inside = state.intro_mode ~= "never" and in_intro
-    if not mp.get_property_native("pause") and not mp.get_property_native("paused-for-cache")
-        and state.intro_mode ~= "never" and (in_intro or state.intro_undo_origin) then
-        state.intro_prompt_remaining = math.max(0, (state.intro_prompt_remaining or 5) - math.min(0.5, now - (state.intro_prompt_tick or now)))
-    end
-    state.intro_prompt_tick = now
-    if state.intro_prompt_remaining == 0 then
-        state.intro_prompt_resolved = true
-        if state.ask_intro() and in_intro and not state.intro_resolved_keys[key] then
-            state.intro_expired_key = key
-        end
-        if state.intro_undo_origin then state.intro_resolved_keys[state.intro_prompt_key] = true end
-        state.intro_undo_origin = nil
-    end
-    -- Auto-skip uses the same transport-aware host seek as a manual marker
-    -- click. That keeps direct, remux, and HLS semantics identical and also
-    -- preserves the current paused state. Watch-together guests never issue
-    -- an independent seek; the room host remains authoritative.
-    local can_manage_timeline = state.watch_party == nil or
-        (state.watch_party.is_host == true and state.watch_party.party_upgrades ~= true)
-    if can_manage_timeline then
-        if state.intro_mode == "always" and not state.intro_prompt_resolved and not state.intro_auto_skipped
-            and state.intro_end > state.intro_start
-            and pos >= state.intro_start and pos < state.intro_end then
-            if state.holds_asked_line(state.intro_start, state.intro_end) then
-                state.intro_prompt_resolved = true
-                state.intro_resolved_keys[key] = true
-            elseif not state.intro_pending then
-                state.intro_pending = { target = state.intro_end, origin = pos, intro_start = state.intro_start, requested = mp.get_time(), automatic = true }
-                seek_and_resume(state.intro_end, "absolute+keyframes", true)
-            end
-        end
-        if state.auto_skip_recap and not state.recap_auto_skipped
-            and state.recap_end > state.recap_start
-            and pos >= state.recap_start and pos < state.recap_end then
-            state.recap_auto_skipped = true
-            if state.auto_skipped_segments and state.recap_segment_key then state.auto_skipped_segments[state.recap_segment_key] = true end
-            if not state.holds_asked_line(state.recap_start, state.recap_end) then
-                seek_and_resume(state.recap_end, "absolute+keyframes", true)
-                return
-            end
-        end
-        if state.auto_skip_credits and not state.credits_auto_skipped
-            and credits_marker_is_plausible()
-            and pos >= state.credits_start and pos < state.credits_end then
-            state.credits_auto_skipped = true
-            if state.auto_skipped_segments and state.credits_segment_key then state.auto_skipped_segments[state.credits_segment_key] = true end
-            seek_and_resume(state.credits_end, "absolute+keyframes", true)
-            return
-        end
-    end
-
-    local was_visible = state.skip_visible
-    local previous_label = state.skip_label
-    local previous_target = state.skip_target
-    state.skip_visible = false
-
-    -- Check intro range. Webui parity (VideoPlayer.tsx): rely on
-    -- end > start to mean "marker present with duration"; earlier code
-    -- also required start > 0, which wrongly hid Skip Intro whenever
-    -- the intro began at position 0 (common on streaming-first shows).
-    local untimed_intro = state.ask_intro() and state.visible and state.intro_expired_key == key
-        and state.intro_dismissed_key ~= key and not state.intro_resolved_keys[key] and not state.intro_pending
-    if state.intro_mode ~= "never" and (not state.intro_prompt_resolved or untimed_intro) and state.intro_end > state.intro_start then
-        if pos >= state.intro_start and pos < state.intro_end then
-            state.skip_visible = true
-            state.skip_label = "Skip Intro"
-            state.skip_target = state.intro_end
-        end
-    end
-
-    if state.intro_undo_origin and state.intro_mode == "always" then
-        state.skip_visible = true
-        state.skip_label = "Watch Intro"
-        state.skip_target = state.intro_undo_origin
-    end
-
-    -- The current WebUI exposes recap markers independently from intros.
-    -- Reuse the native marker pill, giving an intro priority only in the
-    -- unlikely event that malformed marker ranges overlap.
-    if not state.skip_visible and state.recap_end > state.recap_start then
-        if pos >= state.recap_start and pos < state.recap_end then
-            state.skip_visible = true
-            state.skip_label = "Skip Recap"
-            state.skip_target = state.recap_end
-        end
-    end
-
-    -- Check credits range. If a next episode exists, that affordance wins;
-    -- otherwise Skip Credits is available only for plausible tail markers.
-    if not state.skip_visible and (not state.next_ep_available or state.next_up_hidden) and credits_marker_is_plausible() then
-        if pos >= state.credits_start and pos < state.credits_end then
-            state.skip_visible = true
-            state.skip_label = "Skip Credits"
-            state.skip_target = state.credits_end
-        end
-    end
-
-    -- Adjacent marker ranges can keep the pill visible while changing its
-    -- label and target, so visibility alone is not a sufficient render key.
-    if state.skip_visible ~= was_visible
-        or state.skip_label ~= previous_label
-        or state.skip_target ~= previous_target then
+function state.show_skip_offer(prompt, remaining)
+    local previous, was_timed = state.skip_offer, state.skip_timed
+    state.skip_offer = prompt
+    state.skip_visible = prompt ~= nil
+    state.skip_timed = prompt ~= nil and prompt.remaining > 0
+    state.skip_progress = state.skip_timed and (1 - remaining / SKIP_PROMPT_SECONDS) or nil
+    if prompt then state.skip_label, state.skip_target = prompt.label, prompt.target end
+    local r = state.skip_rect
+    if previous ~= prompt or was_timed ~= state.skip_timed
+        or (prompt and (not r or math.floor((r.w - 2) * (state.skip_progress or 0)) ~= state.skip_fill_pixels)) then
         render_skip_button()
     end
+end
+
+function state.pause_skip_offers(now)
+    local prompts = state.marker_prompts
+    for _, prompt in pairs(prompts.offers) do state.update_skip_clock(prompt, now, false, true) end
+    if prompts.undo then state.update_skip_clock(prompts.undo, now, false, true) end
+    state.show_skip_offer(nil)
+end
+
+function state.request_marker_skip(prompt, automatic)
+    local prompts = state.marker_prompts
+    local pending = prompts.pending
+    if pending and pending.prompt == prompt then return end
+    local at = mp.get_time()
+    prompts.pending = { prompt = prompt, automatic = automatic, at = at, origin = state.time_pos,
+        last_position = state.time_pos, last_at = at, seek_serial = prompts.seek_serial }
+    local intent = prompt.label == "Skip Intro" and "skip_intro" or prompt.kind == "recap" and "skip_recap" or nil
+    seek_and_resume(prompt.target, "absolute+keyframes", automatic, intent)
+end
+
+function state.settle_marker_skip(pos, now)
+    local prompts = state.marker_prompts
+    local pending = prompts.pending
+    if not pending then return end
+    local prompt = pending.prompt
+    local speed = mp.get_property_number("speed", 1)
+    -- A room can refuse the request, and playback can walk past the marker
+    -- on its own. Look for a seek or a discontinuity (e.g. a transport replan)
+    -- and for movement toward the requested landing.
+    local jumped = math.abs(pos - pending.last_position) > (now - pending.last_at) * speed + 0.25
+    local moved = (pos - pending.origin) * (prompt.target > pending.origin and 1 or -1)
+    if (jumped or prompts.seek_serial ~= pending.seek_serial) and moved > 0
+        and math.abs(pos - prompt.target) < math.min(3, math.abs(prompt.target - pending.origin) / 2) then
+        prompts.resolved[prompt.key] = true
+        if prompt == prompts.undo then
+            prompts.undo = nil
+        elseif pending.automatic and prompt.kind == "intro" then
+            prompts.undo = { kind = "intro", key = prompt.key, label = "Watch Intro",
+                target = prompt.first, remaining = SKIP_PROMPT_SECONDS }
+        end
+        prompts.pending = nil
+    elseif now - pending.at >= 5 or (prompt.first and jumped
+        and (pos < prompt.first or pos > prompt.target + 3)) then
+        prompts.pending = nil
+    else
+        pending.last_position, pending.last_at = pos, now
+    end
+end
+
+function state.marker_offer(kind, first, last, label)
+    local prompts = state.marker_prompts
+    local prompt = prompts.offers[kind]
+    if prompt and prompt.first == first and prompt.target == last then return prompt end
+    local key = table.concat({state.marker_content_id or "", state.marker_file_id or "", kind, first, last}, ":")
+    return { kind = kind, key = key, first = first, target = last, label = label, remaining = SKIP_PROMPT_SECONDS }
+end
+
+function state.visible_marker_offer(prompt, now, playing, covered)
+    if not prompt or state.marker_prompts.resolved[prompt.key] then return nil end
+    local remaining = state.update_skip_clock(prompt, now, playing, covered)
+    if not state.visible then prompt.dismissed = nil end
+    if covered then return nil end
+    if prompt.remaining > 0 then return prompt, remaining end
+    if state.visible and not prompt.dismissed then return prompt end
+end
+
+check_skip_markers = function()
+    local pos, now = state.time_pos, mp.get_time()
+    if pos < 0 then return end
+    local prompts = state.marker_prompts
+    state.settle_marker_skip(pos, now)
+
+    -- Project only the active structured ranges. Kinds absent from this
+    -- payload still use the host's singular watch-range fallback.
+    if type(state.marker_segments) == "table" then
+        for _, kind in ipairs({"intro", "recap", "credits", "preview"}) do
+            local first, last
+            for _, segment in ipairs(state.marker_segments) do
+                if segment.kind == kind then
+                    local a, b = tonumber(segment.start_seconds), tonumber(segment.end_seconds)
+                    first, last = 0, 0
+                    if a and b and pos >= a and pos < b then first, last = a, b; break end
+                end
+            end
+            if first then state[kind .. "_start"], state[kind .. "_end"] = first, last end
+        end
+    end
+
+    -- The compact Next Episode fallback owns this slot only outside credits.
+    check_next_episode_button()
+    if state.party_countdown or state.watch_party and state.watch_party.can_seek == false then
+        state.pause_skip_offers(now)
+        return
+    end
+
+    local intro, recap, credits
+    if state.intro_mode ~= "never" and pos >= state.intro_start and pos < state.intro_end then
+        intro = state.marker_offer("intro", state.intro_start, state.intro_end, "Skip Intro")
+    end
+    if pos >= state.recap_start and pos < state.recap_end then
+        recap = state.marker_offer("recap", state.recap_start, state.recap_end, "Skip Recap")
+    end
+    if credits_marker_is_plausible() and pos >= state.credits_start and pos < state.credits_end then
+        credits = state.marker_offer("credits", state.credits_start, state.credits_end, "Skip Credits")
+    end
+    prompts.offers.intro, prompts.offers.recap, prompts.offers.credits = intro, recap, credits
+
+    local blocked = state.osc_disabled or state.post_roll_active or state.playback_loading
+        or state.playback_failure_visible or state.next_ep_countdown_active
+    local covered = blocked or state.next_ep_visible
+    local playing = not mp.get_property_native("pause") and not mp.get_property_native("paused-for-cache")
+    local can_manage_timeline = state.watch_party == nil or
+        (state.watch_party.is_host == true and state.watch_party.party_upgrades ~= true)
+    if not blocked and can_manage_timeline and not prompts.pending then
+        local automatic
+        if not state.ask_intro() and intro and not prompts.attempted[intro.key] and not prompts.resolved[intro.key] then
+            automatic = intro
+        elseif not state.watch_party and state.auto_skip_recap and recap
+            and not prompts.attempted[recap.key] and not prompts.resolved[recap.key] then
+            automatic = recap
+        elseif state.auto_skip_credits and credits and not prompts.attempted[credits.key] and not prompts.resolved[credits.key] then
+            automatic = credits
+        end
+        if automatic then
+            prompts.attempted[automatic.key] = true
+            if automatic.kind == "credits" or not state.holds_asked_line(automatic.first, automatic.target) then
+                state.request_marker_skip(automatic, true)
+            end
+        end
+    end
+
+    local auto_pending = prompts.pending and prompts.pending.automatic and prompts.pending.prompt
+    local shown, remaining
+    if prompts.undo then
+        remaining = state.update_skip_clock(prompts.undo, now, playing, covered)
+        if prompts.undo.remaining == 0 then prompts.undo = nil end
+        if not covered then shown = prompts.undo end
+    end
+    local intro_offer, intro_remaining = state.visible_marker_offer(intro, now, playing, covered or shown or intro == auto_pending)
+    if not shown then shown, remaining = intro_offer, intro_remaining end
+    local recap_offer, recap_remaining = state.visible_marker_offer(recap, now, playing, covered or shown or recap == auto_pending)
+    local credits_offer, credits_remaining = state.visible_marker_offer(credits, now, playing, covered or shown or recap or credits == auto_pending)
+    if not shown then shown, remaining = recap_offer or credits_offer, recap_remaining or credits_remaining end
+    state.show_skip_offer(shown, remaining)
 end
 
 -- Decide whether the Next Episode button should be visible right now.
@@ -5793,11 +5804,6 @@ check_next_episode_button = function()
     -- final-five-percent fallback when no credits region is active.
     if near_end and not in_credits then
         state.next_ep_visible = true
-    end
-
-    if state.next_ep_visible and state.skip_visible then
-        state.skip_visible = false
-        render_skip_button()
     end
 
     if state.next_ep_visible ~= was_visible then
@@ -6814,6 +6820,17 @@ local function activate_transport_control(name, keyboard)
     return true
 end
 
+function state.activate_timed_skip()
+    if not state.skip_timed or state.osc_disabled or state.post_roll_active or state.live_tv.on
+        or state.live_tv.list_open() or state.party_countdown or state.playback_failure_visible
+        or state.native_menu_request or native_dialog_active() or current_keyboard_menu()
+        or state.compact_menu_visible or state.stats_visible or state.watch_party_end_confirm
+        or state.marker_edit or state.controller_focus_name or state.dragging_seek or state.dragging_volume
+        or state.pressed_control then return false end
+    state.request_marker_skip(state.skip_offer, false)
+    return true
+end
+
 local function activate_controller_focus()
     if state.live_tv.list_open() then return true end
     if native_menu_input("activate") then return true end
@@ -6839,6 +6856,7 @@ local function activate_controller_focus()
     end
     local buffering_action = (state.buffering_quality_actions or {})[state.buffering_quality_focus or 1]
     if buffering_action and buffering_quality_action(buffering_action.action) then return true end
+    if state.activate_timed_skip() then return true end
     if not state.controller_focus_name then
         move_controller_focus("next")
         return true
@@ -7031,18 +7049,10 @@ local function handle_mouse_down()
         return
     end
 
-    -- Skip intro/credits button
-    if point_on_skip_button(mx, my) then
+    -- Marker skip pill
+    if state.skip_offer and point_on_skip_button(mx, my) then
         consume_video_click()
-        if state.skip_label == "Skip Intro" then
-            state.intro_pending = { target = state.skip_target, origin = mp.get_property_number("time-pos", 0), requested = mp.get_time(), automatic = false }
-        elseif state.skip_label == "Watch Intro" then
-            state.intro_undo_origin = nil
-        end
-        local intent = state.skip_label == "Skip Intro" and "skip_intro" or state.skip_label == "Skip Recap" and "skip_recap" or nil
-        seek_and_resume(state.skip_target, "absolute+keyframes", false, intent)
-        state.skip_visible = false
-        render_skip_button()
+        state.request_marker_skip(state.skip_offer, false)
         return
     end
 
@@ -7626,6 +7636,9 @@ local function observe_properties()
         state.pressed_control = nil
         state.osc_disabled = (val == "false")
         if state.osc_disabled then
+            local now = mp.get_time()
+            state.settle_marker_skip(state.time_pos, now)
+            state.pause_skip_offers(now)
             if state.tick_timer then state.tick_timer:stop() end
             if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
             trickplay.remove()
@@ -7779,9 +7792,9 @@ local function observe_properties()
                     or old.end_seconds ~= segment.end_seconds then changed = true end
             end
             if changed or data.reset_auto_skip == true then
-                state.intro_pending = nil
-                state.intro_undo_origin = nil
-                state.intro_prompt_key = nil
+                local prompts = state.marker_prompts
+                prompts.offers, prompts.pending, prompts.undo = {}, nil, nil
+                state.show_skip_offer(nil)
             end
             if owner_changed then state.marker_details = {}; state.marker_details_generation = -1 end
             local reset_auto_skip = data.reset_auto_skip == true
@@ -7800,11 +7813,8 @@ local function observe_properties()
             state.preview_start = tonumber(data.preview_start) or 0
             state.preview_end = tonumber(data.preview_end) or 0
             if reset_auto_skip then
-                state.auto_skipped_segments = {}
-                state.intro_resolved_keys = {}
-                state.intro_auto_skipped = false
-                state.recap_auto_skipped = false
-                state.credits_auto_skipped = false
+                state.marker_prompts.resolved = {}
+                state.marker_prompts.attempted = {}
             end
         end
     end)
@@ -7880,19 +7890,14 @@ local function observe_properties()
     mp.register_script_message("osc-set-intro-mode", function(mode, play_generation, load_generation)
         if not owns_marker_preferences(play_generation, load_generation) then return end
         if mode ~= "always" and mode ~= "ask" and mode ~= "never" then mode = "ask" end
-        -- Settings arrive asynchronously after successor-episode markers.
-        -- An unchanged preference must preserve the current seek/undo key;
-        -- clearing only that key leaves a live action which kills this Lua VM
-        -- on completion/expiry (table index is nil), taking all OSC input too.
+        -- Settings can arrive during a seek or undo. Preserve a same-mode
+        -- refresh and retire the previous intro action and clock together.
         if state.intro_mode == mode then return end
         state.intro_mode = mode
-        state.intro_pending = nil
-        state.intro_undo_origin = nil
-        state.intro_prompt_key = nil
-        state.intro_expired_key = nil
-        state.intro_prompt_remaining = 5
-        state.intro_prompt_resolved = false
-        state.intro_was_inside = false
+        local prompts = state.marker_prompts
+        prompts.offers.intro, prompts.undo = nil, nil
+        if prompts.pending and prompts.pending.prompt.kind == "intro" then prompts.pending = nil end
+        if state.skip_offer and state.skip_offer.kind == "intro" then state.show_skip_offer(nil) end
         request_tick()
     end)
     mp.register_script_message("osc-set-auto-skip", function(intro, recap, credits, play_generation, load_generation)
@@ -7905,7 +7910,7 @@ local function observe_properties()
 
     -- Host tells us whether a next episode is queued. When "true", the
     -- Next Episode button becomes eligible to show in the last 5% of the
-    -- current episode OR inside the credits marker range.
+    -- current episode when playback is outside the credits marker range.
     mp.register_script_message("osc-set-next-episode", function(available)
         state.next_ep_available = (available == "true" or available == "1")
         if not state.next_ep_available and state.next_ep_visible then
@@ -7989,6 +7994,9 @@ local function observe_properties()
     mp.register_script_message("osc-set-post-roll", function(val)
         state.post_roll_active = (val == "true" or val == "1")
         if state.post_roll_active then
+            local now = mp.get_time()
+            state.settle_marker_skip(state.time_pos, now)
+            state.pause_skip_offers(now)
             state.next_ep_countdown_cancelled = true
             state.next_ep_countdown_active = false
             state.next_ep_countdown_actions = {}
@@ -8694,21 +8702,16 @@ local function setup_key_bindings()
         -- The list has the keys while it is open; one that comes here all the same closes it, not the player.
         if state.live_tv.list_open() then return mp.commandv("script-message", "silo-live-list", "close") end
         if not close_keyboard_surface() then
-            if state.skip_visible and (state.skip_label == "Skip Intro" or state.skip_label == "Watch Intro") then
-                -- Dismiss Ask just like timer expiry, without retiring the
-                -- marker or suppressing an Always seek that has not succeeded.
-                -- The untimed offer after expiry is dismissed the same way, so
-                -- Escape on a visible offer never falls through to leaving playback.
-                if state.ask_intro() then
-                    state.intro_prompt_remaining = 0
-                    state.intro_prompt_resolved = true
-                    state.intro_expired_key = state.intro_prompt_key
-                    -- Reoffer only after the controls hide, not on the next tick.
-                    state.intro_dismissed_key = state.intro_prompt_key
+            local prompt = state.skip_offer
+            if prompt then
+                if state.skip_timed then
+                    state.marker_prompts.resolved[prompt.key] = true
+                    if prompt == state.marker_prompts.undo then state.marker_prompts.undo = nil end
+                else
+                    -- Desktop keeps Escape from leaving playback while an untimed pill is visible.
+                    prompt.dismissed = true
                 end
-                state.intro_undo_origin = nil
-                state.skip_visible = false
-                render_skip_button()
+                state.show_skip_offer(nil)
                 return
             end
             if buffering_quality_action("keep") then return end
@@ -8729,7 +8732,9 @@ local function setup_key_bindings()
         if state.playback_failure_visible or state.native_menu_request or native_dialog_active() then return end
         mp.commandv("script-message", "silo-pause-toggle")
     end
-    mp.add_forced_key_binding("SPACE", "silo-play-pause-space", toggle_play_pause)
+    mp.add_forced_key_binding("SPACE", "silo-play-pause-space", function()
+        if not state.activate_timed_skip() then toggle_play_pause() end
+    end)
     mp.add_forced_key_binding("k", "silo-play-pause-k", toggle_play_pause)
     mp.add_forced_key_binding("K", "silo-play-pause-k-shift", toggle_play_pause)
 
@@ -11095,6 +11100,10 @@ local function init()
         else
             state.suspend_idle_osc()
         end
+    end)
+
+    mp.register_event("seek", function()
+        state.marker_prompts.seek_serial = state.marker_prompts.seek_serial + 1
     end)
 
     -- Show OSC briefly on file load

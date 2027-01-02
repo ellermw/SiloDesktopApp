@@ -422,7 +422,8 @@ internal static partial class OscHudStatesNativeFixture
                 mp.commandv('script-message', 'silo-hud-fixture', request, require('mp.utils').format_json({
                     x=r.x or 0,y=r.y or 0,w=r.w or 0,h=r.h or 0,alpha=state.current_alpha,
                     pressed=state.pressed_control or '',focus=state.controller_focus_name or '',target=state.target_alpha,
-                    skip=state.skip_visible,remaining=state.intro_prompt_remaining or -1,
+                    skip=state.skip_visible,timed=state.skip_timed == true,progress=state.skip_progress or 0,
+                    label=state.skip_visible and state.skip_label or '',nextAvailable=state.next_ep_available,
                     outputWidth=state.osd_width,outputHeight=state.osd_height}))
             end)
             mp.commandv('script-message', 'silo-hud-fixture-ready')
@@ -431,35 +432,62 @@ internal static partial class OscHudStatesNativeFixture
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
         if (introOnly)
         {
-            var clip = Path.Combine(Program.ResultDirectory, "intro.y4m"); GenerateClip(clip, 48, 900);
-            video.SynchronizePosition();
-            await LoadClip(clip);
-            player.SendScriptMessage("osc-set-intro-mode", "ask");
-            player.SendScriptMessage("osc-set-markers", "{\"content_id\":\"intro-fixture\",\"intro_start\":0,\"intro_end\":30}");
-            player.Play(); await Until(() => !player.IsPaused);
-            await Task.Delay(5800);
-            player.SendScriptMessage("osc-hide"); await Task.Delay(400);
-            var expired = await Query("intro");
-            await File.WriteAllTextAsync(Path.Combine(Program.ResultDirectory, "intro-expired.json"), JsonSerializer.Serialize(expired));
-            Require(expired.Remaining == 0 && !expired.Skip, "Ask prompt did not expire while controls were hidden.");
-            player.SendScriptMessage("osc-show"); await Task.Delay(350);
-            var offered = await Query("intro");
-            Require(offered.Skip && offered.Remaining == 0 && offered.W > 0 && offered.H > 0 && offered.Focus == expired.Focus,
-                "Revealing actual controls did not return an untimed offer without stealing focus.");
-            Require(offered.Y + offered.H < (await Query("seek_bar")).Y, "Untimed intro offer overlapped the native seek hit area.");
-            await Capture("intro-untimed-offer.png");
-            var pauses = intents.Count(value => value == "silo-pause-toggle");
-            Command(player, "keypress", "SPACE"); await Task.Delay(100);
-            Require(intents.Count(value => value == "silo-pause-toggle") == pauses + 1, "Untimed intro offer captured normal Space.");
-            player.SendScriptMessage("osc-hide"); await Task.Delay(350);
-            Require(!(await Query("intro")).Skip, "Untimed offer outlived hidden controls.");
-            player.SendScriptMessage("osc-show"); await Task.Delay(350);
-            Require((await Query("intro")).Remaining == 0, "Revealing controls renewed the countdown.");
-            player.SendScriptMessage("osc-set-markers", "{\"content_id\":\"replacement\",\"intro_start\":10,\"intro_end\":20}");
-            await Task.Delay(150);
-            Require(!(await Query("intro")).Skip, "Expired offer survived content/marker replacement.");
-            Program.Log("PASS: actual offscreen OSC timed expiry, untimed control reveal/hide, unchanged focus and Space, marker/content retirement.");
+            var clip = Path.Combine(Program.ResultDirectory, "intro.y4m");
+            GenerateClip(clip, 48, 900);
+            foreach (var width in new[] { 1440, 640 })
+            {
+                owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, width, width * 9 / 16));
+                video.SynchronizePosition();
+                await LoadClip(clip);
+                player.SendScriptMessage("osc-set-intro-mode", "ask");
+                player.SendScriptMessage("osc-set-markers", """{"content_id":"intro-fixture","intro_start":0,"intro_end":30,"reset_auto_skip":true}""");
+                var initial = await WaitForSkip(p => p is { Skip: true, Timed: true, Label: "Skip Intro" } && p.OutputWidth == width);
+                player.Play();
+                await WaitForSkip(p => p.Timed && p.Progress >= .8);
+                player.SendScriptMessage("osc-hide");
+                var expired = await WaitForSkip(p => !p.Skip && p.Alpha < .1);
+                player.SendScriptMessage("osc-show");
+                var offered = await WaitForSkip(p => p is { Skip: true, Timed: false, Label: "Skip Intro" } && p.Alpha >= .99);
+                Require(SameBounds(initial, offered), "The intro pill moved or resized when it became untimed.");
+                Require(offered.Focus == expired.Focus && offered.Y + offered.H < (await Query("seek_bar")).Y,
+                    "The untimed intro stole focus or overlapped the seek bar.");
+                await Capture($"{width}-intro-untimed-offer.png");
+                var pauses = intents.Count(value => value == "silo-pause-toggle");
+                Command(player, "keypress", "SPACE");
+                await Until(() => intents.Count(value => value == "silo-pause-toggle") == pauses + 1);
+                player.SendScriptMessage("osc-hide");
+                await WaitForSkip(p => !p.Skip && p.Alpha < .1);
+                player.SendScriptMessage("osc-show");
+                await WaitForSkip(p => p.Skip && !p.Timed);
+
+                player.SendScriptMessage("osc-set-markers", """{"content_id":"recap-fixture","recap_start":0,"recap_end":30}""");
+                var recap = await WaitForSkip(p => p is { Skip: true, Timed: true, Label: "Skip Recap" });
+                var filled = await WaitForSkip(p => p is { Skip: true, Timed: true, Label: "Skip Recap" } && p.Progress >= .25);
+                Require(SameBounds(recap, filled), "The recap fill moved or resized the pill.");
+                await Capture($"{width}-recap-timed.png");
+
+                player.SendScriptMessage("osc-set-next-episode", "true");
+                player.SendScriptMessage("osc-set-markers", """{"content_id":"credits-fixture","credits_start":5,"credits_end":30}""");
+                await WaitForSkip(p => p is { Skip: true, Timed: true, Label: "Skip Credits", NextAvailable: true } && p.Progress >= .12);
+                await Capture($"{width}-credits-next-episode-timed.png");
+                Program.Log($"PASS: {width}px timed recap fill, timed credits with a next episode, and untimed intro with controls shown and stable bounds.");
+            }
             return;
+
+            async Task<Probe> WaitForSkip(Func<Probe, bool> predicate)
+            {
+                var deadline = Stopwatch.StartNew();
+                Probe current;
+                do
+                {
+                    current = await Query("intro");
+                    if (predicate(current)) return current;
+                    await Task.Delay(30);
+                } while (deadline.Elapsed < TimeSpan.FromSeconds(13));
+                throw new InvalidOperationException($"The skip pill did not reach the expected state. Last probe {current}.");
+            }
+
+            static bool SameBounds(Probe a, Probe b) => a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H;
         }
         var observations = new List<object>();
         foreach (var size in new[] { (960, 540), (1920, 1080) })
@@ -637,7 +665,7 @@ internal static partial class OscHudStatesNativeFixture
     }
 
     private sealed record Frame(int Width, int Height, byte[] Pixels);
-    private sealed record Probe(double X, double Y, double W, double H, double Alpha, string Pressed, int OutputWidth, int OutputHeight, string Focus, double Target, bool Skip, double Remaining);
+    private sealed record Probe(double X, double Y, double W, double H, double Alpha, string Pressed, int OutputWidth, int OutputHeight, string Focus, double Target, bool Skip, bool Timed, double Progress, string Label, bool NextAvailable);
     private static void Set(object target, string name, object? value) => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(target, value);
     private sealed class FixtureWire : HttpMessageHandler
     {
