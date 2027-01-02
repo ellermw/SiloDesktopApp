@@ -25,8 +25,7 @@ public sealed partial class FeatureTourDialog
     // so Escape can return to the step without completing or skipping the tour.
     private FrameworkElement BuildSubtitleStep(OnboardingSettingSpec spec, ApiRequestContext owner)
     {
-        _subtitleStep = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var token = _subtitleStep.Token;
+        _subtitleStep = new CancellationTokenSource();
         var auth = App.Services.GetRequiredService<AuthService>();
         var identity = _settingsApi.CaptureSettingsIdentityContext();
         var panel = new StackPanel { Spacing = 8 };
@@ -84,11 +83,14 @@ public sealed partial class FeatureTourDialog
         async Task ReadAsync()
         {
             // Read the stored profile, not a device override or a stale sign-in snapshot.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(step.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var context = _settingsApi.CaptureContext();
             async Task<string?> Read(string key)
             {
                 try
                 {
-                    var row = await _settingsApi.GetContractStoredSettingAsync(owner, key, "profile", ct: token);
+                    var row = await _settingsApi.GetContractStoredSettingAsync(context, key, "profile", ct: timeout.Token);
                     return row.Value.ValueKind == System.Text.Json.JsonValueKind.String ? row.Value.GetString() : null;
                 }
                 catch (ApiException e) when (e.StatusCode == 404) { return null; }
@@ -125,8 +127,19 @@ public sealed partial class FeatureTourDialog
                 _settingsApi.NotifyLocalizedSettingChanged("playback.subtitle_mode");
                 _cancelLanguage?.Invoke();
             }
-            catch (Exception)
+            catch (Exception error)
             {
+                if (Current() && !SettingSaveReconciler.IsDefinitiveRejection(error))
+                {
+                    known = false;
+                    language = null;
+                    await ReadAsync();
+                    if (known && selected == mode && (chosen == null || chosen == language))
+                    {
+                        _cancelLanguage?.Invoke();
+                        return;
+                    }
+                }
                 problem.Text = AppStrings.Get("web.settings.subtitleAppearance.subtitleSettingSaveFailed");
                 problem.Visibility = Visibility.Visible;
             }
@@ -172,8 +185,9 @@ public sealed partial class FeatureTourDialog
                 else { problem.Text = AppStrings.Get("web.settings.languageSelect.invalid"); problem.Visibility = Visibility.Visible; }
             }
             use.Click += async (_, _) => await UseCodeAsync();
-            code.KeyDown += async (_, args) =>
+            picker.KeyDown += async (_, args) =>
             {
+                if (code.Visibility != Visibility.Visible) return;
                 if (args.Key == Windows.System.VirtualKey.Enter)
                 {
                     args.Handled = true;
@@ -194,9 +208,15 @@ public sealed partial class FeatureTourDialog
                 _cancelLanguage = null;
                 problem.Visibility = Visibility.Collapsed;
                 Sync();
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (Current() && _cancelLanguage == null)
+                        options.Children.OfType<RadioButton>().FirstOrDefault(radio => Equals(radio.Tag, "always"))?.Focus(FocusState.Programmatic);
+                });
             };
+            var first = (Button)languages.Children[0];
+            first.Loaded += (_, _) => first.Focus(FocusState.Programmatic);
             Sync();
-            ((Button)languages.Children[0]).Focus(FocusState.Programmatic);
         }
     }
 }
