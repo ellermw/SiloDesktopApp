@@ -88,6 +88,8 @@ public sealed partial class MainWindow : Window
         RootGrid.SizeChanged += (_, _) => { ReflowProfileFlyout(); ReportArtworkViewport(); };
         RootGrid.Loaded += (_, _) => ReportArtworkViewport();
         ContentFrame.Loaded += (_, _) => SuppressShellSlide();
+        foreach (var item in new[] { RecommendationsNavItem, RequestsNavItem, CalendarNavItem, LiveNavItem, NotificationsNavItem })
+            item.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateDiscoverHeader());
         foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>())
         {
             var icon = (item.Tag as string) switch
@@ -2764,6 +2766,16 @@ public sealed partial class MainWindow : Window
         UpdateIssuesNavItem();
     }
 
+    /// <summary>
+    /// AppSidebar.tsx <c>showDiscoverNav</c>: a custom menu drops For You and Calendar, which can leave the Discover
+    /// heading with no row under it.
+    /// </summary>
+    private void UpdateDiscoverHeader() =>
+        ShellDiscoverHeader.Visibility = new[] { RecommendationsNavItem, RequestsNavItem, CalendarNavItem, LiveNavItem,
+                NotificationsNavItem, _liveChannelNavItem }.Any(item => item?.Visibility == Visibility.Visible)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
     private void UpdateIssuesNavItem() =>
         IssuesNavItem.Visibility = _issueStatus?.CanReport == true ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2998,36 +3010,62 @@ public sealed partial class MainWindow : Window
             SynchronizeSelectedNavigationItem(_lastShellPageType, _lastShellParameter);
     }
 
-    private void SynchronizeSelectedNavigationItem(Type pageType, object? parameter)
+    private void SynchronizeSelectedNavigationItem(Type pageType, object? parameter) =>
+        NavView.SelectedItem = NavigationItemFor(pageType, parameter);
+
+    /// <summary>
+    /// The row that stands for a page, following AppSidebar.tsx's active state. The WebUI marks every row that names the
+    /// page; NavigationView marks one, so a row already selected stays and a click keeps its highlight where it was made.
+    /// </summary>
+    private NavigationViewItem? NavigationItemFor(Type pageType, object? parameter)
     {
-        NavigationViewItem? selected = pageType switch
+        // The WebUI's sub-routes (/recommendations/section, /requests/browse, /rooms/:id, /collections/:id/edit,
+        // /issues/:id) keep their section's row.
+        var tag = pageType switch
         {
-            var type when type == typeof(HomePage) => FindNavigationItemByStringTag("Home"),
-            var type when type == typeof(SearchPage) => FindNavigationItemByStringTag("Search"),
-            var type when type == typeof(RecommendationsPage) => FindNavigationItemByStringTag("Recommendations"),
-            var type when type == typeof(RequestsPage) => FindNavigationItemByStringTag("Requests"),
-            var type when type == typeof(CalendarPage) => FindNavigationItemByStringTag("Calendar"),
-            var type when type == typeof(LivePage) => FindNavigationItemByStringTag("Live"),
-            var type when type == typeof(NotificationsPage) => FindNavigationItemByStringTag("Notifications"),
-            var type when type == typeof(WatchTogetherJoinPage) => FindNavigationItemByStringTag("WatchParty"),
-            var type when type == typeof(CollectionsPage) => FindNavigationItemByStringTag("Collections"),
-            var type when type == typeof(DownloadsPage) => FindNavigationItemByStringTag("Downloads"),
-            var type when type == typeof(IssuesPage) => FindNavigationItemByStringTag("Issues"),
-            var type when type == typeof(IssueDetailPage) => FindNavigationItemByStringTag("Issues"),
-            var type when type == typeof(LibraryPage) => FindLibraryNavigationItem(parameter),
-            var type when type == typeof(CollectionBrowsePage) => FindCollectionNavigationItem(parameter),
-            var type when type == typeof(PluginRoutePage) => FindPluginNavigationItem(parameter),
-            var type when type == typeof(CatalogPage) => FindCatalogNavigationItem(parameter),
+            var type when type == typeof(HomePage) => "Home",
+            var type when type == typeof(SearchPage) => "Search",
+            var type when type == typeof(RecommendationsPage) || type == typeof(RecommendationSectionPage) => "Recommendations",
+            var type when type == typeof(RequestsPage) || type == typeof(RequestBrowsePage) => "Requests",
+            var type when type == typeof(CalendarPage) => "Calendar",
+            var type when type == typeof(LivePage) => "Live",
+            var type when type == typeof(NotificationsPage) => "Notifications",
+            var type when type == typeof(WatchTogetherJoinPage) || type == typeof(WatchTogetherRoomPage) => "WatchParty",
+            var type when type == typeof(CollectionsPage) || type == typeof(CollectionEditorPage) => "Collections",
+            var type when type == typeof(DownloadsPage) => "Downloads",
+            var type when type == typeof(IssuesPage) || type == typeof(IssueDetailPage) => "Issues",
             _ => null,
         };
+        if (tag != null)
+        {
+            // A custom menu replaces these fixed rows with its own shortcut.
+            var destination = tag switch { "Home" => "home", "Recommendations" => "for_you", "Calendar" => "calendar", _ => null };
+            var shortcut = destination == null ? null
+                : FindShortcutNavigationItem(item => item.Type == "builtin" && item.Destination == destination);
+            return shortcut ?? FindNavigationItemByStringTag(tag);
+        }
 
-        NavView.SelectedItem = selected;
+        if (pageType == typeof(LibraryPage)) return FindLibraryNavigationItem(parameter);
+        if (pageType == typeof(CollectionBrowsePage)) return FindCollectionNavigationItem(parameter);
+        if (pageType == typeof(CatalogPage)) return FindCatalogNavigationItem(parameter);
+        if (pageType == typeof(PluginRoutePage)) return FindPluginNavigationItem(parameter);
+        return null;
     }
 
     private NavigationViewItem? FindNavigationItemByStringTag(string tag) =>
         FindNavigationItem(item =>
             item.Tag is string itemTag &&
             string.Equals(itemTag, tag, StringComparison.Ordinal));
+
+    private NavigationViewItem? FindShortcutNavigationItem(Func<PrimaryMenuItem, bool> predicate) =>
+        FindNavigationItem(item => item.Tag is PrimaryMenuNavTag shortcut && predicate(shortcut.Item));
+
+    private NavigationViewItem? FindLibraryRow(int libraryId) =>
+        FindNavigationItem(item => item.Tag is Library candidate && candidate.Id == libraryId);
+
+    /// <summary>Of two rows for one destination, the selected one; otherwise the first that exists.</summary>
+    private NavigationViewItem? PreferSelectedNavigationItem(NavigationViewItem? first, NavigationViewItem? second) =>
+        second != null && ReferenceEquals(NavView.SelectedItem, second) ? second : first ?? second;
 
     private NavigationViewItem? FindLibraryNavigationItem(object? parameter)
     {
@@ -3037,9 +3075,14 @@ public sealed partial class MainWindow : Window
             LibraryPage.NavigationArgs args => args.Library,
             _ => null,
         };
-        return library == null
-            ? null
-            : FindNavigationItem(item => item.Tag is Library candidate && candidate.Id == library.Id);
+        if (library == null) return null;
+
+        var row = FindLibraryRow(library.Id);
+        var shortcut = FindShortcutNavigationItem(item => item.Type == "library" && item.LibraryId == library.Id);
+        // A closed Libraries section hides the row; the shortcut is the one in sight.
+        return row is { Visibility: Visibility.Visible }
+            ? PreferSelectedNavigationItem(row, shortcut)
+            : shortcut ?? row;
     }
 
     private NavigationViewItem? FindCatalogNavigationItem(object? parameter)
@@ -3064,26 +3107,31 @@ public sealed partial class MainWindow : Window
             return null;
         }
 
-        return FindNavigationItem(item =>
+        var pinned = FindNavigationItem(item =>
             item.Tag is SidebarPinNavTag pin &&
             pin.LibraryId == libraryId &&
             string.Equals(pin.PinType, "section", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(pin.PinId, navigation.SectionId, StringComparison.Ordinal));
+        var shortcut = FindShortcutNavigationItem(item => item.Type == "section" && item.LibraryId == libraryId &&
+            string.Equals(item.SectionId, navigation.SectionId, StringComparison.Ordinal));
+        // A library's row stays marked while one of its sections is open (AppSidebar.tsx activeLibraryId).
+        return PreferSelectedNavigationItem(pinned, shortcut) ?? FindLibraryRow(libraryId);
     }
 
     private NavigationViewItem? FindCollectionNavigationItem(object? parameter)
     {
-        if (parameter is not CollectionBrowsePage.NavArgs navigation ||
-            navigation.LibraryId is not int libraryId)
-        {
+        if (parameter is not CollectionBrowsePage.NavArgs navigation)
             return null;
-        }
 
-        return FindNavigationItem(item =>
+        var pinned = navigation.LibraryId is not int pinLibraryId ? null : FindNavigationItem(item =>
             item.Tag is SidebarPinNavTag pin &&
-            pin.LibraryId == libraryId &&
+            pin.LibraryId == pinLibraryId &&
             string.Equals(pin.PinType, "collection", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(pin.PinId, navigation.CollectionId, StringComparison.Ordinal));
+        var shortcut = FindShortcutNavigationItem(item => item.Type == "collection" && item.LibraryId == navigation.LibraryId &&
+            string.Equals(item.CollectionId, navigation.CollectionId, StringComparison.Ordinal));
+        return PreferSelectedNavigationItem(pinned, shortcut) ??
+            (navigation.LibraryId is int libraryId ? FindLibraryRow(libraryId) : null);
     }
 
     private NavigationViewItem? FindPluginNavigationItem(object? parameter)
@@ -3124,7 +3172,6 @@ public sealed partial class MainWindow : Window
         CancellationToken cancellationToken)
     {
         if (!IsCurrentShellHydration(shellKey, cancellationToken)) return Task.CompletedTask;
-        ResetProfileSwitchPresentation();
         var profileId = _authService.SelectedProfileId;
         if (!string.IsNullOrEmpty(profileId))
             return LoadProfileNameAsync(profileId, shellKey, cancellationToken);
@@ -3145,17 +3192,18 @@ public sealed partial class MainWindow : Window
         CancellationToken cancellationToken)
     {
         if (!IsCurrentShellHydration(shellKey, cancellationToken)) return;
-        ResetProfileSwitchPresentation();
+        var revision = ++_profilePresentationRevision;
         try
         {
-            var revision = ++_profilePresentationRevision;
             var authApi = App.Services.GetRequiredService<Core.Api.AuthApi>();
             var response = await authApi.GetProfilesAsync(cancellationToken);
             if (revision != _profilePresentationRevision) return;
             if (!IsCurrentShellHydration(shellKey, cancellationToken))
                 return;
             var profile = response.Profiles.FirstOrDefault(p => p.Id == profileId);
-            if (profile != null)
+            // A household that does not answer for this profile keeps Switch Profile, as one that cannot be read does.
+            if (profile == null) ResetProfileSwitchPresentation();
+            else
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -3181,7 +3229,9 @@ public sealed partial class MainWindow : Window
         }
         catch
         {
-            // Non-critical, leave default text
+            // Non-critical, leave default text. AppSidebar.tsx offers Switch Profile while the household cannot be read.
+            if (revision == _profilePresentationRevision && IsCurrentShellHydration(shellKey, cancellationToken))
+                ResetProfileSwitchPresentation();
         }
     }
 
@@ -3193,6 +3243,8 @@ public sealed partial class MainWindow : Window
         Interlocked.Increment(ref _profileAvatarGeneration);
         ClearProfileAvatar();
         SetProfileLabels(profile);
+        // Another owner starts with Switch Profile offered until its household is read.
+        ResetProfileSwitchPresentation();
     }
 
     private void SetProfileLabels(Core.Models.Auth.Profile? profile)
@@ -3781,7 +3833,7 @@ public sealed partial class MainWindow : Window
                 ShowPlaybackError("Page failed to open", "Silo could not open Home. The current page is still available.");
                 return;
             }
-            NavView.SelectedItem = HomeNavItem;
+            SynchronizeSelectedNavigationItem(typeof(HomePage), null);
         }
         finally { CompleteAdminNavigation(); }
     }
@@ -3803,7 +3855,7 @@ public sealed partial class MainWindow : Window
                 throw new InvalidOperationException($"The navigation frame rejected {pageType.Name}.");
 
             if (pageType == typeof(HomePage))
-                NavView.SelectedItem = HomeNavItem;
+                SynchronizeSelectedNavigationItem(typeof(HomePage), null);
 
             // Reveal and hydrate the shell only after the destination page is
             // alive. Supplemental shell failures are isolated and logged by
@@ -4203,7 +4255,15 @@ public sealed partial class MainWindow : Window
         foreach (var group in orderedGroups)
         {
             if (grouped)
-                NavView.MenuItems.Insert(insertIndex++, new NavigationViewItemHeader { Content = group.Key.ToUpperInvariant() });
+            {
+                var header = new NavigationViewItemHeader { Content = group.Key.ToUpperInvariant() };
+                if (group.Key.Equals("Other", StringComparison.OrdinalIgnoreCase))
+                {
+                    Localized.SetUppercase(header, true);
+                    Localized.SetContent(header, "web.shell.sidebar.otherApps");
+                }
+                NavView.MenuItems.Insert(insertIndex++, header);
+            }
             foreach (var link in group)
             {
                 NavView.MenuItems.Insert(insertIndex++, new NavigationViewItem

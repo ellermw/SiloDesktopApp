@@ -280,9 +280,64 @@ internal static class SidebarPublicationNativeFixture
         Check(PluginReadCount == beforeStartup + 1 && apps.Length == 1 && Equals(apps[0].Content, "Fixture App"),
             "replacement hydration reads and publishes the current plugin link exactly once");
         await CheckPluginReadOrderAsync(window, nav);
+        await CheckSelectedRowAsync(window, provider, nav);
         window.HideMainNavigation();
         if (Failures.Count > 0) throw new InvalidOperationException("Sidebar publication failures: " + string.Join("; ", Failures));
     }
+    // AppSidebar.tsx active state: custom shortcuts, sub-pages and a library's own sections keep a row highlighted.
+    private static async Task CheckSelectedRowAsync(MainWindow window, IServiceProvider provider, NavigationView nav)
+    {
+        var sync = typeof(MainWindow).GetMethod("SynchronizeSelectedNavigationItem", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var root = (FrameworkElement)window.Content;
+        var custom = provider.GetRequiredService<UICustomizationService>();
+        await Until(() => LibraryNodes(nav).Any(n => ((Library)n.Tag).Id == 1));
+        await custom.EnsureLoadedAsync();
+        Check(provider.GetRequiredService<NavigationService>().Frame!.Content is HomePage, "fixture is on Home before its menu is customized");
+        nav.SelectedItem = (NavigationViewItem)root.FindName("HomeNavItem");
+        await custom.SavePrimaryMenuAsync([
+            PrimaryMenuItem.Builtin("home"), PrimaryMenuItem.Builtin("for_you"),
+            new() { Type = "library", LibraryId = 1, Label = "Library shortcut" },
+            new() { Type = "section", LibraryId = 1, SectionId = "menu-section", Label = "Section shortcut" },
+            new() { Type = "collection", LibraryId = 1, CollectionId = "menu-collection", Label = "Collection shortcut" },
+        ]);
+        await Drain();
+        var shortcuts = PrimaryNodes(nav);
+        var row = LibraryNodes(nav).Single(n => ((Library)n.Tag).Id == 1);
+        Check(shortcuts.Length == 5 && ReferenceEquals(nav.SelectedItem, shortcuts[0]),
+            "a custom menu published over an open Home page moves the highlight to its Home shortcut");
+        bool Marks(Type page, object? parameter, NavigationViewItem? expected, NavigationViewItem? selected = null)
+        {
+            nav.SelectedItem = selected;
+            sync.Invoke(window, [page, parameter]);
+            return ReferenceEquals(nav.SelectedItem, expected);
+        }
+        NavigationViewItem Fixed(string tag) => Nodes(nav).Single(n => Equals(n.Tag, tag));
+        CatalogNavigation Section(string id) => new(Source: "section", Scope: "library", SectionId: id, LibraryId: 1);
+        CollectionBrowsePage.NavArgs Collection(string id, int? owner) => new() { CollectionId = id, LibraryId = owner, IsUserCollection = owner == null };
+        Check(Marks(typeof(HomePage), null, shortcuts[0]), "Home marks the custom Home shortcut");
+        Check(Marks(typeof(RecommendationSectionPage), null, shortcuts[1]), "a For You section keeps For You marked");
+        Check(Marks(typeof(LibraryPage), row.Tag, row), "a library page marks its library row");
+        Check(Marks(typeof(LibraryPage), row.Tag, shortcuts[2], shortcuts[2]), "a clicked library shortcut keeps its highlight");
+        Check(Marks(typeof(CatalogPage), Section("menu-section"), shortcuts[3]), "a section shortcut is marked on its section");
+        Check(Marks(typeof(CatalogPage), Section("another-section"), row), "a library section without a row of its own marks the library");
+        Check(Marks(typeof(CollectionBrowsePage), Collection("menu-collection", 1), shortcuts[4]), "a collection shortcut is marked on its collection");
+        Check(Marks(typeof(CollectionBrowsePage), Collection("another-collection", 1), row), "a library collection marks the library");
+        Check(Marks(typeof(CollectionBrowsePage), Collection("menu-collection", null), null), "a personal collection marks no library or shortcut");
+        Check(Marks(typeof(RequestBrowsePage), null, Fixed("Requests")), "request browsing keeps Requests marked");
+        Check(Marks(typeof(WatchTogetherRoomPage), null, Fixed("WatchParty")), "a room keeps Watch Party marked");
+        Check(Marks(typeof(CollectionEditorPage), null, Fixed("Collections")), "the collection editor keeps Collections marked");
+
+        var heading = (NavigationViewItemHeader)root.FindName("ShellDiscoverHeader");
+        var discover = new[] { "RecommendationsNavItem", "RequestsNavItem", "CalendarNavItem", "LiveNavItem", "NotificationsNavItem" }
+            .Select(name => (NavigationViewItem)root.FindName(name)).ToArray();
+        var before = discover.Select(item => item.Visibility).ToArray();
+        foreach (var item in discover) item.Visibility = Visibility.Collapsed;
+        Check(heading.Visibility == Visibility.Collapsed, "Discover has no heading when no row is under it");
+        discover[^1].Visibility = Visibility.Visible;
+        Check(heading.Visibility == Visibility.Visible, "Discover returns with its first row");
+        for (var index = 0; index < discover.Length; index++) discover[index].Visibility = before[index];
+    }
+
     private static async Task CheckAccessBeforeReconnectAsync(MainWindow window, NavigationView nav, SiloApiClient api)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
