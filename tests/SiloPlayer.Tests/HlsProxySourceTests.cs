@@ -9,14 +9,14 @@ public sealed class HlsProxySourceTests
             "src", "SiloPlayer", "Services", "HlsProxy.cs"));
 
         Assert.Contains("UpstreamIdleTimeout = TimeSpan.FromSeconds(20)", source);
-        Assert.Contains("CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample)", source);
+        Assert.Contains("CopyWithIdleTimeoutAsync(remoteStream, stream, ct, sample, chunked)", source);
         Assert.Contains("ReadPlaylistWithIdleTimeoutAsync(response.Content, ct)", source);
         Assert.Contains("idleCts.CancelAfter(UpstreamIdleTimeout)", source);
         Assert.Contains("catch (OperationCanceledException) when (!ct.IsCancellationRequested)", source);
         Assert.Contains("No HLS media data arrived", source);
         Assert.DoesNotContain("remoteStream.CopyToAsync(stream, ct)", source);
 
-        var copy = source[source.IndexOf("private static async Task CopyWithIdleTimeoutAsync", StringComparison.Ordinal)..
+        var copy = source[source.IndexOf("private static async Task<long> CopyWithIdleTimeoutAsync", StringComparison.Ordinal)..
             source.IndexOf("private static async Task<string> ReadPlaylistWithIdleTimeoutAsync", StringComparison.Ordinal)];
         Assert.InRange(copy.IndexOf("CreateLinkedTokenSource(ct)", StringComparison.Ordinal),
             0, copy.IndexOf("while (true)", StringComparison.Ordinal) - 1);

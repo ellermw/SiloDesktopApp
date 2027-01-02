@@ -16,7 +16,7 @@ internal static partial class ActualTransportReloadNativeFixture
         foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-timeout", "copy-audiobook",
             "copy-load-handoff", "copy-refused-handoff", "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
             "copy-backoff", "copy-backoff-handoff", "copy-backoff-sidecar", "copy-ambiguous-backoff", "copy-video",
-            "copy-invalidation", "copy-invalidation-noop", "copy-audio-lost", "copy-audio-rate" })
+            "copy-invalidation", "copy-invalidation-noop", "copy-audio-lost", "copy-audio-rate", "copy-short-transcode-refusal" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -40,7 +40,8 @@ internal static partial class ActualTransportReloadNativeFixture
     private static string CopyDecision(string origin, string scenario, int attempt, double position)
     {
         var video = scenario == "copy-video";
-        var start = scenario is "copy-short" or "copy-entire" || (scenario == "copy-load-handoff" && attempt == 0) ? 0d : 60d;
+        var shortTranscode = scenario == "copy-short-transcode-refusal";
+        var start = shortTranscode || scenario is "copy-short" or "copy-entire" || (scenario == "copy-load-handoff" && attempt == 0) ? 0d : 60d;
         if (scenario == "copy-audiobook" && attempt > 0) start = position;
         if (scenario == "copy-invalidation" && attempt > 0) start = 50;
         var replacement = scenario == "copy-load-handoff" && attempt == 1;
@@ -51,15 +52,15 @@ internal static partial class ActualTransportReloadNativeFixture
             playback_plan = new
             {
                 plan_id = "copy-plan-" + attempt, plan_attempt_key = "synthetic-copy-" + attempt, session_id = "copy-session",
-                effective_media_file_id = 42, delivery = "server_remux_hls",
-                stream = new { protocol = "hls", url = origin + (video ? "/video.m3u8" : replacement ? "/replacement.m3u8" : "/copy.m3u8") },
+                effective_media_file_id = 42, delivery = shortTranscode ? "server_transcode_hls" : "server_remux_hls",
+                stream = new { protocol = "hls", url = origin + (shortTranscode ? "/short.m3u8" : video ? "/video.m3u8" : replacement ? "/replacement.m3u8" : "/copy.m3u8") },
                 timeline = new
                 {
                     stream_origin_seconds = start, source_start_seconds = start, player_start_seconds = 0,
-                    timeline_offset_seconds = start, can_seek_anywhere = entire,
-                    seek_window_start_seconds = entire ? (double?)null : start,
-                    seek_window_end_seconds = scenario is "copy-growing" or "copy-entire" ? (double?)null : start + (video ? 50 : PlaylistSeconds),
-                    seek_restoration = entire ? "player_position" : "source_position",
+                    timeline_offset_seconds = start, can_seek_anywhere = entire || shortTranscode,
+                    seek_window_start_seconds = entire || shortTranscode ? (double?)null : start,
+                    seek_window_end_seconds = shortTranscode || scenario is "copy-growing" or "copy-entire" ? (double?)null : start + (video ? 50 : PlaylistSeconds),
+                    seek_restoration = entire || shortTranscode ? "player_position" : "source_position",
                 },
                 source = new { duration_seconds = entire ? PlaylistSeconds : 120 },
                 selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } },
@@ -123,7 +124,12 @@ internal static partial class ActualTransportReloadNativeFixture
         var path = context.Request.Url!.AbsolutePath;
         var playlist = path.EndsWith(".m3u8", StringComparison.Ordinal);
         var video = path.EndsWith(".ts", StringComparison.Ordinal);
-        var bytes = path == "/video.m3u8" ? Encoding.ASCII.GetBytes(
+        if (path == "/end.aac") context.Response.Headers["X-Silo-Last-Segment"] = "3";
+        var bytes = path == "/end.aac" ? Array.Empty<byte>()
+            : path == "/short.m3u8" ? Encoding.ASCII.GetBytes(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n" +
+            string.Concat(Enumerable.Range(0, 4).Select(i => $"#EXTINF:0.512,\n{i}.aac\n")) + "#EXTINF:0.512,\nend.aac\n#EXT-X-ENDLIST\n")
+            : path == "/video.m3u8" ? Encoding.ASCII.GetBytes(
             "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n" +
             string.Concat(Enumerable.Range(0, 5).Select(i => $"#EXTINF:10.0,\n{i}.ts\n")) + "#EXT-X-ENDLIST\n")
             : video ? VideoSegment(int.Parse(Path.GetFileNameWithoutExtension(path), System.Globalization.CultureInfo.InvariantCulture))
@@ -150,7 +156,7 @@ internal static partial class ActualTransportReloadNativeFixture
         var local = (string)prepared.GetType().GetProperty("LocalUrl")!.GetValue(prepared)!;
         Require(new Uri(local).IsLoopback, "The copy did not use the local HLS proxy.");
         var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook"
-            or "copy-invalidation" or "copy-invalidation-noop" or "copy-audio-lost" or "copy-audio-rate";
+            or "copy-invalidation" or "copy-invalidation-noop" or "copy-audio-lost" or "copy-audio-rate" or "copy-short-transcode-refusal";
         if (owned) Call(service, "WireMpvEvents");
         var loaded = Signal();
         mpv.FileLoaded += () => loaded.TrySetResult();
@@ -165,6 +171,29 @@ internal static partial class ActualTransportReloadNativeFixture
         if (owned) await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null,
             "The owned copy did not finish initialization.");
         mpv.Pause();
+        if (scenario == "copy-short-transcode-refusal")
+        {
+            mpv.SetProperty("loop-file", "no");
+            mpv.SetProperty("keep-open", "yes");
+            var ended = Signal();
+            service.PlaybackEnded += () => ended.TrySetResult();
+            var change = service.SwitchAudioTrackAsync(1);
+            try
+            {
+                await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                mpv.Play();
+                await Until(() => mpv.GetPropertyFlag("eof-reached") && Get(service, "_suppressedEpisodeEnd") != null,
+                    "The outgoing movie did not reach EOF during its audio replan.");
+                Require(!ended.Task.IsCompleted && (bool)Call(service, "HasConfirmedHlsMediaEnd", mpv.Position)!,
+                    "The confirmed short end was not held by the switch.");
+            }
+            finally { wire.ReleaseFirst.TrySetResult(); }
+            await change.WaitAsync(TimeSpan.FromSeconds(6));
+            await ended.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            await Until(() => service.State == PlayerState.Idle, "The refused switch stranded the movie at EOF.");
+            Require(wire.Positions.Count == 1, "A confirmed movie end started recovery.");
+            return;
+        }
         await Until(() => mpv.IsPaused && mpv.Duration > 30, "The complete fixture playlist was not loaded.");
         if (scenario is "copy-invalidation" or "copy-invalidation-noop")
         {

@@ -581,7 +581,7 @@ internal static partial class ActualTransportReloadNativeFixture
                     throw new TaskCanceledException("Replan delivery timed out.", new TimeoutException());
                 if (attempt == 1 && scenario is ("copy-ambiguous" or "copy-ambiguous-rate" or "copy-ambiguous-backoff"))
                     throw new HttpRequestException("Lost replan response.");
-                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate" or "copy-audio-rate" or "copy-audio-lost"))
+                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate" or "copy-audio-rate" or "copy-audio-lost" or "copy-short-transcode-refusal"))
                     return new(HttpStatusCode.TooManyRequests)
                     {
                         Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
@@ -665,7 +665,7 @@ internal static partial class ActualTransportReloadNativeFixture
                     context.Response.Close();
                     return;
                 }
-                if (context.Request.Url.AbsolutePath is "/copy.m3u8" or "/video.m3u8" ||
+                if (context.Request.Url.AbsolutePath is "/copy.m3u8" or "/video.m3u8" or "/short.m3u8" ||
                     context.Request.Url.AbsolutePath.EndsWith(".aac", StringComparison.Ordinal) ||
                     context.Request.Url.AbsolutePath.EndsWith(".ts", StringComparison.Ordinal))
                 {
