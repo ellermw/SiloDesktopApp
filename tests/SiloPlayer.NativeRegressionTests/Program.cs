@@ -2007,6 +2007,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await UiStallNativeFixture.VerifyPhysicalPointerBackAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "person-missing-titles")
+            {
+                await PersonMissingTitlesNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed.");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "kept-detail-pages")
             {
                 await KeptDetailPagesNativeFixture.RunAsync();

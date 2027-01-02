@@ -31,7 +31,7 @@ public static class ExternalTitleCard
     public static Grid Build(RequestMediaResult item, double width, Func<Task>? request = null,
         Func<Task>? watchlist = null, bool removeOnly = false, string? statusCaption = null, bool attention = false, string? statusBadge = null,
         bool watchlistCard = false, Action? statusSearchAction = null, Func<string>? captionText = null, Func<string>? badgeText = null,
-        SiloPlayer.Core.Api.RequestDiscoveryOwner? discoveryOwner = null, Func<bool>? isCurrentPresentation = null)
+        SiloPlayer.Core.Api.RequestDiscoveryOwner? discoveryOwner = null, Func<bool>? isCurrentPresentation = null, string? detailLine = null)
     {
         var api = App.Services.GetService<SiloPlayer.Core.Api.RequestsApi>();
         var owner = discoveryOwner ?? api?.CaptureDiscoveryOwner();
@@ -97,6 +97,17 @@ public static class ExternalTitleCard
             caption.Children.Add(statusText);
         }
         Grid.SetRow(caption, 2); card.Children.Add(caption);
+        // One muted line under the caption, such as a person's roles (official RequestPosterCard detail). It has its own
+        // row below the card's hit target, so its tooltip gives the full text.
+        if (!string.IsNullOrEmpty(detailLine))
+        {
+            var detail = new TextBlock { Text = detailLine, FontSize = 12, FontWeight = FontWeights.Medium, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                Foreground = Brush("SecondaryTextBrush"), TextTrimming = TextTrimming.CharacterEllipsis, TextReadingOrder = TextReadingOrder.DetectFromContent,
+                Margin = new Thickness(4, 4, 4, 0) };
+            ToolTipService.SetToolTip(detail, detailLine);
+            card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(detail, 3); card.Children.Add(detail);
+        }
         var navigation = App.Services.GetRequiredService<NavigationService>();
         var open = new Button { Tag = new RequestDetailNavigation(item.MediaType, item.TmdbId),
             Style = (Style)Application.Current.Resources["PosterHitTargetButtonStyle"],

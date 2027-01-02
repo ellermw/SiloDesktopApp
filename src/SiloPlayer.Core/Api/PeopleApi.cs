@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 
 namespace SiloPlayer.Core.Api;
 
-public class PeopleApi(SiloApiClient client)
+public partial class PeopleApi(SiloApiClient client)
 {
     public Task<Person> UpdatePersonAsync(string id, IReadOnlyDictionary<string, object?> changes, CancellationToken ct = default)
         => client.PatchAsync<Person>($"/api/v2/admin/people/{Uri.EscapeDataString(id)}", changes, ct);

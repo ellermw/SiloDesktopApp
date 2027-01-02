@@ -472,7 +472,7 @@ public partial class PersonDetailViewModel : ObservableObject
             if (visit != _visitGeneration || refresh.Token.IsCancellationRequested || Person?.Id != person.Id || !_apiClient.IsCurrentContext(context)) return;
         }
         SelectedTypeFilter = type;
-        await LoadFilmographyAsync(person.Id, type);
+        await LoadFilmographyAsync(person.Id, type, personStandsOnNotFound: true);
     }
 
     private async Task<bool> LoadFilmographyAsync(string personId, string typeFilter, bool personStandsOnNotFound = false)
@@ -500,7 +500,7 @@ public partial class PersonDetailViewModel : ObservableObject
         catch (Exception ex)
         {
             if (!ReferenceEquals(_filmographyCts, cts) || !_apiClient.IsCurrentContext(context)) return false;
-            // Beside the person read (the first load and its Try again), only that read can say the person is missing.
+            // A filtered library query can also run behind Not in library. Its 404 is not a person 404.
             if (Unavailable(ex) && !(personStandsOnNotFound && ex is ApiException { StatusCode: 404 }))
             {
                 _pageCts?.Cancel();

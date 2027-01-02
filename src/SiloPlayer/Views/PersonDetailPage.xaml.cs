@@ -31,6 +31,8 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
     public sealed class NavigationArgs(string personId)
     {
         public string PersonId { get; } = personId;
+        /// <summary>Whether this history entry was left on "Not in library".</summary>
+        public bool ShowsMissing { get; set; }
     }
     private bool _keptForBackAttached;
     private bool _bioExpanded;
@@ -81,6 +83,8 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         // scrolls within 600px of the bottom. Matches webui IntersectionObserver
         // pattern, adapted for WinUI's ScrollViewer.
         ContentScroll.ViewChanged += ContentScroll_ViewChanged;
+        ContentScroll.SizeChanged += (_, _) => QueueMissingFootCheck();
+        ContentScroll.Loaded += (_, _) => QueueMissingFootCheck();
         PersonContentShell.SizeChanged += (_, _) => PlaceFilmographyNotice();
 
         // Sync the "Loading more…" indicator to IsLoadingMoreFilmography.
@@ -107,6 +111,8 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         if (!_isActive) return;
         PlaceFilmographyNotice();
         if (e.IsIntermediate) return;
+        // Only the shown list reads on: the library's pager rests while the other view is up.
+        if (ShowsMissingList) { ReadMissingFootInReach(); return; }
         if (!ViewModel.FilmographyHasMore || ViewModel.IsLoadingMoreFilmography) return;
 
         var distanceFromBottom =
@@ -125,6 +131,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         var context = _apiClient.CaptureContext();
         ViewModel.ActingAdmin = AuthorizationPolicy.IsActingAdmin(App.Services.GetRequiredService<AuthService>());
         _uiCustomizationService.Changed += UICustomization_Changed;
+        ObserveMissingAuthority();
         if (!_keptForBackAttached) { _keptForBackAttached = true; KeptForBack.Attach(this); }
 
         // B33: PersonDetailPage now accepts a string ID; supports non-numeric
@@ -142,7 +149,10 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
                 read = ViewModel.RefreshInPlaceAsync(ct => _changes.WaitAsync(identity, ct), () => _changes.Revision, _resumePaging);
             }
             ApplyResponsiveLayout(ActualWidth);
+            // The kept view is shown as it was left; a list that has gone stale is reread behind its cards.
+            _missingOnScreen = false;
             UpdateUI();
+            _ = ReadMissingCapabilityAsync(visit);
             if (read == null) { ViewModel.ResumeMetadataObservation(); return; }
             var revision = await read;
             if (!CurrentVisit(visit, context)) return;
@@ -163,6 +173,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         _kept.Forget();
         _photoUrl = _photoPersonId = null;
         PersonPhotoBorder.Child = InitialsText;
+        StartMissingTitles(visit);
         await LoadCurrentPersonAsync();
     }
 
@@ -216,6 +227,8 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         // A page left before its first read finished is not handed back half-loaded.
         if (ViewModel.IsLoading || ViewModel.IsLoadingFilmography) _kept.Forget();
         ViewModel.Cancel();
+        StopObservingMissingAuthority();
+        _missing?.Cancel();
         _uiCustomizationService.Changed -= UICustomization_Changed;
         base.OnNavigatedFrom(e);
     }
@@ -305,6 +318,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
 
         UpdateFilmographyState();
         UpdateFilterTabStyles();
+        ApplyFilmographyView();
     }
 
     private async void RetryPerson_Click(object sender, RoutedEventArgs e)
@@ -332,7 +346,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
     private void UpdateFilmographyFailure()
     {
         var failed = ViewModel.ErrorMessage != null;
-        var partly = failed && ViewModel.FilmographyFailed && ViewModel.Person != null && ViewModel.Filmography.Count > 0;
+        var partly = failed && ViewModel.FilmographyFailed && ViewModel.Person != null && ViewModel.Filmography.Count > 0 && !ShowsMissingList;
         FilmographyErrorPanel.Visibility = failed && !partly ? Visibility.Visible : Visibility.Collapsed;
         FilmographyPartialNotice.Visibility = FilmographyNoticeSpace.Visibility = partly ? Visibility.Visible : Visibility.Collapsed;
         if (!partly) return;
@@ -430,9 +444,11 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16d : 12d;
         FilmographyGridLayout.MinColumnSpacing = gap;
         FilmographyGridLayout.MinRowSpacing = gap;
+        var previousCardWidth = _filmographyCardWidth;
         _filmographyCardWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (innerWidth - ((columns - 1) * gap)) / columns);
         FilmographySkeletonGrid.HorizontalSpacing = gap;
         FilmographySkeletonGrid.VerticalSpacing = gap;
+        ApplyMissingLayout(columns, gap, Math.Floor(_filmographyCardWidth) != Math.Floor(previousCardWidth));
         foreach (var placeholder in FilmographySkeletonGrid.Children.OfType<StackPanel>())
         {
             placeholder.Width = _filmographyCardWidth;
@@ -526,7 +542,11 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         if (!_isActive || sender is not Button btn || btn.Tag is not string type) return;
         var visit = _visit;
         var context = _apiClient.CaptureContext();
-        await ViewModel.FilterCommand.ExecuteAsync(type);
+        var filtered = ViewModel.FilterCommand.ExecuteAsync(type);
+        // The filter is shared with the other list, which does not wait for the library's read.
+        UpdateFilterTabStyles();
+        ApplyFilmographyView();
+        await filtered;
         if (!CurrentVisit(visit, context)) return;
         UpdateFilterTabStyles();
         UpdateFilmographyState();
