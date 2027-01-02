@@ -33,6 +33,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, value));
         }
         var forced = Find<ToggleSwitch>(group, prefix + "forced");
+        await Until(() => Shown(Pick("fallback")), "revision 40 offers a fallback language");
         var disclosure = Find<Expander>(group, prefix + "appearance");
         Check(AutomationProperties.GetName(group) == "Subtitles for new profiles" &&
             All(group).OfType<TextBlock>().Any(text => text.Text.Contains("Existing profiles keep their settings.")),
@@ -44,7 +45,26 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         await Task.Delay(350);
         await Capture(outer, "new-profile-subtitles-1440.png");
         Choose("language", "");
+        await Until(() => NewProfileSubtitles.Read(controller.State.Values[key]).Language == "", "preferred language cleared");
+        var panel = Field(page, "_panel")!;
+        var before = controller.State.Values[key];
         Choose("mode", "always");
+        await Until(() => Field(panel, "_dialog") is ContentDialog { IsLoaded: true }, "Always asks for a language");
+        ((ContentDialog)Field(panel, "_dialog")!).Hide();
+        await Until(() => Field(panel, "_dialog") == null && Pick("mode").SelectedItem is ComboBoxItem { Tag: "auto" },
+            "cancel restores the previous choice");
+        Check(server.Writes == 0 && controller.State.Values[key] == before, "cancel leaves both the draft and server unchanged");
+        Choose("mode", "always");
+        await Until(() => Field(panel, "_dialog") is ContentDialog { IsLoaded: true }, "Always can be retried");
+        var prompt = (ContentDialog)Field(panel, "_dialog")!;
+        Invoke(Find<Button>(prompt, prefix + "other"));
+        await Until(() => All(prompt).OfType<TextBox>().Any(Shown), "custom language entry is available");
+        All(prompt).OfType<TextBox>().First(Shown).Text = "zh-Hant";
+        Invoke(DialogButton(prompt, "Use"));
+        await Until(() => Field(panel, "_dialog") == null && NewProfileSubtitles.Read(controller.State.Values[key]) is
+            { Mode: "always", Language: "zh-Hant" }, "language and mode are staged together");
+        Choose("fallback", "fr");
+        Choose("language", "");
         forced.IsOn = false;
         disclosure.IsExpanded = true;
         await Until(() => All(group).OfType<Border>().Any(item => AutomationProperties.GetAutomationId(item) == prefix + "preview" &&
@@ -93,6 +113,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         var style = root.GetProperty(NewProfileSubtitles.StyleKey);
         Check(setting.Name == key && server.IfMatch == "\"node-1\"" &&
             root.GetProperty(NewProfileSubtitles.LanguageKey).ValueKind == JsonValueKind.Null &&
+            root.GetProperty(NewProfileSubtitles.FallbackKey).GetString() == "fr" &&
             root.GetProperty(NewProfileSubtitles.ModeKey).GetString() == "always" &&
             !root.GetProperty(NewProfileSubtitles.ForcedKey).GetBoolean() &&
             style.EnumerateObject().Count() == 6 && style.GetProperty("textOutline").GetBoolean() &&

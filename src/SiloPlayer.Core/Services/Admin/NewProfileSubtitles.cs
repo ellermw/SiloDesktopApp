@@ -9,6 +9,7 @@ public sealed class NewProfileSubtitles
 {
     public const string Key = "playback.new_profile_subtitles";
     public const string LanguageKey = "playback.subtitle_language";
+    public const string FallbackKey = "playback.subtitle_fallback_language";
     public const string ModeKey = "playback.subtitle_mode";
     public const string ForcedKey = "playback.show_forced_subtitles";
     public const string StyleKey = "playback.subtitle_appearance";
@@ -17,6 +18,7 @@ public sealed class NewProfileSubtitles
     private NewProfileSubtitles(JsonObject values) => _values = values;
 
     public string Language => _values[LanguageKey]?.GetValue<string>() ?? "";
+    public string Fallback => _values[FallbackKey]?.GetValue<string>() ?? "";
     public string Mode => _values[ModeKey]?.GetValue<string>() ?? "auto";
     public bool Forced => _values[ForcedKey]?.GetValue<bool>() ?? true;
     public SubtitleAppearance Appearance => SubtitleAppearance.Parse(_values[StyleKey]?.ToJsonString());
@@ -30,14 +32,24 @@ public sealed class NewProfileSubtitles
     {
         var values = Parse(raw);
         if (values == null) return "Review the subtitle defaults or reset them.";
-        if (values[LanguageKey] is { } language && !MediaLanguageCatalog.IsLanguageTag(language.GetValue<string>()))
-            return "Choose a valid subtitle language or clear the language before saving.";
+        foreach (var key in new[] { LanguageKey, FallbackKey })
+            if (values[key] is { } language && !MediaLanguageCatalog.IsLanguageTag(language.GetValue<string>()))
+                return "Choose a valid subtitle language or clear the language before saving.";
         return null;
     }
 
     // The JSON is an object encoded as one string in the revision-checked settings write.
     // Preserve omitted fields and sparse appearance properties on each edit.
     public string WithLanguage(string? tag) => Change(LanguageKey, string.IsNullOrEmpty(tag) ? null : tag);
+    public string WithFallback(string? tag) => Change(FallbackKey, string.IsNullOrEmpty(tag) ? null : tag);
+    public string WithAlwaysOn(string language)
+    {
+        if (!MediaLanguageCatalog.IsLanguageTag(language)) throw new ArgumentException("Invalid language.", nameof(language));
+        var next = _values.DeepClone().AsObject();
+        next[LanguageKey] = language;
+        next[ModeKey] = "always";
+        return next.ToJsonString();
+    }
     public string WithMode(string mode) => Change(ModeKey, mode);
     public string WithForced(bool forced) => Change(ForcedKey, forced);
 
@@ -47,6 +59,7 @@ public sealed class NewProfileSubtitles
         next[key] = value;
         // The picker shows a legacy empty string as None. Leave an omitted language omitted.
         if (next[LanguageKey]?.GetValue<string>() == "") next[LanguageKey] = null;
+        if (next[FallbackKey]?.GetValue<string>() == "") next[FallbackKey] = null;
         return next.ToJsonString();
     }
 
@@ -120,7 +133,7 @@ public sealed class NewProfileSubtitles
 
     private static bool ValidField(string key, JsonElement value) => key switch
     {
-        LanguageKey => value.ValueKind == JsonValueKind.Null || value.GetString() is not null,
+        LanguageKey or FallbackKey => value.ValueKind == JsonValueKind.Null || value.GetString() is not null,
         ModeKey => value.GetString() is { Length: > 0 },
         ForcedKey => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         StyleKey => ValidObject(value, ValidStyle) && value.EnumerateObject().Any(),
