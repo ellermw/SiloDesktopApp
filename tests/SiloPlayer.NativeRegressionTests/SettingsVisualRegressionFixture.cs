@@ -34,11 +34,10 @@ internal static class SettingsVisualRegressionFixture
             parent.Children.Add(page);
             await Until(() => page.IsLoaded);
             typeof(SettingsPage).GetMethod("ShowSettingsDetail", instance)!.Invoke(page, [page.FindName("SubtitlesTab")]);
-            var load = typeof(SettingsViewModel).GetMethod("LoadContractPlaybackAsync", instance)!;
             var sync = typeof(SettingsPage).GetMethod("SyncComboBoxes", instance)!;
             async Task Read(CancellationToken cancellation = default)
             {
-                await (Task)load.Invoke(page.ViewModel, [true, cancellation])!;
+                await page.ViewModel.RefreshPlaybackSettingsSectionAsync(false, cancellation);
                 sync.Invoke(page, null);
             }
             ContentDialog? Prompt() => (ContentDialog?)typeof(SettingsPage).GetField("_subtitleLanguagePrompt", instance)!.GetValue(page);
@@ -46,6 +45,7 @@ internal static class SettingsVisualRegressionFixture
             var fallback = (ComboBox)page.FindName("SubtitleFallbackComboBox");
             var row = (FrameworkElement)page.FindName("SubtitleFallbackRow");
             await Read();
+            if (wire.Writes != 0) throw new InvalidOperationException("Reading subtitle choices sent a write.");
             if (row.Visibility != Visibility.Visible || fallback.IsEnabled || !mode.IsEnabled ||
                 ((FrameworkElement)page.FindName("SubtitleLanguageNote")).Visibility != Visibility.Visible)
                 throw new InvalidOperationException("Missing language must leave the fallback visible but unused.");
@@ -72,8 +72,16 @@ internal static class SettingsVisualRegressionFixture
         }
         finally
         {
-            if (page != null) parent.Children.Remove(page);
-            services.SetValue(null, previous);
+            try
+            {
+                if (page != null)
+                {
+                    parent.Children.Remove(page);
+                    await Until(() => !page.IsLoaded);
+                    await Task.Delay(100);
+                }
+            }
+            finally { services.SetValue(null, previous); }
         }
     }
 
