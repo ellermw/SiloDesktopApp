@@ -145,9 +145,10 @@ internal static partial class AccountAdvancedNativeFixture
             Program.Log("PASS actual Edit row refusal/cancel/closed-while-saving roll back; a server failure closes the form as before");
 
             // A refused hero gives the banner back to the row that had it.
-            wire.HeroRows = true;
+            wire.HeroRows = true; wire.SavedHomeOverrides = [];
             await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
             await Until(() => vm.CanEditHomeSections && vm.HomeSections.Count == 2);
+            Check(vm.HomeSections[0].Featured && !vm.HomeSections[1].Featured, "The two-row page did not start with the first row as its hero");
             wire.HomeProblem = RowProblem("validation_failed", 422, "invalid", "title is blank");
             vm.AddHomeSection(new SettingsSectionEntry { Id = "home-refused", Title = "Refused hero", SectionType = "recently_added", Featured = true, ItemLimit = 20, IsCustom = true, Customized = true });
             var refusal = await vm.SaveHomeRowAsync(null);
